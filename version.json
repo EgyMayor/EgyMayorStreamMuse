@@ -1,8 +1,8 @@
 {
-  "versionCode": 11,
-  "versionName": "0.6.5",
-  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/EgyMayorStreamMuse-v0.6.5.apk",
+  "versionCode": 12,
+  "versionName": "0.6.6",
+  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/EgyMayorStreamMuse-v0.6.6.apk",
   "size": 5918030,
-  "sha256": "efd9a01692b69c4a9420d40de969a0ced1119bde2cdf7afb6ab4eaae85654e6b",
-  "notes": "Settings fits one screen in two columns, no scrolling."
+  "sha256": "106b092a109e245653821e07d5c636feae698769adc7880fe428169a7580953a",
+  "notes": "Hourly update check with visible update notification."
 }

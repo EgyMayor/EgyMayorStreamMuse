@@ -37,7 +37,7 @@ import java.security.MessageDigest;
 final class Updater {
     static final String UPDATE_URL =
             "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/version.json";
-    private static final long THROTTLE_MS = 12L * 60 * 60 * 1000;
+    private static final long THROTTLE_MS = 60L * 60 * 1000; // check hourly
     private static final long MAX_APK = 60L * 1024 * 1024;
 
     private final Activity act;
@@ -68,8 +68,9 @@ final class Updater {
                     if (code > cur && !manual) {
                         // Silent background download + verify; only the final
                         // Android install confirmation needs the user.
-                        Toast.makeText(act, "Downloading update " + name + "…",
-                                Toast.LENGTH_SHORT).show();
+                        Toast.makeText(act, "Update " + name
+                                        + " available — downloading…",
+                                Toast.LENGTH_LONG).show();
                         download(apkUrl, sha);
                     } else if (code > cur) offer(name, apkUrl, sha);
                     else if (manual) Toast.makeText(act,
