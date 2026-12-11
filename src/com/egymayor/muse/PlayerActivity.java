@@ -1,0 +1,394 @@
+package com.egymayor.muse;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.SurfaceView;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import androidx.media3.common.C;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.Player;
+import androidx.media3.common.TrackSelectionOverride;
+import androidx.media3.common.Tracks;
+import androidx.media3.common.VideoSize;
+import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.exoplayer.DefaultLoadControl;
+import androidx.media3.exoplayer.DefaultRenderersFactory;
+import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Playback engine built to survive real IPTV providers:
+ *  - Media3 ExoPlayer: HLS, DASH, RTSP, SmoothStreaming, progressive
+ *    (TS/MP4/MKV/AVI/FLV...), adaptive bitrate, decoder fallback.
+ *  - Format fallback for live: .m3u8 -> .ts -> bare URL.
+ *  - User-Agent rotation when a provider refuses a client.
+ *  - Cross-protocol redirects, generous timeouts, keep-alive.
+ *  - Stall watchdog + bounded retries, then external-player handoff.
+ *  - Audio/subtitle track picker, speed, aspect, resume, auto-next.
+ *  - One reused player instance across zaps for fast channel change.
+ */
+public class PlayerActivity extends Activity {
+    private static final String[] UAS = {
+            "EgyMayorStreamMuse/0.1 (Android)",
+            "ExoPlayerLib/2.18.6",
+            "VLC/3.0.20 LibVLC/3.0.20",
+            "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36"
+    };
+
+    private ExoPlayer player;
+    private SurfaceView surface;
+    private TextView title, msg;
+    private LinearLayout bar;
+    private Store store;
+    private ArrayList<String> urls, names, keys;
+    private int idx, uaIdx, fmtIdx, retries;
+    private boolean live, fill, readyOnce;
+    private float speed = 1f;
+    private int videoW, videoH;
+    private long zapAt, lastPos, lastAdvanceAt;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final Runnable hideBar = () -> { if (bar != null) bar.setVisibility(View.GONE); };
+    private final Runnable watchdog = new Runnable() {
+        @Override public void run() {
+            if (player != null && player.isPlaying()) {
+                long pos = player.getCurrentPosition();
+                if (pos != lastPos) { lastPos = pos; lastAdvanceAt = System.currentTimeMillis(); }
+                else if (System.currentTimeMillis() - lastAdvanceAt > 12000) {
+                    msg.setText("Stream stalled — reconnecting…");
+                    retryOrFallback("stall");
+                }
+            }
+            ui.postDelayed(this, 2000);
+        }
+    };
+
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        store = new Store(this);
+        urls = getIntent().getStringArrayListExtra("urls");
+        names = getIntent().getStringArrayListExtra("names");
+        keys = getIntent().getStringArrayListExtra("keys");
+        idx = getIntent().getIntExtra("start", 0);
+        live = getIntent().getBooleanExtra("live", false);
+        if (urls == null || urls.isEmpty()) { finish(); return; }
+        buildUi();
+        buildPlayer();
+        start(idx, true);
+        ui.postDelayed(watchdog, 2000);
+        showBar();
+    }
+
+    private void buildUi() {
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(0xFF000000);
+        surface = new SurfaceView(this);
+        root.addView(surface, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER));
+
+        LinearLayout overlay = new LinearLayout(this);
+        overlay.setOrientation(LinearLayout.VERTICAL);
+        title = Ui.text(this, "", 20, Ui.TXT, true);
+        msg = Ui.text(this, "", 15, Ui.ERR, false);
+        overlay.addView(title); overlay.addView(msg);
+        Ui.pad(overlay, this, 20);
+        root.addView(overlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
+
+        bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER);
+        addBtn("⏮ Prev", v -> zap(-1));
+        addBtn("⏯", v -> toggle());
+        addBtn("Next ⏭", v -> zap(1));
+        addBtn("★", v -> Toast.makeText(this,
+                store.toggleFav(keys.get(idx)) ? "★ Favourite" : "Removed favourite",
+                Toast.LENGTH_SHORT).show());
+        addBtn("Audio", v -> pickTrack(C.TRACK_TYPE_AUDIO, "Audio track"));
+        addBtn("Subtitles", v -> pickTrack(C.TRACK_TYPE_TEXT, "Subtitles"));
+        addBtn("Speed", v -> cycleSpeed());
+        addBtn("Aspect", v -> { fill = !fill; applyAspect(); showBar(); });
+        addBtn("External", v -> external());
+        Ui.pad(bar, this, 14);
+        root.addView(bar, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
+        root.setOnClickListener(v -> showBar());
+        setContentView(root);
+    }
+
+    private void addBtn(String label, View.OnClickListener l) {
+        Button btn = Ui.button(this, label);
+        btn.setOnClickListener(l);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.rightMargin = Ui.dp(this, 8);
+        bar.addView(btn, lp);
+    }
+
+    private void buildPlayer() {
+        DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
+                .setUserAgent(UAS[uaIdx])
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(15000)
+                .setReadTimeoutMs(30000);
+        DefaultRenderersFactory renderers = new DefaultRenderersFactory(this)
+                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+                .setEnableDecoderFallback(true);
+        DefaultTrackSelector tracks = new DefaultTrackSelector(this);
+        tracks.setParameters(tracks.buildUponParameters()
+                .setPreferredAudioLanguage("ar")
+                .setPreferredTextLanguage("ar")
+                .setMaxVideoSizeSd()); // cap decode cost on weak boxes; raised below if display is big
+        if (getResources().getDisplayMetrics().widthPixels > 1280)
+            tracks.setParameters(tracks.buildUponParameters().clearVideoSizeConstraints());
+        DefaultLoadControl load = new DefaultLoadControl.Builder()
+                .setBufferDurationsMs(15000, 50000, 1200, 3000)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build();
+        player = new ExoPlayer.Builder(this, renderers)
+                .setMediaSourceFactory(new DefaultMediaSourceFactory(this).setDataSourceFactory(http))
+                .setTrackSelector(tracks)
+                .setLoadControl(load)
+                .setSeekBackIncrementMs(10000)
+                .setSeekForwardIncrementMs(30000)
+                .build();
+        player.setVideoSurfaceView(surface);
+        player.addListener(new Player.Listener() {
+            @Override public void onPlaybackStateChanged(int state) {
+                if (state == Player.STATE_READY && !readyOnce) {
+                    readyOnce = true;
+                    long ms = (System.nanoTime() - zapAt) / 1_000_000;
+                    msg.setText("");
+                    title.setText(names.get(idx) + (live ? "   ● LIVE" : "")
+                            + "   · started in " + ms + " ms");
+                    if (!live) {
+                        long resume = store.resume(keys.get(idx));
+                        if (resume > 0 && player.getDuration() > resume) player.seekTo(resume);
+                    }
+                    player.setPlaybackSpeed(speed);
+                }
+                if (state == Player.STATE_ENDED) {
+                    savePos();
+                    if (!live && idx + 1 < urls.size()) zap(1);
+                    else if (live) retryOrFallback("ended");
+                }
+            }
+            @Override public void onPlayerError(PlaybackException e) {
+                retryOrFallback(describe(e));
+            }
+            @Override public void onVideoSizeChanged(VideoSize vs) {
+                videoW = vs.width; videoH = vs.height;
+                applyAspect();
+            }
+            @Override public void onIsPlayingChanged(boolean playing) {
+                if (playing) { lastAdvanceAt = System.currentTimeMillis(); retries = 0; }
+            }
+        });
+    }
+
+    private static String describe(PlaybackException e) {
+        switch (e.errorCode) {
+            case PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS: return "server refused the stream (HTTP error)";
+            case PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED: return "network connection failed";
+            case PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT: return "network timed out";
+            case PlaybackException.ERROR_CODE_DECODER_INIT_FAILED: return "decoder could not start";
+            case PlaybackException.ERROR_CODE_DECODING_FAILED: return "decoding failed";
+            case PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED: return "stream format not recognised";
+            case PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW: return "fell behind the live window";
+            default: return e.getErrorCodeName();
+        }
+    }
+
+    /** Live format variants: HLS, then TS, then bare. VOD: as given. */
+    private String variant(String url, int fmt) {
+        if (!live || fmt == 0) return url;
+        if (fmt == 1 && url.endsWith(".m3u8")) return url.substring(0, url.length() - 5) + ".ts";
+        if (fmt == 2 && url.endsWith(".m3u8")) return url.substring(0, url.length() - 5);
+        return url;
+    }
+
+    private void start(int i, boolean fresh) {
+        idx = i;
+        if (fresh) { retries = 0; fmtIdx = 0; }
+        readyOnce = false;
+        zapAt = System.nanoTime();
+        lastPos = -1; lastAdvanceAt = System.currentTimeMillis();
+        title.setText(names.get(idx));
+        msg.setText("Loading…");
+        player.setMediaItem(MediaItem.fromUri(Uri.parse(variant(urls.get(idx), fmtIdx))));
+        player.prepare();
+        player.play();
+    }
+
+    private void retryOrFallback(String why) {
+        retries++;
+        if (live && fmtIdx < 2) {
+            fmtIdx++;
+            msg.setText("Trying " + (fmtIdx == 1 ? "TS format" : "direct stream") + " (" + why + ")…");
+            start(idx, false);
+        } else if (uaIdx < UAS.length - 1 && retries <= 4) {
+            uaIdx++;
+            fmtIdx = 0;
+            msg.setText("Trying another player name (" + why + ")…");
+            player.release();
+            buildPlayer();
+            start(idx, false);
+        } else if (retries <= 6) {
+            msg.setText("Retrying (" + why + ")…");
+            ui.postDelayed(() -> start(idx, false), 1000);
+        } else {
+            msg.setText("Could not play this stream (" + why + "). "
+                    + "Try External (VLC/MX), zap to another channel, or press Back.");
+            showBar();
+        }
+    }
+
+    private void zap(int dir) {
+        savePos();
+        int n = idx + dir;
+        if (n < 0) n = urls.size() - 1;
+        if (n >= urls.size()) n = 0;
+        start(n, true);
+        showBar();
+    }
+
+    private void toggle() {
+        if (player.isPlaying()) { player.pause(); savePos(); } else player.play();
+        showBar();
+    }
+
+    private void cycleSpeed() {
+        float[] speeds = {0.75f, 1f, 1.25f, 1.5f, 2f};
+        int cur = 1;
+        for (int i = 0; i < speeds.length; i++) if (speeds[i] == speed) cur = i;
+        speed = speeds[(cur + 1) % speeds.length];
+        player.setPlaybackSpeed(speed);
+        Toast.makeText(this, String.format(Locale.US, "Speed %.2f×", speed), Toast.LENGTH_SHORT).show();
+        showBar();
+    }
+
+    private void pickTrack(int type, String label) {
+        Tracks tracks = player.getCurrentTracks();
+        List<String> labels = new ArrayList<>();
+        List<TrackSelectionOverride> overrides = new ArrayList<>();
+        labels.add(type == C.TRACK_TYPE_TEXT ? "Off" : "Auto");
+        overrides.add(null);
+        for (Tracks.Group g : tracks.getGroups()) {
+            if (g.getType() != type) continue;
+            for (int i = 0; i < g.length; i++) {
+                if (!g.isTrackSupported(i)) continue;
+                androidx.media3.common.Format f = g.getTrackFormat(i);
+                String s = (f.label != null ? f.label : "")
+                        + (f.language != null ? " " + f.language : "")
+                        + (f.codecs != null ? " " + f.codecs : "")
+                        + (f.channelCount > 0 ? " " + f.channelCount + "ch" : "");
+                labels.add(s.trim().isEmpty() ? "Track " + (labels.size()) : s.trim());
+                overrides.add(new TrackSelectionOverride(g.getMediaTrackGroup(), i));
+            }
+        }
+        if (labels.size() <= 1) {
+            Toast.makeText(this, "No " + label.toLowerCase() + " tracks in this stream",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle(label)
+                .setItems(labels.toArray(new String[0]), (d, w) -> {
+                    DefaultTrackSelector ts = (DefaultTrackSelector) player.getTrackSelector();
+                    DefaultTrackSelector.Parameters.Builder b = ts.buildUponParameters();
+                    b.clearOverridesOfType(type);
+                    if (overrides.get(w) != null) b.addOverride(overrides.get(w));
+                    if (type == C.TRACK_TYPE_TEXT) b.setTrackTypeDisabled(type, w == 0);
+                    ts.setParameters(b);
+                }).show();
+    }
+
+    private void external() {
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(Uri.parse(urls.get(idx)), "video/*");
+            startActivity(i);
+        } catch (Exception e) {
+            Toast.makeText(this, "No external player found. Install VLC or MX Player.",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void applyAspect() {
+        if (videoW <= 0 || videoH <= 0) return;
+        FrameLayout parent = (FrameLayout) surface.getParent();
+        int pw = parent.getWidth(), ph = parent.getHeight();
+        if (pw == 0 || ph == 0) { ui.post(this::applyAspect); return; }
+        float va = (float) videoW / videoH, pa = (float) pw / ph;
+        int w, h;
+        if (fill) { w = pw; h = ph; }
+        else if (va > pa) { w = pw; h = (int) (pw / va); }
+        else { h = ph; w = (int) (ph * va); }
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, h, Gravity.CENTER);
+        surface.setLayoutParams(lp);
+    }
+
+    private void showBar() {
+        bar.setVisibility(View.VISIBLE);
+        ui.removeCallbacks(hideBar);
+        ui.postDelayed(hideBar, 4000);
+    }
+
+    private void savePos() {
+        if (!live && player != null)
+            store.setResume(keys.get(idx), player.getCurrentPosition(), player.getDuration());
+    }
+
+    @Override public boolean onKeyDown(int code, KeyEvent e) {
+        switch (code) {
+            case KeyEvent.KEYCODE_CHANNEL_UP: case KeyEvent.KEYCODE_DPAD_UP:
+                if (live) { zap(1); return true; } break;
+            case KeyEvent.KEYCODE_CHANNEL_DOWN: case KeyEvent.KEYCODE_DPAD_DOWN:
+                if (live) { zap(-1); return true; } break;
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE: case KeyEvent.KEYCODE_SPACE:
+                toggle(); return true;
+            case KeyEvent.KEYCODE_DPAD_CENTER: case KeyEvent.KEYCODE_ENTER:
+                if (bar.getVisibility() == View.GONE) { showBar(); return true; }
+                break;
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+                if (!live) { player.seekForward(); showBar(); return true; }
+                break;
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+                if (!live) { player.seekBack(); showBar(); return true; }
+                break;
+        }
+        return super.onKeyDown(code, e);
+    }
+
+    @Override protected void onPause() {
+        super.onPause();
+        savePos();
+        if (player != null) player.pause();
+    }
+
+    @Override protected void onDestroy() {
+        ui.removeCallbacksAndMessages(null);
+        if (player != null) player.release();
+        super.onDestroy();
+    }
+}

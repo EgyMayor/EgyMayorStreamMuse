@@ -1,0 +1,8 @@
+{
+  "versionCode": 2,
+  "versionName": "0.2.0",
+  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/EgyMayorStreamMuse-v0.2.0.apk",
+  "size": 2555014,
+  "sha256": "e83f8248f9e1c55be64b56aec7e43e880afaa7b8f62103fd45edcf9b3dca72af",
+  "notes": "Automatic updates with SHA-256 and signature verification."
+}

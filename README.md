@@ -1,0 +1,52 @@
+# EgyMayorStreamMuse v0.2.0
+
+Clean-room IPTV player built 2026-12-11 from studying EgyMayor Stream
+(v1.1.25 / v1.1.26 / v1.1.34) and Shamel TV, applying the enhancement +
+performance plans in `../egymayor-analysis/`. Original code throughout;
+no code, assets or keys copied from either app. Ships no content —
+bring your own Xtream Codes login or M3U playlist.
+
+## What it does
+- Xtream Codes + M3U (URL) accounts; credentials encrypted at rest with
+  an AndroidKeyStore AES-GCM key; account expiry/connections shown.
+- Parallel catalogue fetch (live/movies/series), streaming JSON, gzip.
+- Tabs: Live / Movies / Series / Favourites; categories with counts.
+- Arabic-aware token-prefix search index (ة/ه, ى/ي, diacritics) over
+  the whole catalogue, debounced, off the main thread.
+- EPG now/next for the focused live channel (`get_short_epg`).
+- Series episodes, resume positions, watched marks, favourites,
+  auto-next episode.
+- Red brand accent carried from icon into focus rings/selection;
+  dark 10-foot UI, overscan-safe margins, D-pad first.
+
+## Playback — built for real providers
+- Media3 ExoPlayer 1.4.1: HLS, DASH, RTSP, SmoothStreaming and
+  progressive (MPEG-TS, MP4, MKV, AVI, FLV…), adaptive bitrate,
+  decoder fallback, extension-renderer mode on (FFmpeg audio slot).
+- Live format fallback chain: `.m3u8` → `.ts` → bare URL.
+- User-Agent rotation when a provider refuses a client.
+- Cross-protocol redirects, 15 s connect / 30 s read timeouts.
+- Stall watchdog, bounded retries with plain-language errors,
+  external-player (VLC/MX) handoff as last resort.
+- Audio/subtitle track picker (Arabic preferred), speed control,
+  aspect fit/fill, D-pad zapping, one reused player across zaps.
+- Zap/start time shown on screen so performance is measurable.
+
+## Performance choices
+- ~2.5 MB APK (framework UI, no Compose/AppCompat), minSdk 24,
+  targetSdk 34, manual aapt2+javac+d8 build (see `build.sh`).
+- Streaming parsers, in-memory favourite/watched sets, search index
+  built once, zero catalogue re-parse per keystroke.
+- Next: R8 shrink (Guava/Media3), Baseline Profiles, catalogue
+  SQLite cache + cache-first startup, poster grid, FFmpeg audio
+  extension build, parental PIN, catch-up, recording, multiview.
+
+## Build
+Needs JDK 17 + Android SDK platform 34/build-tools 34 and the AAR/JAR
+dependencies in `libs/` (Media3 1.4.1 modules: common, container,
+datasource, decoder, extractor, database, exoplayer, hls, dash, rtsp,
+smoothstreaming; AndroidX annotation/collection/core/exifinterface/
+lifecycle-common/concurrent-futures/versionedparcelable/
+annotation-experimental; Guava android). Then `./build.sh`.
+Signed with a local debug key — generate your own release key before
+distributing.

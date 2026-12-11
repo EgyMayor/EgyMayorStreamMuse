@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Lean manual build: aapt2 + javac + d8 + zipalign + apksigner.
+# Requires JDK 17, Android SDK platform 34 / build-tools 34, libs/ AARs.
+set -euo pipefail
+cd "$(dirname "$0")"
+export JAVA_HOME="${JAVA_HOME:-$HOME/workspace/toolchain/jdk-17.0.21.1+2}"
+export PATH="$JAVA_HOME/bin:$PATH"
+SDK="${ANDROID_SDK:-$HOME/workspace/toolchain/sdk}"
+BT="$SDK/build-tools/android-14"
+AJAR="$SDK/platforms/android-34/android.jar"
+rm -rf build && mkdir -p build/classes build/dex build/gen
+# Extract AARs
+mkdir -p libs/extracted
+for a in libs/*.aar; do
+  d="libs/extracted/$(basename "$a" .aar)"
+  mkdir -p "$d"; unzip -q -o "$a" -d "$d"
+done
+# Compile resources (app + libraries that carry res)
+RESZIPS=""
+"$BT/aapt2" compile --dir res -o build/res-app.zip
+RESZIPS="build/res-app.zip"
+for d in libs/extracted/*/res; do
+  [ -d "$d" ] || continue
+  name=$(basename "$(dirname "$d")")
+  if "$BT/aapt2" compile --dir "$d" -o "build/res-$name.zip" 2>/dev/null; then
+    RESZIPS="$RESZIPS build/res-$name.zip"
+  fi
+done
+"$BT/aapt2" link -o build/unsigned.apk -I "$AJAR" \
+  --manifest AndroidManifest.xml $RESZIPS \
+  --java build/gen --min-sdk-version 24 --target-sdk-version 34 \
+  --extra-packages androidx.media3.exoplayer:androidx.core:androidx.annotation.experimental
+# Classpath: android.jar + every library classes.jar / jar
+CP="$AJAR"
+for j in libs/extracted/*/classes.jar libs/*.jar; do CP="$CP:$j"; done
+find src build/gen -name '*.java' > build/sources.txt
+javac -encoding UTF-8 -source 17 -target 17 -cp "$CP" -d build/classes @build/sources.txt
+# Dex app + libraries
+INPUTS="$(find build/classes -name '*.class')"
+for j in libs/extracted/*/classes.jar libs/*.jar; do INPUTS="$INPUTS $j"; done
+"$BT/d8" --release --min-api 24 --lib "$AJAR" --output build/dex $INPUTS
+cd build && zip -q unsigned.apk -j dex/classes*.dex && cd ..
+"$BT/zipalign" -f 4 build/unsigned.apk build/aligned.apk
+if [ ! -f muse-debug.keystore ]; then
+  keytool -genkeypair -keystore muse-debug.keystore -alias muse \
+    -keyalg RSA -keysize 2048 -validity 10000 \
+    -storepass android -keypass android -dname "CN=EgyMayorStreamMuse"
+fi
+"$BT/apksigner" sign --ks muse-debug.keystore --ks-pass pass:android \
+  --out EgyMayorStreamMuse-v0.2.0.apk build/aligned.apk
+"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.2.0.apk | head -n 2
+ls -lh EgyMayorStreamMuse-v0.2.0.apk
+sha256sum EgyMayorStreamMuse-v0.2.0.apk
