@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Build libffmpegJNI.so (Media3 1.4.1 decoder_ffmpeg JNI + FFmpeg 6.0 audio-only)
+# for arm64-v8a and armeabi-v7a. Adapted from androidx/media 1.4.1
+# libraries/decoder_ffmpeg/src/main/jni/build_ffmpeg.sh (Apache-2.0),
+# trimmed to the two ARM ABIs and extended decoder list.
+#
+# Usage:
+#   NDK_PATH=/path/to/android-ndk-r26b FFMPEG_PATH=/path/to/ffmpeg-6.0 \
+#     ./build-ffmpeg-audio.sh
+# FFMPEG_PATH must be a clean FFmpeg release/6.0 checkout. The script
+# configures/builds in that tree (make clean between ABIs) and writes
+# jniLibs/<abi>/libffmpegJNI.so next to this script.
+set -euo pipefail
+cd "$(dirname "$0")"
+AE="$(pwd)"
+NDK_PATH="${NDK_PATH:?set NDK_PATH to Android NDK r26b}"
+FFMPEG_PATH="${FFMPEG_PATH:?set FFMPEG_PATH to FFmpeg release/6.0 checkout}"
+HOST_PLATFORM="${HOST_PLATFORM:-linux-x86_64}"
+ANDROID_ABI="${ANDROID_ABI:-24}"   # = app minSdk; must not exceed it
+TOOLCHAIN="${NDK_PATH}/toolchains/llvm/prebuilt/${HOST_PLATFORM}/bin"
+JOBS="$(nproc 2>/dev/null || echo 4)"
+
+# Decoders Media3's FfmpegLibrary can request, plus mp1/mp2/mlp helpers.
+# All are native FFmpeg decoders under LGPL-2.1+ (no --enable-gpl,
+# no --enable-nonfree, no external libraries).
+DECODERS=(aac ac3 eac3 dca truehd mlp mp3 mp2 mp1 vorbis opus flac alac
+          amrnb amrwb pcm_mulaw pcm_alaw)
+COMMON="--target-os=android --enable-static --disable-shared --disable-doc
+  --disable-programs --disable-everything --disable-avdevice
+  --disable-avformat --disable-swscale --disable-postproc --disable-avfilter
+  --disable-symver --enable-swresample --extra-ldexeflags=-pie
+  --disable-v4l2-m2m --disable-vulkan"
+for d in "${DECODERS[@]}"; do COMMON="${COMMON} --enable-decoder=${d}"; done
+
+build_abi() {
+  local abi="$1" arch="$2" cpu="$3" triple="$4" extra_cflags="$5" extra_ldflags="$6"
+  echo "=== ${abi} ==="
+  cd "${FFMPEG_PATH}"
+  ./configure --libdir="android-libs/${abi}" --arch="${arch}" --cpu="${cpu}" \
+    --cross-prefix="${TOOLCHAIN}/${triple}${ANDROID_ABI}-" \
+    --nm="${TOOLCHAIN}/llvm-nm" --ar="${TOOLCHAIN}/llvm-ar" \
+    --ranlib="${TOOLCHAIN}/llvm-ranlib" --strip="${TOOLCHAIN}/llvm-strip" \
+    ${extra_cflags:+--extra-cflags="${extra_cflags}"} \
+    ${extra_ldflags:+--extra-ldflags="${extra_ldflags}"} \
+    ${COMMON} > "configure-${abi}.log" 2>&1
+  grep -E '^License:|^External libraries' "configure-${abi}.log" || true
+  make -j"${JOBS}" > "make-${abi}.log" 2>&1
+  make install-libs >> "make-${abi}.log" 2>&1
+  make clean > /dev/null 2>&1
+  mkdir -p "${OLDPWD}/jniLibs/${abi}" 2>/dev/null || true
+  local out="$(cd "$(dirname "$0")"
+AE="$(pwd)" 2>/dev/null && pwd)"
+  # Link the Media3 JNI shim against the static FFmpeg libs.
+  local link_extra=""
+  if [ "${abi}" = "arm64-v8a" ]; then
+    # -Bsymbolic: required from NDK 23.1+ (ExoPlayer issue 9933).
+    # max-page-size: 16 KB page-size devices (Android 15+).
+    link_extra="-Wl,-Bsymbolic -Wl,-z,max-page-size=16384"
+  fi
+  "${TOOLCHAIN}/${triple}${ANDROID_ABI}-clang++" -shared -fPIC -O2 -static-libstdc++ \
+    -std=c++11 -I"${FFMPEG_PATH}" \
+    "${AE}/jni/ffmpeg_jni.cc" \
+    -L"${FFMPEG_PATH}/android-libs/${abi}" \
+    -Wl,--start-group -lavcodec -lswresample -lavutil -Wl,--end-group \
+    -landroid -llog -lm -lz ${link_extra} \
+    -Wl,-soname,libffmpegJNI.so \
+    -o "${AE}/jniLibs/${abi}/libffmpegJNI.so"
+  "${TOOLCHAIN}/llvm-strip" "${AE}/jniLibs/${abi}/libffmpegJNI.so"
+  ls -lh "${AE}/jniLibs/${abi}/libffmpegJNI.so"
+}
+
+build_abi armeabi-v7a arm armv7-a armv7a-linux-androideabi \
+  "-march=armv7-a -mfloat-abi=softfp" "-Wl,--fix-cortex-a8"
+build_abi arm64-v8a aarch64 armv8-a aarch64-linux-android "" ""
+echo "Done: jniLibs/arm64-v8a/libffmpegJNI.so jniLibs/armeabi-v7a/libffmpegJNI.so"

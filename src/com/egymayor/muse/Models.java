@@ -7,6 +7,7 @@ import java.util.List;
 final class Item {
     String id = "", name = "", img = "", cat = "", ext = "", url = "", acctId = "", acctName = "";
     int kind; // 0 live, 1 movie, 2 series, 3 episode
+    int archiveDays; double rating; String year = "";
     String key() { return (acctId.length() > 0 ? acctId + ":" : "") + kind + ":" + id; }
 }
 

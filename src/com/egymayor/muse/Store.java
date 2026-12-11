@@ -207,6 +207,34 @@ final class Store {
         saveSet("favs", favs); saveSet("watched", watched);
     }
 
+    // Parental PIN: stored as SHA-256 hash, never plain.
+    boolean hasPin() { return sp.contains("pin_hash"); }
+    void setPin(String pin) {
+        sp.edit().putString("pin_hash", pin == null ? null : sha256(pin)).apply();
+        if (pin == null) sp.edit().remove("pin_hash").apply();
+    }
+    boolean checkPin(String pin) {
+        return !hasPin() || sha256(pin).equals(sp.getString("pin_hash", ""));
+    }
+    private static String sha256(String v) {
+        try {
+            byte[] d = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(("egymayor:" + v).getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : d) sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (Exception e) { return ""; }
+    }
+
+    java.util.Set<String> hiddenCats() {
+        return new java.util.HashSet<>(sp.getStringSet("hidden_cats", new java.util.HashSet<>()));
+    }
+    void setCatHidden(String catId, boolean hidden) {
+        java.util.Set<String> s = hiddenCats();
+        if (hidden) s.add(catId); else s.remove(catId);
+        sp.edit().putStringSet("hidden_cats", s).apply();
+    }
+
     void clearHistory() { sp.edit().remove("hist").apply(); }
     void clearFavs() { favs.clear(); saveSet("favs", favs); }
 

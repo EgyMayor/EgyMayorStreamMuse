@@ -109,7 +109,7 @@ public class MainActivity extends Activity {
         LinearLayout root = col();
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
-        String[] tabs = {"Live", "Movies", "Series", "★ Favourites"};
+        String[] tabs = {"Live", "Movies", "Series", "★ Favourites", "↺ Continue"};
         for (int i = 0; i < tabs.length; i++) {
             final int t = i;
             Button btn = Ui.button(this, tabs[i]);
@@ -148,20 +148,31 @@ public class MainActivity extends Activity {
         setContentView(root);
 
         catList.setOnItemClickListener((p, v, pos, id) -> {
-            selCat = pos == 0 ? null : shownCats.get(pos - 1).id;
-            refreshItems();
+            if (pos == 0) { selCat = null; refreshItems(); return; }
+            Cat c = shownCats.get(pos - 1);
+            if (store.settingBool("lock_" + c.id, false) && store.hasPin())
+                askPin(() -> { selCat = c.id; refreshItems(); });
+            else { selCat = c.id; refreshItems(); }
         });
         itemList.setOnItemClickListener((p, v, pos, id) -> open(shown.get(pos)));
         itemList.setOnItemLongClickListener((p, v, pos, id) -> {
-            Item it = shown.get(pos);
-            boolean now = store.toggleFav(it.key());
-            Toast.makeText(this, (now ? "★ Added: " : "Removed: ") + it.name, Toast.LENGTH_SHORT).show();
-            refreshItems();
+            itemMenu(shown.get(pos));
+            return true;
+        });
+        catList.setOnItemLongClickListener((p, v, pos, id) -> {
+            if (pos > 0) {
+                Cat c = shownCats.get(pos - 1);
+                new AlertDialog.Builder(this).setTitle(c.name)
+                        .setItems(new String[]{"Hide this category", "Lock with PIN"}, (d, w) -> {
+                            if (w == 0) { store.setCatHidden(c.id, true); refreshCats(); refreshItems(); }
+                            else lockCat(c);
+                        }).show();
+            }
             return true;
         });
         itemList.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(android.widget.AdapterView<?> p, View v, int pos, long id) {
-                if (pos >= 0 && pos < shown.size()) maybeEpg(shown.get(pos));
+                // EPG removed by design: lean and fast.
             }
             @Override public void onNothingSelected(android.widget.AdapterView<?> p) { }
         });
@@ -343,17 +354,32 @@ public class MainActivity extends Activity {
             case 0: return cat.live;
             case 1: return cat.vod;
             case 2: return cat.series;
-            default:
+            case 3: {
                 List<Item> out = new ArrayList<>();
                 for (List<Item> src : new List[]{cat.live, cat.vod, cat.series})
                     for (Item it : src) if (store.favs.contains(it.key())) out.add(it);
                 return out;
+            }
+            default: { // Continue watching / history, newest first
+                java.util.Map<String, Item> byKey = new java.util.HashMap<>();
+                for (List<Item> src : new List[]{cat.live, cat.vod, cat.series})
+                    for (Item it : src) byKey.put(it.key(), it);
+                List<Item> out = new ArrayList<>();
+                for (Store.Hist h : store.history()) {
+                    Item it = byKey.get(h.key);
+                    if (it != null) out.add(it);
+                }
+                return out;
+            }
         }
     }
 
     private void refreshCats() {
-        shownCats = cat == null ? new ArrayList<>() :
+        List<Cat> src = cat == null ? new ArrayList<>() :
                 tab == 0 ? cat.liveCats : tab == 1 ? cat.vodCats : tab == 2 ? cat.serCats : new ArrayList<>();
+        shownCats = new ArrayList<>();
+        java.util.Set<String> hidden = store.hiddenCats();
+        for (Cat c : src) if (!hidden.contains(c.id)) shownCats.add(c);
         List<String> labels = new ArrayList<>();
         labels.add("All (" + tabItems().size() + ")");
         for (Cat c : shownCats) labels.add(c.name + " (" + c.count + ")");
@@ -363,7 +389,12 @@ public class MainActivity extends Activity {
     private void refreshItems() {
         List<Item> src = tabItems();
         shown = new ArrayList<>();
-        for (Item it : src) if (selCat == null || selCat.equals(it.cat)) shown.add(it);
+        java.util.Set<String> hidden = store.hiddenCats();
+        for (Item it : src)
+            if ((selCat == null || selCat.equals(it.cat)) && !hidden.contains(it.cat))
+                shown.add(it);
+        if ("A–Z".equals(store.setting("sort", "Provider order")) && tab < 3)
+            shown.sort((a, b) -> a.name.compareToIgnoreCase(b.name));
         bindItems();
     }
 
@@ -376,15 +407,20 @@ public class MainActivity extends Activity {
 
     private void bindItems() {
         List<String> labels = new ArrayList<>(shown.size());
+        int num = 0;
         for (Item it : shown) {
-            String mark = store.favs.contains(it.key()) ? "★ " : "";
+            num++;
+            String mark = (tab == 0 && search.getText().toString().isEmpty() ? num + "  " : "")
+                    + (store.favs.contains(it.key()) ? "★ " : "");
             String done = store.watched.contains(it.key()) ? " ✓" : "";
-            String kind = tab == 3 || !search.getText().toString().isEmpty()
+            String kind = tab >= 3 || !search.getText().toString().isEmpty()
                     ? (it.kind == 0 ? "  · live" : it.kind == 1 ? "  · movie" : "  · series") : "";
-            labels.add(mark + it.name + done + kind
+            String extra = (it.archiveDays > 0 ? "  ⟲" + it.archiveDays + "d" : "")
+                    + (it.rating > 0 ? "  ★" + String.format(java.util.Locale.US, "%.1f", it.rating) : "");
+            labels.add(mark + it.name + done + extra + kind
                     + (allMode && it.acctName.length() > 0 ? "  · " + it.acctName : ""));
         }
-        itemList.setAdapter(rowAdapter(labels));
+        itemList.setAdapter(itemAdapter(labels));
     }
 
     private ArrayAdapter<String> rowAdapter(List<String> labels) {
@@ -400,14 +436,40 @@ public class MainActivity extends Activity {
         };
     }
 
-    private void maybeEpg(Item it) {
-        Account a = accountFor(it);
-        if (it.kind != 0 || a == null || a.isM3u()) return;
-        new Thread(() -> {
-            String epg = new Api(a).shortEpg(it.id);
-            if (!epg.isEmpty()) ui.post(() -> status.setText(it.name + " — " + epg));
-        }, "epg").start();
+    /** Item rows with poster/channel-logo thumbnail. */
+    private ArrayAdapter<String> itemAdapter(List<String> labels) {
+        return new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, labels) {
+            @Override public View getView(int pos, View convert, ViewGroup parent) {
+                LinearLayout row;
+                android.widget.ImageView img;
+                TextView t;
+                if (convert instanceof LinearLayout) {
+                    row = (LinearLayout) convert;
+                    img = (android.widget.ImageView) row.getChildAt(0);
+                    t = (TextView) row.getChildAt(1);
+                } else {
+                    row = new LinearLayout(getContext());
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                    img = new android.widget.ImageView(getContext());
+                    img.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+                    row.addView(img, new LinearLayout.LayoutParams(
+                            Ui.dp(getContext(), 54), Ui.dp(getContext(), 72)));
+                    t = new TextView(getContext());
+                    t.setTextColor(Ui.TXT); t.setTextSize(17);
+                    t.setPadding(Ui.dp(getContext(), 14), Ui.dp(getContext(), 10),
+                            Ui.dp(getContext(), 14), Ui.dp(getContext(), 10));
+                    row.addView(t, new LinearLayout.LayoutParams(0,
+                            ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                    row.setBackground(Ui.focusBg(getContext()));
+                }
+                t.setText(getItem(pos));
+                if (pos < shown.size()) Posters.load(img, shown.get(pos).img);
+                return row;
+            }
+        };
     }
+
 
     private void open(Item it) {
         if (it.kind == 2) { openSeries(it); return; }
@@ -745,6 +807,12 @@ public class MainActivity extends Activity {
             "Default playback speed: " + store.setting("speed", "1.0") + "x",
             "Default aspect: " + store.setting("aspect", "Fit"),
             "Player name (User-Agent): " + store.setting("ua", "EgyMayorStreamMuse"),
+            "Sort channels/movies: " + store.setting("sort", "Provider order"),
+            "Parental PIN: " + (store.hasPin() ? "set" : "not set"),
+            "Unhide all categories",
+            "Audio passthrough (AC3/DTS to TV/AVR): " + (store.settingBool("passthrough", false) ? "On" : "Off"),
+            "Match screen refresh rate (AFR): " + (store.settingBool("afr", true) ? "On" : "Off"),
+            "Tunneling (smoother 4K on some boxes): " + (store.settingBool("tunneling", false) ? "On" : "Off"),
             "Clear watch history",
             "Clear favourites",
             "About EgyMayorStreamMuse",
@@ -771,11 +839,28 @@ public class MainActivity extends Activity {
                                 new String[]{"Fit", "Fill"}); break;
                         case 8: pickSetting("Player name (User-Agent)", "ua",
                                 new String[]{"EgyMayorStreamMuse", "ExoPlayer", "VLC", "Browser"}); break;
-                        case 9:
+                        case 9: pickSetting("Sort", "sort",
+                                new String[]{"Provider order", "A–Z"}); break;
+                        case 10: setPinDialog(); break;
+                        case 11:
+                            for (String id : store.hiddenCats()) store.setCatHidden(id, false);
+                            refreshCats(); refreshItems();
+                            Toast.makeText(this, "All categories visible", Toast.LENGTH_SHORT).show();
+                            settingsDialog(); break;
+                        case 12:
+                            store.setSettingBool("passthrough", !store.settingBool("passthrough", false));
+                            settingsDialog(); break;
+                        case 13:
+                            store.setSettingBool("afr", !store.settingBool("afr", true));
+                            settingsDialog(); break;
+                        case 14:
+                            store.setSettingBool("tunneling", !store.settingBool("tunneling", false));
+                            settingsDialog(); break;
+                        case 15:
                             store.clearHistory();
                             Toast.makeText(this, "Watch history cleared", Toast.LENGTH_SHORT).show();
                             break;
-                        case 10:
+                        case 16:
                             store.clearFavs(); refreshItems();
                             Toast.makeText(this, "Favourites cleared", Toast.LENGTH_SHORT).show();
                             break;
@@ -800,6 +885,118 @@ public class MainActivity extends Activity {
                     settingsDialog();
                 }).show();
     }
+
+
+    // ---------- Item menu: favourite / catch-up ----------
+    private void itemMenu(Item it) {
+        java.util.List<String> opts = new ArrayList<>();
+        opts.add(store.favs.contains(it.key()) ? "Remove from favourites" : "★ Add to favourites");
+        if (it.kind == 0 && it.archiveDays > 0) opts.add("Catch-up ⟲ " + it.archiveDays + " days");
+        opts.add("Play in external player (VLC/MX)");
+        new AlertDialog.Builder(this).setTitle(it.name)
+                .setItems(opts.toArray(new String[0]), (d, w) -> {
+                    String o = opts.get(w);
+                    if (o.contains("favourites")) {
+                        boolean now = store.toggleFav(it.key());
+                        Toast.makeText(this, (now ? "★ Added: " : "Removed: ") + it.name,
+                                Toast.LENGTH_SHORT).show();
+                        refreshItems();
+                    } else if (o.startsWith("Catch-up")) catchup(it);
+                    else externalPlay(it);
+                }).show();
+    }
+
+    private void externalPlay(Item it) {
+        String url = it.url != null && it.url.length() > 0 ? it.url
+                : new Api(accountFor(it)).streamUrl(it);
+        Intent i = new Intent(Intent.ACTION_VIEW);
+        i.setDataAndType(android.net.Uri.parse(url), "video/*");
+        try { startActivity(i); }
+        catch (Exception e) {
+            Toast.makeText(this, "No external player found (install VLC or MX Player)",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+
+
+    private void catchup(Item it) {
+        String[] opts = new String[Math.min(it.archiveDays, 7) * 2];
+        for (int i = 0; i < opts.length; i++) {
+            long t = System.currentTimeMillis() - (i + 1) * 12L * 3600_000L;
+            opts[i] = new java.text.SimpleDateFormat("EEE dd MMM HH:mm", java.util.Locale.US)
+                    .format(new java.util.Date(t));
+        }
+        new AlertDialog.Builder(this).setTitle(it.name + " — catch-up from")
+                .setItems(opts, (d, w) -> {
+                    long start = System.currentTimeMillis() - (w + 1) * 12L * 3600_000L;
+                    String url = new Api(accountFor(it)).catchupUrl(it, start, 12 * 60);
+                    playUrl(it, url);
+                }).show();
+    }
+
+    private void playCatchup(Item it, Api.Prog p) {
+        int mins = (int) Math.max(1, (p.end - p.start) / 60000);
+        String url = new Api(accountFor(it)).catchupUrl(it, p.start, mins);
+        playUrl(it, url);
+    }
+
+    private void playUrl(Item it, String url) {
+        store.addHistory(it.key(), it.name, it.kind);
+        Intent i = new Intent(this, PlayerActivity.class);
+        i.putStringArrayListExtra("urls", new ArrayList<>(java.util.Collections.singletonList(url)));
+        i.putStringArrayListExtra("names", new ArrayList<>(java.util.Collections.singletonList(it.name)));
+        i.putStringArrayListExtra("keys", new ArrayList<>(java.util.Collections.singletonList(it.key())));
+        i.putExtra("start", 0);
+        i.putExtra("live", false);
+        startActivity(i);
+    }
+
+    // ---------- Parental PIN ----------
+    private void lockCat(Cat c) {
+        if (!store.hasPin()) {
+            Toast.makeText(this, "Set a parental PIN in Settings first", Toast.LENGTH_LONG).show();
+            return;
+        }
+        store.setSettingBool("lock_" + c.id, true);
+        Toast.makeText(this, "Locked: " + c.name, Toast.LENGTH_SHORT).show();
+    }
+
+    private void askPin(Runnable ok) {
+        android.widget.EditText in = Ui.field(this, "Enter PIN", true);
+        in.setInputType(android.text.InputType.TYPE_CLASS_NUMBER
+                | android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        new AlertDialog.Builder(this).setTitle("Parental PIN").setView(in)
+                .setPositiveButton("Unlock", (d, w) -> {
+                    if (store.checkPin(in.getText().toString())) ok.run();
+                    else Toast.makeText(this, "Wrong PIN", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("Cancel", null).show();
+    }
+
+    private void setPinDialog() {
+        android.widget.EditText in = Ui.field(this,
+                store.hasPin() ? "New PIN (empty = remove)" : "Choose a PIN (4+ digits)", true);
+        in.setInputType(android.text.InputType.TYPE_CLASS_NUMBER
+                | android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        new AlertDialog.Builder(this).setTitle("Parental PIN").setView(in)
+                .setPositiveButton("Save", (d, w) -> {
+                    String pin = in.getText().toString().trim();
+                    if (pin.isEmpty()) { store.setPin(null); Toast.makeText(this,
+                            "PIN removed", Toast.LENGTH_SHORT).show(); }
+                    else if (pin.length() < 4) Toast.makeText(this,
+                            "PIN must be at least 4 digits", Toast.LENGTH_SHORT).show();
+                    else { store.setPin(pin); Toast.makeText(this,
+                            "PIN saved. Long-press a category to lock it.",
+                            Toast.LENGTH_LONG).show(); }
+                    settingsDialog();
+                })
+                .setNegativeButton("Cancel", (d, w) -> settingsDialog()).show();
+    }
+
+
+
+
 
     private LinearLayout col() {
         LinearLayout root = new LinearLayout(this);

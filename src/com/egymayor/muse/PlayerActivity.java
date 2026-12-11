@@ -136,6 +136,9 @@ public class PlayerActivity extends Activity {
         addBtn("Subtitles", v -> pickTrack(C.TRACK_TYPE_TEXT, "Subtitles"));
         addBtn("Speed", v -> cycleSpeed());
         addBtn("Aspect", v -> { fill = !fill; applyAspect(); showBar(); });
+        addBtn("Sleep", v -> sleepTimer());
+        addBtn("PiP", v -> pip());
+        addBtn("Info", v -> diagnostics());
         addBtn("External", v -> external());
         Ui.pad(bar, this, 14);
         root.addView(bar, new FrameLayout.LayoutParams(
@@ -159,13 +162,34 @@ public class PlayerActivity extends Activity {
                 .setAllowCrossProtocolRedirects(true)
                 .setConnectTimeoutMs(15000)
                 .setReadTimeoutMs(30000);
-        DefaultRenderersFactory renderers = new DefaultRenderersFactory(this)
-                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+        // Prefer software (FFmpeg) audio when present: boxes without AC3/DTS
+        // hardware decoders otherwise play many channels silent.
+        DefaultRenderersFactory renderers = new DefaultRenderersFactory(this) {
+            @Override protected androidx.media3.exoplayer.audio.AudioSink buildAudioSink(
+                    android.content.Context ctx, boolean floatOut, boolean playbackParams) {
+                androidx.media3.exoplayer.audio.DefaultAudioSink.Builder b =
+                        new androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(ctx)
+                                .setEnableFloatOutput(floatOut)
+                                .setEnableAudioTrackPlaybackParams(playbackParams);
+                if (store.settingBool("passthrough", false)) {
+                    // Force AC3/E-AC3/DTS passthrough to TV/AVR.
+                    b.setAudioCapabilities(new androidx.media3.exoplayer.audio.AudioCapabilities(
+                            new int[]{android.media.AudioFormat.ENCODING_AC3,
+                                    android.media.AudioFormat.ENCODING_E_AC3,
+                                    android.media.AudioFormat.ENCODING_DTS,
+                                    android.media.AudioFormat.ENCODING_DTS_HD,
+                                    android.media.AudioFormat.ENCODING_PCM_16BIT}, 8));
+                }
+                return b.build();
+            }
+        };
+        renderers.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
                 .setEnableDecoderFallback(true);
         DefaultTrackSelector tracks = new DefaultTrackSelector(this);
         tracks.setParameters(tracks.buildUponParameters()
                 .setPreferredAudioLanguage(store.setting("audio_lang", "ar"))
                 .setPreferredTextLanguage(store.setting("text_lang", "ar"))
+                .setTunnelingEnabled(store.settingBool("tunneling", false))
                 .setMaxVideoSizeSd()); // cap decode cost on weak boxes; raised below if display is big
         if (getResources().getDisplayMetrics().widthPixels > 1280)
             tracks.setParameters(tracks.buildUponParameters().clearVideoSizeConstraints());
@@ -197,6 +221,7 @@ public class PlayerActivity extends Activity {
                         if (resume > 0 && player.getDuration() > resume) player.seekTo(resume);
                     }
                     player.setPlaybackSpeed(speed);
+                    checkAudio();
                 }
                 if (state == Player.STATE_ENDED) {
                     savePos();
@@ -210,6 +235,7 @@ public class PlayerActivity extends Activity {
             @Override public void onVideoSizeChanged(VideoSize vs) {
                 videoW = vs.width; videoH = vs.height;
                 applyAspect();
+                if (store.settingBool("afr", true)) matchRefreshRate();
             }
             @Override public void onIsPlayingChanged(boolean playing) {
                 if (playing) { lastAdvanceAt = System.currentTimeMillis(); retries = 0; }
@@ -337,6 +363,103 @@ public class PlayerActivity extends Activity {
                 }).show();
     }
 
+
+    /** Warn honestly when a stream has audio the box cannot decode. */
+    private void checkAudio() {
+        boolean hasAudio = false, supported = false;
+        for (Tracks.Group g : player.getCurrentTracks().getGroups()) {
+            if (g.getType() != C.TRACK_TYPE_AUDIO) continue;
+            hasAudio = true;
+            for (int i = 0; i < g.length; i++) if (g.isTrackSupported(i)) supported = true;
+        }
+        if (hasAudio && !supported)
+            msg.setText("This channel's audio codec is not supported by this box yet. "
+                    + "Try External (VLC/MX) — software audio decoding is coming.");
+        else if (!hasAudio)
+            msg.setText("This stream carries no audio track.");
+    }
+
+    /** AFR: switch display mode to the video frame rate when possible. */
+    private void matchRefreshRate() {
+        try {
+            float fps = 0;
+            for (Tracks.Group g : player.getCurrentTracks().getGroups()) {
+                if (g.getType() != C.TRACK_TYPE_VIDEO) continue;
+                for (int i = 0; i < g.length; i++)
+                    if (g.isTrackSelected(i)) fps = g.getTrackFormat(i).frameRate;
+            }
+            if (fps <= 0) return;
+            android.view.Display display = getWindowManager().getDefaultDisplay();
+            android.view.Display.Mode best = null;
+            for (android.view.Display.Mode m : display.getSupportedModes()) {
+                float r = m.getRefreshRate();
+                boolean match = Math.abs(r - fps) < 1.5f || Math.abs(r - fps * 2) < 1.5f;
+                if (match && (best == null || m.getPhysicalWidth() > best.getPhysicalWidth()))
+                    best = m;
+            }
+            if (best != null && best.getModeId() != display.getMode().getModeId()) {
+                WindowManager.LayoutParams lp = getWindow().getAttributes();
+                lp.preferredDisplayModeId = best.getModeId();
+                getWindow().setAttributes(lp);
+            }
+        } catch (Exception ignored) { }
+    }
+
+    private void sleepTimer() {
+        String[] opts = {"Off", "15 minutes", "30 minutes", "60 minutes", "90 minutes"};
+        new AlertDialog.Builder(this).setTitle("Sleep timer")
+                .setItems(opts, (d, w) -> {
+                    ui.removeCallbacks(sleepRun);
+                    if (w > 0) {
+                        int mins = new int[]{0, 15, 30, 60, 90}[w];
+                        ui.postDelayed(sleepRun, mins * 60000L);
+                        Toast.makeText(this, "Sleep in " + mins + " minutes",
+                                Toast.LENGTH_SHORT).show();
+                    } else Toast.makeText(this, "Sleep timer off", Toast.LENGTH_SHORT).show();
+                }).show();
+    }
+
+    private final Runnable sleepRun = () -> { savePos(); finish(); };
+
+    private void pip() {
+        try {
+            android.app.PictureInPictureParams.Builder b =
+                    new android.app.PictureInPictureParams.Builder();
+            if (videoW > 0 && videoH > 0)
+                b.setAspectRatio(new android.util.Rational(videoW, videoH));
+            enterPictureInPictureMode(b.build());
+        } catch (Exception e) {
+            Toast.makeText(this, "Picture-in-picture not supported on this device",
+                    Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void diagnostics() {
+        StringBuilder sb = new StringBuilder();
+        sb.append(names.get(idx)).append("\n");
+        for (Tracks.Group g : player.getCurrentTracks().getGroups()) {
+            for (int i = 0; i < g.length; i++) {
+                if (!g.isTrackSelected(i)) continue;
+                androidx.media3.common.Format f = g.getTrackFormat(i);
+                if (g.getType() == C.TRACK_TYPE_VIDEO)
+                    sb.append("Video: ").append(f.width).append("x").append(f.height)
+                            .append(" ").append(f.codecs)
+                            .append(f.frameRate > 0 ? " " + f.frameRate + "fps" : "")
+                            .append(f.bitrate > 0 ? " " + (f.bitrate / 1000) + " kbps" : "")
+                            .append("\n");
+                else if (g.getType() == C.TRACK_TYPE_AUDIO)
+                    sb.append("Audio: ").append(f.codecs)
+                            .append(f.channelCount > 0 ? " " + f.channelCount + "ch" : "")
+                            .append(f.sampleRate > 0 ? " " + f.sampleRate + " Hz" : "")
+                            .append(f.language != null ? " " + f.language : "")
+                            .append("\n");
+            }
+        }
+        sb.append("Buffered: ").append(player.getBufferedPercentage()).append("%");
+        new AlertDialog.Builder(this).setTitle("Stream info")
+                .setMessage(sb.toString()).setPositiveButton("OK", null).show();
+    }
+
     private void external() {
         try {
             Intent i = new Intent(Intent.ACTION_VIEW);
@@ -397,7 +520,12 @@ public class PlayerActivity extends Activity {
     @Override protected void onPause() {
         super.onPause();
         savePos();
-        if (player != null) player.pause();
+        if (player != null && !isInPictureInPictureMode()) player.pause();
+    }
+
+    @Override public void onPictureInPictureModeChanged(boolean inPip) {
+        super.onPictureInPictureModeChanged(inPip);
+        bar.setVisibility(inPip ? View.GONE : View.VISIBLE);
     }
 
     @Override protected void onDestroy() {

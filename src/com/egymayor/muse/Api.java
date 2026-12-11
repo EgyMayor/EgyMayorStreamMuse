@@ -141,6 +141,14 @@ final class Api {
                         case "stream_icon": case "cover": it.img = str(r); break;
                         case "category_id": it.cat = str(r); break;
                         case "container_extension": it.ext = str(r); break;
+                        case "tv_archive": if (str(r).equals("1")) it.archiveDays = Math.max(it.archiveDays, 1); break;
+                        case "tv_archive_duration":
+                            try { it.archiveDays = Integer.parseInt(str(r)); } catch (Exception ignored) { }
+                            break;
+                        case "rating":
+                            try { it.rating = Double.parseDouble(str(r)); } catch (Exception ignored) { }
+                            break;
+                        case "releaseDate": case "release_date": it.year = str(r); break;
                         default: r.skipValue();
                     }
                 }
@@ -290,5 +298,64 @@ final class Api {
         if (t == JsonToken.NULL) { r.nextNull(); return ""; }
         if (t == JsonToken.BEGIN_OBJECT || t == JsonToken.BEGIN_ARRAY) { r.skipValue(); return ""; }
         return r.nextString();
+    }
+
+    /** Catch-up / timeshift URL for a live channel, starting at epoch millis. */
+    String catchupUrl(Item it, long startMs, int durationMin) {
+        try {
+            String start = new SimpleDateFormat("yyyy-MM-dd:HH-mm", Locale.US)
+                    .format(new Date(startMs));
+            return acct.base() + "/timeshift/" + enc(acct.user) + "/" + enc(acct.pass)
+                    + "/" + durationMin + "/" + start + "/" + it.id + ".ts";
+        } catch (Exception e) { return ""; }
+    }
+
+    static final class Prog {
+        String title = "", desc = "";
+        long start, end;
+    }
+
+    /** EPG listings (now + upcoming, and recent past for catch-up). */
+    java.util.List<Prog> epg(String streamId, int limit) {
+        java.util.List<Prog> out = new ArrayList<>();
+        try {
+            String url = apiUrl("get_short_epg") + "&stream_id=" + enc(streamId)
+                    + "&limit=" + limit;
+            try (JsonReader r = reader(url)) {
+                r.beginObject();
+                while (r.hasNext()) {
+                    if (!r.nextName().equals("epg_listings")) { r.skipValue(); continue; }
+                    r.beginArray();
+                    while (r.hasNext()) {
+                        Prog p = new Prog();
+                        r.beginObject();
+                        while (r.hasNext()) {
+                            String k = r.nextName();
+                            String v = str(r);
+                            switch (k) {
+                                case "title": p.title = b64(v); break;
+                                case "description": p.desc = b64(v); break;
+                                case "start_timestamp":
+                                    try { p.start = Long.parseLong(v) * 1000L; } catch (Exception ignored) { }
+                                    break;
+                                case "stop_timestamp":
+                                    try { p.end = Long.parseLong(v) * 1000L; } catch (Exception ignored) { }
+                                    break;
+                            }
+                        }
+                        r.endObject();
+                        out.add(p);
+                    }
+                    r.endArray();
+                }
+                r.endObject();
+            }
+        } catch (Exception ignored) { }
+        return out;
+    }
+
+    private static String b64(String v) {
+        try { return new String(Base64.decode(v, Base64.DEFAULT), StandardCharsets.UTF_8); }
+        catch (Exception e) { return v; }
     }
 }

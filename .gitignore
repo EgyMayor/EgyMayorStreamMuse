@@ -2,3 +2,4 @@ build/
 libs/
 *.keystore
 *.idsig
+audio-engine/work/

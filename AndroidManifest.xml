@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.egymayor.muse"
-    android:versionCode="5"
-    android:versionName="0.5.0">
+    android:versionCode="6"
+    android:versionName="0.6.0">
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34"/>
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
@@ -26,7 +26,8 @@
         </activity>
         <activity android:name=".PlayerActivity" android:exported="false"
             android:screenOrientation="sensorLandscape"
-            android:configChanges="orientation|screenSize|keyboardHidden"/>
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
+            android:supportsPictureInPicture="true"/>
     <provider android:name="androidx.core.content.FileProvider"
             android:authorities="com.egymayor.muse.files"
             android:exported="false" android:grantUriPermissions="true">

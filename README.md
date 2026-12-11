@@ -1,4 +1,4 @@
-# EgyMayorStreamMuse v0.5.0
+# EgyMayorStreamMuse v0.6.0
 
 Clean-room IPTV player built 2026-12-11 from studying EgyMayor Stream
 (v1.1.25 / v1.1.26 / v1.1.34) and Shamel TV, applying the enhancement +
@@ -18,6 +18,17 @@ bring your own Xtream Codes login or M3U playlist.
   (categories and search results are labelled by account; each stream
   uses its own account's credentials; one failing account does not
   block the rest)
+- **FFmpeg software audio** (built from source, LGPL): AAC, AC3,
+  E-AC3, DTS/DTS-HD, TrueHD, MP3/MP2, Vorbis, Opus, FLAC, ALAC, AMR,
+  PCM — silent channels on boxes without licensed decoders now play
+  with sound. Audio passthrough toggle for TV/AVR.
+- Video: AFR refresh-rate matching, tunneling toggle, PiP, sleep
+  timer, stream diagnostics, honest codec warnings
+- Catch-up (archive channels), continue watching, poster/logo
+  thumbnails, channel numbers, ratings, A-Z sort, parental PIN with
+  locked/hidden categories
+- Deliberately **no EPG, no recording, no multiview** — lean, fast,
+  focused on playback. See COMPETITORS.md for the market analysis.
 - Settings: search for updates, automatic update check on/off,
   buffer size, live format (HLS/TS first), preferred audio/subtitle
   language, default speed, default aspect, User-Agent, clear

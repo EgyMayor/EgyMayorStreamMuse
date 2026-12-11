@@ -40,14 +40,19 @@ INPUTS="$(find build/classes -name '*.class')"
 for j in libs/extracted/*/classes.jar libs/*.jar; do INPUTS="$INPUTS $j"; done
 "$BT/d8" --release --min-api 24 --lib "$AJAR" --output build/dex $INPUTS
 cd build && zip -q unsigned.apk -j dex/classes*.dex && cd ..
-"$BT/zipalign" -f 4 build/unsigned.apk build/aligned.apk
+# FFmpeg software-audio engine (AC3/E-AC3/DTS/TrueHD...): stored, page-aligned
+mkdir -p build/lib/arm64-v8a build/lib/armeabi-v7a
+cp audio-engine/jniLibs/arm64-v8a/libffmpegJNI.so build/lib/arm64-v8a/
+cp audio-engine/jniLibs/armeabi-v7a/libffmpegJNI.so build/lib/armeabi-v7a/
+cd build && zip -q -0 -r unsigned.apk lib && cd ..
+"$BT/zipalign" -f -p 4 build/unsigned.apk build/aligned.apk
 if [ ! -f muse-debug.keystore ]; then
   keytool -genkeypair -keystore muse-debug.keystore -alias muse \
     -keyalg RSA -keysize 2048 -validity 10000 \
     -storepass android -keypass android -dname "CN=EgyMayorStreamMuse"
 fi
 "$BT/apksigner" sign --ks muse-debug.keystore --ks-pass pass:android \
-  --out EgyMayorStreamMuse-v0.5.0.apk build/aligned.apk
-"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.5.0.apk | head -n 2
-ls -lh EgyMayorStreamMuse-v0.5.0.apk
-sha256sum EgyMayorStreamMuse-v0.5.0.apk
+  --out EgyMayorStreamMuse-v0.6.0.apk build/aligned.apk
+"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.6.0.apk | head -n 2
+ls -lh EgyMayorStreamMuse-v0.6.0.apk
+sha256sum EgyMayorStreamMuse-v0.6.0.apk
