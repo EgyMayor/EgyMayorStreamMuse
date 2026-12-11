@@ -90,6 +90,55 @@ final class Store {
 
     void clearAccount() { sp.edit().remove("acct").apply(); }
 
+    // Watch history: newest first, capped at 200 entries.
+    static final class Hist {
+        String key = "", name = ""; int kind; long at;
+    }
+
+    java.util.List<Hist> history() {
+        java.util.List<Hist> out = new java.util.ArrayList<>();
+        try {
+            JSONArray a = new JSONArray(sp.getString("hist", "[]"));
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.optJSONObject(i);
+                if (o == null) continue;
+                Hist h = new Hist();
+                h.key = o.optString("key"); h.name = o.optString("name");
+                h.kind = o.optInt("kind"); h.at = o.optLong("at");
+                out.add(h);
+            }
+        } catch (Exception ignored) { }
+        return out;
+    }
+
+    void addHistory(String key, String name, int kind) {
+        java.util.List<Hist> list = history();
+        list.removeIf(h -> h.key.equals(key));
+        Hist h = new Hist();
+        h.key = key; h.name = name; h.kind = kind; h.at = System.currentTimeMillis();
+        list.add(0, h);
+        saveHistory(list);
+    }
+
+    void saveHistory(java.util.List<Hist> list) {
+        JSONArray a = new JSONArray();
+        for (int i = 0; i < Math.min(list.size(), 200); i++) {
+            Hist h = list.get(i);
+            JSONObject o = new JSONObject();
+            try {
+                o.put("key", h.key); o.put("name", h.name);
+                o.put("kind", h.kind); o.put("at", h.at);
+            } catch (Exception ignored) { }
+            a.put(o);
+        }
+        sp.edit().putString("hist", a.toString()).apply();
+    }
+
+    void mergeFavsWatched(java.util.Set<String> f, java.util.Set<String> w) {
+        favs.addAll(f); watched.addAll(w);
+        saveSet("favs", favs); saveSet("watched", watched);
+    }
+
     // --- Keystore AES-GCM ---
     private SecretKey key() throws Exception {
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");

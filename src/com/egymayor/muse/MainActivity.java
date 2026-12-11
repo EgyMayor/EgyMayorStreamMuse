@@ -18,6 +18,12 @@ import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -80,8 +86,10 @@ public class MainActivity extends Activity {
             store.saveAccount(a);
             showHome(true);
         });
+        Button imp = Ui.button(this, "Import accounts from file");
+        imp.setOnClickListener(v -> importAccounts());
         root.addView(title); root.addView(sub);
-        for (View v : new View[]{server, user, pass, m3u, go, status}) {
+        for (View v : new View[]{server, user, pass, m3u, go, imp, status}) {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     Math.min(Ui.dp(this, 560), getResources().getDisplayMetrics().widthPixels - Ui.dp(this, 48)),
                     ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -168,13 +176,20 @@ public class MainActivity extends Activity {
                 acct.base() + "\nUser: " + acct.user
                 + (cat != null && !cat.expiry.isEmpty() ? "\nExpires: " + cat.expiry : "")
                 + (cat != null && !cat.connections.isEmpty() ? "\nConnections: " + cat.connections : "");
+        String[] actions = {"Check for updates", "Export accounts to file",
+                "Import accounts from file", "Export history + favourites",
+                "Import history + favourites", "Remove account"};
         new AlertDialog.Builder(this)
                 .setTitle("Account").setMessage(info)
-                .setPositiveButton("Check for updates", (d, w) -> new Updater(this).check(true))
-                .setNeutralButton("Keep", null)
-                .setNegativeButton("Remove account", (d, w) -> {
-                    store.clearAccount(); acct = null; cat = null; showLogin();
-                }).show();
+                .setItems(actions, (d, w) -> {
+                    if (w == 0) new Updater(this).check(true);
+                    else if (w == 1) exportAccounts();
+                    else if (w == 2) importAccounts();
+                    else if (w == 3) exportBackup();
+                    else if (w == 4) importBackup();
+                    else { store.clearAccount(); acct = null; cat = null; showLogin(); }
+                })
+                .setNegativeButton("Keep", null).show();
     }
 
     private void loadCatalogue() {
@@ -305,6 +320,7 @@ public class MainActivity extends Activity {
     }
 
     private void play(Item it, List<Item> siblings) {
+        store.addHistory(it.key(), it.name, it.kind);
         Api api = new Api(acct);
         ArrayList<String> urls = new ArrayList<>(), names = new ArrayList<>(), keys = new ArrayList<>();
         int start = 0;
@@ -320,6 +336,265 @@ public class MainActivity extends Activity {
         i.putExtra("start", start);
         i.putExtra("live", it.kind == 0);
         startActivity(i);
+    }
+
+
+    // ---------- Account import / export ----------
+    // Format: {"accounts":[{"name":"..","server":"..","user":"..","pass":"..","m3u":".."}]}
+    private static final int REQ_EXPORT = 41, REQ_IMPORT = 42;
+
+    private void exportAccounts() {
+        if (acct == null) { Toast.makeText(this, "No account to export", Toast.LENGTH_SHORT).show(); return; }
+        new AlertDialog.Builder(this)
+                .setTitle("Export accounts")
+                .setMessage("The file contains plain-text passwords. "
+                        + "Keep it private and delete it when you are done.")
+                .setPositiveButton("Export", (d, w) -> {
+                    Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType("application/json");
+                    i.putExtra(Intent.EXTRA_TITLE, "egymayor-accounts.json");
+                    startActivityForResult(i, REQ_EXPORT);
+                })
+                .setNegativeButton("Cancel", null).show();
+    }
+
+    private void importAccounts() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        startActivityForResult(i, REQ_IMPORT);
+    }
+
+    @Override protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (res != RESULT_OK || data == null || data.getData() == null) return;
+        android.net.Uri uri = data.getData();
+        if (req == REQ_EXPORT) {
+            new Thread(() -> {
+                try {
+                    JSONObject root = new JSONObject();
+                    JSONArray arr = new JSONArray();
+                    JSONObject o = new JSONObject();
+                    o.put("name", acct.name); o.put("server", acct.server);
+                    o.put("user", acct.user); o.put("pass", acct.pass); o.put("m3u", acct.m3u);
+                    arr.put(o); root.put("accounts", arr);
+                    try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+                        os.write(root.toString(2).getBytes(StandardCharsets.UTF_8));
+                    }
+                    ui.post(() -> Toast.makeText(this, "Exported 1 account. "
+                            + "It contains plain-text passwords — keep it private.",
+                            Toast.LENGTH_LONG).show());
+                } catch (Exception e) {
+                    ui.post(() -> Toast.makeText(this, "Export failed: " + e.getMessage(),
+                            Toast.LENGTH_LONG).show());
+                }
+            }, "export").start();
+        } else if (req == REQ_IMPORT) {
+            new Thread(() -> {
+                try {
+                    StringBuilder sb = new StringBuilder();
+                    try (BufferedReader br = new BufferedReader(new InputStreamReader(
+                            getContentResolver().openInputStream(uri), StandardCharsets.UTF_8))) {
+                        char[] buf = new char[8192]; int n;
+                        while ((n = br.read(buf)) > 0) {
+                            sb.append(buf, 0, n);
+                            if (sb.length() > 1_000_000) throw new Exception("File too big");
+                        }
+                    }
+                    java.util.List<Account> list = parseAccounts(sb.toString());
+                    ui.post(() -> pickImported(list));
+                } catch (Exception e) {
+                    ui.post(() -> Toast.makeText(this,
+                            "Import failed: not a valid accounts file (" + e.getMessage() + ")",
+                            Toast.LENGTH_LONG).show());
+                }
+            }, "import").start();
+        } else if (req == REQ_EXPORT_BK) {
+            new Thread(() -> {
+                try {
+                    try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+                        os.write(backupJson().toString(2).getBytes(StandardCharsets.UTF_8));
+                    }
+                    ui.post(() -> Toast.makeText(this,
+                            "Exported " + store.favs.size() + " favourite(s) and "
+                                    + store.history().size() + " history entries.",
+                            Toast.LENGTH_LONG).show());
+                } catch (Exception e) {
+                    ui.post(() -> Toast.makeText(this, "Export failed: " + e.getMessage(),
+                            Toast.LENGTH_LONG).show());
+                }
+            }, "export-bk").start();
+        } else if (req == REQ_IMPORT_BK) {
+            new Thread(() -> {
+                try {
+                    StringBuilder sb = new StringBuilder();
+                    try (BufferedReader br = new BufferedReader(new InputStreamReader(
+                            getContentResolver().openInputStream(uri), StandardCharsets.UTF_8))) {
+                        char[] buf = new char[8192]; int n;
+                        while ((n = br.read(buf)) > 0) {
+                            sb.append(buf, 0, n);
+                            if (sb.length() > 2_000_000) throw new Exception("File too big");
+                        }
+                    }
+                    String result = applyBackup(sb.toString());
+                    ui.post(() -> {
+                        Toast.makeText(this, result, Toast.LENGTH_LONG).show();
+                        if (cat != null) { refreshCats(); refreshItems(); }
+                        else if (acct != null) showHome(true);
+                    });
+                } catch (Exception e) {
+                    ui.post(() -> Toast.makeText(this,
+                            "Import failed: not a valid backup file (" + e.getMessage() + ")",
+                            Toast.LENGTH_LONG).show());
+                }
+            }, "import-bk").start();
+        }
+    }
+
+    static java.util.List<Account> parseAccounts(String json) throws Exception {
+        JSONObject root = new JSONObject(json.trim());
+        JSONArray arr = root.optJSONArray("accounts");
+        if (arr == null) { // tolerate a single bare account object
+            arr = new JSONArray(); arr.put(root);
+        }
+        java.util.List<Account> out = new java.util.ArrayList<>();
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            Account a = new Account();
+            a.name = o.optString("name", "Imported account");
+            a.server = o.optString("server", o.optString("host", ""));
+            a.user = o.optString("user", o.optString("username", ""));
+            a.pass = o.optString("pass", o.optString("password", ""));
+            a.m3u = o.optString("m3u", o.optString("url", ""));
+            if (a.isM3u() || (a.server.length() > 0 && a.user.length() > 0)) out.add(a);
+        }
+        if (out.isEmpty()) throw new Exception("no usable accounts in file");
+        return out;
+    }
+
+    private void pickImported(java.util.List<Account> list) {
+        if (list.size() == 1) { useImported(list.get(0)); return; }
+        String[] labels = new String[list.size()];
+        for (int i = 0; i < list.size(); i++)
+            labels[i] = list.get(i).name + "  ·  " + (list.get(i).isM3u() ? "M3U" : list.get(i).server);
+        new AlertDialog.Builder(this).setTitle("Import which account?")
+                .setItems(labels, (d, w) -> useImported(list.get(w))).show();
+    }
+
+    private void useImported(Account a) {
+        acct = a;
+        store.saveAccount(a);
+        Toast.makeText(this, "Imported account: " + a.name, Toast.LENGTH_SHORT).show();
+        showHome(true);
+    }
+
+
+    // ---------- History + favourites backup ----------
+    // Format: {"favourites":[{"key":"0:123","name":"..","kind":0}],
+    //          "history":[{"key":"1:45","name":"..","kind":1,"pos":123000,"watched":true,"at":0}]}
+    // Import merges with what is on this box; nothing existing is removed.
+    private static final int REQ_EXPORT_BK = 43, REQ_IMPORT_BK = 44;
+
+    private String nameForKey(String key) {
+        for (Store.Hist h : store.history()) if (h.key.equals(key)) return h.name;
+        if (cat != null) {
+            for (List<Item> src : new List[]{cat.live, cat.vod, cat.series})
+                for (Item it : src) if (it.key().equals(key)) return it.name;
+        }
+        return "";
+    }
+
+    private JSONObject backupJson() throws Exception {
+        JSONObject root = new JSONObject();
+        JSONArray favs = new JSONArray();
+        for (String k : store.favs) {
+            JSONObject o = new JSONObject();
+            o.put("key", k); o.put("name", nameForKey(k));
+            o.put("kind", kindOf(k));
+            favs.put(o);
+        }
+        root.put("favourites", favs);
+        JSONArray hist = new JSONArray();
+        for (Store.Hist h : store.history()) {
+            JSONObject o = new JSONObject();
+            o.put("key", h.key); o.put("name", h.name); o.put("kind", h.kind);
+            o.put("pos", store.resume(h.key));
+            o.put("watched", store.watched.contains(h.key));
+            o.put("at", h.at);
+            hist.put(o);
+        }
+        root.put("history", hist);
+        return root;
+    }
+
+    private static int kindOf(String key) {
+        int i = key.indexOf(':');
+        try { return i > 0 ? Integer.parseInt(key.substring(0, i)) : 0; }
+        catch (Exception e) { return 0; }
+    }
+
+    private void exportBackup() {
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("application/json");
+        i.putExtra(Intent.EXTRA_TITLE, "egymayor-backup.json");
+        startActivityForResult(i, REQ_EXPORT_BK);
+    }
+
+    private void importBackup() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        startActivityForResult(i, REQ_IMPORT_BK);
+    }
+
+    private String applyBackup(String json) throws Exception {
+        JSONObject root = new JSONObject(json.trim());
+        int favAdded = 0, histAdded = 0;
+        java.util.Set<String> newFavs = new java.util.HashSet<>();
+        JSONArray favs = root.optJSONArray("favourites");
+        if (favs == null) favs = root.optJSONArray("favorites");
+        if (favs != null) for (int i = 0; i < favs.length(); i++) {
+            Object e = favs.opt(i);
+            String k = e instanceof JSONObject ? ((JSONObject) e).optString("key")
+                    : String.valueOf(e);
+            if (k.length() > 0 && !store.favs.contains(k)) { newFavs.add(k); favAdded++; }
+        }
+        java.util.Set<String> newWatched = new java.util.HashSet<>();
+        java.util.List<Store.Hist> merged = store.history();
+        java.util.Set<String> have = new java.util.HashSet<>();
+        for (Store.Hist h : merged) have.add(h.key);
+        JSONArray hist = root.optJSONArray("history");
+        if (hist != null) for (int i = 0; i < hist.length(); i++) {
+            JSONObject o = hist.optJSONObject(i);
+            if (o == null) continue;
+            String k = o.optString("key");
+            if (k.length() == 0) continue;
+            if (o.optBoolean("watched")) newWatched.add(k);
+            long pos = o.optLong("pos");
+            if (pos > 0 && store.resume(k) == 0) store.setResume(k, pos, 0);
+            if (!have.contains(k)) {
+                Store.Hist h = new Store.Hist();
+                h.key = k; h.name = o.optString("name");
+                h.kind = o.optInt("kind", kindOf(k)); h.at = o.optLong("at");
+                merged.add(h); have.add(k); histAdded++;
+            }
+        }
+        merged.sort((a, b) -> Long.compare(b.at, a.at));
+        store.saveHistory(merged);
+        store.mergeFavsWatched(newFavs, newWatched);
+        // A combined file may also carry accounts.
+        String extra = "";
+        if (root.optJSONArray("accounts") != null) {
+            java.util.List<Account> list = parseAccounts(json);
+            if (!list.isEmpty() && acct == null) { acct = list.get(0); store.saveAccount(acct); }
+            extra = " Accounts in file: " + list.size() + ".";
+        }
+        return "Imported " + favAdded + " favourite(s) and " + histAdded
+                + " history entr" + (histAdded == 1 ? "y" : "ies")
+                + ". Nothing already on this box was removed." + extra;
     }
 
     private LinearLayout col() {

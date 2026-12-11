@@ -1,4 +1,4 @@
-# EgyMayorStreamMuse v0.2.0
+# EgyMayorStreamMuse v0.4.0
 
 Clean-room IPTV player built 2026-12-11 from studying EgyMayor Stream
 (v1.1.25 / v1.1.26 / v1.1.34) and Shamel TV, applying the enhancement +
@@ -13,6 +13,10 @@ bring your own Xtream Codes login or M3U playlist.
 - Tabs: Live / Movies / Series / Favourites; categories with counts.
 - Arabic-aware token-prefix search index (ة/ه, ى/ي, diacritics) over
   the whole catalogue, debounced, off the main thread.
+- Import/export accounts as JSON
+  (`{"accounts":[{"name","server","user","pass","m3u"}]}`), and
+  import/export watch history + favourites as JSON (merge-safe:
+  nothing on the box is removed). Combined files are accepted.
 - EPG now/next for the focused live channel (`get_short_epg`).
 - Series episodes, resume positions, watched marks, favourites,
   auto-next episode.
