@@ -880,8 +880,24 @@ public class MainActivity extends Activity {
             "Clear favourites",
             "About EgyMayorStreamMuse",
         };
-        new AlertDialog.Builder(this).setTitle("Settings")
-                .setItems(labels, (d, w) -> {
+        // Full-screen scrollable settings (dialog lists don't scroll
+        // reliably with a TV remote).
+        LinearLayout root = col();
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        Button back = Ui.button(this, "← Back");
+        back.setOnClickListener(v -> showHome(false));
+        bar.addView(back);
+        bar.addView(Ui.text(this, "  Settings  ·  v" + versionName(), 20, Ui.TXT, true));
+        root.addView(bar);
+        ListView list = new ListView(this);
+        list.setBackgroundColor(Ui.BG);
+        list.setAdapter(rowAdapter(java.util.Arrays.asList(labels)));
+        root.addView(list, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        setContentView(root);
+        list.requestFocus();
+        list.setOnItemClickListener((p, v, w, id) -> {
                     switch (w) {
                         case 0: new Updater(this).check(true); break;
                         case 1:
@@ -906,7 +922,7 @@ public class MainActivity extends Activity {
                                 new String[]{"Provider order", "A–Z"}); break;
                         case 10: setPinDialog(); break;
                         case 11:
-                            for (String id : store.hiddenCats()) store.setCatHidden(id, false);
+                            for (String hid : store.hiddenCats()) store.setCatHidden(hid, false);
                             refreshCats(); refreshItems();
                             Toast.makeText(this, "All categories visible", Toast.LENGTH_SHORT).show();
                             settingsDialog(); break;
@@ -937,8 +953,7 @@ public class MainActivity extends Activity {
                                                     + cat.series.size() + " series"))
                                     .setPositiveButton("OK", null).show();
                     }
-                })
-                .setNegativeButton("Close", null).show();
+        });
     }
 
     private void pickSetting(String title, String key, String[] options) {

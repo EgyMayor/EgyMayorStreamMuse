@@ -1,8 +1,8 @@
 {
-  "versionCode": 9,
-  "versionName": "0.6.3",
-  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/EgyMayorStreamMuse-v0.6.3.apk",
+  "versionCode": 10,
+  "versionName": "0.6.4",
+  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/EgyMayorStreamMuse-v0.6.4.apk",
   "size": 5918030,
-  "sha256": "8053240a0bc64534a38f9b70f814ff1f8b5be22c52a024475374284459169929",
-  "notes": "Cache-first instant loading, incremental all-accounts merge, hang fix, version on main screen."
+  "sha256": "c41d2add4c6049e66c0c49036aeb824d04f2a177a5f28b6ca6e3045944228a90",
+  "notes": "Settings is now a full-screen scrollable list for TV remotes."
 }
