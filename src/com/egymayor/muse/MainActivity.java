@@ -156,6 +156,13 @@ public class MainActivity extends Activity {
                 askPin(() -> { selCat = c.id; refreshItems(); });
             else { selCat = c.id; refreshItems(); }
         });
+        itemList.setOnScrollListener(new android.widget.AbsListView.OnScrollListener() {
+            @Override public void onScrollStateChanged(android.widget.AbsListView v, int st) {
+                Posters.paused = st != SCROLL_STATE_IDLE;
+                if (!Posters.paused) itemList.invalidateViews();
+            }
+            @Override public void onScroll(android.widget.AbsListView v, int a, int b, int c) { }
+        });
         itemList.setOnItemClickListener((p, v, pos, id) -> open(shown.get(pos)));
         itemList.setOnItemLongClickListener((p, v, pos, id) -> {
             itemMenu(shown.get(pos));
@@ -268,9 +275,11 @@ public class MainActivity extends Activity {
     private volatile int loadGen;
 
     /**
-     * Cache-first, incremental loading: show cached catalogues instantly,
-     * then each account refreshes in the background and merges in as soon
-     * as it arrives. The UI never waits for the slowest account.
+     * Fast loading for many servers:
+     *  - cached catalogues show instantly;
+     *  - each server merges ONCE as it arrives (no re-copy/re-merge of
+     *    everything on every arrival — that was the hang with 7 servers);
+     *  - UI refresh is debounced, search index built once at the end.
      */
     private void loadCatalogue() {
         final int gen = ++loadGen;
@@ -281,32 +290,52 @@ public class MainActivity extends Activity {
         status.setText("Loading…");
         new Thread(() -> {
             Cache cache = new Cache(this);
-            java.util.Map<String, Catalogue> byAccount =
-                    new java.util.concurrent.ConcurrentHashMap<>();
-            // 1) Cached data first — instant.
-            for (Account a : targets) {
-                Catalogue c = cache.load(a.id);
-                if (c != null) byAccount.put(a.id, c);
-            }
-            if (!byAccount.isEmpty() && gen == loadGen)
-                publish(targets, byAccount, gen, t0, "cached · refreshing…");
-            // 2) Refresh each account in parallel; publish as each lands.
+            Catalogue merged = new Catalogue();
+            java.util.Set<String> mergedIds = new java.util.HashSet<>();
             java.util.List<String> errors =
                     java.util.Collections.synchronizedList(new ArrayList<>());
+            long[] lastPublish = {0};
+            // 1) Cached first — instant, merged once.
+            for (Account a : targets) {
+                Catalogue c = cache.load(a.id);
+                if (c != null) {
+                    synchronized (merged) { mergeInto(merged, c, a); }
+                    mergedIds.add(a.id);
+                }
+            }
+            if (!mergedIds.isEmpty() && gen == loadGen)
+                publish(merged, targets.size(), mergedIds.size(), gen, t0,
+                        "cached · refreshing…", false);
+            // 2) Refresh in parallel (max 4 servers at once).
             java.util.concurrent.ExecutorService pool =
                     java.util.concurrent.Executors.newFixedThreadPool(
                             Math.min(4, Math.max(1, targets.size())));
             java.util.concurrent.CountDownLatch done =
                     new java.util.concurrent.CountDownLatch(targets.size());
+            java.util.concurrent.atomic.AtomicInteger ready =
+                    new java.util.concurrent.atomic.AtomicInteger(mergedIds.size());
             for (Account a : targets) {
                 pool.submit(() -> {
                     try {
                         Catalogue c = new Api(a).load();
                         cache.save(a.id, c);
-                        byAccount.put(a.id, c);
-                        if (gen == loadGen)
-                            publish(targets, byAccount, gen, t0,
-                                    "refreshing " + byAccount.size() + "/" + targets.size() + "…");
+                        boolean firstTime;
+                        synchronized (merged) {
+                            firstTime = !mergedIds.contains(a.id);
+                            if (firstTime) {
+                                mergeInto(merged, c, a);
+                                mergedIds.add(a.id);
+                            }
+                        }
+                        if (firstTime) {
+                            int n = ready.incrementAndGet();
+                            long now = System.currentTimeMillis();
+                            if (gen == loadGen && now - lastPublish[0] > 700) {
+                                lastPublish[0] = now;
+                                publish(merged, targets.size(), n, gen, t0,
+                                        "refreshing…", false);
+                            }
+                        }
                     } catch (Exception e) {
                         errors.add(a.name + ": " + friendly(e));
                     } finally {
@@ -318,62 +347,50 @@ public class MainActivity extends Activity {
             try { done.await(); } catch (InterruptedException ignored) { }
             pool.shutdown();
             if (gen != loadGen) return;
-            if (byAccount.isEmpty()) {
+            if (mergedIds.isEmpty()) {
                 ui.post(() -> status.setText("Could not load: "
                         + String.join("; ", errors)
                         + "  Press ⟳ to retry, or switch account."));
             } else {
-                publish(targets, byAccount, gen, t0,
-                        errors.isEmpty() ? "" : "failed: " + String.join("; ", errors));
+                // Fresh data for already-cached servers: one final reload
+                // from cache (now updated) so changes appear, merged once.
+                Catalogue fresh = new Catalogue();
+                int n = 0;
+                for (Account a : targets) {
+                    Catalogue c = cache.load(a.id);
+                    if (c != null) { mergeInto(fresh, c, a); n++; }
+                }
+                publish(fresh, targets.size(), n, gen, t0,
+                        errors.isEmpty() ? "" : "failed: " + String.join("; ", errors),
+                        true);
             }
         }, "catalogue").start();
     }
 
-    /** Merge whatever accounts are ready and show them (background thread). */
-    private void publish(java.util.List<Account> targets,
-                         java.util.Map<String, Catalogue> byAccount,
-                         int gen, long t0, String note) {
-        Catalogue merged = new Catalogue();
-        for (Account a : targets) {
-            Catalogue c = byAccount.get(a.id);
-            if (c == null) continue;
-            // Deep-copy items/cats: mergeInto mutates ids/urls.
-            Catalogue copy = new Catalogue();
-            copy.expiry = c.expiry; copy.connections = c.connections;
-            for (Cat x : c.liveCats) copy.liveCats.add(copyCat(x));
-            for (Cat x : c.vodCats) copy.vodCats.add(copyCat(x));
-            for (Cat x : c.serCats) copy.serCats.add(copyCat(x));
-            for (Item x : c.live) copy.live.add(copyItem(x));
-            for (Item x : c.vod) copy.vod.add(copyItem(x));
-            for (Item x : c.series) copy.series.add(copyItem(x));
-            mergeInto(merged, copy, a);
+    private void publish(Catalogue merged, int total, int ready, int gen,
+                         long t0, String note, boolean buildIndex) {
+        SearchIndex idx = null;
+        if (buildIndex) {
+            List<Item> all = new ArrayList<>(
+                    merged.live.size() + merged.vod.size() + merged.series.size());
+            all.addAll(merged.live); all.addAll(merged.vod); all.addAll(merged.series);
+            idx = new SearchIndex(all);
         }
-        List<Item> all = new ArrayList<>(merged.live.size() + merged.vod.size() + merged.series.size());
-        all.addAll(merged.live); all.addAll(merged.vod); all.addAll(merged.series);
-        SearchIndex idx = new SearchIndex(all);
+        final SearchIndex fIdx = idx;
         long ms = (System.nanoTime() - t0) / 1_000_000;
+        // Snapshot sizes: merged keeps growing on other threads.
+        final int live = merged.live.size(), vod = merged.vod.size(),
+                ser = merged.series.size();
         ui.post(() -> {
             if (gen != loadGen) return;
-            cat = merged; index = idx;
-            status.setText(merged.live.size() + " live · " + merged.vod.size() + " movies · "
-                    + merged.series.size() + " series · " + ms + " ms"
-                    + (allMode ? " · " + byAccount.size() + "/" + targets.size() + " accounts" : "")
-                    + (merged.expiry.isEmpty() ? "" : " · expires " + merged.expiry)
+            cat = merged;
+            if (fIdx != null) index = fIdx;
+            status.setText(live + " live · " + vod + " movies · " + ser
+                    + " series · " + ms + " ms"
+                    + (allMode ? " · " + ready + "/" + total + " servers" : "")
                     + (note.isEmpty() ? "" : " · " + note));
             refreshCats(); refreshItems();
         });
-    }
-
-    private static Cat copyCat(Cat x) {
-        Cat c = new Cat(); c.id = x.id; c.name = x.name; c.count = x.count; return c;
-    }
-
-    private static Item copyItem(Item x) {
-        Item it = new Item();
-        it.id = x.id; it.name = x.name; it.img = x.img; it.cat = x.cat;
-        it.ext = x.ext; it.url = x.url; it.kind = x.kind;
-        it.archiveDays = x.archiveDays; it.rating = x.rating; it.year = x.year;
-        return it;
     }
 
     private void mergeInto(Catalogue merged, Catalogue c, Account a) {

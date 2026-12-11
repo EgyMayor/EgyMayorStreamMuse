@@ -58,7 +58,7 @@ final class Api {
         Catalogue c = new Catalogue();
         if (acct.isM3u()) { loadM3u(c); return c; }
         auth(c);
-        ExecutorService pool = Executors.newFixedThreadPool(4);
+        ExecutorService pool = Executors.newFixedThreadPool(3);
         try {
             List<Future<?>> jobs = new ArrayList<>();
             jobs.add(pool.submit(() -> { readCats(apiUrl("get_live_categories"), c.liveCats); return null; }));

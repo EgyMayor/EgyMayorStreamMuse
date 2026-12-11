@@ -22,7 +22,10 @@ final class Posters {
     private static final ExecutorService POOL = Executors.newFixedThreadPool(4);
     private static final Handler UI = new Handler(Looper.getMainLooper());
 
+    static volatile boolean paused;
+
     static void load(ImageView view, String url) {
+        if (paused) { view.setTag(url); view.setImageBitmap(null); return; }
         view.setTag(url);
         view.setImageBitmap(null);
         if (url == null || url.length() == 0) return;
