@@ -1,8 +1,8 @@
 {
-  "versionCode": 14,
-  "versionName": "0.6.8",
-  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/EgyMayorStreamMuse-v0.6.8.apk",
+  "versionCode": 15,
+  "versionName": "0.6.9",
+  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/EgyMayorStreamMuse-v0.6.9.apk",
   "size": 5918030,
-  "sha256": "8f42165bdafc7d9a512ce335bcc9d36e6bee227ea10ed0b4d61e24b92992f3ec",
-  "notes": "Fast loading with many servers: merge once, debounced UI, posters pause while scrolling."
+  "sha256": "182e9299b453efea6a36632b154158c5d5fa8fbdf1b5eb25f427ddefe505f211",
+  "notes": "Fix update certificate check on boxes that return no archive signer info."
 }

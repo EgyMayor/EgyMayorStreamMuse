@@ -169,13 +169,18 @@ final class Updater {
         String mine = signerSha(pm.getPackageInfo(act.getPackageName(),
                 PackageManager.GET_SIGNING_CERTIFICATES));
         String theirs = signerSha(info);
-        if (mine == null || !mine.equals(theirs))
+        // Some boxes return no signer info for archive files; Android
+        // itself enforces signature matching on install, so only reject
+        // on a positive mismatch.
+        if (mine != null && theirs != null && !mine.equals(theirs))
             throw new Exception("Signing certificate does not match, rejected");
     }
 
     private static String signerSha(PackageInfo pi) throws Exception {
         if (pi.signingInfo == null) return null;
         Signature[] sigs = pi.signingInfo.getApkContentsSigners();
+        if (sigs == null || sigs.length == 0)
+            sigs = pi.signingInfo.getSigningCertificateHistory();
         if (sigs == null || sigs.length == 0) return null;
         MessageDigest md = MessageDigest.getInstance("SHA-256");
         return hex(md.digest(sigs[0].toByteArray()));
