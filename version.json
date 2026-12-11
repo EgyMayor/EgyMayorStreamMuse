@@ -1,8 +1,8 @@
 {
-  "versionCode": 16,
-  "versionName": "0.7.0",
-  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/EgyMayorStreamMuse-v0.7.0.apk",
-  "size": 5918030,
-  "sha256": "fe69e5299705ac232a5d444ce2e17bcb733d021cec54fe6ad19995b8de22171a",
-  "notes": "Memory management for large lists: streaming cache, slim items, large heap."
+  "versionCode": 17,
+  "versionName": "0.8.0",
+  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/EgyMayorStreamMuse-v0.8.0.apk",
+  "size": 5922126,
+  "sha256": "e9b9c460468b988ed9fb642d977fadaa6f393fb765db664f1470ddc54ef4dfe1",
+  "notes": "SQLite catalogue: large lists never live in memory. Paged lists, SQL search, background refresh."
 }

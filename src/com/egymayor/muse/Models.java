@@ -1,8 +1,5 @@
 package com.egymayor.muse;
 
-import java.util.ArrayList;
-import java.util.List;
-
 /** Plain data holders. No framework, no allocation-heavy patterns. */
 final class Item {
     String id = "", name = "", img = "", cat = "", ext = "", url = "", acctId = "", acctName = "";
@@ -27,8 +24,3 @@ final class Account {
     }
 }
 
-final class Catalogue {
-    final List<Cat> liveCats = new ArrayList<>(), vodCats = new ArrayList<>(), serCats = new ArrayList<>();
-    final List<Item> live = new ArrayList<>(), vod = new ArrayList<>(), series = new ArrayList<>();
-    String status = "", expiry = "", connections = "";
-}

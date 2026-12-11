@@ -1,4 +1,4 @@
-# EgyMayorStreamMuse v0.6.0
+# EgyMayorStreamMuse v0.8.0
 
 Clean-room IPTV player built 2026-12-11 from studying EgyMayor Stream
 (v1.1.25 / v1.1.26 / v1.1.34) and Shamel TV, applying the enhancement +
@@ -9,7 +9,11 @@ bring your own Xtream Codes login or M3U playlist.
 ## What it does
 - Xtream Codes + M3U (URL) accounts; credentials encrypted at rest with
   an AndroidKeyStore AES-GCM key; account expiry/connections shown.
-- Parallel catalogue fetch (live/movies/series), streaming JSON, gzip.
+- **SQLite catalogue (v0.8.0):** large lists never live in RAM. Rows
+  stream from each server into SQLite (WAL, one transaction per
+  account, rollback keeps old data); UI shows stored data instantly,
+  refreshes in background, lists page 200 at a time in a <=600-row
+  sliding window, search is SQL LIKE over Arabic-normalised names.
 - Tabs: Live / Movies / Series / Favourites; categories with counts.
 - Arabic-aware token-prefix search index (ة/ه, ى/ي, diacritics) over
   the whole catalogue, debounced, off the main thread.

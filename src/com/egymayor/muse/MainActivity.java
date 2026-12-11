@@ -38,8 +38,12 @@ public class MainActivity extends Activity {
     private Account acct;
     private boolean allMode;
     private Button acctBtn;
-    private Catalogue cat;
-    private SearchIndex index;
+    private Db db;
+    private Db.Query query;
+    private long totalShown;
+    private boolean loadingPage;
+    private int baseOffset; // shown[] is a sliding window of <=600 rows
+    private String expiry = "", connections = "";
     private final Handler ui = new Handler(Looper.getMainLooper());
 
     private TextView status;
@@ -54,6 +58,7 @@ public class MainActivity extends Activity {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         store = new Store(this);
+        db = new Db(this);
         acct = store.account();
         allMode = "all".equals(store.activeId()) && store.accounts().size() > 1;
         if (acct == null) showLogin(); else showHome(true);
@@ -161,9 +166,12 @@ public class MainActivity extends Activity {
                 Posters.paused = st != SCROLL_STATE_IDLE;
                 if (!Posters.paused) itemList.invalidateViews();
             }
-            @Override public void onScroll(android.widget.AbsListView v, int a, int b, int c) { }
+            @Override public void onScroll(android.widget.AbsListView v, int first, int visible, int total) {
+                if (total > 0 && first + visible >= total - 50) loadNextPage();
+                if (first < 20 && baseOffset > 0) loadPrevPage();
+            }
         });
-        itemList.setOnItemClickListener((p, v, pos, id) -> open(shown.get(pos)));
+        itemList.setOnItemClickListener((p, v, pos, id) -> open(shown.get(pos), baseOffset + pos));
         itemList.setOnItemLongClickListener((p, v, pos, id) -> {
             itemMenu(shown.get(pos));
             return true;
@@ -200,8 +208,8 @@ public class MainActivity extends Activity {
     private void accountDialog() {
         String info = acct.isM3u() ? "M3U playlist" :
                 acct.base() + "\nUser: " + acct.user
-                + (cat != null && !cat.expiry.isEmpty() ? "\nExpires: " + cat.expiry : "")
-                + (cat != null && !cat.connections.isEmpty() ? "\nConnections: " + cat.connections : "");
+                + (!expiry.isEmpty() ? "\nExpires: " + expiry : "")
+                + (!connections.isEmpty() ? "\nConnections: " + connections : "");
         String[] actions = {"Check for updates", "Export accounts to file",
                 "Import accounts from file", "Export history + favourites",
                 "Import history + favourites", "Remove account"};
@@ -213,7 +221,7 @@ public class MainActivity extends Activity {
                     else if (w == 2) importAccounts();
                     else if (w == 3) exportBackup();
                     else if (w == 4) importBackup();
-                    else { store.clearAccount(); acct = null; cat = null; showLogin(); }
+                    else { if (acct != null) db.deleteAccount(acct.id); store.clearAccount(); acct = null; showLogin(); }
                 })
                 .setNegativeButton("Keep", null).show();
     }
@@ -276,6 +284,7 @@ public class MainActivity extends Activity {
         for (int i = 0; i < list.size(); i++) labels[i] = list.get(i).name;
         new AlertDialog.Builder(this).setTitle("Remove which account?")
                 .setItems(labels, (d, w) -> {
+                    db.deleteAccount(list.get(w).id);
                     store.removeAccount(list.get(w).id);
                     acct = store.account();
                     allMode = "all".equals(store.activeId()) && store.accounts().size() > 1;
@@ -285,150 +294,85 @@ public class MainActivity extends Activity {
     }
 
     private volatile int loadGen;
+    private static final int PAGE = 200;
+
+    private List<String> targetIds() {
+        List<String> ids = new ArrayList<>();
+        if (allMode) for (Account a : store.accounts()) ids.add(a.id);
+        else if (acct != null) ids.add(acct.id);
+        return ids;
+    }
 
     /**
-     * Fast loading for many servers:
-     *  - cached catalogues show instantly;
-     *  - each server merges ONCE as it arrives (no re-copy/re-merge of
-     *    everything on every arrival — that was the hang with 7 servers);
-     *  - UI refresh is debounced, search index built once at the end.
+     * DB-first loading: UI queries SQLite instantly (whatever is already
+     * stored), each server refreshes in the background streaming rows
+     * into the DB in one transaction. Nothing large ever enters RAM.
      */
     private void loadCatalogue() {
         final int gen = ++loadGen;
         final long t0 = System.nanoTime();
-        final java.util.List<Account> targets = allMode
-                ? store.accounts()
-                : java.util.Collections.singletonList(acct);
+        final List<Account> targets = allMode
+                ? store.accounts() : java.util.Collections.singletonList(acct);
+        final List<String> ids = targetIds();
         status.setText("Loading…");
         new Thread(() -> {
-            Cache cache = new Cache(this);
-            Catalogue merged = new Catalogue();
-            java.util.Set<String> mergedIds = new java.util.HashSet<>();
+            if (db.hasData(ids) && gen == loadGen)
+                publish(gen, t0, ids, targets.size(), "refreshing…");
             java.util.List<String> errors =
                     java.util.Collections.synchronizedList(new ArrayList<>());
-            long[] lastPublish = {0};
-            // 1) Cached first — instant, merged once.
-            for (Account a : targets) {
-                Catalogue c = cache.load(a.id);
-                if (c != null) {
-                    synchronized (merged) { mergeInto(merged, c, a); }
-                    mergedIds.add(a.id);
-                }
-            }
-            if (!mergedIds.isEmpty() && gen == loadGen)
-                publish(merged, targets.size(), mergedIds.size(), gen, t0,
-                        "cached · refreshing…", false);
-            // 2) Refresh in parallel (max 4 servers at once).
             java.util.concurrent.ExecutorService pool =
                     java.util.concurrent.Executors.newFixedThreadPool(
                             Math.min(4, Math.max(1, targets.size())));
             java.util.concurrent.CountDownLatch done =
                     new java.util.concurrent.CountDownLatch(targets.size());
             java.util.concurrent.atomic.AtomicInteger ready =
-                    new java.util.concurrent.atomic.AtomicInteger(mergedIds.size());
+                    new java.util.concurrent.atomic.AtomicInteger();
+            long[] lastPublish = {0};
             for (Account a : targets) {
                 pool.submit(() -> {
+                    Db.Writer w = db.new Writer(a.id);
                     try {
-                        Catalogue c = new Api(a).load();
-                        cache.save(a.id, c);
-                        boolean firstTime;
-                        synchronized (merged) {
-                            firstTime = !mergedIds.contains(a.id);
-                            if (firstTime) {
-                                mergeInto(merged, c, a);
-                                mergedIds.add(a.id);
-                            }
-                        }
-                        if (firstTime) {
-                            int n = ready.incrementAndGet();
-                            long now = System.currentTimeMillis();
-                            if (gen == loadGen && now - lastPublish[0] > 700) {
-                                lastPublish[0] = now;
-                                publish(merged, targets.size(), n, gen, t0,
-                                        "refreshing…", false);
-                            }
+                        new Api(a).loadInto(w);
+                        w.commit();
+                        int n = ready.incrementAndGet();
+                        long now = System.currentTimeMillis();
+                        if (gen == loadGen && now - lastPublish[0] > 700) {
+                            lastPublish[0] = now;
+                            publish(gen, t0, ids, targets.size(),
+                                    "refreshing " + n + "/" + targets.size() + "…");
                         }
                     } catch (Exception e) {
+                        w.rollback();
                         errors.add(a.name + ": " + friendly(e));
-                    } finally {
-                        done.countDown();
-                    }
+                    } finally { done.countDown(); }
                     return null;
                 });
             }
             try { done.await(); } catch (InterruptedException ignored) { }
             pool.shutdown();
             if (gen != loadGen) return;
-            if (mergedIds.isEmpty()) {
-                ui.post(() -> status.setText("Could not load: "
-                        + String.join("; ", errors)
+            if (!db.hasData(ids) && !errors.isEmpty())
+                ui.post(() -> status.setText("Could not load: " + String.join("; ", errors)
                         + "  Press ⟳ to retry, or switch account."));
-            } else {
-                // Fresh data for already-cached servers: one final reload
-                // from cache (now updated) so changes appear, merged once.
-                Catalogue fresh = new Catalogue();
-                int n = 0;
-                for (Account a : targets) {
-                    Catalogue c = cache.load(a.id);
-                    if (c != null) { mergeInto(fresh, c, a); n++; }
-                }
-                publish(fresh, targets.size(), n, gen, t0,
-                        errors.isEmpty() ? "" : "failed: " + String.join("; ", errors),
-                        true);
-            }
+            else publish(gen, t0, ids, targets.size(),
+                    errors.isEmpty() ? "" : "failed: " + String.join("; ", errors));
         }, "catalogue").start();
     }
 
-    private void publish(Catalogue merged, int total, int ready, int gen,
-                         long t0, String note, boolean buildIndex) {
-        SearchIndex idx = null;
-        if (buildIndex) {
-            List<Item> all = new ArrayList<>(
-                    merged.live.size() + merged.vod.size() + merged.series.size());
-            all.addAll(merged.live); all.addAll(merged.vod); all.addAll(merged.series);
-            idx = new SearchIndex(all);
-        }
-        final SearchIndex fIdx = idx;
+    private void publish(int gen, long t0, List<String> ids, int total, String note) {
+        long[] t = db.totals(ids);
+        String[] meta = ids.isEmpty() ? new String[]{"", ""} : db.meta(ids.get(0));
         long ms = (System.nanoTime() - t0) / 1_000_000;
-        // Snapshot sizes: merged keeps growing on other threads.
-        final int live = merged.live.size(), vod = merged.vod.size(),
-                ser = merged.series.size();
         ui.post(() -> {
             if (gen != loadGen) return;
-            cat = merged;
-            if (fIdx != null) index = fIdx;
-            status.setText(live + " live · " + vod + " movies · " + ser
+            expiry = meta[0]; connections = meta[1];
+            status.setText(t[0] + " live · " + t[1] + " movies · " + t[2]
                     + " series · " + ms + " ms"
-                    + (allMode ? " · " + ready + "/" + total + " servers" : "")
+                    + (allMode ? " · " + total + " servers" : "")
+                    + (!expiry.isEmpty() ? " · expires " + expiry : "")
                     + (note.isEmpty() ? "" : " · " + note));
             refreshCats(); refreshItems();
         });
-    }
-
-    private void mergeInto(Catalogue merged, Catalogue c, Account a) {
-        Api api = new Api(a);
-        mergeKind(merged.liveCats, merged.live, c.liveCats, c.live, a, api);
-        mergeKind(merged.vodCats, merged.vod, c.vodCats, c.vod, a, api);
-        mergeKind(merged.serCats, merged.series, c.serCats, c.series, a, api);
-        if (!c.expiry.isEmpty() && merged.expiry.isEmpty()) merged.expiry = c.expiry;
-        if (!c.connections.isEmpty() && merged.connections.isEmpty()) merged.connections = c.connections;
-    }
-
-    private void mergeKind(List<Cat> mCats, List<Item> mItems,
-                           List<Cat> cats, List<Item> items, Account a, Api api) {
-        for (Cat cat : cats) {
-            Cat mc = new Cat();
-            mc.id = a.id + "|" + cat.id;
-            mc.name = allMode ? a.name + " · " + cat.name : cat.name;
-            mc.count = cat.count;
-            mCats.add(mc);
-        }
-        for (Item it : items) {
-            it.acctId = a.id;
-            it.cat = a.id + "|" + it.cat;
-            // URL computed on demand at play time (M3U keeps its own).
-            mItems.add(it);
-        }
     }
 
     private static String friendly(Exception e) {
@@ -439,71 +383,201 @@ public class MainActivity extends Activity {
         return m;
     }
 
-    private List<Item> tabItems() {
-        if (cat == null) return new ArrayList<>();
-        switch (tab) {
-            case 0: return cat.live;
-            case 1: return cat.vod;
-            case 2: return cat.series;
-            case 3: {
-                List<Item> out = new ArrayList<>();
-                for (List<Item> src : new List[]{cat.live, cat.vod, cat.series})
-                    for (Item it : src) if (store.favs.contains(it.key())) out.add(it);
-                return out;
-            }
-            default: { // Continue watching / history, newest first
-                java.util.Map<String, Item> byKey = new java.util.HashMap<>();
-                for (List<Item> src : new List[]{cat.live, cat.vod, cat.series})
-                    for (Item it : src) byKey.put(it.key(), it);
-                List<Item> out = new ArrayList<>();
-                for (Store.Hist h : store.history()) {
-                    Item it = byKey.get(h.key);
-                    if (it != null) out.add(it);
+    private void refreshCats() {
+        final int gen = loadGen;
+        final int t = tab;
+        final List<String> ids = targetIds();
+        new Thread(() -> {
+            List<Cat> cats = t < 3 ? db.cats(ids, t, allMode, acctNameMap())
+                    : new ArrayList<>();
+            long total = t < 3 ? db.totals(ids)[t] : 0;
+            ui.post(() -> {
+                if (gen != loadGen || t != tab) return;
+                shownCats = new ArrayList<>();
+                java.util.Set<String> hidden = store.hiddenCats();
+                List<String> labels = new ArrayList<>();
+                labels.add("All (" + total + ")");
+                for (Cat c : cats) if (!hidden.contains(c.id)) {
+                    shownCats.add(c);
+                    labels.add(c.name + " (" + c.count + ")");
                 }
-                return out;
-            }
-        }
+                catList.setAdapter(rowAdapter(labels));
+            });
+        }, "cats").start();
     }
 
-    private void refreshCats() {
-        List<Cat> src = cat == null ? new ArrayList<>() :
-                tab == 0 ? cat.liveCats : tab == 1 ? cat.vodCats : tab == 2 ? cat.serCats : new ArrayList<>();
-        shownCats = new ArrayList<>();
-        java.util.Set<String> hidden = store.hiddenCats();
-        for (Cat c : src) if (!hidden.contains(c.id)) shownCats.add(c);
-        List<String> labels = new ArrayList<>();
-        labels.add("All (" + tabItems().size() + ")");
-        for (Cat c : shownCats) labels.add(c.name + " (" + c.count + ")");
-        catList.setAdapter(rowAdapter(labels));
+    private java.util.Map<String, String> acctNameMap() {
+        java.util.Map<String, String> m = new java.util.HashMap<>();
+        for (Account a : store.accounts()) m.put(a.id, a.name);
+        return m;
+    }
+
+    /** Build the SQL query for the current tab/category/search. */
+    private Db.Query buildQuery(String searchQ) {
+        Db.Query q = new Db.Query();
+        List<String> ids = targetIds();
+        StringBuilder w = new StringBuilder("acctId IN (" + Db.marks(ids.size()) + ")");
+        List<String> args = new ArrayList<>(ids);
+        if (searchQ != null && !searchQ.isEmpty()) {
+            for (String tok : SearchIndex.tokenize(searchQ)) {
+                w.append(" AND nameNorm LIKE ?");
+                args.add("%" + tok + "%");
+            }
+        } else if (tab < 3) {
+            w.append(" AND kind=?"); args.add(String.valueOf(tab));
+            if (selCat != null) {
+                int bar = selCat.indexOf('|');
+                w.append(" AND acctId=? AND cat=?");
+                args.add(selCat.substring(0, bar));
+                args.add(selCat.substring(bar + 1));
+            } else {
+                // Exclude hidden categories.
+                for (String h : store.hiddenCats()) {
+                    int bar = h.indexOf('|');
+                    if (bar < 0) continue;
+                    w.append(" AND NOT (acctId=? AND cat=?)");
+                    args.add(h.substring(0, bar)); args.add(h.substring(bar + 1));
+                }
+            }
+        }
+        q.where = w.toString(); q.args = args;
+        if ("A–Z".equals(store.setting("sort", "Provider order")) && tab < 3
+                && (searchQ == null || searchQ.isEmpty()))
+            q.order = "nameNorm";
+        return q;
     }
 
     private void refreshItems() {
-        List<Item> src = tabItems();
-        shown = new ArrayList<>();
-        java.util.Set<String> hidden = store.hiddenCats();
-        for (Item it : src)
-            if ((selCat == null || selCat.equals(it.cat)) && !hidden.contains(it.cat))
-                shown.add(it);
-        if ("A–Z".equals(store.setting("sort", "Provider order")) && tab < 3)
-            shown.sort((a, b) -> a.name.compareToIgnoreCase(b.name));
-        bindItems();
+        if (tab >= 3 && search.getText().toString().trim().isEmpty()) {
+            refreshKeyItems();
+            return;
+        }
+        query = buildQuery(search.getText().toString().trim());
+        loadFirstPage();
+    }
+
+    private void loadFirstPage() {
+        final Db.Query q = query;
+        final int gen = loadGen;
+        new Thread(() -> {
+            long total = db.count(q);
+            List<Item> page = db.page(q, 0, PAGE);
+            ui.post(() -> {
+                if (gen != loadGen || q != query) return;
+                shown = page; totalShown = total; baseOffset = 0;
+                bindItems();
+            });
+        }, "page").start();
+    }
+
+    private void loadNextPage() {
+        if (loadingPage || query == null || baseOffset + shown.size() >= totalShown) return;
+        loadingPage = true;
+        final Db.Query q = query;
+        final int offset = baseOffset + shown.size();
+        new Thread(() -> {
+            List<Item> page = db.page(q, offset, PAGE);
+            ui.post(() -> {
+                loadingPage = false;
+                if (q != query) return;
+                shown.addAll(page);
+                // Sliding window: never hold more than 600 rows.
+                if (shown.size() > 600) {
+                    int drop = shown.size() - 400;
+                    int sel = itemList.getFirstVisiblePosition();
+                    shown.subList(0, drop).clear();
+                    baseOffset += drop;
+                    if (itemList.getAdapter() instanceof ArrayAdapter)
+                        ((ArrayAdapter<?>) itemList.getAdapter()).notifyDataSetChanged();
+                    itemList.setSelection(Math.max(0, sel - drop));
+                    return;
+                }
+                if (itemList.getAdapter() instanceof ArrayAdapter)
+                    ((ArrayAdapter<?>) itemList.getAdapter()).notifyDataSetChanged();
+            });
+        }, "page-next").start();
+    }
+
+    private void loadPrevPage() {
+        if (loadingPage || query == null || baseOffset == 0) return;
+        loadingPage = true;
+        final Db.Query q = query;
+        final int offset = Math.max(0, baseOffset - PAGE);
+        new Thread(() -> {
+            List<Item> page = db.page(q, offset, baseOffset - offset);
+            ui.post(() -> {
+                loadingPage = false;
+                if (q != query) return;
+                int added = page.size();
+                shown.addAll(0, page);
+                baseOffset = offset;
+                if (shown.size() > 600) shown.subList(400, shown.size()).clear();
+                if (itemList.getAdapter() instanceof ArrayAdapter)
+                    ((ArrayAdapter<?>) itemList.getAdapter()).notifyDataSetChanged();
+                itemList.setSelection(added);
+            });
+        }, "page-prev").start();
+    }
+
+    /** Favourites (key set) and Continue (history order, <=200). */
+    private void refreshKeyItems() {
+        query = null;
+        final int t = tab;
+        new Thread(() -> {
+            List<Item> out = new ArrayList<>();
+            if (t == 3) {
+                for (String k : store.favs) {
+                    Item it = itemForKey(k);
+                    if (it != null) out.add(it);
+                    if (out.size() >= 1000) break;
+                }
+                out.sort((a, b) -> a.name.compareToIgnoreCase(b.name));
+            } else {
+                for (Store.Hist h : store.history()) {
+                    Item it = itemForKey(h.key);
+                    if (it != null) out.add(it);
+                }
+            }
+            ui.post(() -> {
+                if (t != tab) return;
+                shown = out; totalShown = out.size(); baseOffset = 0;
+                bindItems();
+            });
+        }, "keys").start();
+    }
+
+    private Item itemForKey(String key) {
+        String[] p = key.split(":", 3);
+        try {
+            if (p.length == 3) return db.byKey(p[0], Integer.parseInt(p[1]), p[2]);
+            if (p.length == 2 && acct != null)
+                return db.byKey(acct.id, Integer.parseInt(p[0]), p[1]);
+        } catch (Exception ignored) { }
+        return null;
     }
 
     private void doSearch(String q) {
-        if (q.isEmpty() || index == null) { refreshItems(); return; }
-        shown = index.query(q, 500);
-        bindItems();
-        status.setText(shown.size() + " result(s) for “" + q + "”");
+        if (q.isEmpty()) { refreshItems(); return; }
+        query = buildQuery(q);
+        final Db.Query qq = query;
+        new Thread(() -> {
+            List<Item> page = db.page(qq, 0, 500);
+            long total = db.count(qq);
+            ui.post(() -> {
+                if (qq != query) return;
+                shown = page; totalShown = Math.min(total, 500); baseOffset = 0;
+                bindItems();
+                status.setText(total + " result(s) for “" + q + "”");
+            });
+        }, "search").start();
     }
 
     private void bindItems() {
-        // Labels are built lazily per visible row in the adapter —
-        // pre-building 20k strings was hanging the UI.
         itemList.setAdapter(itemAdapter());
     }
 
     private String labelFor(int pos, Item it) {
-        String mark = (tab == 0 && search.getText().toString().isEmpty() ? (pos + 1) + "  " : "")
+        String mark = (tab == 0 && search.getText().toString().isEmpty() ? (baseOffset + pos + 1) + "  " : "")
                 + (store.favs.contains(it.key()) ? "★ " : "");
         String done = store.watched.contains(it.key()) ? " ✓" : "";
         String kind = tab >= 3 || !search.getText().toString().isEmpty()
@@ -563,9 +637,18 @@ public class MainActivity extends Activity {
     }
 
 
-    private void open(Item it) {
+    private void open(Item it, int pos) {
         if (it.kind == 2) { openSeries(it); return; }
-        play(it, shown);
+        // Zap siblings: a window around the tapped item from the DB,
+        // never the whole list.
+        if (query != null) {
+            final Db.Query q = query;
+            final int from = Math.max(0, pos - 100);
+            new Thread(() -> {
+                List<Item> sib = db.page(q, from, 300);
+                ui.post(() -> play(it, sib));
+            }, "siblings").start();
+        } else play(it, shown);
     }
 
     private void openSeries(Item series) {
@@ -597,7 +680,7 @@ public class MainActivity extends Activity {
         int start = 0;
         for (Item s : siblings) {
             if (s.kind == 2) continue;
-            if (s == it) start = urls.size();
+            if (s.key().equals(it.key())) start = urls.size();
             urls.add(s.url != null && s.url.length() > 0 ? s.url : new Api(accountFor(s)).streamUrl(s)); names.add(s.name); keys.add(s.key());
         }
         Intent i = new Intent(this, PlayerActivity.class);
@@ -714,7 +797,7 @@ public class MainActivity extends Activity {
                     String result = applyBackup(sb.toString());
                     ui.post(() -> {
                         Toast.makeText(this, result, Toast.LENGTH_LONG).show();
-                        if (cat != null) { refreshCats(); refreshItems(); }
+                        if (acct != null) { refreshCats(); refreshItems(); }
                         else if (acct != null) showHome(true);
                     });
                 } catch (Exception e) {
@@ -787,11 +870,8 @@ public class MainActivity extends Activity {
 
     private String nameForKey(String key) {
         for (Store.Hist h : store.history()) if (h.key.equals(key)) return h.name;
-        if (cat != null) {
-            for (List<Item> src : new List[]{cat.live, cat.vod, cat.series})
-                for (Item it : src) if (it.key().equals(key)) return it.name;
-        }
-        return "";
+        Item it = itemForKey(key);
+        return it == null ? "" : it.name;
     }
 
     private JSONObject backupJson() throws Exception {
@@ -818,9 +898,11 @@ public class MainActivity extends Activity {
     }
 
     private static int kindOf(String key) {
-        int i = key.indexOf(':');
-        try { return i > 0 ? Integer.parseInt(key.substring(0, i)) : 0; }
-        catch (Exception e) { return 0; }
+        String[] p = key.split(":", 3);
+        try {
+            return p.length == 3 ? Integer.parseInt(p[1])
+                    : p.length == 2 ? Integer.parseInt(p[0]) : 0;
+        } catch (Exception e) { return 0; }
     }
 
     private void exportBackup() {
@@ -988,9 +1070,7 @@ public class MainActivity extends Activity {
                                     .setMessage("Performance-first IPTV player.\n"
                                             + "Bring your own Xtream Codes or M3U playlist.\n"
                                             + "Accounts: " + store.accounts().size()
-                                            + (cat == null ? "" : "\nCatalogue: " + cat.live.size()
-                                                    + " live, " + cat.vod.size() + " movies, "
-                                                    + cat.series.size() + " series"))
+                                            + "\nCatalogue is stored in SQLite and paged (never fully in RAM).")
                                     .setPositiveButton("OK", null).show();
                     }
         });

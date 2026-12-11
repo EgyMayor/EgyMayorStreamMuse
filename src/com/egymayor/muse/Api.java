@@ -29,6 +29,7 @@ import java.util.zip.GZIPInputStream;
 final class Api {
     private static final String UA = "EgyMayorStreamMuse/0.1 (Android)";
     private final Account acct;
+    private String status = "", expiry = "", connections = "";
 
     Api(Account acct) { this.acct = acct; }
 
@@ -54,32 +55,25 @@ final class Api {
         } catch (Exception e) { return ""; }
     }
 
-    Catalogue load() throws Exception {
-        Catalogue c = new Catalogue();
-        if (acct.isM3u()) { loadM3u(c); return c; }
-        auth(c);
-        ExecutorService pool = Executors.newFixedThreadPool(3);
-        try {
-            List<Future<?>> jobs = new ArrayList<>();
-            jobs.add(pool.submit(() -> { readCats(apiUrl("get_live_categories"), c.liveCats); return null; }));
-            jobs.add(pool.submit(() -> { readCats(apiUrl("get_vod_categories"), c.vodCats); return null; }));
-            jobs.add(pool.submit(() -> { readCats(apiUrl("get_series_categories"), c.serCats); return null; }));
-            jobs.add(pool.submit(() -> { readStreams(apiUrl("get_live_streams"), 0, c.live); return null; }));
-            jobs.add(pool.submit(() -> { readStreams(apiUrl("get_vod_streams"), 1, c.vod); return null; }));
-            jobs.add(pool.submit(() -> { readStreams(apiUrl("get_series"), 2, c.series); return null; }));
-            for (Future<?> j : jobs) j.get();
-        } finally { pool.shutdown(); }
-        countCats(c.liveCats, c.live); countCats(c.vodCats, c.vod); countCats(c.serCats, c.series);
-        return c;
+    /** Streaming sink: rows go straight to SQLite, never a list. */
+    interface Sink {
+        void cat(int kind, Cat c);
+        void item(Item it);
+        void meta(String expiry, String connections);
     }
 
-    private static void countCats(List<Cat> cats, List<Item> items) {
-        java.util.HashMap<String, Integer> n = new java.util.HashMap<>();
-        for (Item it : items) n.merge(it.cat, 1, Integer::sum);
-        for (Cat cat : cats) cat.count = n.getOrDefault(cat.id, 0);
+    void loadInto(Sink sink) throws Exception {
+        if (acct.isM3u()) { loadM3u(sink); return; }
+        auth(sink);
+        readCats(apiUrl("get_live_categories"), 0, sink);
+        readCats(apiUrl("get_vod_categories"), 1, sink);
+        readCats(apiUrl("get_series_categories"), 2, sink);
+        readStreams(apiUrl("get_live_streams"), 0, sink);
+        readStreams(apiUrl("get_vod_streams"), 1, sink);
+        readStreams(apiUrl("get_series"), 2, sink);
     }
 
-    private void auth(Catalogue c) throws Exception {
+    private void auth(Sink sink) throws Exception {
         try (JsonReader r = reader(apiUrl(null))) {
             r.beginObject();
             while (r.hasNext()) {
@@ -89,26 +83,27 @@ final class Api {
                     while (r.hasNext()) {
                         String k = r.nextName();
                         String v = str(r);
-                        if (k.equals("status")) c.status = v;
+                        if (k.equals("status")) status = v;
                         else if (k.equals("exp_date") && v.length() > 0 && !v.equals("null")) {
                             try {
                                 long ts = Long.parseLong(v) * 1000L;
-                                c.expiry = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date(ts));
+                                expiry = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date(ts));
                             } catch (Exception ignored) { }
-                        } else if (k.equals("max_connections")) c.connections = v;
+                        } else if (k.equals("max_connections")) connections = v;
                         else if (k.equals("active_cons") && v.length() > 0)
-                            c.connections = v + " / " + c.connections;
+                            connections = v + " / " + connections;
                     }
                     r.endObject();
                 } else r.skipValue();
             }
             r.endObject();
         }
-        if (c.status.length() > 0 && !c.status.equalsIgnoreCase("Active"))
-            throw new IOException("Account status: " + c.status);
+        sink.meta(expiry, connections);
+        if (status.length() > 0 && !status.equalsIgnoreCase("Active"))
+            throw new IOException("Account status: " + status);
     }
 
-    private void readCats(String url, List<Cat> out) throws Exception {
+    private void readCats(String url, int kind, Sink sink) throws Exception {
         try (JsonReader r = reader(url)) {
             r.beginArray();
             while (r.hasNext()) {
@@ -121,13 +116,13 @@ final class Api {
                     else r.skipValue();
                 }
                 r.endObject();
-                out.add(cat);
+                sink.cat(kind, cat);
             }
             r.endArray();
         }
     }
 
-    private void readStreams(String url, int kind, List<Item> out) throws Exception {
+    private void readStreams(String url, int kind, Sink sink) throws Exception {
         try (JsonReader r = reader(url)) {
             r.beginArray();
             while (r.hasNext()) {
@@ -153,7 +148,7 @@ final class Api {
                     }
                 }
                 r.endObject();
-                if (it.id.length() > 0 && it.name.length() > 0) out.add(it);
+                if (it.id.length() > 0 && it.name.length() > 0) sink.item(it);
             }
             r.endArray();
         }
@@ -228,7 +223,7 @@ final class Api {
         } catch (Exception e) { return ""; }
     }
 
-    private void loadM3u(Catalogue c) throws Exception {
+    private void loadM3u(Sink sink) throws Exception {
         java.util.HashMap<String, Cat> cats = new java.util.HashMap<>();
         try (BufferedReader br = new BufferedReader(new InputStreamReader(open(acct.m3u), StandardCharsets.UTF_8))) {
             String line, name = "", group = "Other", logo = "";
@@ -246,19 +241,17 @@ final class Api {
                     it.name = name.length() > 0 ? name : line;
                     it.img = logo; it.url = line;
                     it.kind = line.contains("/movie/") ? 1 : line.contains("/series/") ? 2 : 0;
-                    Cat cat = cats.get(it.kind + group);
-                    if (cat == null) {
-                        cat = new Cat(); cat.id = group; cat.name = group;
+                    if (!cats.containsKey(it.kind + group)) {
+                        Cat cat = new Cat(); cat.id = group; cat.name = group;
                         cats.put(it.kind + group, cat);
-                        (it.kind == 0 ? c.liveCats : it.kind == 1 ? c.vodCats : c.serCats).add(cat);
+                        sink.cat(it.kind, cat);
                     }
                     it.cat = group;
-                    (it.kind == 0 ? c.live : it.kind == 1 ? c.vod : c.series).add(it);
+                    sink.item(it);
                     name = ""; logo = "";
                 }
             }
         }
-        countCats(c.liveCats, c.live); countCats(c.vodCats, c.vod); countCats(c.serCats, c.series);
     }
 
     private static String after(String s, String sep) {
