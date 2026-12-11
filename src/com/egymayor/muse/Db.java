@@ -19,6 +19,17 @@ final class Db extends SQLiteOpenHelper {
 
     @Override public void onConfigure(SQLiteDatabase db) {
         db.enableWriteAheadLogging();
+        // Bulk-import friendly, still crash-safe with WAL.
+        pragma(db, "PRAGMA synchronous=NORMAL");
+        pragma(db, "PRAGMA temp_store=MEMORY");
+        pragma(db, "PRAGMA cache_size=-8000"); // ~8 MB page cache
+        pragma(db, "PRAGMA mmap_size=67108864");
+        pragma(db, "PRAGMA busy_timeout=30000");
+    }
+
+    private static void pragma(SQLiteDatabase db, String sql) {
+        try (Cursor c = db.rawQuery(sql, null)) { c.moveToFirst(); }
+        catch (Exception ignored) { }
     }
 
     @Override public void onCreate(SQLiteDatabase db) {
@@ -32,40 +43,91 @@ final class Db extends SQLiteOpenHelper {
         db.execSQL("CREATE INDEX idx_items_norm ON items(nameNorm)");
         db.execSQL("CREATE INDEX idx_items_key ON items(acctId,kind,id)");
         db.execSQL("CREATE INDEX idx_cats ON cats(acctId,kind)");
+        createStaging(db);
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int o, int n) { }
+
+    private static void createStaging(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS items_stage(acctId TEXT,kind INT,id TEXT,"
+                + "name TEXT,img TEXT,cat TEXT,ext TEXT,url TEXT,archive INT,"
+                + "rating REAL,nameNorm TEXT,seq INT)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS cats_stage(acctId TEXT,kind INT,id TEXT,"
+                + "name TEXT,count INT,seq INT)");
+    }
 
     static String norm(String name) {
         return String.join(" ", SearchIndex.tokenize(name));
     }
 
-    /** Streaming writer for one account refresh. Rollback keeps old data. */
+    /**
+     * Streaming writer for ONE stage (kind 0/1/2, or -1 = whole M3U file)
+     * of one account. Rows land in staging tables in short chunk
+     * transactions (never holding the write lock during network fetch,
+     * so other servers commit and publish meanwhile); commit() swaps
+     * staging into the live tables in one short transaction, replacing
+     * only this stage's old rows. Rollback discards staging; previously
+     * committed stages stay visible whatever happens here.
+     */
     final class Writer implements Api.Sink {
         private final SQLiteDatabase db = getWritableDatabase();
         private final String acctId;
-        private final SQLiteStatement insItem, insCat;
-        private int seq;
+        private final int kind;
+        private SQLiteStatement insItem, insCat;
+        private int seq, sinceCommit;
+        private boolean inTxn;
         String expiry = "", connections = "";
 
-        Writer(String acctId) {
+        Writer(String acctId, int kind) {
             this.acctId = acctId;
-            db.beginTransaction();
-            db.delete("items", "acctId=?", new String[]{acctId});
-            db.delete("cats", "acctId=?", new String[]{acctId});
-            insItem = db.compileStatement("INSERT INTO items VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
-            insCat = db.compileStatement("INSERT INTO cats VALUES(?,?,?,?,?,?)");
+            this.kind = kind;
+            createStaging(db);
+            // Clear any stale staging for this stage (crashed refresh).
+            if (kind < 0) {
+                db.delete("items_stage", "acctId=?", new String[]{acctId});
+                db.delete("cats_stage", "acctId=?", new String[]{acctId});
+            } else {
+                db.delete("items_stage", "acctId=? AND kind=?",
+                        new String[]{acctId, String.valueOf(kind)});
+                db.delete("cats_stage", "acctId=? AND kind=?",
+                        new String[]{acctId, String.valueOf(kind)});
+            }
+            beginChunk();
         }
 
-        @Override public void cat(int kind, Cat c) {
+        private void beginChunk() {
+            db.beginTransaction();
+            inTxn = true;
+            insItem = db.compileStatement(
+                    "INSERT INTO items_stage VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
+            insCat = db.compileStatement(
+                    "INSERT INTO cats_stage VALUES(?,?,?,?,?,?)");
+            sinceCommit = 0;
+        }
+
+        private void endChunk() {
+            if (!inTxn) return;
+            db.setTransactionSuccessful();
+            db.endTransaction();
+            inTxn = false;
+        }
+
+        /** Commit staged rows so far (M3U / very large stages). */
+        synchronized void chunkCommit() {
+            endChunk();
+            beginChunk();
+        }
+
+        @Override public synchronized void cat(int kind, Cat c) {
             insCat.clearBindings();
             insCat.bindString(1, acctId); insCat.bindLong(2, kind);
             insCat.bindString(3, c.id); insCat.bindString(4, c.name);
             insCat.bindLong(5, 0); insCat.bindLong(6, seq++);
             insCat.executeInsert();
+            if (++sinceCommit >= 5000) chunkCommit();
         }
 
-        @Override public void item(Item it) {
+        @Override public synchronized void item(Item it) {
             insItem.clearBindings();
             insItem.bindString(1, acctId); insItem.bindLong(2, it.kind);
             insItem.bindString(3, it.id); insItem.bindString(4, it.name);
@@ -74,23 +136,77 @@ final class Db extends SQLiteOpenHelper {
             insItem.bindLong(9, it.archiveDays); insItem.bindDouble(10, it.rating);
             insItem.bindString(11, norm(it.name)); insItem.bindLong(12, seq++);
             insItem.executeInsert();
+            if (++sinceCommit >= 5000) chunkCommit();
         }
 
         @Override public void meta(String expiry, String connections) {
             this.expiry = expiry; this.connections = connections;
         }
 
-        void commit() {
-            db.execSQL("UPDATE cats SET count=(SELECT COUNT(*) FROM items"
-                    + " WHERE items.acctId=cats.acctId AND items.kind=cats.kind"
-                    + " AND items.cat=cats.id) WHERE acctId=?", new String[]{acctId});
-            db.execSQL("INSERT OR REPLACE INTO meta VALUES(?,?,?)",
-                    new String[]{acctId, expiry, connections});
-            db.setTransactionSuccessful();
-            db.endTransaction();
+        synchronized void commit() {
+            endChunk();
+            db.beginTransaction();
+            try {
+                if (kind < 0) {
+                    db.delete("items", "acctId=?", new String[]{acctId});
+                    db.delete("cats", "acctId=?", new String[]{acctId});
+                    db.execSQL("INSERT INTO items SELECT * FROM items_stage WHERE acctId=?",
+                            new String[]{acctId});
+                    db.execSQL("INSERT INTO cats SELECT * FROM cats_stage WHERE acctId=?",
+                            new String[]{acctId});
+                    db.delete("items_stage", "acctId=?", new String[]{acctId});
+                    db.delete("cats_stage", "acctId=?", new String[]{acctId});
+                } else {
+                    String k = String.valueOf(kind);
+                    db.delete("items", "acctId=? AND kind=?", new String[]{acctId, k});
+                    db.delete("cats", "acctId=? AND kind=?", new String[]{acctId, k});
+                    db.execSQL("INSERT INTO items SELECT * FROM items_stage"
+                            + " WHERE acctId=? AND kind=?", new String[]{acctId, k});
+                    db.execSQL("INSERT INTO cats SELECT * FROM cats_stage"
+                            + " WHERE acctId=? AND kind=?", new String[]{acctId, k});
+                    db.delete("items_stage", "acctId=? AND kind=?",
+                            new String[]{acctId, k});
+                    db.delete("cats_stage", "acctId=? AND kind=?",
+                            new String[]{acctId, k});
+                }
+                if (kind < 0) {
+                    db.execSQL("UPDATE cats SET count=(SELECT COUNT(*) FROM items"
+                            + " WHERE items.acctId=cats.acctId AND items.kind=cats.kind"
+                            + " AND items.cat=cats.id) WHERE acctId=?",
+                            new String[]{acctId});
+                } else {
+                    db.execSQL("UPDATE cats SET count=(SELECT COUNT(*) FROM items"
+                            + " WHERE items.acctId=cats.acctId AND items.kind=cats.kind"
+                            + " AND items.cat=cats.id) WHERE acctId=? AND kind=?",
+                            new String[]{acctId, String.valueOf(kind)});
+                }
+                if (!expiry.isEmpty() || !connections.isEmpty() || kind == 0)
+                    db.execSQL("INSERT OR REPLACE INTO meta VALUES(?,?,?)",
+                            new String[]{acctId, expiry, connections});
+                db.setTransactionSuccessful();
+            } finally {
+                db.endTransaction();
+            }
         }
 
-        void rollback() { try { db.endTransaction(); } catch (Exception ignored) { } }
+        synchronized void rollback() {
+            try {
+                if (inTxn) { db.endTransaction(); inTxn = false; }
+            } catch (Exception ignored) { }
+            try {
+                if (kind < 0) {
+                    db.delete("items_stage", "acctId=?", new String[]{acctId});
+                    db.delete("cats_stage", "acctId=?", new String[]{acctId});
+                } else {
+                    db.delete("items_stage", "acctId=? AND kind=?",
+                            new String[]{acctId, String.valueOf(kind)});
+                    db.delete("cats_stage", "acctId=? AND kind=?",
+                            new String[]{acctId, String.valueOf(kind)});
+                }
+            } catch (Exception ignored) { }
+        }
+
+        int sinceCommit() { return sinceCommit; }
     }
 
     void deleteAccount(String acctId) {

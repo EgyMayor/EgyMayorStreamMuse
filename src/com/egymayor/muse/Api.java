@@ -62,16 +62,33 @@ final class Api {
         void meta(String expiry, String connections);
     }
 
-    void loadInto(Sink sink) throws Exception {
-        if (acct.isM3u()) { loadM3u(sink); return; }
-        auth(sink);
-        readCats(apiUrl("get_live_categories"), 0, sink);
-        readCats(apiUrl("get_vod_categories"), 1, sink);
-        readCats(apiUrl("get_series_categories"), 2, sink);
-        readStreams(apiUrl("get_live_streams"), 0, sink);
-        readStreams(apiUrl("get_vod_streams"), 1, sink);
-        readStreams(apiUrl("get_series"), 2, sink);
+    private static final String[] CAT_ACTIONS =
+            {"get_live_categories", "get_vod_categories", "get_series_categories"};
+    private static final String[] STREAM_ACTIONS =
+            {"get_live_streams", "get_vod_streams", "get_series"};
+
+    /**
+     * One stage (0=live, 1=movies, 2=series) of a refresh. The caller
+     * wraps each stage in its own committed DB transaction and publishes
+     * the UI after it, so live channels appear without waiting for the
+     * (often huge) movie/series lists. Categories fetch in parallel with
+     * the stream list; sink writes are synchronized by the sink.
+     */
+    void loadStage(int kind, Sink sink) throws Exception {
+        if (kind == 0) auth(sink);
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> cats = pool.submit(() -> {
+                readCats(apiUrl(CAT_ACTIONS[kind]), kind, sink);
+                return null;
+            });
+            readStreams(apiUrl(STREAM_ACTIONS[kind]), kind, sink);
+            cats.get();
+        } finally { pool.shutdown(); }
     }
+
+    /** M3U is one interleaved file: single pass, caller chunk-commits. */
+    void loadM3uInto(Sink sink) throws Exception { loadM3u(sink); }
 
     private void auth(Sink sink) throws Exception {
         try (JsonReader r = reader(apiUrl(null))) {

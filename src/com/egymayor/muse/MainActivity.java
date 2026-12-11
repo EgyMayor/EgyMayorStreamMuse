@@ -303,10 +303,15 @@ public class MainActivity extends Activity {
         return ids;
     }
 
+    private static final String[] STAGE_NAMES = {"live channels", "movies", "series"};
+
     /**
-     * DB-first loading: UI queries SQLite instantly (whatever is already
-     * stored), each server refreshes in the background streaming rows
-     * into the DB in one transaction. Nothing large ever enters RAM.
+     * DB-first, staged loading: whatever is already stored shows
+     * instantly; each server then refreshes live -> movies -> series,
+     * each stage committing and publishing on its own, so the first
+     * list appears after the live stage instead of after the whole
+     * (often huge) catalogue. A failed stage keeps its old data and
+     * does not block the other stages or servers.
      */
     private void loadCatalogue() {
         final int gen = ++loadGen;
@@ -314,7 +319,7 @@ public class MainActivity extends Activity {
         final List<Account> targets = allMode
                 ? store.accounts() : java.util.Collections.singletonList(acct);
         final List<String> ids = targetIds();
-        status.setText("Loading…");
+        status.setText(db.hasData(ids) ? "Refreshing…" : "Loading live channels…");
         new Thread(() -> {
             if (db.hasData(ids) && gen == loadGen)
                 publish(gen, t0, ids, targets.size(), "refreshing…");
@@ -322,28 +327,40 @@ public class MainActivity extends Activity {
                     java.util.Collections.synchronizedList(new ArrayList<>());
             java.util.concurrent.ExecutorService pool =
                     java.util.concurrent.Executors.newFixedThreadPool(
-                            Math.min(4, Math.max(1, targets.size())));
+                            Math.min(3, Math.max(1, targets.size())));
             java.util.concurrent.CountDownLatch done =
                     new java.util.concurrent.CountDownLatch(targets.size());
-            java.util.concurrent.atomic.AtomicInteger ready =
-                    new java.util.concurrent.atomic.AtomicInteger();
             long[] lastPublish = {0};
             for (Account a : targets) {
                 pool.submit(() -> {
-                    Db.Writer w = db.new Writer(a.id);
                     try {
-                        new Api(a).loadInto(w);
-                        w.commit();
-                        int n = ready.incrementAndGet();
-                        long now = System.currentTimeMillis();
-                        if (gen == loadGen && now - lastPublish[0] > 700) {
-                            lastPublish[0] = now;
-                            publish(gen, t0, ids, targets.size(),
-                                    "refreshing " + n + "/" + targets.size() + "…");
+                        if (a.isM3u()) loadM3uStaged(a, gen, t0, ids, targets.size(),
+                                lastPublish);
+                        else for (int kind = 0; kind < 3; kind++) {
+                            Db.Writer w = db.new Writer(a.id, kind);
+                            try {
+                                new Api(a).loadStage(kind, w);
+                                w.commit();
+                            } catch (Exception e) {
+                                w.rollback();
+                                errors.add(a.name + " " + STAGE_NAMES[kind]
+                                        + ": " + friendly(e));
+                                if (kind == 0) break; // auth/server down: skip rest
+                                continue;
+                            }
+                            if (gen == loadGen) {
+                                long now = System.currentTimeMillis();
+                                // Live stage publishes immediately; later
+                                // stages debounced to avoid UI churn.
+                                if (kind == 0 || now - lastPublish[0] > 500) {
+                                    lastPublish[0] = now;
+                                    publish(gen, t0, ids, targets.size(),
+                                            a.name + ": " + STAGE_NAMES[kind] + " ready"
+                                                    + (kind < 2 ? " · loading "
+                                                            + STAGE_NAMES[kind + 1] + "…" : ""));
+                                }
+                            }
                         }
-                    } catch (Exception e) {
-                        w.rollback();
-                        errors.add(a.name + ": " + friendly(e));
                     } finally { done.countDown(); }
                     return null;
                 });
@@ -357,6 +374,37 @@ public class MainActivity extends Activity {
             else publish(gen, t0, ids, targets.size(),
                     errors.isEmpty() ? "" : "failed: " + String.join("; ", errors));
         }, "catalogue").start();
+    }
+
+    /** M3U: one interleaved file, chunk-committed so rows show early. */
+    private void loadM3uStaged(Account a, int gen, long t0, List<String> ids,
+                               int total, long[] lastPublish) {
+        Db.Writer w = db.new Writer(a.id, -1);
+        try {
+            final int[] seen = {0};
+            new Api(a).loadM3uInto(new Api.Sink() {
+                @Override public void cat(int kind, Cat c) { w.cat(kind, c); }
+                @Override public void item(Item it) {
+                    w.item(it);
+                    if (++seen[0] % 5000 == 0) {
+                        long now = System.currentTimeMillis();
+                        if (gen == loadGen && now - lastPublish[0] > 700) {
+                            lastPublish[0] = now;
+                            publish(gen, t0, ids, total,
+                                    a.name + ": loading " + seen[0] + "…");
+                        }
+                    }
+                }
+                @Override public void meta(String e, String c) { w.meta(e, c); }
+            });
+            w.commit();
+            if (gen == loadGen)
+                publish(gen, t0, ids, total, a.name + ": ready");
+        } catch (Exception e) {
+            w.rollback();
+            if (gen == loadGen)
+                publish(gen, t0, ids, total, a.name + " failed: " + friendly(e));
+        }
     }
 
     private void publish(int gen, long t0, List<String> ids, int total, String note) {
