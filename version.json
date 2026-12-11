@@ -1,8 +1,8 @@
 {
-  "versionCode": 26,
-  "versionName": "0.9.6",
-  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/EgyMayorStreamMuse-v0.9.6.apk",
-  "size": 5958990,
-  "sha256": "24c7f9c0fdffaa6448eefdf0807c30031a8d150f2f295b37cdca046f083213b7",
-  "notes": "Fix update dialog button pushed off-screen."
+  "versionCode": 27,
+  "versionName": "0.9.7",
+  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/EgyMayorStreamMuse-v0.9.7.apk",
+  "size": 6012238,
+  "sha256": "41e9821ad93768b7c5d791d7fff72059e8aa5b09f270c030b101db93fbd67d8d",
+  "notes": "Playback survival engines/learning, posters fix, preview right column, grid size, silent update check, category reliability, parallel server refresh, full audit fixes."
 }

@@ -17,6 +17,9 @@ import java.util.List;
 final class Db extends SQLiteOpenHelper {
     /** Serializes all catalogue writes (short transactions only). */
     static final Object WRITE_LOCK = new Object();
+    private static final String ITEM_COLS =
+            "acctId,kind,id,name,img,cat,ext,url,archive,rating,nameNorm,seq";
+    private static final String CAT_COLS = "acctId,kind,id,name,count,seq,parent";
 
     Db(Context ctx) { super(ctx, "catalogue.db", null, 1); }
 
@@ -94,6 +97,22 @@ final class Db extends SQLiteOpenHelper {
             db.execSQL("INSERT OR REPLACE INTO kv(k,v)"
                     + " VALUES('ttl_fix_095','1')");
         }
+        // One-time poster fix: rows imported by older builds may
+        // hold empty/relative img (empty field overwrote the real
+        // poster URL; backdrop_path arrays were skipped). Invalidate
+        // freshness once so every account re-imports in the
+        // background with the fixed parser; cached lists keep
+        // showing instantly meanwhile.
+        boolean posterFixed = false;
+        try (Cursor c = db.rawQuery(
+                "SELECT v FROM kv WHERE k='poster_fix_097'", null)) {
+            posterFixed = c.moveToFirst();
+        }
+        if (!posterFixed) {
+            db.execSQL("UPDATE meta SET updatedAt=0");
+            db.execSQL("INSERT OR REPLACE INTO kv(k,v)"
+                    + " VALUES('poster_fix_097','1')");
+        }
         // Sub-categories migration: parent column on cats + staging.
         for (String tbl : new String[]{"cats", "cats_stage"}) {
             boolean hasParent = false;
@@ -107,6 +126,22 @@ final class Db extends SQLiteOpenHelper {
             }
         }
         createStaging(db);
+        // Poster column must exist whatever vintage the DB is; if it
+        // had to be ALTERed in it sits at the END of the table, which
+        // is why every insert below names its columns explicitly
+        // (positional INSERT..SELECT * would silently shift img into
+        // the wrong column on such a database).
+        for (String tbl : new String[]{"items", "items_stage"}) {
+            boolean hasImg = false;
+            try (Cursor c = db.rawQuery("PRAGMA table_info(" + tbl + ")", null)) {
+                while (c.moveToNext())
+                    if ("img".equals(c.getString(1))) hasImg = true;
+            } catch (Exception ignored) { }
+            if (!hasImg) {
+                try { db.execSQL("ALTER TABLE " + tbl + " ADD COLUMN img TEXT"); }
+                catch (Exception ignored) { }
+            }
+        }
     }
 
     private static void createStaging(SQLiteDatabase db) {
@@ -192,35 +227,40 @@ final class Db extends SQLiteOpenHelper {
                 db.beginTransaction();
                 try {
                     SQLiteStatement insCat = db.compileStatement(
-                            "INSERT INTO cats_stage VALUES(?,?,?,?,?,?,?)");
+                            "INSERT INTO cats_stage(acctId,kind,id,name,count,seq,parent)"
+                            + " VALUES(?,?,?,?,?,?,?)");
                     for (Object[] r : catBatch) {
                         Cat c = (Cat) r[1];
                         insCat.clearBindings();
                         insCat.bindString(1, acctId);
                         insCat.bindLong(2, (Integer) r[0]);
-                        insCat.bindString(3, c.id);
-                        insCat.bindString(4, c.name);
+                        insCat.bindString(3, c.id == null ? "" : c.id);
+                        insCat.bindString(4, c.name == null ? "" : c.name);
                         insCat.bindLong(5, 0);
                         insCat.bindLong(6, (Integer) r[2]);
                         insCat.bindString(7, c.parent == null ? "" : c.parent);
                         insCat.executeInsert();
                     }
                     SQLiteStatement insItem = db.compileStatement(
-                            "INSERT INTO items_stage VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
+                            "INSERT INTO items_stage(acctId,kind,id,name,img,cat,ext,url,"
+                            + "archive,rating,nameNorm,seq)"
+                            + " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
                     for (Object[] r : itemBatch) {
                         Item it = (Item) r[0];
                         insItem.clearBindings();
                         insItem.bindString(1, acctId);
                         insItem.bindLong(2, it.kind);
-                        insItem.bindString(3, it.id);
-                        insItem.bindString(4, it.name);
-                        insItem.bindString(5, it.img);
-                        insItem.bindString(6, it.cat);
-                        insItem.bindString(7, it.ext);
-                        insItem.bindString(8, it.url);
+                        insItem.bindString(3, it.id == null ? "" : it.id);
+                        insItem.bindString(4, it.name == null ? "" : it.name);
+                        // bindString(null) throws: a null img must
+                        // never abort the whole catalogue import.
+                        insItem.bindString(5, it.img == null ? "" : it.img.trim());
+                        insItem.bindString(6, it.cat == null ? "" : it.cat);
+                        insItem.bindString(7, it.ext == null ? "" : it.ext);
+                        insItem.bindString(8, it.url == null ? "" : it.url);
                         insItem.bindLong(9, it.archiveDays);
                         insItem.bindDouble(10, it.rating);
-                        insItem.bindString(11, norm(it.name));
+                        insItem.bindString(11, norm(it.name == null ? "" : it.name));
                         insItem.bindLong(12, (Integer) r[1]);
                         insItem.executeInsert();
                     }
@@ -246,17 +286,21 @@ final class Db extends SQLiteOpenHelper {
                     if (kind < 0) {
                         db.delete("items", "acctId=?", new String[]{acctId});
                         db.delete("cats", "acctId=?", new String[]{acctId});
-                        db.execSQL("INSERT INTO items SELECT * FROM items_stage WHERE acctId=?",
+                        db.execSQL("INSERT INTO items(" + ITEM_COLS + ") SELECT "
+                                + ITEM_COLS + " FROM items_stage WHERE acctId=?",
                                 new String[]{acctId});
-                        db.execSQL("INSERT INTO cats SELECT * FROM cats_stage WHERE acctId=?",
+                        db.execSQL("INSERT INTO cats(" + CAT_COLS + ") SELECT "
+                                + CAT_COLS + " FROM cats_stage WHERE acctId=?",
                                 new String[]{acctId});
                     } else {
                         String k = String.valueOf(kind);
                         db.delete("items", "acctId=? AND kind=?", new String[]{acctId, k});
                         db.delete("cats", "acctId=? AND kind=?", new String[]{acctId, k});
-                        db.execSQL("INSERT INTO items SELECT * FROM items_stage"
+                        db.execSQL("INSERT INTO items(" + ITEM_COLS + ") SELECT "
+                                + ITEM_COLS + " FROM items_stage"
                                 + " WHERE acctId=? AND kind=?", new String[]{acctId, k});
-                        db.execSQL("INSERT INTO cats SELECT * FROM cats_stage"
+                        db.execSQL("INSERT INTO cats(" + CAT_COLS + ") SELECT "
+                                + CAT_COLS + " FROM cats_stage"
                                 + " WHERE acctId=? AND kind=?", new String[]{acctId, k});
                     }
                     deleteStagingLocked();
@@ -271,11 +315,20 @@ final class Db extends SQLiteOpenHelper {
                                 + " AND items.cat=cats.id) WHERE acctId=? AND kind=?",
                                 new String[]{acctId, String.valueOf(kind)});
                     }
-                    if (!expiry.isEmpty() || !connections.isEmpty() || kind == 0)
-                        db.execSQL("INSERT OR REPLACE INTO meta"
-                                + "(acctId,expiry,connections,updatedAt) VALUES(?,?,?,"
-                                + "COALESCE((SELECT updatedAt FROM meta WHERE acctId=?),0))",
-                                new String[]{acctId, expiry, connections, acctId});
+                    // Never wipe known expiry/connections with an
+                    // empty auth result (auth may fail while streams
+                    // succeed); only overwrite fields we actually got.
+                    db.execSQL("INSERT OR IGNORE INTO meta"
+                            + "(acctId,expiry,connections,updatedAt)"
+                            + " VALUES(?,'','',0)",
+                            new String[]{acctId});
+                    if (!expiry.isEmpty())
+                        db.execSQL("UPDATE meta SET expiry=? WHERE acctId=?",
+                                new String[]{expiry, acctId});
+                    if (!connections.isEmpty())
+                        db.execSQL("UPDATE meta SET connections=?"
+                                + " WHERE acctId=?",
+                                new String[]{connections, acctId});
                     db.setTransactionSuccessful();
                 } finally {
                     db.endTransaction();
@@ -300,6 +353,73 @@ final class Db extends SQLiteOpenHelper {
             db.delete("items_stage", "acctId=?", new String[]{acctId});
             db.delete("cats_stage", "acctId=?", new String[]{acctId});
             db.delete("meta", "acctId=?", new String[]{acctId});
+            try {
+                db.execSQL("CREATE TABLE IF NOT EXISTS kv"
+                        + "(k TEXT PRIMARY KEY,v TEXT)");
+                db.delete("kv", "k LIKE ?",
+                        new String[]{"stage_" + acctId + "_%"});
+            } catch (Exception ignored) { }
+        }
+    }
+
+    /** Per-stage freshness: a stage that succeeded within the TTL
+     *  is not re-downloaded when another stage keeps failing. */
+    boolean stageFresh(String acctId, int kind, long ttlMs) {
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT v FROM kv WHERE k=?",
+                new String[]{"stage_" + acctId + "_" + kind})) {
+            if (!c.moveToFirst()) return false;
+            long at = Long.parseLong(c.getString(0));
+            long now = System.currentTimeMillis();
+            return at > 0 && at <= now && now - at < ttlMs;
+        } catch (Exception e) { return false; }
+    }
+
+    void markStage(String acctId, int kind) {
+        synchronized (WRITE_LOCK) {
+            SQLiteDatabase db = getWritableDatabase();
+            db.execSQL("CREATE TABLE IF NOT EXISTS kv"
+                    + "(k TEXT PRIMARY KEY,v TEXT)");
+            db.execSQL("INSERT OR REPLACE INTO kv(k,v) VALUES(?,?)",
+                    new String[]{"stage_" + acctId + "_" + kind,
+                            String.valueOf(System.currentTimeMillis())});
+        }
+    }
+
+    /** Persist episodes (kind 3) so Continue/Favourites keys for
+     *  episodes resolve via byKey like every other item. */
+    void saveEpisodes(String acctId, String rawCat, List<Item> eps) {
+        if (eps == null || eps.isEmpty()) return;
+        synchronized (WRITE_LOCK) {
+            SQLiteDatabase db = getWritableDatabase();
+            db.beginTransaction();
+            try {
+                SQLiteStatement ins = db.compileStatement(
+                        "INSERT INTO items(" + ITEM_COLS + ")"
+                        + " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
+                int seq = 0;
+                for (Item it : eps) {
+                    db.delete("items", "acctId=? AND kind=3 AND id=?",
+                            new String[]{acctId, it.id});
+                    ins.clearBindings();
+                    ins.bindString(1, acctId);
+                    ins.bindLong(2, 3);
+                    ins.bindString(3, it.id == null ? "" : it.id);
+                    ins.bindString(4, it.name == null ? "" : it.name);
+                    ins.bindString(5, it.img == null ? "" : it.img.trim());
+                    ins.bindString(6, rawCat == null ? "" : rawCat);
+                    ins.bindString(7, it.ext == null ? "" : it.ext);
+                    ins.bindString(8, it.url == null ? "" : it.url);
+                    ins.bindLong(9, 0);
+                    ins.bindDouble(10, it.rating);
+                    ins.bindString(11, norm(it.name == null ? "" : it.name));
+                    ins.bindLong(12, seq++);
+                    ins.executeInsert();
+                }
+                db.setTransactionSuccessful();
+            } finally {
+                db.endTransaction();
+            }
         }
     }
 
@@ -422,13 +542,17 @@ final class Db extends SQLiteOpenHelper {
 
     private static Item read(Cursor c) {
         Item it = new Item();
-        it.acctId = c.getString(0); it.kind = c.getInt(1); it.id = c.getString(2);
-        it.name = c.getString(3); it.img = c.getString(4);
-        it.cat = c.getString(0) + "|" + c.getString(5);
-        it.ext = c.getString(6); it.url = c.getString(7);
+        it.acctId = nz(c.getString(0)); it.kind = c.getInt(1);
+        it.id = nz(c.getString(2));
+        it.name = nz(c.getString(3));
+        it.img = nz(c.getString(4)).trim(); // column 4 = img (see page())
+        it.cat = it.acctId + "|" + nz(c.getString(5));
+        it.ext = nz(c.getString(6)); it.url = nz(c.getString(7));
         it.archiveDays = c.getInt(8); it.rating = c.getDouble(9);
         return it;
     }
+
+    private static String nz(String s) { return s == null ? "" : s; }
 
     static String marks(int n) {
         StringBuilder sb = new StringBuilder();

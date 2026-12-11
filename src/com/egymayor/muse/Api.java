@@ -5,9 +5,12 @@ import android.util.JsonReader;
 import android.util.JsonToken;
 
 import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.PushbackInputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
@@ -24,7 +27,14 @@ import java.util.zip.GZIPInputStream;
 
 /**
  * Xtream Codes + M3U client. Streaming JSON (no DOM), gzip, parallel
- * catalogue fetch, friendly errors. Original clean-room implementation.
+ * catalogue fetch with retry/backoff, friendly errors. Original
+ * clean-room implementation.
+ *
+ * M3U locator forms (Account.m3u): http(s):// URL, local file path
+ * ("/storage/.../list.m3u", optionally .gz), or file:// URI.
+ * content:// URIs are NOT readable here: Api has no Context, so
+ * MainActivity must copy a picked content:// file into app storage
+ * first and store the resulting file path as the account's m3u.
  */
 final class Api {
     private static final String UA = "EgyMayorStreamMuse/0.1 (Android)";
@@ -67,36 +77,154 @@ final class Api {
     private static final String[] STREAM_ACTIONS =
             {"get_live_streams", "get_vod_streams", "get_series"};
 
+    /** Counts rows a component emitted, to decide if retry is safe. */
+    private static final class CountingSink implements Sink {
+        private final Sink inner;
+        volatile int rows;
+        CountingSink(Sink inner) { this.inner = inner; }
+        @Override public void cat(int kind, Cat c) { rows++; inner.cat(kind, c); }
+        @Override public void item(Item it) { rows++; inner.item(it); }
+        @Override public void meta(String e, String c) { inner.meta(e, c); }
+    }
+
+    private static boolean permanent(Exception e) {
+        String m = String.valueOf(e.getMessage());
+        return m.contains("HTTP 401") || m.contains("HTTP 403")
+                || m.contains("HTTP 404") || m.contains("Account status");
+    }
+
+    private static void backoff(int attempt) throws Exception {
+        // attempt 2 -> ~0.4 s, attempt 3 -> ~1 s, plus small jitter
+        // so several accounts refreshing together don't retry in lockstep.
+        long ms = (attempt == 2 ? 400 : 1000) + (long) (Math.random() * 300);
+        try { Thread.sleep(ms); }
+        catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw e;
+        }
+    }
+
     /**
      * One stage (0=live, 1=movies, 2=series) of a refresh. The caller
      * wraps each stage in its own committed DB transaction and publishes
      * the UI after it, so live channels appear without waiting for the
      * (often huge) movie/series lists. Categories fetch in parallel with
      * the stream list; sink writes are synchronized by the sink.
+     *
+     * Retry policy (3 attempts, backoff): attempt 1 is parallel;
+     * retries are SEQUENTIAL, because single-connection panels reject
+     * the second concurrent request. A component is only retried if it
+     * emitted ZERO rows — rows already streamed into the caller's
+     * staging tables cannot be un-sent, and re-streaming would
+     * duplicate them. A mid-stream failure therefore still throws and
+     * the caller rolls back to the previous catalogue, as before.
      */
     void loadStage(int kind, Sink sink) throws Exception {
-        if (kind == 0) auth(sink);
-        ExecutorService pool = Executors.newSingleThreadExecutor();
+        CountingSink catSink = new CountingSink(sink);
+        CountingSink streamSink = new CountingSink(sink);
+        Exception catFailure = null, streamFailure = null;
+        final Exception[] authFailure = {null};
+
+        // Auth (live only), categories and streams all fetch in
+        // parallel: auth used to serialise in front of live and a
+        // slow auth endpoint delayed every server's channels. An
+        // auth network failure does not fail the stage when the
+        // streams loaded; an explicitly inactive account does.
+        ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
+            Future<?> authF = kind == 0 ? pool.submit(() -> {
+                try { authWithRetry(sink); }
+                catch (Exception e) { authFailure[0] = e; }
+                return null;
+            }) : null;
             Future<?> cats = pool.submit(() -> {
-                readCats(apiUrl(CAT_ACTIONS[kind]), kind, sink);
+                readCats(apiUrl(CAT_ACTIONS[kind]), kind, catSink);
                 return null;
             });
-            readStreams(apiUrl(STREAM_ACTIONS[kind]), kind, sink);
-            try { cats.get(); }
+            try {
+                readStreams(apiUrl(STREAM_ACTIONS[kind]), kind, streamSink);
+            } catch (Exception e) { streamFailure = e; }
+            try { cats.get(); if (authF != null) authF.get(); }
             catch (java.util.concurrent.ExecutionException e) {
                 Throwable cause = e.getCause();
-                if (cause instanceof Exception) throw (Exception) cause;
+                catFailure = cause instanceof Exception
+                        ? (Exception) cause : e;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
                 throw e;
             }
         } finally { pool.shutdownNow(); }
+
+        for (int attempt = 2; attempt <= 3
+                && (catFailure != null || streamFailure != null); attempt++) {
+            boolean retryCats = catFailure != null && catSink.rows == 0
+                    && !permanent(catFailure);
+            boolean retryStreams = streamFailure != null
+                    && streamSink.rows == 0 && !permanent(streamFailure);
+            if (!retryCats && !retryStreams) break; // partial data: no safe retry
+            backoff(attempt);
+            if (retryCats) {
+                try {
+                    readCats(apiUrl(CAT_ACTIONS[kind]), kind, catSink);
+                    catFailure = null;
+                } catch (Exception e) { catFailure = e; }
+            }
+            if (retryStreams) {
+                try {
+                    readStreams(apiUrl(STREAM_ACTIONS[kind]), kind, streamSink);
+                    streamFailure = null;
+                } catch (Exception e) { streamFailure = e; }
+            }
+        }
+        if (streamFailure != null) throw streamFailure;
+        if (catFailure != null) throw catFailure;
+        if (authFailure[0] != null
+                && String.valueOf(authFailure[0].getMessage())
+                        .contains("Account status"))
+            throw authFailure[0];
+        // Other auth failures: streams are in, expiry/connections
+        // simply stay at their previously stored values.
     }
 
-    /** M3U is one interleaved file: single pass, caller chunk-commits. */
-    void loadM3uInto(Sink sink) throws Exception { loadM3u(sink); }
+    /**
+     * M3U is one interleaved file: single pass, caller chunk-commits.
+     * Remote playlists retry (3 attempts, backoff) only if the fetch
+     * failed before emitting any row; local files fail fast (a missing
+     * file will still be missing after a backoff).
+     */
+    void loadM3uInto(Sink sink) throws Exception {
+        CountingSink counting = new CountingSink(sink);
+        boolean local = isLocalM3u(acct.m3u)
+                || (acct.m3u != null && acct.m3u.trim().startsWith("content://"));
+        for (int attempt = 1; ; attempt++) {
+            try {
+                loadM3u(counting);
+                return;
+            } catch (Exception e) {
+                if (local || counting.rows > 0 || attempt >= 3) throw e;
+                backoff(attempt + 1);
+            }
+        }
+    }
+
+    /** Auth with retry; an inactive account is permanent, never retried. */
+    private void authWithRetry(Sink sink) throws Exception {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                auth(sink);
+                break;
+            } catch (Exception e) {
+                if (attempt >= 3 || permanent(e)) throw e;
+                backoff(attempt + 1);
+            }
+        }
+        if (status.length() > 0 && !status.equalsIgnoreCase("Active"))
+            throw new IOException("Account status: " + status);
+    }
 
     private void auth(Sink sink) throws Exception {
-        try (JsonReader r = reader(apiUrl(null))) {
+        String activeCons = "", maxCons = "";
+        try (JsonReader r = reader(apiUrl(null), 8000, 20000)) {
             r.beginObject();
             while (r.hasNext()) {
                 String name = r.nextName();
@@ -109,24 +237,58 @@ final class Api {
                         else if (k.equals("exp_date") && v.length() > 0 && !v.equals("null")) {
                             try {
                                 long ts = Long.parseLong(v) * 1000L;
-                                expiry = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date(ts));
+                                // exp_date 0 = no expiry, not 1970.
+                                if (ts > 0) expiry = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date(ts));
                             } catch (Exception ignored) { }
-                        } else if (k.equals("max_connections")) connections = v;
-                        else if (k.equals("active_cons") && v.length() > 0)
-                            connections = v + " / " + connections;
+                        } else if (k.equals("max_connections")) maxCons = v;
+                        else if (k.equals("active_cons")) activeCons = v;
                     }
                     r.endObject();
                 } else r.skipValue();
             }
             r.endObject();
         }
+        connections = !activeCons.isEmpty() && !maxCons.isEmpty()
+                ? activeCons + " / " + maxCons
+                : !maxCons.isEmpty() ? maxCons : activeCons;
         sink.meta(expiry, connections);
-        if (status.length() > 0 && !status.equalsIgnoreCase("Active"))
-            throw new IOException("Account status: " + status);
+        // Inactive-account check lives in authWithRetry (never retried).
+    }
+
+    /**
+     * Expiry warning for the status line, harvested from auth:
+     * "⚠ Expires in N days" within 14 days, "⚠ Expired" past due,
+     * "" when expiry is unknown or comfortably far away.
+     * Static form takes the yyyy-MM-dd string stored in Db meta, so
+     * Main can warn from cache without a fresh auth.
+     */
+    String expiryWarning() { return expiryWarning(expiry); }
+
+    static String expiryWarning(String expiryYmd) {
+        if (expiryYmd == null || expiryYmd.length() == 0) return "";
+        try {
+            java.text.SimpleDateFormat fmt =
+                    new java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US);
+            fmt.setLenient(false);
+            long exp = fmt.parse(expiryYmd.trim()).getTime();
+            java.util.Calendar today = java.util.Calendar.getInstance();
+            today.set(java.util.Calendar.HOUR_OF_DAY, 0);
+            today.set(java.util.Calendar.MINUTE, 0);
+            today.set(java.util.Calendar.SECOND, 0);
+            today.set(java.util.Calendar.MILLISECOND, 0);
+            long days = Math.round((exp - today.getTimeInMillis()) / 86400000.0);
+            if (days < 0) return "⚠ Expired";
+            if (days == 0) return "⚠ Expires today";
+            if (days == 1) return "⚠ Expires tomorrow";
+            if (days <= 14) return "⚠ Expires in " + days + " days";
+            return "";
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     private void readCats(String url, int kind, Sink sink) throws Exception {
-        try (JsonReader r = reader(url)) {
+        try (JsonReader r = reader(url, 8000, 20000)) {
             r.beginArray();
             while (r.hasNext()) {
                 Cat cat = new Cat();
@@ -146,17 +308,50 @@ final class Api {
     }
 
     private void readStreams(String url, int kind, Sink sink) throws Exception {
-        try (JsonReader r = reader(url)) {
+        try (JsonReader r = reader(url, 8000, 45000)) {
             r.beginArray();
             while (r.hasNext()) {
                 Item it = new Item(); it.kind = kind;
+                // Poster candidates by priority (lower wins), picked
+                // regardless of field order: panels routinely send
+                // several of these with all but one empty/null, and
+                // the old unconditional assignment let a later empty
+                // "cover" erase a good "stream_icon" (and vice versa).
+                // backdrop_path is usually an ARRAY (series) and is
+                // only a fallback: it is landscape fanart, not a poster.
+                String backdrop = "";
+                int imgRank = Integer.MAX_VALUE;
                 r.beginObject();
                 while (r.hasNext()) {
                     String k = r.nextName();
                     switch (k) {
                         case "stream_id": case "series_id": it.id = str(r); break;
                         case "name": case "title": it.name = str(r); break;
-                        case "stream_icon": case "cover": it.img = str(r); break;
+                        case "stream_icon": case "cover": case "movie_image":
+                        case "cover_big": case "poster": case "poster_path":
+                        case "logo": case "icon": case "image":
+                        case "thumbnail": case "thumb": {
+                            String v = strOrFirst(r);
+                            // Bare TMDB path ("/abc.jpg"): expand it;
+                            // a panel-relative path has more segments.
+                            if (k.equals("poster_path") && v.startsWith("/")
+                                    && v.indexOf('/', 1) < 0)
+                                v = "https://image.tmdb.org/t/p/w500" + v;
+                            int rank = imgRankOf(k);
+                            if (v.length() > 0 && rank < imgRank) {
+                                imgRank = rank; it.img = v;
+                            }
+                            break;
+                        }
+                        case "backdrop_path": case "backdrop":
+                        case "fanart": case "cover_path": {
+                            String v = strOrFirst(r);
+                            if (k.equals("backdrop_path") && v.startsWith("/")
+                                    && v.indexOf('/', 1) < 0)
+                                v = "https://image.tmdb.org/t/p/w780" + v;
+                            if (backdrop.length() == 0) backdrop = v;
+                            break;
+                        }
                         case "category_id": it.cat = str(r); break;
                         case "container_extension": it.ext = str(r); break;
                         case "tv_archive": if (str(r).equals("1")) it.archiveDays = Math.max(it.archiveDays, 1); break;
@@ -171,84 +366,143 @@ final class Api {
                     }
                 }
                 r.endObject();
+                if (it.img.length() == 0) it.img = backdrop;
+                it.img = normalizeImg(it.img);
                 if (it.id.length() > 0 && it.name.length() > 0) sink.item(it);
             }
             r.endArray();
         }
     }
 
+    private Item readEpisode(JsonReader r) throws Exception {
+        Item it = new Item(); it.kind = 3;
+        if (r.peek() != JsonToken.BEGIN_OBJECT) { r.skipValue(); return it; }
+        r.beginObject();
+        while (r.hasNext()) {
+            String k = r.nextName();
+            switch (k) {
+                case "id": it.id = str(r); break;
+                case "title": case "name": it.name = str(r); break;
+                case "container_extension": it.ext = str(r); break;
+                case "movie_image": case "cover":
+                case "stream_icon": case "backdrop_path": {
+                    String v = strOrFirst(r);
+                    if (it.img.length() == 0) it.img = v;
+                    break;
+                }
+                case "info": {
+                    if (r.peek() != JsonToken.BEGIN_OBJECT) {
+                        r.skipValue(); break;
+                    }
+                    r.beginObject();
+                    while (r.hasNext()) {
+                        String ik = r.nextName();
+                        if (ik.equals("movie_image") || ik.equals("cover")
+                                || ik.equals("backdrop_path")
+                                || ik.equals("stream_icon")) {
+                            String v = strOrFirst(r);
+                            if (it.img.length() == 0) it.img = v;
+                        } else r.skipValue();
+                    }
+                    r.endObject();
+                    break;
+                }
+                default: r.skipValue();
+            }
+        }
+        r.endObject();
+        return it;
+    }
+
     /** Episodes of a series, flattened in season/episode order. */
     List<Item> episodes(String seriesId) throws Exception {
         List<Item> out = new ArrayList<>();
         String url = apiUrl("get_series_info") + "&series_id=" + enc(seriesId);
-        try (JsonReader r = reader(url)) {
+        String seriesImg = "";
+        try (JsonReader r = reader(url, 8000, 30000)) {
             r.beginObject();
             while (r.hasNext()) {
-                if (!r.nextName().equals("episodes")) { r.skipValue(); continue; }
-                if (r.peek() == JsonToken.BEGIN_ARRAY) { r.skipValue(); continue; }
+                String top = r.nextName();
+                if (top.equals("info")) {
+                    // Series cover: fallback poster for episodes whose
+                    // own info block has no still/movie_image.
+                    if (r.peek() != JsonToken.BEGIN_OBJECT) { r.skipValue(); continue; }
+                    r.beginObject();
+                    while (r.hasNext()) {
+                        String k = r.nextName();
+                        if (k.equals("cover") || k.equals("movie_image")
+                                || k.equals("stream_icon")
+                                || k.equals("backdrop_path")) {
+                            String v = strOrFirst(r);
+                            if (seriesImg.length() == 0) seriesImg = v;
+                        } else r.skipValue();
+                    }
+                    r.endObject();
+                    continue;
+                }
+                if (!top.equals("episodes")) { r.skipValue(); continue; }
+                if (r.peek() == JsonToken.BEGIN_ARRAY) {
+                    // Some panels send a flat episode array.
+                    r.beginArray();
+                    while (r.hasNext()) out.add(readEpisode(r));
+                    r.endArray();
+                    continue;
+                }
+                if (r.peek() != JsonToken.BEGIN_OBJECT) {
+                    r.skipValue(); continue;
+                }
                 r.beginObject();
                 while (r.hasNext()) {
                     r.nextName(); // season number
-                    r.beginArray();
-                    while (r.hasNext()) {
-                        Item it = new Item(); it.kind = 3;
-                        r.beginObject();
-                        while (r.hasNext()) {
-                            String k = r.nextName();
-                            switch (k) {
-                                case "id": it.id = str(r); break;
-                                case "title": it.name = str(r); break;
-                                case "container_extension": it.ext = str(r); break;
-                                default: r.skipValue();
-                            }
-                        }
-                        r.endObject();
-                        out.add(it);
+                    if (r.peek() != JsonToken.BEGIN_ARRAY) {
+                        r.skipValue(); continue;
                     }
+                    r.beginArray();
+                    while (r.hasNext()) out.add(readEpisode(r));
                     r.endArray();
                 }
                 r.endObject();
             }
             r.endObject();
         }
+        for (Item it : out) {
+            if (it.img.length() == 0) it.img = seriesImg;
+            it.img = normalizeImg(it.img);
+        }
         return out;
     }
 
-    /** Now/next programme titles for a live channel, or empty string. */
-    String shortEpg(String streamId) {
-        try {
-            String url = apiUrl("get_short_epg") + "&stream_id=" + enc(streamId) + "&limit=2";
-            List<String> titles = new ArrayList<>();
-            try (JsonReader r = reader(url)) {
-                r.beginObject();
-                while (r.hasNext()) {
-                    if (!r.nextName().equals("epg_listings")) { r.skipValue(); continue; }
-                    r.beginArray();
-                    while (r.hasNext()) {
-                        r.beginObject();
-                        while (r.hasNext()) {
-                            String k = r.nextName();
-                            if (k.equals("title")) {
-                                String v = str(r);
-                                try { v = new String(Base64.decode(v, Base64.DEFAULT), StandardCharsets.UTF_8); }
-                                catch (Exception ignored) { }
-                                titles.add(v);
-                            } else r.skipValue();
-                        }
-                        r.endObject();
-                    }
-                    r.endArray();
-                }
-                r.endObject();
-            }
-            if (titles.isEmpty()) return "";
-            return "Now: " + titles.get(0) + (titles.size() > 1 ? "   Next: " + titles.get(1) : "");
-        } catch (Exception e) { return ""; }
-    }
-
+    
     /** Light speed test: auth/API latency + capped download throughput. */
     String speedTest() {
         StringBuilder sb = new StringBuilder();
+        if (acct.isM3u() && isLocalM3u(acct.m3u)) {
+            // Local playlist: report file size + read speed, no network.
+            try {
+                File f = new File(localPath(acct.m3u));
+                long t0 = System.nanoTime();
+                long total = 0;
+                try (InputStream in = openM3u()) {
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while (total < 64L * 1024 * 1024 && (n = in.read(buf)) > 0)
+                        total += n;
+                }
+                long ms = Math.max(1, (System.nanoTime() - t0) / 1_000_000);
+                sb.append("Local playlist file\n");
+                sb.append(f.getName()).append(": ").append(total / 1024)
+                  .append(" KB read in ").append(ms).append(" ms\n");
+                sb.append("Streams still come from the network; "
+                        + "this only checks the file.");
+            } catch (Exception e) {
+                sb.append("Speed test failed: ").append(e.getMessage());
+            }
+            return sb.toString();
+        }
+        if (acct.isM3u() && acct.m3u.trim().startsWith("content://")) {
+            return "This playlist is a content:// link; import the file "
+                    + "again so it can be copied into the app.";
+        }
         try {
             String url = acct.isM3u() ? acct.m3u : apiUrl("get_live_categories");
             long t0 = System.nanoTime();
@@ -258,6 +512,11 @@ final class Api {
             c.setRequestProperty("Accept-Encoding", "gzip");
             int code = c.getResponseCode();
             long ttfb = (System.nanoTime() - t0) / 1_000_000;
+            if (code < 200 || code >= 300) {
+                c.disconnect();
+                return "Speed test failed: server answered HTTP " + code
+                        + " in " + ttfb + " ms. Check the login/server.";
+            }
             InputStream in = c.getInputStream();
             if ("gzip".equalsIgnoreCase(c.getContentEncoding())) in = new GZIPInputStream(in);
             byte[] buf = new byte[16384]; long total = 0; int n;
@@ -280,24 +539,48 @@ final class Api {
         return sb.toString();
     }
 
+    /** M3U stream with gzip sniffing: local .m3u.gz files and servers
+     *  that serve a gzipped playlist without a Content-Encoding header. */
+    private InputStream openM3u() throws Exception {
+        PushbackInputStream in = new PushbackInputStream(open(acct.m3u, 10000, 45000), 2);
+        byte[] magic = new byte[2];
+        int n = in.read(magic);
+        if (n > 0) in.unread(magic, 0, n);
+        if (n == 2 && (magic[0] & 0xFF) == 0x1F && (magic[1] & 0xFF) == 0x8B)
+            return new GZIPInputStream(in);
+        return in;
+    }
+
     private void loadM3u(Sink sink) throws Exception {
         java.util.HashMap<String, Cat> cats = new java.util.HashMap<>();
-        try (BufferedReader br = new BufferedReader(new InputStreamReader(open(acct.m3u), StandardCharsets.UTF_8))) {
-            String line, name = "", group = "Other", logo = "";
-            int seq = 0;
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(openM3u(), StandardCharsets.UTF_8), 65536)) {
+            String line, name = "", group = "Other", logo = "", tvgId = "";
             while ((line = br.readLine()) != null) {
                 line = line.trim();
                 if (line.startsWith("#EXTINF")) {
-                    name = after(line, ",");
+                    name = extinfName(line);
+                    tvgId = attr(line, "tvg-id");
                     group = attr(line, "group-title");
                     if (group.length() == 0) group = "Other";
                     logo = attr(line, "tvg-logo");
+                    if (logo.length() == 0) logo = attr(line, "logo");
+                    if (logo.length() == 0) logo = attr(line, "cover");
+                    if (logo.length() == 0) logo = attr(line, "poster");
                 } else if (line.length() > 0 && !line.startsWith("#")) {
                     Item it = new Item();
-                    it.id = "m" + (seq++);
+                    // Stable id across refreshes (favourites/history
+                    // keys must survive playlist reordering): tvg-id
+                    // when present, else a hash of the stream URL.
+                    it.id = tvgId.length() > 0 ? "t" + tvgId
+                            : "m" + Integer.toHexString(
+                                    (line + "|" + name).hashCode());
                     it.name = name.length() > 0 ? name : line;
-                    it.img = logo; it.url = line;
-                    it.kind = line.contains("/movie/") ? 1 : line.contains("/series/") ? 2 : 0;
+                    it.img = normalizeImg(logo); it.url = line;
+                    String low = line.toLowerCase(Locale.US);
+                    it.kind = low.contains("/movie/") ? 1
+                            : low.contains("/series/") ? 2
+                            : (low.contains(".mp4") || low.contains(".mkv")
+                                    || low.contains(".avi")) ? 1 : 0;
                     if (!cats.containsKey(it.kind + group)) {
                         Cat cat = new Cat(); cat.id = group; cat.name = group;
                         cats.put(it.kind + group, cat);
@@ -305,41 +588,202 @@ final class Api {
                     }
                     it.cat = group;
                     sink.item(it);
-                    name = ""; logo = "";
+                    name = ""; logo = ""; tvgId = ""; group = "Other";
                 }
             }
         }
     }
 
-    private static String after(String s, String sep) {
-        int i = s.lastIndexOf(sep);
-        return i < 0 ? "" : s.substring(i + sep.length()).trim();
+    /** EXTINF display name: after the first comma OUTSIDE quotes
+     *  (names themselves may contain commas). */
+    private static String extinfName(String s) {
+        boolean inQuote = false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '"') inQuote = !inQuote;
+            else if (c == ',' && !inQuote)
+                return s.substring(i + 1).trim();
+        }
+        return "";
     }
 
     private static String attr(String s, String key) {
-        String pat = key + "=\"";
-        int i = s.indexOf(pat);
-        if (i < 0) return "";
-        int j = s.indexOf('"', i + pat.length());
-        return j < 0 ? "" : s.substring(i + pat.length(), j);
+        for (char q : new char[]{'"', '\''}) {
+            String pat = key + "=" + q;
+            int i = s.indexOf(pat);
+            if (i < 0) continue;
+            int j = s.indexOf(q, i + pat.length());
+            if (j >= 0) return s.substring(i + pat.length(), j);
+        }
+        return "";
     }
 
-    private JsonReader reader(String url) throws Exception {
-        JsonReader r = new JsonReader(new InputStreamReader(open(url), StandardCharsets.UTF_8));
+    /** Poster field priority: real poster/logo beats generic image. */
+    private static int imgRankOf(String k) {
+        switch (k) {
+            case "stream_icon": case "cover": return 0;
+            case "movie_image": case "cover_big": case "poster":
+            case "poster_path": return 1;
+            case "logo": case "icon": return 2;
+            default: return 3; // image / thumbnail / thumb
+        }
+    }
+
+    /**
+     * Clean a poster/logo URL from a panel or playlist: trim, drop
+     * junk placeholders ("null", "0"), unescape slashes, and make
+     * protocol-relative / server-relative / scheme-less values
+     * absolute (relative to this account's server, or to the M3U
+     * playlist URL). Spaces/unicode are percent-encoded later, at
+     * fetch time in Posters, so the stored value stays readable.
+     * data: URIs pass through (Posters decodes them directly).
+     */
+    String normalizeImg(String v) {
+        if (v == null) return "";
+        String s = v.trim().replace("\\/", "/");
+        if (s.length() >= 2 && ((s.startsWith("\"") && s.endsWith("\""))
+                || (s.startsWith("'") && s.endsWith("'"))))
+            s = s.substring(1, s.length() - 1).trim();
+        if (s.length() == 0 || s.equalsIgnoreCase("null")
+                || s.equals("0") || s.equalsIgnoreCase("n/a"))
+            return "";
+        if (s.startsWith("data:")) return s;
+        if (s.startsWith("//")) return "http:" + s;
+        if (s.startsWith("http://") || s.startsWith("https://")) return s;
+        // Relative to the playlist file (M3U) or the Xtream server.
+        String base = "";
+        if (acct.isM3u() && (acct.m3u.trim().startsWith("http://")
+                || acct.m3u.trim().startsWith("https://"))) {
+            String m = acct.m3u.trim();
+            int slash = m.lastIndexOf('/');
+            base = slash > 8 ? m.substring(0, slash) : m;
+        } else if (!acct.isM3u()) {
+            base = acct.base();
+        }
+        if (s.startsWith("/")) {
+            if (base.length() == 0) return "";
+            int scheme = base.indexOf("://");
+            int hostEnd = scheme < 0 ? -1 : base.indexOf('/', scheme + 3);
+            String origin = hostEnd < 0 ? base : base.substring(0, hostEnd);
+            return origin + s;
+        }
+        if (!s.contains("://")
+                && (s.indexOf('/') < 0
+                    || s.substring(0, s.indexOf('/')).indexOf('.') < 0)) {
+            // Bare path like images/poster.jpg: only usable with a
+            // base to resolve against (local-file M3U has none).
+            return base.length() > 0 ? base + "/" + s : "";
+        }
+        return "http://" + s; // scheme-less host/path
+    }
+
+    /** String value, or first non-empty string of an array value
+     *  (backdrop_path), or "" for null/object. Always consumes. */
+    private static String strOrFirst(JsonReader r) throws Exception {
+        JsonToken t = r.peek();
+        if (t == JsonToken.BEGIN_ARRAY) {
+            String first = "";
+            r.beginArray();
+            while (r.hasNext()) {
+                String v = str(r);
+                if (first.length() == 0) first = v;
+            }
+            r.endArray();
+            return first;
+        }
+        return str(r);
+    }
+
+    private JsonReader reader(String url, int connectMs, int readMs)
+            throws Exception {
+        // Buffered: JsonReader over a raw socket stream reads in
+        // tiny pieces; 64 KB buffering is a large parse speedup on
+        // 100k-row catalogues. Closing the reader closes the stream
+        // fully, which returns the connection to the keep-alive pool.
+        JsonReader r = new JsonReader(new BufferedReader(
+                new InputStreamReader(open(url, connectMs, readMs),
+                        StandardCharsets.UTF_8), 65536));
         r.setLenient(true);
         return r;
     }
 
-    private InputStream open(String url) throws Exception {
-        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-        conn.setConnectTimeout(15000);
-        conn.setReadTimeout(60000);
+    /** True for a local-file M3U locator (path or file:// URI). */
+    static boolean isLocalM3u(String m3u) {
+        if (m3u == null) return false;
+        String s = m3u.trim();
+        return s.startsWith("/") || s.startsWith("file://") || s.startsWith("file:");
+    }
+
+    /** Filesystem path for a local M3U locator, percent-decoded. */
+    private static String localPath(String m3u) {
+        String s = m3u.trim();
+        if (s.startsWith("file://")) {
+            s = s.substring(7);
+            if (!s.startsWith("/")) {
+                // file://host/path -> /path (host is meaningless locally)
+                int slash = s.indexOf('/');
+                s = slash < 0 ? "/" : s.substring(slash);
+            }
+        } else if (s.startsWith("file:")) {
+            s = s.substring(5);
+        }
+        return percentDecode(s);
+    }
+
+    private static String percentDecode(String s) {
+        if (s.indexOf('%') < 0) return s;
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '%' && i + 2 < s.length()) {
+                try {
+                    sb.append((char) Integer.parseInt(s.substring(i + 1, i + 3), 16));
+                    i += 2;
+                    continue;
+                } catch (NumberFormatException ignored) { }
+            }
+            sb.append(c);
+        }
+        return sb.toString();
+    }
+
+    private InputStream open(String url, int connectMs, int readMs)
+            throws Exception {
+        String s = url == null ? "" : url.trim();
+        if (s.startsWith("content://")) {
+            // No Context here: Main must copy the picked file into app
+            // storage and store that path instead (see class doc).
+            throw new IOException("This playlist is a content:// link. "
+                    + "Import the file again so it can be copied into the app.");
+        }
+        if (isLocalM3u(s)) {
+            File f = new File(localPath(s));
+            if (!f.isFile())
+                throw new IOException("Playlist file not found: " + f.getName());
+            return new FileInputStream(f);
+        }
+        HttpURLConnection conn = (HttpURLConnection) new URL(s).openConnection();
+        // Bounded timeouts: one slow/dead server must not hold its
+        // pool slot (or the live-first phase) for minutes. Read
+        // timeout is per-read idle time, so large lists that keep
+        // flowing are unaffected.
+        conn.setConnectTimeout(connectMs);
+        conn.setReadTimeout(readMs);
         conn.setRequestProperty("User-Agent", UA);
-        conn.setRequestProperty("Accept-Encoding", "gzip");
+        conn.setRequestProperty("Accept-Encoding", "gzip, deflate");
+        conn.setRequestProperty("Connection", "keep-alive");
         int code = conn.getResponseCode();
-        if (code < 200 || code >= 300) throw new IOException("Server answered HTTP " + code + ". Check your login.");
-        InputStream in = conn.getInputStream();
-        if ("gzip".equalsIgnoreCase(conn.getContentEncoding())) in = new GZIPInputStream(in);
+        if (code < 200 || code >= 300) {
+            conn.disconnect();
+            throw new IOException("Server answered HTTP " + code + ". Check your login.");
+        }
+        InputStream in = new java.io.BufferedInputStream(
+                conn.getInputStream(), 65536);
+        String enc = conn.getContentEncoding();
+        if ("gzip".equalsIgnoreCase(enc)) in = new GZIPInputStream(in, 65536);
+        else if ("deflate".equalsIgnoreCase(enc))
+            in = new java.util.zip.InflaterInputStream(in,
+                    new java.util.zip.Inflater(true), 65536);
         return in;
     }
 
@@ -360,49 +804,6 @@ final class Api {
         } catch (Exception e) { return ""; }
     }
 
-    static final class Prog {
-        String title = "", desc = "";
-        long start, end;
-    }
-
-    /** EPG listings (now + upcoming, and recent past for catch-up). */
-    java.util.List<Prog> epg(String streamId, int limit) {
-        java.util.List<Prog> out = new ArrayList<>();
-        try {
-            String url = apiUrl("get_short_epg") + "&stream_id=" + enc(streamId)
-                    + "&limit=" + limit;
-            try (JsonReader r = reader(url)) {
-                r.beginObject();
-                while (r.hasNext()) {
-                    if (!r.nextName().equals("epg_listings")) { r.skipValue(); continue; }
-                    r.beginArray();
-                    while (r.hasNext()) {
-                        Prog p = new Prog();
-                        r.beginObject();
-                        while (r.hasNext()) {
-                            String k = r.nextName();
-                            String v = str(r);
-                            switch (k) {
-                                case "title": p.title = b64(v); break;
-                                case "description": p.desc = b64(v); break;
-                                case "start_timestamp":
-                                    try { p.start = Long.parseLong(v) * 1000L; } catch (Exception ignored) { }
-                                    break;
-                                case "stop_timestamp":
-                                    try { p.end = Long.parseLong(v) * 1000L; } catch (Exception ignored) { }
-                                    break;
-                            }
-                        }
-                        r.endObject();
-                        out.add(p);
-                    }
-                    r.endArray();
-                }
-                r.endObject();
-            }
-        } catch (Exception ignored) { }
-        return out;
-    }
 
     private static String b64(String v) {
         try { return new String(Base64.decode(v, Base64.DEFAULT), StandardCharsets.UTF_8); }

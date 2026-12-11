@@ -91,17 +91,34 @@ final class Updater {
 
     // ---------------------------------------------------------------- entry
 
-    void autoCheck() { check(false); }
+    void autoCheck() {
+        // Honour the Settings toggle for the silent launch check —
+        // unless an update is already known, which always blocks.
+        loadKnown();
+        if (newCode <= currentCode()
+                && !sp.getBoolean("set_auto_update", true)) return;
+        check(false);
+    }
 
     void check(boolean manual) {
-        manualCheck = manual;
         synchronized (Updater.class) {
+            if (phase == Phase.CHECKING) {
+                // A manual request during the silent check upgrades
+                // it: its result/error must be reported, not silent.
+                if (manual) manualCheck = true;
+                return;
+            }
             if (phase == Phase.DOWNLOADING || phase == Phase.VERIFYING
-                    || phase == Phase.CHECKING || phase == Phase.INSTALLING) {
-                showDialog(); // already in the forced flow; just re-show the box
+                    || phase == Phase.INSTALLING
+                    || phase == Phase.AVAILABLE || phase == Phase.READY
+                    || phase == Phase.PERMISSION || phase == Phase.ERROR) {
+                // Already in the forced flow: re-show, never downgrade
+                // e.g. READY back to AVAILABLE and lose the install.
+                showDialog();
                 return;
             }
         }
+        manualCheck = manual;
         // A previously-known newer version blocks immediately, even offline.
         loadKnown();
         if (newCode > currentCode()) {
@@ -112,16 +129,10 @@ final class Updater {
             return;
         }
         setPhase(Phase.CHECKING, null);
-        if (manual) showDialog();
-        else {
-            // Avoid flashing a box on every launch when already latest:
-            // show it only if the check is still running after a grace period.
-            act.getWindow().getDecorView().postDelayed(() -> {
-                synchronized (Updater.class) {
-                    if (phase == Phase.CHECKING) showDialog();
-                }
-            }, 700);
-        }
+        // Silent check: never show the box while checking. It appears
+        // only when an update is actually found (or already known).
+        if (manual) Toast.makeText(act, "Checking for updates…",
+                Toast.LENGTH_SHORT).show();
         fetchInBackground(false);
     }
 
@@ -130,7 +141,7 @@ final class Updater {
     static void onResume(Activity a) {
         act = a;
         synchronized (Updater.class) {
-            if (phase == Phase.IDLE) return;
+            if (phase == Phase.IDLE || phase == Phase.CHECKING) return;
             if (phase == Phase.INSTALLING && installerLaunched) {
                 // Back in the old version: install was cancelled or failed.
                 installerLaunched = false;
@@ -177,8 +188,22 @@ final class Updater {
                 if (code > currentCode()) {
                     if (url.isEmpty()) throw new Exception("Version file has no download address");
                     synchronized (Updater.class) {
-                        // A different build than the cached one invalidates cache.
-                        if (!s.equalsIgnoreCase(sha)) deleteCached();
+                        if (phase == Phase.DOWNLOADING
+                                || phase == Phase.VERIFYING
+                                || phase == Phase.INSTALLING) {
+                            // Never mutate URL/SHA under a running
+                            // download; the next check picks it up.
+                            refreshUi(true);
+                            return;
+                        }
+                        // A different build invalidates cached APK
+                        // AND any partial download (resuming a new
+                        // file onto an old .part can never verify).
+                        if (!s.equalsIgnoreCase(sha)) {
+                            deleteCached();
+                            try { partFile().delete(); }
+                            catch (Exception ignored) { }
+                        }
                         newCode = code; newName = name; apkUrl = url; sha = s;
                         expectedSize = size;
                     }
@@ -203,7 +228,12 @@ final class Updater {
                     refreshUi(true);
                     return;
                 }
-                // Unknown state: forced semantics — block with Retry / Close.
+                if (!manualCheck) {
+                    // Auto-check failure is silent: no box, retry next launch.
+                    // Forced blocking starts once an update is known.
+                    synchronized (Updater.class) { phase = Phase.IDLE; }
+                    return;
+                }
                 setPhase(Phase.ERROR, "Could not check for updates: " + friendly(e)
                         + "\nCheck your internet connection, then Retry.");
                 postShow();
@@ -283,6 +313,13 @@ final class Updater {
                     fos.flush();
                 } finally { conn.disconnect(); }
 
+                if (expectedSize > 0 && downloaded > expectedSize) {
+                    // Longer than the real file: the .part is corrupt
+                    // (e.g. resumed across versions); start clean.
+                    try { part.delete(); } catch (Exception ignored) { }
+                    throw new Exception("Download was corrupt and has "
+                            + "been cleared. Retry to fetch it again.");
+                }
                 if (expectedSize > 0 && downloaded != expectedSize)
                     throw new Exception("Download incomplete (" + mb(downloaded)
                             + " of " + mb(expectedSize) + "). Retry to resume.");
@@ -326,10 +363,10 @@ final class Updater {
     // --------------------------------------------------------------- verify
 
     private void verify(File apk, String expectedSha) throws Exception {
-        if (expectedSha != null && expectedSha.length() == 64) {
-            if (!sha256(apk).equalsIgnoreCase(expectedSha))
-                throw new Exception("Downloaded file does not match its SHA-256, rejected");
-        }
+        if (expectedSha == null || expectedSha.length() != 64)
+            throw new Exception("Version file has no SHA-256, rejected");
+        if (!sha256(apk).equalsIgnoreCase(expectedSha))
+            throw new Exception("Downloaded file does not match its SHA-256, rejected");
         PackageManager pm = act.getPackageManager();
         PackageInfo info = pm.getPackageArchiveInfo(apk.getAbsolutePath(),
                 PackageManager.GET_SIGNING_CERTIFICATES);
@@ -479,7 +516,13 @@ final class Updater {
             dialog.setCanceledOnTouchOutside(false); // touch outside does nothing
             dialog.getWindow().setBackgroundDrawable(
                     new android.graphics.drawable.ColorDrawable(0));
-            dialog.show();
+            try {
+                dialog.show();
+            } catch (Exception e) {
+                // Activity backgrounded/finishing: onResume re-shows.
+                dialog = null;
+                return;
+            }
             // Keep a reference to the version line for refreshUi.
             root.setTag(ver);
             dialog.getWindow().getDecorView().setTag(root);

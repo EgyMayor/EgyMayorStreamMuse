@@ -18,9 +18,9 @@ public class Receivers extends BroadcastReceiver {
     private static final long DAY_MS = 24L * 60 * 60 * 1000;
     private static final long TTL_MS = 6L * 60 * 60 * 1000;
 
-    static void schedule(Context ctx, boolean enabled) {
+    static boolean schedule(Context ctx, boolean enabled) {
         AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
-        if (am == null) return;
+        if (am == null) return false;
         PendingIntent pi = PendingIntent.getBroadcast(ctx, 7,
                 new Intent(ctx, Receivers.class).setAction("com.egymayor.muse.DAILY"),
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
@@ -30,6 +30,7 @@ public class Receivers extends BroadcastReceiver {
         } else {
             am.cancel(pi);
         }
+        return true;
     }
 
     @Override public void onReceive(Context ctx, Intent intent) {
@@ -51,28 +52,78 @@ public class Receivers extends BroadcastReceiver {
             try {
                 Db db = new Db(ctx);
                 long now = System.currentTimeMillis();
+                java.util.List<Account> stale = new java.util.ArrayList<>();
                 for (Account a : store.accounts()) {
                     long updated = db.lastRefresh(a.id);
-                    if (updated > 0 && updated <= now && now - updated < TTL_MS && db.hasData(a.id))
+                    if (updated > 0 && updated <= now
+                            && now - updated < TTL_MS && db.hasData(a.id))
                         continue; // fresh enough: respect TTL
-                    boolean ok = true;
-                    if (a.isM3u()) {
-                        Db.Writer w = db.new Writer(a.id, -1);
-                        try { new Api(a).loadM3uInto(w); w.commit(); }
-                        catch (Exception e) { w.rollback(); ok = false; }
-                    } else {
-                        for (int kind = 0; kind < 3; kind++) {
-                            Db.Writer w = db.new Writer(a.id, kind);
-                            try { new Api(a).loadStage(kind, w); w.commit(); }
-                            catch (Exception e) {
-                                w.rollback(); ok = false;
-                                if (kind == 0) break;
-                            }
-                        }
-                    }
-                    if (ok) db.markRefreshed(a.id);
+                    stale.add(a);
                 }
+                // All stale servers concurrently (cap 4 in the
+                // background), live stage of every server first.
+                java.util.concurrent.ExecutorService pool =
+                        java.util.concurrent.Executors.newFixedThreadPool(
+                                Math.min(4, Math.max(1, stale.size())));
+                java.util.Map<String, Boolean> okById =
+                        new java.util.concurrent.ConcurrentHashMap<>();
+                for (Account a : stale) okById.put(a.id, true);
+                try {
+                    for (int phase = 0; phase < 3; phase++) {
+                        final int kind = phase;
+                        java.util.List<Account> tasks =
+                                new java.util.ArrayList<>();
+                        for (Account a : stale) {
+                            if (a.isM3u() && kind > 0) continue;
+                            if (db.stageFresh(a.id,
+                                    a.isM3u() ? -1 : kind, TTL_MS)
+                                    && db.hasData(a.id)) continue;
+                            tasks.add(a);
+                        }
+                        java.util.concurrent.CountDownLatch done =
+                                new java.util.concurrent.CountDownLatch(
+                                        tasks.size());
+                        for (Account a : tasks) {
+                            pool.submit(() -> {
+                                try {
+                                    if (a.isM3u()) {
+                                        Db.Writer w = db.new Writer(a.id, -1);
+                                        try {
+                                            new Api(a).loadM3uInto(w);
+                                            w.commit();
+                                            db.markStage(a.id, -1);
+                                        } catch (Exception e) {
+                                            w.rollback();
+                                            okById.put(a.id, false);
+                                        }
+                                    } else {
+                                        Db.Writer w = db.new Writer(a.id, kind);
+                                        try {
+                                            new Api(a).loadStage(kind, w);
+                                            w.commit();
+                                            db.markStage(a.id, kind);
+                                        } catch (Exception e) {
+                                            w.rollback();
+                                            okById.put(a.id, false);
+                                        }
+                                    }
+                                } finally {
+                                    done.countDown();
+                                }
+                                return null;
+                            });
+                        }
+                        done.await();
+                    }
+                } finally {
+                    pool.shutdown();
+                }
+                for (Account a : stale)
+                    if (Boolean.TRUE.equals(okById.get(a.id)))
+                        db.markRefreshed(a.id);
             } catch (Exception ignored) {
+                // Best-effort background work; the next launch or
+                // daily run retries whatever is still stale.
             } finally {
                 pending.finish();
             }

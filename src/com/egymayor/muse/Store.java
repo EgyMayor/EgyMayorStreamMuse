@@ -27,8 +27,13 @@ import javax.crypto.spec.GCMParameterSpec;
 final class Store {
     private static final String ALIAS = "egymayor_muse_vault";
     private final SharedPreferences sp;
-    final Set<String> favs = new HashSet<>();
-    final Set<String> watched = new HashSet<>();
+    // Insertion-ordered: favourites "Provider order" = added order,
+    // "Newest added" = reverse. Synchronized: UI toggles while
+    // background threads iterate snapshots.
+    final Set<String> favs = java.util.Collections.synchronizedSet(
+            new java.util.LinkedHashSet<>());
+    final Set<String> watched = java.util.Collections.synchronizedSet(
+            new java.util.LinkedHashSet<>());
 
     Store(Context ctx) {
         sp = ctx.getSharedPreferences("muse", Context.MODE_PRIVATE);
@@ -45,7 +50,7 @@ final class Store {
 
     private void saveSet(String k, Set<String> in) {
         JSONArray a = new JSONArray();
-        for (String s : in) a.put(s);
+        synchronized (in) { for (String s : in) a.put(s); }
         sp.edit().putString(k, a.toString()).apply();
     }
 
@@ -84,6 +89,16 @@ final class Store {
 
     void saveAccounts(java.util.List<Account> list) {
         try {
+            // If the stored blob no longer decrypts (keystore reset),
+            // keep a copy before overwriting it, never silently
+            // destroy the only copy of the user's accounts.
+            String enc = sp.getString("accts", null);
+            if (enc != null && !sp.contains("accts_backup")) {
+                try { decrypt(enc); }
+                catch (Exception bad) {
+                    sp.edit().putString("accts_backup", enc).apply();
+                }
+            }
             JSONArray arr = new JSONArray();
             for (Account a : list) arr.put(toJson(a));
             sp.edit().putString("accts", encrypt(arr.toString())).apply();
@@ -114,15 +129,42 @@ final class Store {
 
     /** Add or replace (same server+user, or same m3u) an account. Returns it. */
     Account upsertAccount(Account a) {
+        a.server = normalizeServer(a.server);
+        if (a.name == null || a.name.trim().isEmpty())
+            a.name = "My account";
         java.util.List<Account> list = accounts();
         for (Account e : list) {
             boolean same = a.isM3u() ? a.m3u.equals(e.m3u)
-                    : a.server.equals(e.server) && a.user.equals(e.user);
-            if (same) { a.id = e.id; list.set(list.indexOf(e), a); saveAccounts(list); return a; }
+                    : normalizeServer(a.server).equals(
+                            normalizeServer(e.server))
+                            && a.user.equals(e.user);
+            if (same) {
+                a.id = e.id;
+                // Re-login/import must not erase a custom name.
+                if ("My account".equals(a.name)
+                        && e.name != null && !e.name.isEmpty())
+                    a.name = e.name;
+                list.set(list.indexOf(e), a);
+                saveAccounts(list);
+                return a;
+            }
         }
         if (a.id.length() == 0) a.id = newId();
         list.add(a); saveAccounts(list);
         return a;
+    }
+
+    /** Strip a pasted /player_api.php suffix and trailing slashes. */
+    static String normalizeServer(String s) {
+        if (s == null) return "";
+        String v = s.trim();
+        int q = v.indexOf('?');
+        if (q > 0 && v.contains("player_api.php")) v = v.substring(0, q);
+        while (v.endsWith("/")) v = v.substring(0, v.length() - 1);
+        if (v.endsWith("/player_api.php"))
+            v = v.substring(0, v.length() - "/player_api.php".length());
+        while (v.endsWith("/")) v = v.substring(0, v.length() - 1);
+        return v;
     }
 
     void removeAccount(String id) {
@@ -235,11 +277,48 @@ final class Store {
         sp.edit().putStringSet("hidden_cats", s).apply();
     }
 
-    void clearHistory() { sp.edit().remove("hist").apply(); }
+    void clearHistory() {
+        // Also clear resume points + watched marks, or "cleared"
+        // history still prompts to resume everywhere.
+        SharedPreferences.Editor e = sp.edit().remove("hist");
+        for (String k : sp.getAll().keySet())
+            if (k.startsWith("pos_")) e.remove(k);
+        e.apply();
+        watched.clear();
+        saveSet("watched", watched);
+    }
     void clearFavs() { favs.clear(); saveSet("favs", favs); }
+
+    /**
+     * Privacy fingerprint for history/favourites backup: identifies
+     * the account in an exported file without server/user/pass/URL.
+     * Xtream: SHA-256(normalisedServer|user), first 16 hex chars
+     * (see BackupCrypto.fingerprint for the normalisation rules).
+     * M3U accounts have no server+user pair, so the playlist locator
+     * is hashed instead — otherwise every M3U account would share
+     * one fingerprint and histories would cross-contaminate.
+     */
+    public static String fingerprint(Account a) {
+        if (a == null) return "";
+        return a.isM3u() ? BackupCrypto.fingerprintM3u(a.m3u)
+                : BackupCrypto.fingerprint(a.server, a.user);
+    }
 
     // ---- Settings ----
     String setting(String k, String def) { return sp.getString("set_" + k, def); }
+
+    /** Poster network mode: "Off" / "Idle" (default) / "Always". */
+    String posterMode() {
+        String m = setting("poster_mode", "Idle");
+        return "Off".equals(m) || "Always".equals(m) ? m : "Idle";
+    }
+
+    /** Persist poster mode and apply it live. */
+    void setPosterMode(String m) {
+        String v = "Off".equals(m) || "Always".equals(m) ? m : "Idle";
+        setSetting("poster_mode", v);
+        Posters.setMode(v);
+    }
     void setSetting(String k, String v) { sp.edit().putString("set_" + k, v).apply(); }
     boolean settingBool(String k, boolean def) { return sp.getBoolean("set_" + k, def); }
     void setSettingBool(String k, boolean v) { sp.edit().putBoolean("set_" + k, v).apply(); }

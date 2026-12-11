@@ -32,7 +32,7 @@ import java.util.List;
 
 /**
  * EgyMayorStreamMuse — clean-room IPTV player built from the lessons of
- * EgyMayor Stream + Shamel analysis: performance first, EPG now/next,
+ * EgyMayor Stream + Shamel analysis: performance first,
  * Arabic-aware search, encrypted credentials, red brand accent.
  */
 public class MainActivity extends Activity {
@@ -51,9 +51,19 @@ public class MainActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
 
     private TextView status;
+    private LinearLayout itemsLoading; // badge over the items area
+    private TextView itemsLoadingText;
+    // Latest-wins token for every items query (category / search /
+    // favourites / continue / background publish). A query result is
+    // applied only while its token is still the newest; starting a
+    // newer query never cancels the state change that asked for it.
+    private volatile long itemsToken;
+    private volatile long catsToken;
+    private long loadingPageToken = -1;
+    private String pendingBindStatus; // e.g. "%d result(s) for ..." after bind
     private ListView catList, itemList;
     private android.widget.GridView itemGrid;
-    private Button sortBtn, viewBtn;
+    private Button sortBtn, viewBtn, gridBtn;
     private EditText search;
     private int tab; // 0 live 1 movies 2 series 3 favourites
     // Stable identity: adapters bind to this list once and are only
@@ -70,6 +80,33 @@ public class MainActivity extends Activity {
     private String selCat = null;
     private int selSpecial; // 0 none, 1 favourites, 2 continue (per section)
     private long searchGen;
+    // PIN: locked category ids ("acctId|catId", the lock_<id> setting
+    // keys) known from category loads; a category unlocked by PIN this
+    // session stays visible to search/favourites, others never leak.
+    private final java.util.Set<String> lockedCatIds =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+    private final java.util.Set<String> unlockedCatIds =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+    private boolean pinUnlockedThisSession;
+    // Enter in search = search every account until the query is cleared.
+    private boolean searchAllAccounts;
+    private Button sizeBtn;
+    private String posterMode = "Idle";
+    // Failure banner state (per-account, announced once per load).
+    private LinearLayout bannerRow;
+    private TextView bannerText;
+    private final java.util.Map<String, String> failedAccts =
+            new java.util.LinkedHashMap<>(); // acctId -> "name: error"
+    private final java.util.Set<String> failureAnnounced =
+            new java.util.HashSet<>();
+    private int loadGen;
+    // Continue rows: watched-at per key, filled by refreshKeyItems.
+    private final java.util.Map<String, Long> histAtByKey =
+            new java.util.HashMap<>();
+    // Series episodes cached per series for the session.
+    private final java.util.Map<String, List<Item>> episodeCache =
+            new java.util.HashMap<>();
+    private char[] pendingExportPass; // encrypted-export password, one use
 
     // Screen tracking for proper Back navigation (content views are
     // swapped manually, so the framework back stack knows nothing).
@@ -91,17 +128,79 @@ public class MainActivity extends Activity {
     // at once; a superseded loadCatalogue must not abort other servers).
     private static final java.util.Set<String> refreshing =
             java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+    // Per-server refresh progress for the status line.
+    private final java.util.Map<String, String> serverProgress =
+            new java.util.LinkedHashMap<>();
+
+    private boolean cleanExitNoted;
+
+    /** First successful render = this start was not a failed start. */
+    private void noteCleanExitOnce() {
+        if (cleanExitNoted) return;
+        cleanExitNoted = true;
+        ui.post(() -> Crash.noteCleanExit(this));
+    }
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        Crash.install(this);
+        Crash.noteStart(this);
+        boolean recover = Crash.shouldRecover(this);
         store = new Store(this);
         db = new Db(this);
+        Posters.init(this);
+        posterMode = store.setting("poster_mode", "Idle");
         acct = store.account();
         allMode = "all".equals(store.activeId()) && store.accounts().size() > 1;
         if (acct == null) showLogin();
         else if (store.settingBool("dashboard", false)) showDashboard(false);
         else showHome(true);
+        if (recover) showRecoveryDialog();
+        // Re-arm the daily alarm (lost on app update / OEM cleanup).
+        if (store.settingBool("daily_update", false))
+            Receivers.schedule(this, true);
         new Updater(this).autoCheck(); // forced update check every launch
+    }
+
+    /**
+     * Two failed starts in a row: offer the safe recovery subset —
+     * clear the catalogue cache and/or dead marks. Accounts,
+     * favourites, history and settings are never touched.
+     */
+    private void showRecoveryDialog() {
+        new AlertDialog.Builder(this)
+                .setTitle("The app didn't start cleanly last time")
+                .setMessage("Clearing the saved lists usually fixes a "
+                        + "crash loop. Your accounts, favourites and "
+                        + "history are kept; lists download again.")
+                .setItems(new String[]{
+                        "Clear saved lists + reset dead channels",
+                        "Reset dead channels only",
+                        "Keep everything"},
+                        (d, w) -> {
+                            if (w == 2) return;
+                            Learn.resetDead(store);
+                            if (w == 0) {
+                                episodeCache.clear();
+                                new Thread(() -> {
+                                    for (Account a : store.accounts())
+                                        db.deleteAccount(a.id);
+                                    ui.post(() -> {
+                                        Toast.makeText(this,
+                                                "Saved lists cleared — "
+                                                        + "downloading again",
+                                                Toast.LENGTH_LONG).show();
+                                        if (screen == SCR_HOME)
+                                            loadCatalogue(true);
+                                    });
+                                }, "recover").start();
+                            } else {
+                                Toast.makeText(this,
+                                        "Dead channel marks cleared",
+                                        Toast.LENGTH_SHORT).show();
+                            }
+                        })
+                .setNegativeButton("Later", null).show();
     }
 
     @Override protected void onDestroy() {
@@ -232,70 +331,150 @@ public class MainActivity extends Activity {
     }
 
     // ---------- Category selection ----------
-    private int catFocusGen;
-    private boolean suppressCatFocus;
+    // Programmatic setSelection() (applyCategory / applyCatFilter)
+    // fires onItemSelected asynchronously. Suppress only that exact
+    // echo: same position, shortly after, and with no intervening
+    // user D-pad/touch input on the category list. A genuine user
+    // move to the same row afterwards is never suppressed.
+    private int suppressCatPos = -1;
+    private long suppressCatAt;
+    private long catUserInputAt;
+    private long catFocusGainAt;
+    private int catFocusGainPos = -1;
+    private long catStateSeq; // bumped on every applied selection
 
-    /**
-     * Select a category row (0 = All) and update items immediately.
-     * Used by click/touch/mouse and by D-pad focus (debounced by the
-     * caller). Clears global search first: the search query ignores
-     * category, which made category taps look dead while searching.
-     */
-    private void selectCategory(int pos, boolean fromFocus) {
-        catFocusGen++; // cancel any pending focus selection
-        if (pos == 0 || pos == 1) {
-            selSpecial = pos + 1;
-            applyCategory(null, pos == 0 ? "★ Favourites" : "↺ Continue", pos);
-            return;
-        }
-        selSpecial = 0;
-        final String newSel;
-        final String label;
-        if (pos == 2) { newSel = null; label = "All"; }
-        else {
-            if (pos - 3 >= shownCats.size()) return;
-            Cat c = shownCats.get(pos - 3);
-            if (store.settingBool("lock_" + c.id, false) && store.hasPin()) {
-                if (fromFocus) {
-                    if (status != null) status.setText(
-                            "🔒 " + c.name.trim() + " — press OK to unlock");
-                    return;
-                }
-                askPin(() -> applyCategory(c.id, c.name, pos));
-                return;
-            }
-            newSel = c.id; label = c.name;
-        }
-        applyCategory(newSel, label, pos);
+    private void programmaticCatSelection(int pos, boolean fromTop, int top) {
+        if (catList == null || pos < 0) return;
+        suppressCatPos = pos;
+        suppressCatAt = System.currentTimeMillis();
+        if (fromTop) catList.setSelectionFromTop(pos, top);
+        else catList.setSelection(pos);
     }
 
-    private void applyCategory(String newSel, String label, int pos) {
+    private boolean isCatSelectionEcho(int pos) {
+        return pos == suppressCatPos
+                && catUserInputAt <= suppressCatAt
+                && System.currentTimeMillis() - suppressCatAt < 1000;
+    }
+
+    /**
+     * Select a category row (0 Favourites, 1 Continue, 2 All, 3+
+     * categories) and update items IMMEDIATELY and synchronously:
+     * state changes first, then one latest-wins query. No debounce:
+     * the old 300 ms focus debounce dropped the selection whenever
+     * focus left the category list inside the window (fast D-pad
+     * Right), and its captured position could point at a different
+     * category after a background category refresh. Focus-select and
+     * click-select both land here; a click right after a focus
+     * select simply re-queries the same category (latest wins),
+     * it cannot cancel it. Clears global search first: the search
+     * query ignores category, which made category taps look dead
+     * while searching.
+     */
+    private void selectCategory(int pos, boolean fromFocus) {
+        if (pos == 0 || pos == 1) {
+            applyCategory(null, pos == 0 ? "★ Favourites" : "↺ Continue",
+                    pos, pos + 1);
+            return;
+        }
+        if (pos == 2) { applyCategory(null, "All", pos, 0); return; }
+        if (pos - 3 >= shownCats.size() || pos < 0) {
+            // List shrank under the finger/remote: say so, resync.
+            if (status != null) status.setText(
+                    "Category list changed — pick again");
+            refreshCats();
+            return;
+        }
+        Cat c = shownCats.get(pos - 3);
+        if (isLockedCat(c.id)) {
+            if (fromFocus) {
+                if (status != null) status.setText(
+                        "🔒 " + c.name.trim() + " — press OK to unlock");
+                return;
+            }
+            final long seq = catStateSeq;
+            askPin(c.id, () -> {
+                // Apply only if nothing else was selected meanwhile.
+                if (seq == catStateSeq)
+                    applyCategory(c.id, c.name, pos, 0);
+            });
+            return;
+        }
+        applyCategory(c.id, c.name, pos, 0);
+    }
+
+    /** Label of the current selection, for status lines. */
+    private String currentSelectionLabel() {
+        if (selSpecial == 1) return "★ Favourites";
+        if (selSpecial == 2) return "↺ Continue";
+        if (selCat == null) return "All";
+        for (Cat c : allCats)
+            if (selCat.equals(c.id)) return c.name.trim();
+        return "Category";
+    }
+
+    /** Locked = lock_<acctId|catId> set, PIN exists, not unlocked yet. */
+    private boolean isLockedCat(String catId) {
+        return catId != null && store.hasPin()
+                && !unlockedCatIds.contains(catId)
+                && (lockedCatIds.contains(catId)
+                        || store.settingBool("lock_" + catId, false));
+    }
+
+    /** Item.cat is "acctId|catId", same shape as Cat.id. */
+    private boolean itemLocked(Item it) {
+        return it != null && isLockedCat(it.cat);
+    }
+
+    private void applyCategory(String newSel, String label, int pos,
+            int special) {
+        catStateSeq++;
+        searchAllAccounts = false;
         selCat = newSel;
+        selSpecial = special; // only now: a cancelled PIN changes nothing
+        // A fresh selection always starts at the top of its list: a
+        // background publish must not lend it its scroll offset.
+        restoreOffset = 0;
+        preserveNextBind = false;
+        restoreItemsPending = false;
         updateSearchHints();
         if (search != null && search.getText().length() > 0) {
             search.setText("");
             searchGen++; // drop the watcher's delayed doSearch
         }
         stopPreview(false);
+        previewItem = null;
+        previewClickKey = "";
         if (catList != null) {
-            suppressCatFocus = true;
-            catList.setSelection(pos);
+            if (catList.getSelectedItemPosition() != pos)
+                programmaticCatSelection(pos, false, 0);
             catList.invalidateViews();
-            ui.post(() -> suppressCatFocus = false);
         }
         if (status != null && label != null)
             status.setText(label.trim());
         refreshItems(); // re-select also refreshes
     }
 
+    /** Show/hide the loading badge over the items area. */
+    private void setItemsLoading(boolean on, String label) {
+        if (itemsLoading == null) return;
+        if (on && label != null && itemsLoadingText != null)
+            itemsLoadingText.setText(label);
+        itemsLoading.setVisibility(on ? View.VISIBLE : View.GONE);
+    }
+
     // ---------- Live channel preview ----------
+    private LinearLayout previewCol; // reserved right column (Live only)
     private android.widget.FrameLayout previewBox;
     private android.view.SurfaceView previewSurface;
     private TextView previewTitle;
     private Button previewMute;
     private androidx.media3.exoplayer.ExoPlayer previewPlayer;
     private String previewKey = "";
+    private String previewUrl = ""; // actual URL the preview is playing
+    private int previewPlayerGen;   // invalidates handed-over listener
     private Item previewItem;
+    private String previewClickKey = ""; // item whose preview a click started
     private boolean previewMuted = true;
     private int previewFmt;
     private final Runnable previewStart = () -> {
@@ -322,7 +501,7 @@ public class MainActivity extends Activity {
         previewItem = it;
         previewKey = it.key();
         previewFmt = 0;
-        previewBox.setVisibility(View.VISIBLE);
+        updatePreviewColumn();
         if (previewTitle != null)
             previewTitle.setText(it.name + "  ·  preview"
                     + (previewMuted ? " (muted)" : "")
@@ -330,6 +509,7 @@ public class MainActivity extends Activity {
         playPreviewUrl(it);
     }
 
+    
     private void playPreviewUrl(Item it) {
         try {
             if (previewPlayer == null) {
@@ -350,6 +530,7 @@ public class MainActivity extends Activity {
                                 .setBufferDurationsMs(2000, 8000, 800, 1500)
                                 .setPrioritizeTimeOverSizeThresholds(true)
                                 .build();
+                final int gen = ++previewPlayerGen;
                 previewPlayer = new androidx.media3.exoplayer.ExoPlayer.Builder(
                         this, renderers)
                         .setMediaSourceFactory(
@@ -362,6 +543,9 @@ public class MainActivity extends Activity {
                         new androidx.media3.common.Player.Listener() {
                     @Override public void onPlayerError(
                             androidx.media3.common.PlaybackException e) {
+                        // Handed over to fullscreen: not ours any more.
+                        if (gen != previewPlayerGen || previewPlayer == null)
+                            return;
                         // Live fallback: HLS -> TS, then give up quietly.
                         if (previewItem != null && previewFmt == 0
                                 && previewItem.url != null
@@ -383,6 +567,7 @@ public class MainActivity extends Activity {
                     : new Api(accountFor(it)).streamUrl(it);
             if (previewFmt == 1 && url.endsWith(".m3u8"))
                 url = url.substring(0, url.length() - 5) + ".ts";
+            previewUrl = url;
             previewPlayer.setMediaItem(
                     androidx.media3.common.MediaItem.fromUri(
                             android.net.Uri.parse(url)));
@@ -394,19 +579,36 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Stop preview playback; release=true also frees the player. */
+    /**
+     * Stop preview playback; release=true also frees the player.
+     * The reserved column itself stays put on Live (no list reflow);
+     * only leaving Live / disabling preview gives the width back.
+     */
     private void stopPreview(boolean release) {
         ui.removeCallbacks(previewStart);
         previewKey = "";
+        previewUrl = "";
         if (previewPlayer != null) {
             try {
                 previewPlayer.stop();
                 previewPlayer.clearMediaItems();
-                if (release) { previewPlayer.release(); previewPlayer = null; }
+                if (release) {
+                    previewPlayerGen++;
+                    previewPlayer.release(); previewPlayer = null;
+                }
             } catch (Exception ignored) { }
         }
-        if (release && previewBox != null)
-            previewBox.setVisibility(View.GONE);
+        if (previewTitle != null && screen == SCR_HOME && tab == 0)
+            previewTitle.setText("Select a channel to preview"
+                    + "  ·  OK / click again for fullscreen");
+        updatePreviewColumn();
+    }
+
+    /** Reserved preview column: right of the list, Live + enabled only. */
+    private void updatePreviewColumn() {
+        if (previewCol == null) return;
+        boolean show = screen == SCR_HOME && tab == 0 && previewEnabled();
+        previewCol.setVisibility(show ? View.VISIBLE : View.GONE);
     }
 
     @Override protected void onPause() {
@@ -416,6 +618,11 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        Posters.setPaused(false);
+        if (screen == SCR_HOME) {
+            if (itemList != null) itemList.invalidateViews();
+            if (itemGrid != null) itemGrid.invalidateViews();
+        }
         Updater.onResume(this); // restore blocking update box if needed
         if (screen == SCR_HOME && tab == 0 && previewItem != null
                 && previewEnabled())
@@ -465,6 +672,10 @@ public class MainActivity extends Activity {
             store.setActiveId(acct.id);
             selCat = null; selSpecial = 0; clearSavedHomeState();
             showHome(true);
+            // Credentials may have changed: force this account even
+            // if its lists are inside the freshness TTL.
+            loadCatalogue(false,
+                    java.util.Collections.singletonList(acct));
         });
         Button imp = Ui.button(this, "Import accounts from file");
         imp.setOnClickListener(v -> importAccounts());
@@ -486,12 +697,14 @@ public class MainActivity extends Activity {
         }
         root.addView(card);
         setContentView(root);
+        noteCleanExitOnce();
         server.requestFocus();
     }
 
     // ---------- Home ----------
     private void showHome(boolean load) {
         screen = SCR_HOME;
+        Posters.setPaused(false); // rebuilt lists get no scroll-end event
         final boolean restore = restoreHomeState;
         restoreHomeState = false;
         restoreCatsPending = restore;
@@ -517,10 +730,21 @@ public class MainActivity extends Activity {
             btn.setNextFocusDownId(idCatSearch);
             btn.setOnClickListener(v -> {
                 tab = t; selCat = null; selSpecial = 0;
+                catStateSeq++;
+                restoreOffset = 0; preserveNextBind = false;
+                restoreItemsPending = false;
+                Posters.setPaused(false);
+                searchAllAccounts = false;
                 paintTabs(); updateSearchHints();
                 stopPreview(false);
-                if (previewBox != null && tab != 0)
-                    previewBox.setVisibility(View.GONE);
+                previewItem = null; previewClickKey = "";
+                updatePreviewColumn();
+                if (viewBtn != null) viewBtn.setText(viewLabel());
+                if (gridBtn != null) gridBtn.setText(gridColsLabel());
+                // Drop the previous section's categories NOW: until
+                // the new ones land, a click/focus must not select a
+                // category id from the old section (empty/wrong list).
+                invalidateCats();
                 refreshCats(); refreshItems();
             });
             tabBtns.add(btn);
@@ -621,30 +845,109 @@ public class MainActivity extends Activity {
         solp.leftMargin = Ui.dp(this, 8);
         searchRow.addView(sortBtn, solp);
         viewBtn = Ui.button(this, viewLabel());
+        viewBtn.setId(View.generateViewId());
         viewBtn.setNextFocusLeftId(idSearch);
         viewBtn.setNextFocusDownId(idItemList);
         viewBtn.setOnClickListener(v -> {
             store.setSetting("view_" + tab, isGrid() ? "List" : "Grid");
             viewBtn.setText(viewLabel());
-            preserveNextBind = true;
-            bindItems();
+            bindItems(true, false);
         });
         LinearLayout.LayoutParams vlp2 = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         vlp2.leftMargin = Ui.dp(this, 8);
         searchRow.addView(viewBtn, vlp2);
+        // Grid size, per section (grid_cols_<tab>, 0 = Auto from the
+        // S/M/L UI size). Click cycles Auto->3..8->Auto and applies
+        // immediately; in List view the first click switches this
+        // section to Grid. Long-press resets to Auto. A plain Button,
+        // so remote OK, mouse click and touch all work the same.
+        gridBtn = Ui.button(this, gridColsLabel());
+        gridBtn.setId(View.generateViewId());
+        gridBtn.setNextFocusLeftId(viewBtn.getId());
+        gridBtn.setNextFocusDownId(idItemList);
+        viewBtn.setNextFocusRightId(gridBtn.getId());
+        gridBtn.setOnClickListener(v -> {
+            if (!isGrid()) {
+                store.setSetting("view_" + tab, "Grid");
+            } else {
+                int cur = gridColsSetting(tab);
+                int next = cur == 0 ? 3 : cur >= 8 ? 0 : cur + 1;
+                store.setSetting("grid_cols_" + tab, String.valueOf(next));
+            }
+            gridBtn.setText(gridColsLabel());
+            bindItems(true, false);
+        });
+        gridBtn.setOnLongClickListener(v -> {
+            store.setSetting("grid_cols_" + tab, "0");
+            gridBtn.setText(gridColsLabel());
+            bindItems(true, false);
+            Toast.makeText(this, "Grid columns: Auto", Toast.LENGTH_SHORT).show();
+            return true;
+        });
+        LinearLayout.LayoutParams glp2 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        glp2.leftMargin = Ui.dp(this, 8);
+        searchRow.addView(gridBtn, glp2);
+        sizeBtn = Ui.button(this, "Aa " + uiSize());
+        sizeBtn.setId(View.generateViewId());
+        sizeBtn.setNextFocusLeftId(gridBtn.getId());
+        gridBtn.setNextFocusRightId(sizeBtn.getId());
+        sizeBtn.setNextFocusDownId(idItemList);
+        sizeBtn.setOnClickListener(v -> {
+            String next = "S".equals(uiSize()) ? "M"
+                    : "M".equals(uiSize()) ? "L" : "S";
+            store.setSetting("ui_size", next);
+            sizeBtn.setText("Aa " + next);
+            bindItems(true, false);
+            if (catList != null) catList.invalidateViews();
+        });
+        LinearLayout.LayoutParams szlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        szlp.leftMargin = Ui.dp(this, 8);
+        searchRow.addView(sizeBtn, szlp);
         LinearLayout.LayoutParams srlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         srlp.topMargin = Ui.dp(this, 12);
         root.addView(searchRow, srlp);
         // Status line under the search row.
         status = Ui.text(this, "Loading…", 13, Ui.DIM, false);
-        status.setSingleLine(true);
+        status.setMaxLines(2);
         status.setEllipsize(android.text.TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams stlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         stlp.topMargin = Ui.dp(this, 6); stlp.bottomMargin = Ui.dp(this, 8);
         root.addView(status, stlp);
+        // Dismissible per-account failure banner with Retry.
+        bannerRow = new LinearLayout(this);
+        bannerRow.setOrientation(LinearLayout.HORIZONTAL);
+        bannerRow.setGravity(Gravity.CENTER_VERTICAL);
+        bannerRow.setBackground(Ui.round(this, Ui.SURF, Ui.ERR, 12));
+        bannerRow.setPadding(Ui.dp(this, 14), Ui.dp(this, 6),
+                Ui.dp(this, 8), Ui.dp(this, 6));
+        bannerText = Ui.text(this, "", 13, Ui.ERR, true);
+        bannerText.setSingleLine(true);
+        bannerText.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        bannerRow.addView(bannerText, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button bannerRetry = Ui.button(this, "⟳ Retry");
+        bannerRetry.setOnClickListener(v -> retryFailed());
+        bannerRow.addView(bannerRetry);
+        Button bannerClose = Ui.button(this, "✕");
+        bannerClose.setOnClickListener(v -> {
+            synchronized (failedAccts) { failedAccts.clear(); }
+            bannerRow.setVisibility(View.GONE);
+        });
+        LinearLayout.LayoutParams bclp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bclp.leftMargin = Ui.dp(this, 6);
+        bannerRow.addView(bannerClose, bclp);
+        bannerRow.setVisibility(View.GONE);
+        LinearLayout.LayoutParams bnrlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bnrlp.bottomMargin = Ui.dp(this, 8);
+        root.addView(bannerRow, bnrlp);
+        refreshBanner();
 
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.HORIZONTAL);
@@ -712,18 +1015,17 @@ public class MainActivity extends Activity {
                         Gravity.BOTTOM | Gravity.END);
         mub.rightMargin = Ui.dp(this, 12); mub.bottomMargin = Ui.dp(this, 12);
         previewBox.addView(previewMute, mub);
+        previewBox.setFocusable(true);
         previewBox.setOnClickListener(v -> {
             if (previewItem != null) {
                 Item it = previewItem;
-                stopPreview(true);
+                // No stopPreview: playInternal hands the running
+                // player over to fullscreen (carry-over).
                 open(it, baseOffset + Math.max(0, shown.indexOf(it)));
             }
         });
-        previewBox.setVisibility(View.GONE);
-        LinearLayout.LayoutParams pvlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 220));
-        pvlp.bottomMargin = Ui.dp(this, 10);
-        rightCol.addView(previewBox, pvlp);
+        previewTitle.setText("Select a channel to preview"
+                + "  ·  OK / click again for fullscreen");
         rightCol.addView(itemList, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         itemGrid = new android.widget.GridView(this);
@@ -739,8 +1041,67 @@ public class MainActivity extends Activity {
         itemGrid.setVisibility(View.GONE);
         rightCol.addView(itemGrid, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        body.addView(rightCol, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        // Centre list takes 7 parts, reserved preview column 3 parts
+        // (~30% of the space right of categories) on Live. The column
+        // is present before any preview starts, so starting/stopping
+        // a preview never reflows the list or disturbs paging/scroll.
+        android.widget.FrameLayout itemsFrame =
+                new android.widget.FrameLayout(this);
+        itemsFrame.addView(rightCol, new android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        itemsLoading = new LinearLayout(this);
+        itemsLoading.setOrientation(LinearLayout.HORIZONTAL);
+        itemsLoading.setGravity(Gravity.CENTER_VERTICAL);
+        itemsLoading.setBackground(Ui.round(this, Ui.SURF2, Ui.ACCENT, 999));
+        itemsLoading.setPadding(Ui.dp(this, 16), Ui.dp(this, 8),
+                Ui.dp(this, 18), Ui.dp(this, 8));
+        android.widget.ProgressBar spin = new android.widget.ProgressBar(
+                this, null, android.R.attr.progressBarStyleSmall);
+        itemsLoading.addView(spin);
+        itemsLoadingText = Ui.text(this, "Loading…", 14, Ui.TXT, true);
+        LinearLayout.LayoutParams iltp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        iltp.leftMargin = Ui.dp(this, 10);
+        itemsLoading.addView(itemsLoadingText, iltp);
+        itemsLoading.setVisibility(View.GONE);
+        android.widget.FrameLayout.LayoutParams ilp =
+                new android.widget.FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        ilp.topMargin = Ui.dp(this, 10);
+        itemsFrame.addView(itemsLoading, ilp);
+        body.addView(itemsFrame, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.MATCH_PARENT, 7f));
+        previewCol = new LinearLayout(this);
+        previewCol.setOrientation(LinearLayout.VERTICAL);
+        float density = getResources().getDisplayMetrics().density;
+        int widthDp = (int) (getResources().getDisplayMetrics().widthPixels
+                / density);
+        int previewWdp = Math.max(160, (widthDp - 280 - 48 - 10) * 3 / 10);
+        int previewHdp = Math.max(110, Math.min(340, previewWdp * 9 / 16));
+        previewCol.addView(previewBox, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, previewHdp)));
+        TextView previewHint = Ui.text(this,
+                "Preview plays muted. OK / click the picture for fullscreen.",
+                12, Ui.FAINT, false);
+        LinearLayout.LayoutParams phlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        phlp.topMargin = Ui.dp(this, 8);
+        previewCol.addView(previewHint, phlp);
+        LinearLayout.LayoutParams pclp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.MATCH_PARENT, 3f);
+        pclp.leftMargin = Ui.dp(this, 10);
+        body.addView(previewCol, pclp);
+        int idPreview = View.generateViewId();
+        previewBox.setId(idPreview);
+        previewBox.setNextFocusLeftId(idItemList);
+        itemList.setNextFocusRightId(idPreview);
+        itemGrid.setNextFocusRightId(idPreview);
+        posterMode = store.setting("poster_mode", "Idle");
+        updatePreviewColumn();
         root.addView(body, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         setContentView(root);
@@ -757,26 +1118,53 @@ public class MainActivity extends Activity {
                 return false;
             });
         }
-        catList.setOnItemClickListener((p, v, pos, id) -> selectCategory(pos, false));
-        // Remote: focusing a category updates items (debounced),
-        // like competitors; OK/click/tap selects immediately above.
+        catList.setOnItemClickListener((p, v, pos, id) -> {
+            catUserInputAt = System.currentTimeMillis();
+            selectCategory(pos, false);
+        });
+        catList.setOnTouchListener((v, e) -> {
+            catUserInputAt = System.currentTimeMillis();
+            return false;
+        });
+        catList.setOnKeyListener((v, code, e) -> {
+            if (e.getAction() == KeyEvent.ACTION_DOWN
+                    && (code == KeyEvent.KEYCODE_DPAD_UP
+                            || code == KeyEvent.KEYCODE_DPAD_DOWN))
+                catUserInputAt = System.currentTimeMillis();
+            return false;
+        });
+        catList.setOnFocusChangeListener((v, has) -> {
+            if (has) {
+                catFocusGainAt = System.currentTimeMillis();
+                catFocusGainPos = catList.getSelectedItemPosition();
+            }
+        });
+        // Remote: focusing a category updates items IMMEDIATELY (no
+        // debounce to drop it); OK/click/tap selects the same way.
+        // Only the echo of our own programmatic setSelection is
+        // ignored, and only with no user input since.
         catList.setOnItemSelectedListener(
                 new android.widget.AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(
                     android.widget.AdapterView<?> p, View v, int pos, long id) {
-                if (suppressCatFocus || !catList.hasFocus()) return;
-                final int gen = ++catFocusGen;
-                ui.postDelayed(() -> {
-                    if (gen == catFocusGen && catList.hasFocus())
-                        selectCategory(pos, true);
-                }, 300);
+                if (!catList.hasFocus() || isCatSelectionEcho(pos)) return;
+                // Focus merely ARRIVING on the list re-fires selection
+                // for the current row: that must not clear a search
+                // or re-select. A real D-pad move changes pos (and
+                // stamps catUserInputAt), so it is never ignored.
+                if (pos == catFocusGainPos
+                        && catUserInputAt <= catFocusGainAt
+                        && System.currentTimeMillis() - catFocusGainAt < 600)
+                    return;
+                selectCategory(pos, true);
             }
             @Override public void onNothingSelected(
                     android.widget.AdapterView<?> p) { }
         });
         itemList.setOnScrollListener(new android.widget.AbsListView.OnScrollListener() {
             @Override public void onScrollStateChanged(android.widget.AbsListView v, int st) {
-                Posters.paused = st != SCROLL_STATE_IDLE;
+                Posters.setPaused(!"Always".equals(posterMode)
+                        && st != SCROLL_STATE_IDLE);
                 itemFlinging = st == SCROLL_STATE_FLING;
                 if (itemFlinging) stopPreview(false);
                 if (!Posters.paused) {
@@ -793,12 +1181,13 @@ public class MainActivity extends Activity {
         });
         itemList.setOnItemClickListener((p, v, pos, id) -> onItemClicked(pos));
         itemList.setOnItemLongClickListener((p, v, pos, id) -> {
-            itemMenu(shown.get(pos));
+            if (pos >= 0 && pos < shown.size()) itemMenu(shown.get(pos));
             return true;
         });
         itemGrid.setOnScrollListener(new android.widget.AbsListView.OnScrollListener() {
             @Override public void onScrollStateChanged(android.widget.AbsListView v, int st) {
-                Posters.paused = st != SCROLL_STATE_IDLE;
+                Posters.setPaused(!"Always".equals(posterMode)
+                        && st != SCROLL_STATE_IDLE);
                 itemFlinging = st == SCROLL_STATE_FLING;
                 if (!Posters.paused) itemGrid.invalidateViews();
             }
@@ -809,7 +1198,7 @@ public class MainActivity extends Activity {
         });
         itemGrid.setOnItemClickListener((p, v, pos, id) -> onItemClicked(pos));
         itemGrid.setOnItemLongClickListener((p, v, pos, id) -> {
-            itemMenu(shown.get(pos));
+            if (pos >= 0 && pos < shown.size()) itemMenu(shown.get(pos));
             return true;
         });
         catList.setOnItemLongClickListener((p, v, pos, id) -> {
@@ -825,9 +1214,34 @@ public class MainActivity extends Activity {
             }
             @Override public void onNothingSelected(android.widget.AdapterView<?> p) { }
         });
+        search.setImeOptions(android.view.inputmethod.EditorInfo
+                .IME_ACTION_SEARCH);
+        search.setOnEditorActionListener((v, actionId, ev) -> {
+            if (actionId == android.view.inputmethod.EditorInfo
+                    .IME_ACTION_SEARCH
+                    || (ev != null && ev.getAction() == KeyEvent.ACTION_DOWN
+                            && (ev.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                                    || ev.getKeyCode()
+                                            == KeyEvent.KEYCODE_NUMPAD_ENTER))) {
+                searchAllAccountsNow();
+                return true;
+            }
+            return false;
+        });
+        search.setOnKeyListener((v, keyCode, ev) -> {
+            if (ev.getAction() == KeyEvent.ACTION_DOWN
+                    && (keyCode == KeyEvent.KEYCODE_ENTER
+                            || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)) {
+                searchAllAccountsNow();
+                return true;
+            }
+            return false;
+        });
         search.addTextChangedListener(new TextWatcher() {
             @Override public void afterTextChanged(Editable s) {
                 stopPreview(false);
+                if (s.toString().trim().isEmpty())
+                    searchAllAccounts = false; // clearing restores scope
                 final long gen = ++searchGen;
                 final String q = s.toString().trim();
                 ui.postDelayed(() -> { if (gen == searchGen) doSearch(q); }, 150);
@@ -844,12 +1258,12 @@ public class MainActivity extends Activity {
         }
         if (restore && homeFocus == 1) catList.requestFocus();
         else if (restore && homeFocus == 2) activeList().requestFocus();
+        // DB-first always: cached lists show immediately (with the
+        // loading badge), background refresh publishes over them.
+        refreshCats();
+        refreshItems();
         if (load) loadCatalogue();
-        else {
-            refreshCats();
-            String q = search.getText().toString().trim();
-            if (selSpecial != 0 && !q.isEmpty()) doSearch(q); else refreshItems();
-        }
+        noteCleanExitOnce(); // home rendered: start counts as clean
     }
 
     private static final String[] SORTS = {"Provider order", "A–Z", "Z–A",
@@ -879,6 +1293,58 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Enter in search: widen this search to every account. */
+    private void searchAllAccountsNow() {
+        if (search == null) return;
+        String q = search.getText().toString().trim();
+        if (q.isEmpty()) return;
+        searchGen++; // drop the watcher's delayed doSearch
+        if (!allMode && store.accounts().size() > 1) {
+            searchAllAccounts = true;
+            if (status != null) status.setText(
+                    "Searching all accounts for “" + q + "”…");
+            // Locked categories of the other accounts are not in
+            // lockedCatIds yet (only the selected account's list was
+            // loaded): learn them first or search would leak them.
+            final int t = tab;
+            setItemsLoading(true, "Searching all accounts…");
+            new Thread(() -> {
+                try {
+                    for (Cat c : db.cats(allIds(), t, false,
+                            acctNameMap())) {
+                        if (store.settingBool("lock_" + c.id, false))
+                            lockedCatIds.add(c.id);
+                    }
+                } catch (Exception ignored) { }
+                ui.post(() -> {
+                    // Only if the query is still the one in the box:
+                    // a category click meanwhile cleared it.
+                    if (searchAllAccounts && search != null
+                            && q.equals(search.getText().toString().trim()))
+                        doSearch(q);
+                    else setItemsLoading(false, null);
+                });
+            }, "search-all-cats").start();
+            return;
+        }
+        doSearch(q);
+    }
+
+    private String uiSize() {
+        String v = store.setting("ui_size", "M");
+        return "S".equals(v) || "L".equals(v) ? v : "M";
+    }
+
+    /** Row/poster/text scale for S/M/L. */
+    private float uiScale() {
+        return "S".equals(uiSize()) ? 0.82f
+                : "L".equals(uiSize()) ? 1.22f : 1f;
+    }
+
+    private int scaledDp(int dp) {
+        return Math.max(1, Math.round(Ui.dp(this, dp) * uiScale()));
+    }
+
     /** Kind stored in a favourite/history key (acct:kind:id or kind:id). */
     private static int keyKind(String key) {
         String[] parts = key.split(":", 3);
@@ -904,11 +1370,49 @@ public class MainActivity extends Activity {
         return n;
     }
 
-    /** Each section remembers its own List/Grid view. */
+    /**
+     * Each section remembers its own List/Grid view (view_<tab>).
+     * Defaults when the user has not chosen: Live = List,
+     * Movies/Series = Grid. A legacy explicit "layout" choice still
+     * counts as the Movies/Series default; nothing is written here,
+     * so an existing view_<tab> choice is never overwritten.
+     */
     private boolean isGrid() {
-        String def = (tab == 1 || tab == 2)
-                ? store.setting("layout", "List") : "List";
+        String def = tab == 0 ? "List" : store.setting("layout", "Grid");
         return "Grid".equals(store.setting("view_" + tab, def));
+    }
+
+    /** Persisted grid columns for a section: 0 = Auto, else 3-8. */
+    private int gridColsSetting(int t) {
+        try {
+            int v = Integer.parseInt(store.setting("grid_cols_" + t, "0"));
+            return v >= 3 && v <= 8 ? v : 0;
+        } catch (Exception e) { return 0; }
+    }
+
+    /** Effective grid columns: per-section choice, else Auto from
+     *  the S/M/L UI size (S=5, M=4, L=3) as before. */
+    private int gridCols() {
+        int v = gridColsSetting(tab);
+        if (v >= 3) return v;
+        return "S".equals(uiSize()) ? 5 : "L".equals(uiSize()) ? 3 : 4;
+    }
+
+    private String gridColsLabel() {
+        return gridColsSetting(tab) == 0
+                ? "Cols Auto·" + gridCols() : "Cols " + gridCols();
+    }
+
+    private String gridColsSummary() {
+        String[] names = {"Live", "Movies", "Series"};
+        StringBuilder sb = new StringBuilder();
+        for (int t = 0; t < 3; t++) {
+            if (t > 0) sb.append(" · ");
+            int v = gridColsSetting(t);
+            sb.append(names[t]).append(' ')
+              .append(v == 0 ? "Auto" : String.valueOf(v));
+        }
+        return sb.toString();
     }
 
     private String viewLabel() {
@@ -975,26 +1479,42 @@ public class MainActivity extends Activity {
         });
         grid.setOnItemClickListener((p, v, pos, id) -> {
             if (pos == 5) { settingsDialog(); return; }
+            boolean changed;
             if (pos <= 2) {
-                if (pos != tab) { selCat = null; selSpecial = 0; clearSavedHomeState(); }
+                changed = pos != tab || selSpecial != 0;
+                if (pos != tab) selCat = null;
                 tab = pos; selSpecial = 0;
             } else {
+                // Dashboard Favourites/Continue = Live section's
+                // (per-section lists live inside each section).
+                changed = tab != 0 || selSpecial != pos - 2;
+                tab = 0;
                 selCat = null; selSpecial = pos - 2;
             }
-            restoreHomeState = dashFromHome;
+            if (changed) clearSavedHomeState();
+            restoreHomeState = dashFromHome && !changed;
             showHome(true);
         });
         root.addView(grid, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         setContentView(root);
+        noteCleanExitOnce();
         grid.requestFocus();
     }
 
     private void catMenu(Cat c) {
         new AlertDialog.Builder(this).setTitle(c.name)
                 .setItems(new String[]{"Hide this category", "Lock with PIN"}, (d, w) -> {
-                    if (w == 0) { store.setCatHidden(c.id, true); refreshCats(); refreshItems(); }
-                    else lockCat(c);
+                    if (w == 0) {
+                        store.setCatHidden(c.id, true);
+                        if (c.id.equals(selCat)) {
+                            selCat = null; selSpecial = 0; catStateSeq++;
+                        }
+                        refreshCats(); refreshItems();
+                        Toast.makeText(this, "Hidden: " + c.name.trim()
+                                + " (unhide in Settings)",
+                                Toast.LENGTH_SHORT).show();
+                    } else lockCat(c);
                 }).show();
     }
 
@@ -1013,6 +1533,8 @@ public class MainActivity extends Activity {
                 sb.append(a.name).append(a.isM3u() ? "  (M3U)" : "  " + a.base());
                 sb.append("\nLists: ").append(upd > 0 ? "updated " + ageText(upd) : "never updated");
                 if (!meta[0].isEmpty()) sb.append("  ·  Expires: ").append(meta[0]);
+                String warn = Api.expiryWarning(meta[0]);
+                if (!warn.isEmpty()) sb.append("\n⚠ ").append(warn);
                 if (!meta[1].isEmpty()) sb.append("  ·  Connections: ").append(meta[1]);
             }
             String info = sb.toString();
@@ -1022,7 +1544,8 @@ public class MainActivity extends Activity {
 
     private void showAccountDialog(String info) {
         String[] actions = {"Check for updates", "Export accounts to file",
-                "Import accounts from file", "Export history + favourites",
+                "Import accounts from file", "Import local M3U file",
+                "Export history + favourites",
                 "Import history + favourites", "Remove account"};
         new AlertDialog.Builder(this)
                 .setTitle("Account").setMessage(info)
@@ -1030,9 +1553,10 @@ public class MainActivity extends Activity {
                     if (w == 0) new Updater(this).check(true);
                     else if (w == 1) exportAccounts();
                     else if (w == 2) importAccounts();
-                    else if (w == 3) exportBackup();
-                    else if (w == 4) importBackup();
-                    else { if (acct != null) db.deleteAccount(acct.id); store.clearAccount(); acct = null; showLogin(); }
+                    else if (w == 3) importLocalM3u();
+                    else if (w == 4) exportBackup();
+                    else if (w == 5) importBackup();
+                    else removeAccountDialog(store.accounts());
                 })
                 .setNegativeButton("Keep", null).show();
     }
@@ -1072,6 +1596,8 @@ public class MainActivity extends Activity {
                         + a.name
                         + (upd > 0 ? "  ·  updated " + ageText(upd) : "  ·  never updated")
                         + (!meta[0].isEmpty() ? "  ·  expires " + meta[0] : "")
+                        + (!Api.expiryWarning(meta[0]).isEmpty()
+                                ? "  ⚠ " + Api.expiryWarning(meta[0]) : "")
                         + (!meta[1].isEmpty() ? "  ·  conn " + meta[1] : "");
             }
             ui.post(() -> showAccountSwitcher(list, labels));
@@ -1106,13 +1632,37 @@ public class MainActivity extends Activity {
         for (int i = 0; i < list.size(); i++) labels[i] = list.get(i).name;
         new AlertDialog.Builder(this).setTitle("Remove which account?")
                 .setItems(labels, (d, w) -> {
-                    db.deleteAccount(list.get(w).id);
-                    store.removeAccount(list.get(w).id);
-                    acct = store.account();
-                    allMode = "all".equals(store.activeId()) && store.accounts().size() > 1;
-                    if (acct == null) showLogin();
-                    else { acctBtn.setText(acctLabel()); loadCatalogue(); }
+                    Account victim = list.get(w);
+                    new AlertDialog.Builder(this)
+                            .setTitle("Remove " + victim.name + "?")
+                            .setMessage("Its saved lists are deleted. "
+                                    + "Favourites/history keys are kept.")
+                            .setPositiveButton("Remove", (d2, w2) ->
+                                    removeAccount(victim))
+                            .setNegativeButton("Cancel", null).show();
                 }).show();
+    }
+
+    private void removeAccount(Account victim) {
+        // Deleting a 100k-row catalogue must not run on the UI thread.
+        new Thread(() -> db.deleteAccount(victim.id), "remove-acct").start();
+        store.removeAccount(victim.id);
+        acctNames.remove(victim.id);
+        synchronized (serverProgress) { serverProgress.remove(victim.id); }
+        acct = store.account();
+        allMode = "all".equals(store.activeId())
+                && store.accounts().size() > 1;
+        selCat = null; selSpecial = 0; catStateSeq++;
+        clearSavedHomeState();
+        if (acct == null) showLogin();
+        else if (screen == SCR_HOME) {
+            if (acctBtn != null) acctBtn.setText(acctLabel());
+            invalidateCats();
+            refreshCats(); refreshItems();
+            loadCatalogue();
+        } else showHome(true);
+        Toast.makeText(this, "Removed " + victim.name,
+                Toast.LENGTH_SHORT).show();
     }
 
     // Separate generation for UI list queries: a background refresh
@@ -1125,16 +1675,33 @@ public class MainActivity extends Activity {
     /** Account changed: clear filters, show DB lists NOW, refresh if stale. */
     private void onAccountSwitched() {
         stopPreview(false);
-        if (previewBox != null) previewBox.setVisibility(View.GONE);
+        previewItem = null; previewClickKey = "";
+        searchAllAccounts = false;
+        updatePreviewColumn();
         selCat = null;
+        catStateSeq++;
+        restoreOffset = 0; preserveNextBind = false;
+        restoreItemsPending = false;
         uiGen++;
         if (search != null && search.getText().length() > 0) search.setText("");
         if (catSearch != null && catSearch.getText().length() > 0) catSearch.setText("");
         acctBtn.setText(acctLabel());
         status.setText("Loading lists…");
+        // Previous account's categories must not be selectable while
+        // the new account's load: clicking one built a query for a
+        // foreign account and showed All/empty under its label.
+        invalidateCats();
         refreshCats();
         refreshItems();
         loadCatalogue(false);
+    }
+
+    /** Clear category rows synchronously (tab/account switch). */
+    private void invalidateCats() {
+        allCats = new ArrayList<>();
+        shownCats = new ArrayList<>();
+        catTotal = 0;
+        applyCatFilter();
     }
 
     private static String ageText(long updatedAt) {
@@ -1153,6 +1720,12 @@ public class MainActivity extends Activity {
         return ids;
     }
 
+    private List<String> allIds() {
+        List<String> ids = new ArrayList<>();
+        for (Account a : store.accounts()) ids.add(a.id);
+        return ids;
+    }
+
     private static final String[] STAGE_NAMES = {"live channels", "movies", "series"};
 
     /**
@@ -1164,131 +1737,227 @@ public class MainActivity extends Activity {
      * does not block the other stages or servers.
      */
     private void loadCatalogue() { loadCatalogue(false); }
+    private void loadCatalogue(boolean force) {
+        loadCatalogue(force, null);
+    }
 
     /**
-     * TTL-aware, every-server refresh: accounts refreshed <6h ago are
-     * NOT re-downloaded; every stale account refreshes in background
-     * (max 3 at once, the rest queue in the pool), each stamping only
-     * its own updatedAt after a fully successful refresh. A newer
-     * loadCatalogue (account switch, manual ⟳) never aborts servers
-     * already refreshing and never duplicates them (in-flight guard);
-     * stage completions publish to whatever screen/targets are
-     * current, so switching to a specific server shows its DB lists
-     * instantly and updates them as its refresh lands.
+     * Refresh ALL servers concurrently, live-first.
+     *
+     * Every account is considered on every call (not just the
+     * selected one — in specific-account mode the other servers used
+     * to stay stale/empty until visited). Accounts fresh within the
+     * 6 h TTL are skipped; the rest are claimed atomically (never
+     * refreshed twice at once) and run on a pool sized to the
+     * account count, capped at 8. Work is phased across ALL claimed
+     * servers: every server's live stage first (M3U = whole file),
+     * then every server's movies, then series — so all servers
+     * appear quickly instead of one server's huge movie list
+     * blocking another server's channels. Within a stage, auth +
+     * categories + streams fetch in parallel (Api.loadStage); rows
+     * stream into SQLite in short batched transactions under the
+     * write lock, so network parallelism is not serialised by the
+     * DB and memory stays flat (one 1000-row batch per server).
+     * A stage that already succeeded within the TTL is skipped on
+     * retry (per-stage stamps), so a server whose movies keep
+     * failing does not re-download live every launch; updatedAt is
+     * stamped per account only after ALL its stages succeed.
+     * One slow/dead server cannot block the queue beyond its own
+     * timeouts (Api: 8 s connect, bounded read, bounded retries),
+     * and a failure in one stage no longer skips the other stages.
+     * force=true (manual ⟳) forces every server; explicit lists
+     * (login/import/retry) force just those, others refresh if stale.
      */
-    private void loadCatalogue(boolean force) {
+    private void loadCatalogue(boolean force, List<Account> explicit) {
         final long t0 = System.nanoTime();
-        final List<Account> targets = allMode
-                ? store.accounts() : java.util.Collections.singletonList(acct);
-        if (targets.isEmpty() || targets.get(0) == null) return;
+        final List<Account> all = store.accounts();
+        if (all.isEmpty()) return;
+        final java.util.Set<String> forceIds = new java.util.HashSet<>();
+        if (explicit != null)
+            for (Account a : explicit) forceIds.add(a.id);
+        final int gen = ++loadGen;
+        synchronized (failureAnnounced) { failureAnnounced.clear(); }
         if (screen == SCR_HOME && status != null)
             status.setText("Loading lists…");
         new Thread(() -> {
             long now = System.currentTimeMillis();
-            List<Account> stale = new ArrayList<>();
-            List<String> already = new ArrayList<>();
-            long oldestFresh = Long.MAX_VALUE;
-            for (Account a : targets) {
-                if (refreshing.contains(a.id)) { already.add(a.name); continue; }
-                long updated = db.lastRefresh(a.id);
-                boolean fresh = !force && updated > 0 && updated <= now
-                        && now - updated < REFRESH_TTL_MS && db.hasData(a.id);
-                if (fresh) oldestFresh = Math.min(oldestFresh, updated);
-                else stale.add(a);
-            }
-            // Claim stale accounts atomically: no double refresh.
             List<Account> claimed = new ArrayList<>();
+            java.util.Set<String> forced = new java.util.HashSet<>();
+            long oldestFresh = Long.MAX_VALUE;
             synchronized (refreshing) {
-                for (Account a : stale) {
-                    if (refreshing.add(a.id)) claimed.add(a);
-                    else already.add(a.name);
+                for (Account a : all) {
+                    boolean wantForce = force || forceIds.contains(a.id);
+                    if (refreshing.contains(a.id)) {
+                        setProgress(a, "updating…");
+                        continue;
+                    }
+                    long updated = db.lastRefresh(a.id);
+                    boolean fresh = !wantForce && updated > 0
+                            && updated <= now
+                            && now - updated < REFRESH_TTL_MS
+                            && db.hasData(a.id);
+                    if (fresh) {
+                        oldestFresh = Math.min(oldestFresh, updated);
+                        setProgress(a, "ready · updated "
+                                + ageText(updated));
+                    } else if (refreshing.add(a.id)) {
+                        claimed.add(a);
+                        if (wantForce) forced.add(a.id);
+                        setProgress(a, "queued…");
+                    }
                 }
             }
             if (claimed.isEmpty()) {
-                publishCurrent(t0, already.isEmpty()
-                        ? "Lists ready · updated " + ageText(oldestFresh)
-                                + " · press ⟳ to refresh"
-                        : "Updating " + String.join(", ", already)
-                                + " in background…");
+                publishCurrent(t0, oldestFresh == Long.MAX_VALUE
+                        ? "Updating in background…"
+                        : "Lists ready · updated " + ageText(oldestFresh)
+                                + " · press ⟳ to refresh", true);
                 return;
             }
-            publishCurrent(t0, "Updating " + claimed.size() + " server(s)"
-                    + (already.isEmpty() ? "" : " (+"
-                            + String.join(", ", already) + " already)")
-                    + "…");
+            publishCurrent(t0, "Updating " + claimed.size()
+                    + " server(s)…", true);
             java.util.List<String> errors =
                     java.util.Collections.synchronizedList(new ArrayList<>());
-            java.util.concurrent.atomic.AtomicInteger doneCount =
-                    new java.util.concurrent.atomic.AtomicInteger();
-            java.util.concurrent.atomic.AtomicLong lastPublish =
-                    new java.util.concurrent.atomic.AtomicLong();
+            java.util.Map<String, Boolean> okById =
+                    new java.util.concurrent.ConcurrentHashMap<>();
+            java.util.Set<String> skipRest =
+                    java.util.Collections.synchronizedSet(
+                            new java.util.HashSet<>());
+            for (Account a : claimed) okById.put(a.id, true);
             java.util.concurrent.ExecutorService pool =
                     java.util.concurrent.Executors.newFixedThreadPool(
-                            Math.min(3, Math.max(1, claimed.size())));
-            java.util.concurrent.CountDownLatch done =
-                    new java.util.concurrent.CountDownLatch(claimed.size());
-            for (Account a : claimed) {
-                pool.submit(() -> {
-                    boolean ok = false;
-                    try {
-                        if (a.isM3u()) {
-                            ok = loadM3uStaged(a, t0, lastPublish);
-                        } else {
-                            ok = true;
-                            for (int kind = 0; kind < 3; kind++) {
-                                if (!accountExists(a.id)) { ok = false; break; }
-                                Db.Writer w = db.new Writer(a.id, kind);
-                                try {
-                                    new Api(a).loadStage(kind, w);
-                                    if (!accountExists(a.id)) {
-                                        w.rollback(); ok = false; break;
-                                    }
-                                    w.commit();
-                                } catch (Exception e) {
-                                    w.rollback();
-                                    ok = false;
-                                    errors.add(a.name + " "
-                                            + STAGE_NAMES[kind] + ": "
-                                            + friendly(e));
-                                    publishCurrent(t0, a.name + ": "
-                                            + STAGE_NAMES[kind] + " failed");
-                                    if (kind == 0) break;
-                                    continue;
-                                }
-                                long tnow = System.currentTimeMillis();
-                                if (kind == 0
-                                        || tnow - lastPublish.get() > 500) {
-                                    lastPublish.set(tnow);
-                                    publishCurrent(t0, a.name + ": "
-                                            + STAGE_NAMES[kind] + " ready"
-                                            + (kind < 2 ? " · loading "
-                                                    + STAGE_NAMES[kind + 1]
-                                                    + "…" : ""));
-                                }
-                            }
+                            Math.min(8, Math.max(1, claimed.size())));
+            try {
+                for (int phase = 0; phase < 3; phase++) {
+                    final int kind = phase;
+                    List<Account> tasks = new ArrayList<>();
+                    for (Account a : claimed) {
+                        if (skipRest.contains(a.id)) continue;
+                        if (a.isM3u() && kind > 0) continue;
+                        if (!forced.contains(a.id)
+                                && db.stageFresh(a.id, a.isM3u() ? -1 : kind,
+                                        REFRESH_TTL_MS)
+                                && db.hasData(a.id)) {
+                            setProgress(a, STAGE_NAMES[kind]
+                                    + " ✓ (fresh)");
+                            continue;
                         }
-                        if (ok && accountExists(a.id))
-                            db.markRefreshed(a.id); // only its own stamp
-                    } catch (Exception e) {
-                        errors.add(a.name + ": " + friendly(e));
-                    } finally {
-                        refreshing.remove(a.id);
-                        int d = doneCount.incrementAndGet();
-                        publishCurrent(t0, a.name
-                                + (ok ? " updated" : " update failed")
-                                + " · " + d + "/" + claimed.size()
-                                + " servers done");
-                        done.countDown();
+                        tasks.add(a);
                     }
-                    return null;
-                });
+                    if (tasks.isEmpty()) continue;
+                    java.util.concurrent.CountDownLatch done =
+                            new java.util.concurrent.CountDownLatch(
+                                    tasks.size());
+                    for (Account a : tasks) {
+                        pool.submit(() -> {
+                            try {
+                                refreshStage(gen, a, kind, t0, errors,
+                                        okById, skipRest);
+                            } finally {
+                                done.countDown();
+                            }
+                            return null;
+                        });
+                    }
+                    try { done.await(); }
+                    catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                    // Publish after each phase: live for every server
+                    // is on screen before movies start anywhere.
+                    publishCurrent(t0, STAGE_NAMES[kind]
+                            + " done for all servers", true);
+                }
+            } finally {
+                pool.shutdown();
             }
-            try { done.await(); } catch (InterruptedException ignored) { }
-            pool.shutdown();
+            int ready = 0;
+            for (Account a : claimed) {
+                boolean ok = Boolean.TRUE.equals(okById.get(a.id))
+                        && accountExists(a.id);
+                if (ok) {
+                    db.markRefreshed(a.id); // only its own stamp
+                    synchronized (failedAccts) { failedAccts.remove(a.id); }
+                    setProgress(a, "ready · updated just now");
+                    ready++;
+                } else {
+                    setProgress(a, "failed — showing saved lists");
+                }
+                refreshing.remove(a.id);
+            }
+            ui.post(this::refreshBanner);
             publishCurrent(t0, errors.isEmpty()
-                    ? "Lists ready · updated just now"
-                    : "Lists ready · failed: " + String.join("; ", errors));
+                    ? "Lists ready · " + ready + "/" + claimed.size()
+                            + " server(s) updated just now"
+                    : "Lists ready · failed: "
+                            + String.join("; ", errors), true);
         }, "catalogue").start();
+    }
+
+    private void setProgress(Account a, String state) {
+        synchronized (serverProgress) {
+            serverProgress.put(a.id, a.name + ": " + state);
+        }
+    }
+
+    private String progressSummary() {
+        synchronized (serverProgress) {
+            if (serverProgress.size() <= 1) return "";
+            return String.join(" · ", serverProgress.values());
+        }
+    }
+
+    /** One stage of one server; failures never block other servers. */
+    private void refreshStage(int gen, Account a, int kind, long t0,
+            java.util.List<String> errors,
+            java.util.Map<String, Boolean> okById,
+            java.util.Set<String> skipRest) {
+        if (!accountExists(a.id)) { okById.put(a.id, false); return; }
+        setProgress(a, "loading " + STAGE_NAMES[kind] + "…");
+        publishCurrent(t0, a.name + ": loading "
+                + STAGE_NAMES[kind] + "…");
+        try {
+            if (a.isM3u()) {
+                String err = loadM3uStaged(a, t0,
+                        new java.util.concurrent.atomic.AtomicLong());
+                if (err != null) throw new Exception(err);
+            } else {
+                Db.Writer w = db.new Writer(a.id, kind);
+                try {
+                    new Api(a).loadStage(kind, w);
+                    if (!accountExists(a.id)) {
+                        w.rollback();
+                        okById.put(a.id, false);
+                        return;
+                    }
+                    w.commit();
+                } catch (Exception e) {
+                    w.rollback();
+                    throw e;
+                }
+            }
+            db.markStage(a.id, a.isM3u() ? -1 : kind);
+            setProgress(a, STAGE_NAMES[kind] + " ✓");
+            // Publish after EACH server's live stage (and each later
+            // stage): its channels appear without waiting for others.
+            publishCurrent(t0, a.name + ": " + STAGE_NAMES[kind]
+                    + " ready");
+        } catch (Exception e) {
+            okById.put(a.id, false);
+            String msg = friendly(e);
+            errors.add(a.name + " " + STAGE_NAMES[kind] + ": " + msg);
+            announceFailure(gen, a, STAGE_NAMES[kind] + ": " + msg);
+            setProgress(a, STAGE_NAMES[kind] + " failed");
+            // Permanent failures (inactive account, bad login) will
+            // fail every stage: don't waste the queue on them. Other
+            // failures still try the remaining stages.
+            if (msg.contains("Account status")
+                    || msg.contains("HTTP 401") || msg.contains("HTTP 403"))
+                skipRest.add(a.id);
+            publishCurrent(t0, a.name + ": " + STAGE_NAMES[kind]
+                    + " failed");
+        }
     }
 
     private boolean accountExists(String id) {
@@ -1296,8 +1965,9 @@ public class MainActivity extends Activity {
         return false;
     }
 
-    /** M3U: one interleaved file, chunk-committed so rows show early. */
-    private boolean loadM3uStaged(Account a, long t0,
+    /** M3U: one interleaved file, chunk-committed so rows show early.
+     *  Returns null on success, else the failure message. */
+    private String loadM3uStaged(Account a, long t0,
             java.util.concurrent.atomic.AtomicLong lastPublish) {
         Db.Writer w = null;
         try {
@@ -1319,14 +1989,14 @@ public class MainActivity extends Activity {
                 }
                 @Override public void meta(String e, String c) { writer.meta(e, c); }
             });
-            if (!accountExists(a.id)) { w.rollback(); return false; }
+            if (!accountExists(a.id)) { w.rollback(); return "account removed"; }
             w.commit();
             publishCurrent(t0, a.name + ": ready");
-            return true;
+            return null;
         } catch (Exception e) {
             if (w != null) w.rollback();
             publishCurrent(t0, a.name + " failed: " + friendly(e));
-            return false;
+            return friendly(e);
         }
     }
 
@@ -1335,21 +2005,81 @@ public class MainActivity extends Activity {
      * captured when a refresh started): switching account mid-refresh
      * still gets its lists updated as stages land.
      */
+    // Publish coalescing: stage completions from up to 8 servers
+    // must not each spawn category+items DB queries. Non-final
+    // publishes coalesce to one trailing publish per 350 ms; the
+    // trailing publish always runs, so nothing is dropped.
+    private long lastPublishAt;
+    private boolean publishPending;
+    private long pendingPublishT0;
+    private String pendingPublishNote;
+
     private void publishCurrent(long t0, String note) {
+        publishCurrent(t0, note, false);
+    }
+
+    private synchronized void publishCurrent(long t0, String note,
+            boolean force) {
+        long now = System.currentTimeMillis();
+        if (!force && now - lastPublishAt < 350) {
+            pendingPublishT0 = t0;
+            pendingPublishNote = note;
+            if (!publishPending) {
+                publishPending = true;
+                ui.postDelayed(() -> {
+                    long pt0; String pnote;
+                    synchronized (MainActivity.this) {
+                        publishPending = false;
+                        pt0 = pendingPublishT0;
+                        pnote = pendingPublishNote;
+                    }
+                    publishCurrent(pt0, pnote, true);
+                }, 360);
+            }
+            return;
+        }
+        lastPublishAt = now;
+        doPublish(t0, note);
+    }
+
+    /**
+     * Publish DB state to the CURRENT screen/targets/selection (not
+     * the targets captured when a refresh started): switching
+     * account or category mid-refresh still gets the current list
+     * updated as stages land, and a publish can never revert the
+     * user's category — it re-queries whatever is selected now.
+     */
+    private volatile long publishSeq;
+
+    private void doPublish(long t0, String note) {
+        // Totals/meta are DB work: never on the UI thread (the
+        // trailing/fling-retry publishes arrive there).
+        final long seq = ++publishSeq;
+        new Thread(() -> {
         List<String> ids = targetIds();
         if (ids.isEmpty()) return;
         long[] t = db.totals(ids);
         String[] meta = db.meta(ids.get(0));
         long ms = (System.nanoTime() - t0) / 1_000_000;
         ui.post(() -> {
+            if (seq != publishSeq) return; // a newer publish owns UI
             if (screen != SCR_HOME || status == null) return;
             expiry = meta[0]; connections = meta[1];
-            status.setText(t[0] + " live · " + t[1] + " movies · " + t[2]
+            String progress = progressSummary();
+            status.setText(currentSelectionLabel() + "  ·  "
+                    + t[0] + " live · " + t[1] + " movies · " + t[2]
                     + " series · " + ms + " ms"
                     + (allMode ? " · " + ids.size() + " servers" : "")
                     + (!expiry.isEmpty() ? " · expires " + expiry : "")
-                    + (note == null || note.isEmpty() ? "" : " · " + note));
-            if (itemFlinging) return; // next publish/final refreshes
+                    + (note == null || note.isEmpty() ? "" : " · " + note)
+                    + (progress.isEmpty() ? "" : "\n" + progress));
+            if (itemFlinging) {
+                // Never drop the publish: retry once scrolling stops
+                // (the old code returned here and a final publish
+                // during a fling left stale lists on screen).
+                ui.postDelayed(() -> publishCurrent(t0, note, true), 700);
+                return;
+            }
             preserveNextBind = true; // background update: never blank/jump
             refreshCats();
             String q = search == null ? ""
@@ -1357,32 +2087,95 @@ public class MainActivity extends Activity {
             if (selSpecial != 0 && !q.isEmpty()) doSearch(q);
             else {
                 // Reload the window the user is looking at, not page 1.
-                if (q.isEmpty() && selSpecial == 0) restoreOffset = baseOffset;
+                if (q.isEmpty() && selSpecial == 0)
+                    restoreOffset = baseOffset;
                 refreshItems();
             }
         });
+        }, "publish").start();
+    }
+
+    /** Show/update the failure banner, once per account per load. */
+    private void announceFailure(int gen, Account a, String msg) {
+        synchronized (failureAnnounced) {
+            if (!failureAnnounced.add(gen + ":" + a.id)) return;
+        }
+        synchronized (failedAccts) {
+            failedAccts.put(a.id, a.name + ": " + msg);
+        }
+        ui.post(this::refreshBanner);
+    }
+
+    private void refreshBanner() {
+        if (bannerRow == null || bannerText == null) return;
+        String text;
+        synchronized (failedAccts) {
+            if (failedAccts.isEmpty()) {
+                bannerRow.setVisibility(View.GONE);
+                return;
+            }
+            text = "⚠ Update failed: "
+                    + String.join("; ", failedAccts.values())
+                    + "  (showing saved lists)";
+        }
+        bannerText.setText(text);
+        bannerRow.setVisibility(screen == SCR_HOME
+                ? View.VISIBLE : View.GONE);
+    }
+
+    /** Retry only the failed accounts, forced. */
+    private void retryFailed() {
+        java.util.Set<String> ids;
+        synchronized (failedAccts) {
+            ids = new java.util.HashSet<>(failedAccts.keySet());
+            failedAccts.clear();
+        }
+        if (bannerRow != null) bannerRow.setVisibility(View.GONE);
+        List<Account> targets = new ArrayList<>();
+        for (Account a : store.accounts())
+            if (ids.contains(a.id)) targets.add(a);
+        if (!targets.isEmpty()) loadCatalogue(true, targets);
+        else loadCatalogue(true);
     }
 
     private static String friendly(Exception e) {
         String m = e.getMessage();
         if (m == null) m = e.getClass().getSimpleName();
         if (m.contains("Unable to resolve host")) return "Cannot find the server. Check the address and your internet.";
-        if (m.contains("timed out")) return "The server took too long to answer.";
+        if (m.contains("timed out") || m.contains("Timeout"))
+            return "The server took too long to answer.";
+        if (m.contains("Malformed") || m.contains("Expected")
+                || m.contains("Unterminated"))
+            return "The server did not return a playlist. Check the server address and login.";
+        if (m.contains("Connection refused"))
+            return "The server refused the connection. Check the address and port.";
         return m;
     }
 
     private void refreshCats() {
-        final int gen = uiGen;
+        if (screen != SCR_HOME) return; // return path re-refreshes
+        final long token = ++catsToken;
         final int t = tab;
         final List<String> ids = targetIds();
+        final boolean all = allMode;
         new Thread(() -> {
-            List<Cat> cats = db.cats(ids, t, allMode, acctNameMap());
-            long total = 0;
-            for (Cat c : cats) total += c.count;
-            final long catTotalFinal = total;
+            List<Cat> cats = db.cats(ids, t, all, acctNameMap());
+            // "All" count = real item total for the section, not the
+            // sum of category counts (items in unknown/hidden
+            // categories were missing from it).
+            final long catTotalFinal = ids.isEmpty() ? 0
+                    : db.totals(ids)[t];
             ui.post(() -> {
-                if (gen != uiGen || t != tab) return;
+                // Latest refreshCats wins; a stale one (old tab /
+                // account) must never overwrite newer categories.
+                if (token != catsToken || t != tab
+                        || screen != SCR_HOME) return;
                 catTotal = catTotalFinal;
+                for (Cat c : cats) {
+                    if (store.settingBool("lock_" + c.id, false))
+                        lockedCatIds.add(c.id);
+                    else lockedCatIds.remove(c.id);
+                }
                 java.util.Set<String> hidden = store.hiddenCats();
                 List<Cat> visible = new ArrayList<>();
                 for (Cat c : cats) if (!hidden.contains(c.id)) visible.add(c);
@@ -1426,26 +2219,40 @@ public class MainActivity extends Activity {
             View cv = catList.getChildAt(0);
             int top = restoreCatsPending ? savedCatTop
                     : (cv == null ? 0 : cv.getTop() - catList.getPaddingTop());
-            int sel = catList.getSelectedItemPosition();
+            // Selection follows the applied state by ID. If the
+            // selected category is filtered out by category search,
+            // sel stays -1: do NOT move selection to "All" — the old
+            // code did, and the async onItemSelected echo then
+            // re-selected All and reverted the user's category.
+            int sel = -1;
             if (selSpecial != 0) sel = selSpecial - 1;
             else if (selCat != null) {
-                sel = 2;
                 for (int i = 0; i < shownCats.size(); i++)
                     if (selCat.equals(shownCats.get(i).id)) { sel = i + 3; break; }
-            } else if (restoreCatsPending) sel = Math.max(0, first);
+            } else if (restoreCatsPending) sel = Math.max(2, first);
+            else sel = 2; // All
+            boolean restore = restoreCatsPending;
             restoreCatsPending = false;
-            suppressCatFocus = true;
             ArrayAdapter<Cat> adapter = catAdapter(); // notifies if stable
             if (catList.getAdapter() != adapter) catList.setAdapter(adapter);
             int count = shownCats.size() + 3;
-            if (count > 0) {
-                if (catList.hasFocus() && sel >= 0)
-                    catList.setSelection(Math.min(sel, count - 1));
-                else if (first > 0)
-                    catList.setSelectionFromTop(
-                            Math.min(first, count - 1), top);
+            if (count > 0 && sel >= 0) {
+                sel = Math.min(sel, count - 1);
+                if (restore) {
+                    // Back from Settings/dashboard: scroll + selection.
+                    programmaticCatSelection(sel, true, top);
+                } else if (catList.hasFocus()) {
+                    // Focused: selection must sit on the applied
+                    // category. One programmatic move only — a second
+                    // would leave an unsuppressed echo of the first.
+                    if (catList.getSelectedItemPosition() != sel)
+                        programmaticCatSelection(sel, false, 0);
+                } else if (first > 0) {
+                    // Not focused: preserve scroll position only.
+                    programmaticCatSelection(
+                            Math.min(first, count - 1), true, top);
+                }
             }
-            ui.post(() -> suppressCatFocus = false);
         }
     }
 
@@ -1455,42 +2262,69 @@ public class MainActivity extends Activity {
         return m;
     }
 
-    /** Build the SQL query for the current tab/category/search. */
+    /**
+     * Build the SQL query for the current tab/category/search.
+     * Hidden categories and PIN-locked categories (not unlocked this
+     * session) are excluded in every branch — search included, which
+     * was the PIN leak. The one exception is explicitly opening a
+     * locked category after entering the PIN (selCat branch).
+     */
     private Db.Query buildQuery(String searchQ) {
         Db.Query q = new Db.Query();
-        List<String> ids = targetIds();
-        StringBuilder w = new StringBuilder("acctId IN (" + Db.marks(ids.size()) + ")");
+        boolean searching = searchQ != null && !searchQ.isEmpty();
+        List<String> ids = searching && searchAllAccounts
+                ? allIds() : targetIds();
+        if (ids.isEmpty()) {
+            q.where = "0"; q.args = new ArrayList<>();
+            return q;
+        }
+        StringBuilder w = new StringBuilder(
+                "acctId IN (" + Db.marks(ids.size()) + ")");
         List<String> args = new ArrayList<>(ids);
-        if (searchQ != null && !searchQ.isEmpty()) {
-            w.append(" AND kind=?"); args.add(String.valueOf(tab));
+        w.append(" AND kind=?"); args.add(String.valueOf(tab));
+        if (searching) {
             for (String tok : SearchIndex.tokenize(searchQ)) {
                 w.append(" AND nameNorm LIKE ?");
                 args.add("%" + tok + "%");
             }
-        } else {
-            w.append(" AND kind=?"); args.add(String.valueOf(tab));
-            if (selCat != null && ids.contains(selCat.substring(0, Math.max(0, selCat.indexOf('|'))))) {
-                int bar = selCat.indexOf('|');
-                // Parent category includes its sub-categories.
-                List<String> catIds = new ArrayList<>();
-                catIds.add(selCat.substring(bar + 1));
-                for (Cat c : allCats)
-                    if (selCat.equals(c.parent) && c.id != null) {
-                        int b2 = c.id.indexOf('|');
-                        if (b2 > 0) catIds.add(c.id.substring(b2 + 1));
-                    }
-                w.append(" AND acctId=? AND cat IN (").append(Db.marks(catIds.size())).append(")");
-                args.add(selCat.substring(0, bar));
-                args.addAll(catIds);
-            } else {
-                // Exclude hidden categories.
-                for (String h : store.hiddenCats()) {
-                    int bar = h.indexOf('|');
-                    if (bar < 0) continue;
-                    w.append(" AND NOT (acctId=? AND cat=?)");
-                    args.add(h.substring(0, bar)); args.add(h.substring(bar + 1));
+            excludeHiddenLocked(w, args, null);
+        } else if (selCat != null && selCat.indexOf('|') > 0
+                && !isLockedCat(selCat)
+                && !store.hiddenCats().contains(selCat)
+                && ids.contains(selCat.substring(0, selCat.indexOf('|')))) {
+            int bar = selCat.indexOf('|');
+            // Parent category includes its sub-categories.
+            List<String> catIds = new ArrayList<>();
+            catIds.add(selCat.substring(bar + 1));
+            for (Cat c : allCats)
+                if (selCat.equals(c.parent) && c.id != null) {
+                    int b2 = c.id.indexOf('|');
+                    if (b2 > 0) catIds.add(c.id.substring(b2 + 1));
                 }
-            }
+            w.append(" AND acctId=? AND cat IN (")
+                    .append(Db.marks(catIds.size())).append(")");
+            args.add(selCat.substring(0, bar));
+            args.addAll(catIds);
+            // Still hide hidden/locked sub-categories of this parent,
+            // except the category the user just unlocked/opened.
+            excludeHiddenLocked(w, args, selCat);
+        } else {
+            excludeHiddenLocked(w, args, null);
+        }
+        if (store.settingBool("dedupe_titles", false)) {
+            // Query-level dedupe (Db.Query is where/args/order only):
+            // keep the first-stored row per normalised title. Counts
+            // and paging stay exact because count() uses the same
+            // where. Empty names never collapse into each other.
+            String base = w.toString();
+            List<String> dupArgs = new ArrayList<>(args);
+            w = new StringBuilder("(").append(base)
+                    .append(") AND rowid IN (SELECT MIN(rowid) FROM items"
+                            + " WHERE (").append(base).append(")"
+                            + " GROUP BY CASE WHEN nameNorm IS NULL"
+                            + " OR nameNorm='' THEN 'row:' || rowid"
+                            + " ELSE nameNorm END)");
+            args.addAll(dupArgs);
         }
         q.where = w.toString(); q.args = args;
         switch (store.setting("sort", "Provider order")) {
@@ -1503,20 +2337,77 @@ public class MainActivity extends Activity {
         return q;
     }
 
+    /** Append NOT(acctId,cat) exclusions for hidden + locked cats. */
+    private void excludeHiddenLocked(StringBuilder w, List<String> args,
+            String exceptCatId) {
+        java.util.Set<String> excluded = new java.util.HashSet<>(
+                store.hiddenCats());
+        if (store.hasPin()) {
+            for (String id : lockedCatIds)
+                if (!unlockedCatIds.contains(id)) excluded.add(id);
+            // Locked cats of accounts/tabs whose category list has not
+            // loaded yet are unknown here; refreshCats records them
+            // as soon as any list loads, and itemLocked() guards
+            // favourites/continue/clicks in the meantime.
+        }
+        for (String h : excluded) {
+            if (h == null || h.equals(exceptCatId)) continue;
+            int bar = h.indexOf('|');
+            if (bar < 0) continue;
+            w.append(" AND NOT (acctId=? AND cat=?)");
+            args.add(h.substring(0, bar)); args.add(h.substring(bar + 1));
+        }
+    }
+
+    /** Page-level dedupe for key lists (favourites/continue/search). */
+    private List<Item> dedupePage(List<Item> in) {
+        if (!store.settingBool("dedupe_titles", false)) return in;
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        List<Item> out = new ArrayList<>();
+        for (Item it : in) {
+            String n = SearchIndex.normalize(
+                    it.name == null ? "" : it.name.trim());
+            if (n.isEmpty() || seen.add(n)) out.add(it);
+        }
+        return out;
+    }
+
+    /**
+     * Start an items query for the CURRENT state. Every caller
+     * (category, tab, account, search, sort, background publish)
+     * funnels here or to doSearch/refreshKeyItems; each start bumps
+     * itemsToken synchronously and only the newest token may bind.
+     * The loading badge shows until that bind (or its error).
+     */
     private void refreshItems() {
-        if (selSpecial != 0 && search.getText().toString().trim().isEmpty()) {
+        if (screen != SCR_HOME || search == null) return;
+        String q = search.getText().toString().trim();
+        if (selSpecial != 0 && q.isEmpty()) {
             refreshKeyItems();
             return;
         }
-        query = buildQuery(search.getText().toString().trim());
-        loadFirstPage();
+        if (!q.isEmpty() && selSpecial == 0) {
+            doSearch(q);
+            return;
+        }
+        query = buildQuery(q);
+        pendingBindStatus = null;
+        loadFirstPage("Loading " + currentSelectionLabel() + "…");
     }
 
-    private void loadFirstPage() {
+    private void loadFirstPage(String loadingLabel) {
         final Db.Query q = query;
-        final int gen = uiGen;
+        final long token = ++itemsToken;
+        loadingPage = false; // supersede any paging of the old query
         final int offset = restoreOffset;
         restoreOffset = 0;
+        final boolean preserve = preserveNextBind;
+        preserveNextBind = false;
+        final boolean restore = restoreItemsPending;
+        restoreItemsPending = false;
+        final String statusTemplate = pendingBindStatus;
+        pendingBindStatus = null;
+        setItemsLoading(true, loadingLabel);
         new Thread(() -> {
           try {
             long total = db.count(q);
@@ -1526,20 +2417,30 @@ public class MainActivity extends Activity {
             final int base = off;
             final List<Item> result = page;
             ui.post(() -> {
-                if (gen != uiGen || q != query) return;
-                shown.clear(); shown.addAll(result); totalShown = total; baseOffset = base;
-                bindItems();
+                if (token != itemsToken || screen != SCR_HOME) return;
+                shown.clear(); shown.addAll(result);
+                totalShown = total; baseOffset = base;
+                bindItems(preserve, restore);
+                if (statusTemplate != null && status != null)
+                    status.setText(String.format(
+                            java.util.Locale.US, statusTemplate, total));
             });
           } catch (Exception e) {
-            ui.post(() -> { if (q == query)
-                playError("Could not load list", e); });
+            ui.post(() -> {
+                if (token != itemsToken) return;
+                setItemsLoading(false, null);
+                playError("Could not load list", e);
+            });
           }
         }, "page").start();
     }
 
     private void loadNextPage() {
-        if (loadingPage || query == null || baseOffset + shown.size() >= totalShown) return;
+        if (loadingPage || query == null
+                || baseOffset + shown.size() >= totalShown) return;
         loadingPage = true;
+        final long token = itemsToken;
+        loadingPageToken = token;
         final Db.Query q = query;
         final int offset = baseOffset + shown.size();
         new Thread(() -> {
@@ -1548,8 +2449,12 @@ public class MainActivity extends Activity {
             catch (Exception e) { page = null; }
             final List<Item> result = page;
             ui.post(() -> {
-                loadingPage = false; // never wedge paging on failure
-                if (q != query || result == null || result.isEmpty()) return;
+                // Only the query that started paging may clear the
+                // flag; a superseded page must not unlock paging for
+                // the new query (duplicate rows) nor wedge it.
+                if (loadingPageToken == token) loadingPage = false;
+                if (token != itemsToken || result == null
+                        || result.isEmpty()) return;
                 android.widget.AbsListView active = activeList();
                 int first = active.getFirstVisiblePosition();
                 View child = active.getChildAt(0);
@@ -1581,6 +2486,8 @@ public class MainActivity extends Activity {
     private void loadPrevPage() {
         if (loadingPage || query == null || baseOffset == 0) return;
         loadingPage = true;
+        final long token = itemsToken;
+        loadingPageToken = token;
         final Db.Query q = query;
         final int offset = Math.max(0, baseOffset - PAGE);
         new Thread(() -> {
@@ -1589,8 +2496,9 @@ public class MainActivity extends Activity {
             catch (Exception e) { page = null; }
             final List<Item> result = page;
             ui.post(() -> {
-                loadingPage = false;
-                if (q != query || result == null || result.isEmpty()) return;
+                if (loadingPageToken == token) loadingPage = false;
+                if (token != itemsToken || result == null
+                        || result.isEmpty()) return;
                 android.widget.AbsListView active = activeList();
                 int first = active.getFirstVisiblePosition();
                 View child = active.getChildAt(0);
@@ -1612,38 +2520,99 @@ public class MainActivity extends Activity {
         android.widget.AbsListView active = activeList();
         if (active.getAdapter() instanceof ArrayAdapter)
             ((ArrayAdapter<?>) active.getAdapter()).notifyDataSetChanged();
+        prefetchPostersAround(active.getFirstVisiblePosition());
+    }
+
+    private void prefetchPostersAround(int first) {
+        if (shown.isEmpty() || "Off".equals(posterMode)) return;
+        java.util.List<String> urls = new ArrayList<>();
+        int from = Math.max(0, first);
+        for (int i = from; i < shown.size() && urls.size() < 36; i++) {
+            String u = shown.get(i).img;
+            if (u != null && u.length() > 0) urls.add(u);
+        }
+        if (!urls.isEmpty()) Posters.prefetch(urls);
+    }
+
+    /** Favourite/history key belongs to the visible account scope?
+     *  Specific-account mode shows only that account's keys; All
+     *  mode (and explicit search-all) shows every account's. */
+    private boolean keyInScope(String key) {
+        if (allMode || searchAllAccounts) return true;
+        String[] p = key.split(":", 3);
+        if (p.length == 3) return acct != null && p[0].equals(acct.id);
+        return true; // bare kind:id = active account (legacy)
+    }
+
+    private void sortKeyItems(List<Item> out, boolean favourites) {
+        switch (store.setting("sort", "Provider order")) {
+            case "A–Z":
+                out.sort((a, b) -> a.name.compareToIgnoreCase(b.name));
+                break;
+            case "Z–A":
+                out.sort((a, b) -> b.name.compareToIgnoreCase(a.name));
+                break;
+            case "Newest added":
+                // Favourites keep insertion order (LinkedHashSet):
+                // newest = reverse. Continue is already newest-first.
+                if (favourites) java.util.Collections.reverse(out);
+                break;
+            default:
+                break; // Provider order / Channel number: as stored
+        }
     }
 
     /** This section's Favourites / Continue (keys preserved). */
     private void refreshKeyItems() {
+        if (screen != SCR_HOME) return;
         query = null;
-        final int t = tab;
+        final long token = ++itemsToken;
+        loadingPage = false;
         final int special = selSpecial;
+        final boolean preserve = preserveNextBind;
+        preserveNextBind = false;
+        final boolean restore = restoreItemsPending;
+        restoreItemsPending = false;
+        setItemsLoading(true, "Loading " + currentSelectionLabel() + "…");
         new Thread(() -> {
             List<Item> out = new ArrayList<>();
+            try {
             if (special == 1) {
-                for (String k : store.favs) {
-                    if (!kindInSection(keyKind(k))) continue;
+                for (String k : new ArrayList<>(store.favs)) {
+                    if (!kindInSection(keyKind(k)) || !keyInScope(k))
+                        continue;
                     Item it = itemForKey(k);
-                    if (it != null) out.add(it);
+                    if (it != null && !itemLocked(it)) out.add(it);
                     if (out.size() >= 1000) break;
                 }
-                if ("Z–A".equals(store.setting("sort", "Provider order")))
-                    out.sort((a, b) -> b.name.compareToIgnoreCase(a.name));
-                else if (!"Provider order".equals(store.setting("sort", "Provider order"))
-                        && !"Newest added".equals(store.setting("sort", "Provider order")))
-                    out.sort((a, b) -> a.name.compareToIgnoreCase(b.name));
             } else {
                 for (Store.Hist h : store.history()) {
-                    if (!kindInSection(keyKind(h.key))) continue;
+                    if (!kindInSection(keyKind(h.key))
+                            || !keyInScope(h.key)) continue;
                     Item it = itemForKey(h.key);
-                    if (it != null) out.add(it);
+                    if (it != null && !itemLocked(it)) {
+                        out.add(it);
+                        synchronized (histAtByKey) {
+                            histAtByKey.put(h.key, h.at);
+                        }
+                    }
                 }
             }
+            sortKeyItems(out, special == 1);
+            } catch (Exception e) {
+                ui.post(() -> {
+                    if (token != itemsToken) return;
+                    setItemsLoading(false, null);
+                    playError("Could not load list", e);
+                });
+                return;
+            }
+            final List<Item> result = dedupePage(out);
             ui.post(() -> {
-                if (t != tab || special != selSpecial) return;
-                shown.clear(); shown.addAll(out); totalShown = out.size(); baseOffset = 0;
-                bindItems();
+                if (token != itemsToken || screen != SCR_HOME) return;
+                shown.clear(); shown.addAll(result);
+                totalShown = result.size(); baseOffset = 0;
+                bindItems(preserve, restore);
             });
         }, "keys").start();
     }
@@ -1659,54 +2628,70 @@ public class MainActivity extends Activity {
     }
 
     private void doSearch(String q) {
+        if (screen != SCR_HOME) return;
         if (q.isEmpty()) { refreshItems(); return; }
         if (selSpecial != 0) { // search within favourites / continue
-            final int t = tab;
+            final long token = ++itemsToken;
+            loadingPage = false;
+            query = null;
             final int special = selSpecial;
+            setItemsLoading(true, "Searching…");
             new Thread(() -> {
                 List<Item> out = new ArrayList<>();
                 String nq = SearchIndex.normalize(q);
                 if (special == 1) {
-                    for (String k : store.favs) {
-                        if (!kindInSection(keyKind(k))) continue;
+                    for (String k : new ArrayList<>(store.favs)) {
+                        if (!kindInSection(keyKind(k))
+                                || !keyInScope(k)) continue;
                         Item it = itemForKey(k);
-                        if (it != null && SearchIndex.normalize(it.name).contains(nq)) out.add(it);
+                        if (it != null && !itemLocked(it)
+                                && SearchIndex.normalize(it.name).contains(nq))
+                            out.add(it);
                     }
                 } else {
                     for (Store.Hist h : store.history()) {
-                        if (!kindInSection(keyKind(h.key))) continue;
+                        if (!kindInSection(keyKind(h.key))
+                                || !keyInScope(h.key)) continue;
                         Item it = itemForKey(h.key);
-                        if (it != null && SearchIndex.normalize(it.name).contains(nq)) out.add(it);
+                        if (it != null && !itemLocked(it)
+                                && SearchIndex.normalize(it.name).contains(nq)) {
+                            out.add(it);
+                            synchronized (histAtByKey) {
+                                histAtByKey.put(h.key, h.at);
+                            }
+                        }
                     }
                 }
+                sortKeyItems(out, special == 1);
+                final List<Item> result = dedupePage(out);
                 ui.post(() -> {
-                    if (t != tab || special != selSpecial) return;
-                    shown.clear(); shown.addAll(out); totalShown = out.size(); baseOffset = 0;
-                    bindItems();
-                    status.setText(out.size() + " result(s) for “" + q + "”");
+                    if (token != itemsToken || screen != SCR_HOME) return;
+                    shown.clear(); shown.addAll(result);
+                    totalShown = result.size(); baseOffset = 0;
+                    bindItems(false, false);
+                    status.setText(result.size()
+                            + " result(s) for “" + q + "”");
                 });
             }, "search-keys").start();
             return;
         }
+        // Normal search pages like any list (the old 500-row cap made
+        // results past 500 unreachable).
         query = buildQuery(q);
-        final Db.Query qq = query;
-        new Thread(() -> {
-            List<Item> page = db.page(qq, 0, 500);
-            long total = db.count(qq);
-            ui.post(() -> {
-                if (qq != query) return;
-                shown.clear(); shown.addAll(page); totalShown = Math.min(total, 500); baseOffset = 0;
-                bindItems();
-                status.setText(total + " result(s) for “" + q + "”");
-            });
-        }, "search").start();
+        pendingBindStatus = "%d result(s) for “" + q + "”"
+                + (searchAllAccounts && !allMode
+                        ? " · all accounts (clear search to restore)"
+                        : "");
+        restoreOffset = 0;
+        preserveNextBind = false;
+        loadFirstPage("Searching…");
     }
 
-    private void bindItems() {
-        boolean preserve = preserveNextBind;
-        preserveNextBind = false;
-        boolean restore = restoreItemsPending;
-        restoreItemsPending = false;
+    private void bindItems() { bindItems(false, false); }
+
+    private void bindItems(boolean preserve, boolean restore) {
+        if (screen != SCR_HOME || itemList == null) return;
+        setItemsLoading(false, null);
         android.widget.AbsListView active = activeList();
         android.widget.AbsListView visibleList =
                 itemGrid != null && itemGrid.getVisibility() == View.VISIBLE
@@ -1716,23 +2701,31 @@ public class MainActivity extends Activity {
         int top = restore ? savedItemTop : 0;
         boolean grid = isGrid();
         if (viewBtn != null) viewBtn.setText(viewLabel());
+        if (gridBtn != null) gridBtn.setText(gridColsLabel());
         itemList.setVisibility(grid ? View.GONE : View.VISIBLE);
         if (itemGrid != null) itemGrid.setVisibility(grid ? View.VISIBLE : View.GONE);
-        if (previewBox != null && (tab != 0 || !previewEnabled()))
-            previewBox.setVisibility(View.GONE);
+        updatePreviewColumn();
+        if (itemGrid != null) itemGrid.setNumColumns(gridCols());
+        prefetchPostersAround(first);
         // Focus order follows the visible list/grid.
         if (search != null) search.setNextFocusDownId(active.getId());
         if (catList != null) catList.setNextFocusRightId(active.getId());
         ArrayAdapter<Item> adapter = grid ? gridAdapter() : itemAdapter();
         if (active.getAdapter() != adapter) active.setAdapter(adapter);
         // else: stable adapter already notified — no flicker/reset
-        if (shown.isEmpty())
+        if (shown.isEmpty() && status != null)
             status.setText("Nothing here yet. Try another category, clear search, "
                     + "or press ⟳ to refresh. Long-press an item for favourite / "
                     + "catch-up / external player.");
         if ((restore || preserve) && !shown.isEmpty()) {
             int clamped = Math.min(Math.max(0, first), shown.size() - 1);
             if (clamped > 0) active.setSelectionFromTop(clamped, top);
+        } else if (!shown.isEmpty()
+                && active.getFirstVisiblePosition() > 0
+                && baseOffset == 0) {
+            // Fresh category/search: start at the top, not wherever
+            // the previous list was scrolled to.
+            active.setSelectionFromTop(0, 0);
         }
         // Same-view background publish: notify keeps scroll/focus;
         // list<->grid switch restores the same first item.
@@ -1802,8 +2795,44 @@ public class MainActivity extends Activity {
                     cell.addView(meta);
                 }
                 Item it = getItem(pos);
-                initial.setText(it.name.isEmpty() ? "?"
-                        : it.name.substring(0, 1).toUpperCase());
+                float sc = uiScale();
+                // Poster aspect 2:3 at every column count: frame
+                // width follows the column, height follows width
+                // (capped, then width shrinks to keep the ratio).
+                int cols = gridCols();
+                int parentW = parent.getWidth();
+                if (parentW <= 0) parentW = getContext().getResources()
+                        .getDisplayMetrics().widthPixels - Ui.dp(getContext(), 328);
+                int cellW = (parentW - Ui.dp(getContext(), 10) * (cols - 1)) / cols;
+                int posterW = Math.max(Ui.dp(getContext(), 52),
+                        cellW - Ui.dp(getContext(), 16));
+                int posterH = posterW * 3 / 2;
+                int maxH = scaledDp(300);
+                if (posterH > maxH) { posterH = maxH; posterW = posterH * 2 / 3; }
+                cell.setLayoutParams(new android.widget.AbsListView.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        posterH + scaledDp(54)));
+                android.widget.FrameLayout fr2 =
+                        (android.widget.FrameLayout) cell.getChildAt(0);
+                LinearLayout.LayoutParams frlp = new LinearLayout.LayoutParams(
+                        posterW, posterH);
+                frlp.gravity = Gravity.CENTER_HORIZONTAL;
+                fr2.setLayoutParams(frlp);
+                title.setTextSize((cols >= 7 ? 11 : cols >= 6 ? 12 : 14) * sc);
+                meta.setTextSize((cols >= 6 ? 10 : 12) * sc);
+                initial.setTextSize(34 * sc);
+                String nm = it.name == null ? "" : it.name.trim();
+                initial.setText(nm.isEmpty() ? "?"
+                        : nm.substring(0, 1).toUpperCase(java.util.Locale.US));
+                // Live logos: fit whole logo, never crop it. Posters:
+                // fill the 2:3 frame. Reset every bind (recycling
+                // crosses kinds in search/favourites).
+                boolean logo = it.kind == 0;
+                img.setScaleType(logo
+                        ? android.widget.ImageView.ScaleType.FIT_CENTER
+                        : android.widget.ImageView.ScaleType.CENTER_CROP);
+                int pad = logo ? Ui.dp(getContext(), 6) : 0;
+                img.setPadding(pad, pad, pad, pad);
                 Posters.load(img, it.img);
                 title.setText((store.favs.contains(it.key()) ? "★ " : "") + it.name);
                 meta.setText(metaFor(it));
@@ -1814,9 +2843,28 @@ public class MainActivity extends Activity {
         return gridAdapterInst;
     }
 
+    private static String relTime(long at) {
+        if (at <= 0) return "";
+        long mins = Math.max(0, (System.currentTimeMillis() - at) / 60000);
+        if (mins < 2) return "just now";
+        if (mins < 60) return mins + "m ago";
+        long h = mins / 60;
+        if (h < 24) return h + "h ago";
+        long d = h / 24;
+        if (d < 30) return d + "d ago";
+        return new java.text.SimpleDateFormat("dd MMM yyyy",
+                java.util.Locale.US).format(new java.util.Date(at));
+    }
+
     private String metaFor(Item it) {
         StringBuilder m = new StringBuilder();
-        if (it.rating > 0) m.append("★ ").append(String.format(java.util.Locale.US, "%.1f", it.rating));
+        if (it.kind == 0 && Learn.isDead(store, it.key()))
+            m.append("✕ dead");
+        if (it.rating > 0) {
+            if (m.length() > 0) m.append("   ");
+            m.append("★ ").append(String.format(java.util.Locale.US,
+                    "%.1f", it.rating));
+        }
         if (it.archiveDays > 0) {
             if (m.length() > 0) m.append("   ");
             m.append("⟲ ").append(it.archiveDays).append("d catch-up");
@@ -1825,13 +2873,29 @@ public class MainActivity extends Activity {
             if (m.length() > 0) m.append("   ");
             m.append(it.kind == 0 ? "Live" : it.kind == 1 ? "Movie" : "Series");
         }
-        if (allMode) {
+        if (allMode || searchAllAccounts) {
             if (m.length() > 0) m.append("   ·   ");
             m.append(accountName(it.acctId));
         }
         if (store.watched.contains(it.key())) {
             if (m.length() > 0) m.append("   ");
             m.append("✓ watched");
+        }
+        if (selSpecial == 2) { // Continue: when + resume position.
+            // Duration is not stored, so no honest progress fraction;
+            // show the resume point as text instead of a fake bar.
+            Long at;
+            synchronized (histAtByKey) { at = histAtByKey.get(it.key()); }
+            if (at != null && at > 0) {
+                if (m.length() > 0) m.append("   ·   ");
+                m.append(relTime(at));
+            }
+            long resume = store.resume(it.key());
+            if (resume > 0) {
+                if (m.length() > 0) m.append("   ·   ");
+                m.append("▶ ").append(String.format(java.util.Locale.US,
+                        "%d:%02d", resume / 60000, (resume / 1000) % 60));
+            }
         }
         return m.toString();
     }
@@ -1845,7 +2909,10 @@ public class MainActivity extends Activity {
         String extra = (it.archiveDays > 0 ? "  ⟲" + it.archiveDays + "d" : "")
                 + (it.rating > 0 ? "  ★" + String.format(java.util.Locale.US, "%.1f", it.rating) : "");
         return mark + it.name + done + extra + kind
-                + (allMode ? "  · " + accountName(it.acctId) : "");
+                + (allMode || searchAllAccounts
+                        ? "  · " + accountName(it.acctId) : "")
+                + (it.kind == 0 && Learn.isDead(store, it.key())
+                        ? "  ✕ dead" : "");
     }
 
 
@@ -1891,6 +2958,8 @@ public class MainActivity extends Activity {
                     row.setLayoutParams(lp);
                 }
                 Cat c = getItem(pos);
+                name.setTextSize(15 * uiScale());
+                count.setTextSize(12 * uiScale());
                 boolean selected = "__fav".equals(c.id) ? selSpecial == 1
                         : "__cont".equals(c.id) ? selSpecial == 2
                         : c.id == null ? (selCat == null && selSpecial == 0)
@@ -2015,6 +3084,18 @@ public class MainActivity extends Activity {
                     row.addView(menu);
                 }
                 Item it = getItem(pos);
+                float sc = uiScale();
+                LinearLayout.LayoutParams rlp2 =
+                        new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                scaledDp(68));
+                rlp2.bottomMargin = Ui.dp(getContext(), 6);
+                row.setLayoutParams(rlp2);
+                thumb.setLayoutParams(new LinearLayout.LayoutParams(
+                        scaledDp(46), scaledDp(56)));
+                title.setTextSize(16 * sc);
+                meta.setTextSize(12 * sc);
+                initial.setTextSize(20 * sc);
                 String num = tab == 0 && search.getText().toString().isEmpty()
                         ? (baseOffset + pos + 1) + "  " : "";
                 title.setText(num + it.name);
@@ -2025,6 +3106,12 @@ public class MainActivity extends Activity {
                 String name = it.name == null ? "" : it.name.trim();
                 initial.setText(name.isEmpty() ? "▶"
                         : name.substring(0, 1).toUpperCase(java.util.Locale.US));
+                boolean logo = it.kind == 0;
+                img.setScaleType(logo
+                        ? android.widget.ImageView.ScaleType.FIT_CENTER
+                        : android.widget.ImageView.ScaleType.CENTER_CROP);
+                int pad = logo ? Ui.dp(getContext(), 4) : 0;
+                img.setPadding(pad, pad, pad, pad);
                 Posters.load(img, it.img);
                 // Mouse hover previews live channels (debounced).
                 row.setOnHoverListener((v, e) -> {
@@ -2049,21 +3136,31 @@ public class MainActivity extends Activity {
         Item it = shown.get(pos);
         if (tab == 0 && it.kind == 0 && previewEnabled()) {
             boolean okKey = System.currentTimeMillis() - lastOkKeyAt < 400;
-            if (okKey || it.key().equals(previewKey)) {
-                stopPreview(true);
+            // Fullscreen on remote OK, or on a second CLICK of the
+            // item a click previewed. Hover/focus preview alone does
+            // not turn the first click into fullscreen.
+            if (okKey || it.key().equals(previewClickKey)) {
+                previewClickKey = "";
+                // Carry-over: keep the preview player running;
+                // playInternal hands it to PlayerActivity.
                 open(it, baseOffset + pos);
             } else {
                 ui.removeCallbacks(previewStart);
+                previewClickKey = it.key();
                 startPreview(it);
                 activeList().setSelection(pos);
             }
             return;
         }
-        stopPreview(true);
+        if (!it.key().equals(previewKey)) stopPreview(true);
         open(it, baseOffset + pos);
     }
 
     private void open(Item it, int pos) {
+        if (itemLocked(it)) { // defence in depth: never play locked
+            askPin(it.cat, () -> open(it, pos));
+            return;
+        }
         if (status != null) status.setText("Opening " + it.name + "…");
         if (it.kind == 2) { openSeries(it); return; }
         // Zap siblings: a window around the tapped item from the DB,
@@ -2093,22 +3190,46 @@ public class MainActivity extends Activity {
     }
 
     private void openSeries(Item series) {
+        Account owner = accountFor(series);
+        if (owner != null && owner.isM3u()
+                && series.url != null && !series.url.isEmpty()) {
+            // M3U "series" rows are playable files, not Xtream
+            // series containers: play directly.
+            play(series, shown);
+            return;
+        }
+        String cacheKey = series.acctId + ":" + series.id;
+        List<Item> cached = episodeCache.get(cacheKey);
+        if (cached != null && !cached.isEmpty()) {
+            showSeasons(series, cached);
+            return;
+        }
         status.setText("Loading episodes…");
         new Thread(() -> {
             try {
                 Account a = accountFor(series);
                 if (a == null) throw new Exception("account not found");
                 List<Item> eps = new Api(a).episodes(series.id);
-                for (Item ep : eps) {
-                    ep.acctId = a.id;
-                }
+                for (Item ep : eps) ep.acctId = a.id;
+                // Stable season order for next-episode crossing
+                // seasons (panels sometimes send seasons descending).
+                eps.sort(java.util.Comparator.comparingInt(
+                        ep -> seasonOf(ep.name)));
+                // Persist so Continue/Favourites episode keys resolve.
+                String rawCat = series.cat == null ? ""
+                        : series.cat.contains("|")
+                                ? series.cat.substring(
+                                        series.cat.indexOf('|') + 1)
+                                : series.cat;
+                db.saveEpisodes(a.id, rawCat, eps);
                 ui.post(() -> {
-                    if (eps.isEmpty()) { status.setText("No episodes returned for " + series.name); return; }
-                    String[] labels = new String[eps.size()];
-                    for (int i = 0; i < eps.size(); i++)
-                        labels[i] = (store.watched.contains(eps.get(i).key()) ? "✓ " : "") + eps.get(i).name;
-                    new AlertDialog.Builder(this).setTitle(series.name)
-                            .setItems(labels, (d, w) -> play(eps.get(w), eps)).show();
+                    if (eps.isEmpty()) {
+                        status.setText("No episodes returned for "
+                                + series.name);
+                        return;
+                    }
+                    episodeCache.put(cacheKey, eps);
+                    showSeasons(series, eps);
                 });
             } catch (Exception e) {
                 ui.post(() -> playError("Episodes failed for "
@@ -2117,11 +3238,102 @@ public class MainActivity extends Activity {
         }, "episodes").start();
     }
 
+    /** Season number from SxxExx / "Season N" / NxNN in the title, else 0. */
+    private static int seasonOf(String name) {
+        if (name == null) return 0;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(?i)\\bS(\\d{1,2})[ ._-]?E\\d{1,3}\\b")
+                .matcher(name);
+        if (m.find()) return Integer.parseInt(m.group(1));
+        m = java.util.regex.Pattern
+                .compile("(?i)season\\s*(\\d{1,2})").matcher(name);
+        if (m.find()) return Integer.parseInt(m.group(1));
+        m = java.util.regex.Pattern
+                .compile("\\b(\\d{1,2})x\\d{1,3}\\b").matcher(name);
+        if (m.find()) return Integer.parseInt(m.group(1));
+        return 0;
+    }
+
+    /** Two-step seasons -> episodes, auto-targeting in-progress ep. */
+    private void showSeasons(Item series, List<Item> eps) {
+        java.util.TreeMap<Integer, List<Item>> bySeason =
+                new java.util.TreeMap<>();
+        for (Item ep : eps)
+            bySeason.computeIfAbsent(seasonOf(ep.name),
+                    k -> new ArrayList<>()).add(ep);
+        // In-progress episode (resume point, not finished) wins.
+        Item target = null;
+        for (Item ep : eps)
+            if (store.resume(ep.key()) > 0
+                    && !store.watched.contains(ep.key())) {
+                target = ep; break;
+            }
+        if (bySeason.size() <= 1) {
+            int season = bySeason.isEmpty() ? 0 : bySeason.firstKey();
+            showEpisodes(series, eps, eps, season, target);
+            return;
+        }
+        List<Integer> seasons = new ArrayList<>(bySeason.keySet());
+        String[] labels = new String[seasons.size()];
+        int checked = -1;
+        for (int i = 0; i < seasons.size(); i++) {
+            int sn = seasons.get(i);
+            List<Item> list = bySeason.get(sn);
+            int watched = 0;
+            for (Item ep : list)
+                if (store.watched.contains(ep.key())) watched++;
+            labels[i] = (sn == 0 ? "Episodes" : "Season " + sn)
+                    + "  ·  " + list.size() + " episode(s)"
+                    + (watched > 0 ? "  ·  ✓ " + watched : "");
+            if (target != null && seasonOf(target.name) == sn) {
+                checked = i;
+                labels[i] = "▶ " + labels[i] + "  ·  continue";
+            }
+        }
+        final Item tgt = target;
+        new AlertDialog.Builder(this).setTitle(series.name)
+                .setSingleChoiceItems(labels, checked, (d, w) -> {
+                    d.dismiss();
+                    int sn = seasons.get(w);
+                    showEpisodes(series, eps, bySeason.get(sn), sn, tgt);
+                }).show();
+    }
+
+    private void showEpisodes(Item series, List<Item> all,
+            List<Item> epsIn, int season, Item target) {
+        List<Item> eps = dedupePage(epsIn);
+        String[] labels = new String[eps.size()];
+        int checked = -1;
+        for (int i = 0; i < eps.size(); i++) {
+            Item ep = eps.get(i);
+            long resume = store.resume(ep.key());
+            labels[i] = (store.watched.contains(ep.key()) ? "✓ " : "")
+                    + ep.name
+                    + (resume > 0 ? "  ·  ▶ " + String.format(
+                            java.util.Locale.US, "%d:%02d",
+                            resume / 60000, (resume / 1000) % 60) : "");
+            if (target != null && ep.key().equals(target.key())) {
+                checked = i;
+                labels[i] = "▶ " + labels[i];
+            }
+        }
+        String title = series.name
+                + (season > 0 ? " — Season " + season : "");
+        new AlertDialog.Builder(this).setTitle(title)
+                .setSingleChoiceItems(labels, checked, (d, w) -> {
+                    d.dismiss();
+                    // Siblings = full episode list, so next-episode
+                    // crosses season boundaries.
+                    play(eps.get(w), all);
+                }).show();
+    }
+
     private void play(Item it, List<Item> siblings) {
       try {
         // Per-content-type player choice.
         String choice = playerChoiceFor(it.kind);
         if (!"Internal".equals(choice)) {
+            stopPreview(true); // external player: no carry-over
             if (launchExternal(it, choice)) {
                 store.addHistory(it.key(), it.name, it.kind);
                 return;
@@ -2183,7 +3395,8 @@ public class MainActivity extends Activity {
         int start = -1;
         List<Item> all = siblings == null ? new ArrayList<>() : siblings;
         for (Item s : all) {
-            if (s.kind == 2) continue;
+            if (s.kind == 2 && (s.url == null || s.url.isEmpty()))
+                continue; // Xtream series container, not playable
             Account a = accountFor(s);
             String url = s.url != null && s.url.length() > 0 ? s.url
                     : a == null ? "" : new Api(a).streamUrl(s);
@@ -2209,8 +3422,35 @@ public class MainActivity extends Activity {
         i.putStringArrayListExtra("keys", keys);
         i.putExtra("start", start);
         i.putExtra("live", it.kind == 0);
+        i.putExtra("kind", it.kind);
+        i.putExtra("acctId", it.acctId);
+        // Preview carry-over: hand the running player to fullscreen
+        // instead of reconnecting. Detach locally first so onPause /
+        // stopPreview cannot kill the handed-over player.
+        if (previewPlayer != null && it.key().equals(previewKey)) {
+            Learn.handOver(previewPlayer, it.key(), previewUrl);
+            i.putExtra("carryKey", it.key());
+            previewPlayerGen++; // preview listener goes inert
+            previewPlayer = null;
+            previewKey = "";
+            previewUrl = "";
+            ui.removeCallbacks(previewStart);
+        } else if (previewPlayer != null) {
+            stopPreview(true);
+        }
         try { startActivity(i); }
-        catch (Exception e) { playError("Could not open player", e); }
+        catch (Exception e) {
+            // Player never opened: take the preview player back.
+            androidx.media3.exoplayer.ExoPlayer back =
+                    Learn.adopt(it.key());
+            if (back != null) {
+                previewPlayer = back;
+                previewKey = it.key();
+                if (previewSurface != null)
+                    previewPlayer.setVideoSurfaceView(previewSurface);
+            }
+            playError("Could not open player", e);
+        }
     }
 
 
@@ -2218,34 +3458,167 @@ public class MainActivity extends Activity {
     // Format: {"accounts":[{"name":"..","server":"..","user":"..","pass":"..","m3u":".."}]}
     private static final int REQ_EXPORT = 41, REQ_IMPORT = 42;
 
+    /** File pickers may not exist on some TV boxes: never crash. */
+    private void launchForResult(Intent i, int req) {
+        try {
+            startActivityForResult(i, req);
+        } catch (Exception e) {
+            if (pendingExportPass != null) {
+                java.util.Arrays.fill(pendingExportPass, '\0');
+                pendingExportPass = null;
+            }
+            Toast.makeText(this,
+                    "No file picker on this device — install a file "
+                            + "manager, or use another device to import",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
     private void exportAccounts() {
-        if (acct == null) { Toast.makeText(this, "No account to export", Toast.LENGTH_SHORT).show(); return; }
-        new AlertDialog.Builder(this)
-                .setTitle("Export accounts")
-                .setMessage("The file contains plain-text passwords. "
-                        + "Keep it private and delete it when you are done.")
-                .setPositiveButton("Export", (d, w) -> {
-                    Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-                    i.addCategory(Intent.CATEGORY_OPENABLE);
-                    i.setType("application/json");
-                    i.putExtra(Intent.EXTRA_TITLE, "egymayor-accounts.json");
-                    startActivityForResult(i, REQ_EXPORT);
+        if (store.accounts().isEmpty()) {
+            Toast.makeText(this, "No account to export",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle("Export accounts")
+                .setItems(new String[]{
+                        "🔒 Password-encrypted export (recommended)",
+                        "Plain export (passwords readable in file)"},
+                        (d, w) -> {
+                            if (w == 0) promptPassword(
+                                    "Export password (4+ characters)",
+                                    pass -> {
+                                        pendingExportPass = pass;
+                                        launchExportAccounts();
+                                    });
+                            else {
+                                pendingExportPass = null;
+                                new AlertDialog.Builder(this)
+                                        .setTitle("Plain export")
+                                        .setMessage("The file contains "
+                                                + "plain-text passwords. "
+                                                + "Keep it private and "
+                                                + "delete it when done.")
+                                        .setPositiveButton("Export",
+                                                (d2, w2) ->
+                                                        launchExportAccounts())
+                                        .setNegativeButton("Cancel", null)
+                                        .show();
+                            }
+                        })
+                .setNegativeButton("Cancel", null).show();
+    }
+
+    private void launchExportAccounts() {
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("application/json");
+        i.putExtra(Intent.EXTRA_TITLE, "egymayor-accounts.json");
+        launchForResult(i, REQ_EXPORT);
+    }
+
+    private void promptPassword(String title,
+            java.util.function.Consumer<char[]> ok) {
+        EditText in = Ui.field(this, "Password", true);
+        new AlertDialog.Builder(this).setTitle(title).setView(in)
+                .setPositiveButton("OK", (d, w) -> {
+                    String pw = in.getText().toString();
+                    if (pw.length() < 4) {
+                        Toast.makeText(this,
+                                "Password must be at least 4 characters",
+                                Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    ok.accept(pw.toCharArray());
                 })
                 .setNegativeButton("Cancel", null).show();
     }
 
     private void importAccounts() {
+        new AlertDialog.Builder(this).setTitle("Import")
+                .setItems(new String[]{"Accounts file (JSON, "
+                                + "plain or encrypted)",
+                                "Local M3U playlist file"},
+                        (d, w) -> {
+                            if (w == 0) importAccountsFile();
+                            else importLocalM3u();
+                        }).show();
+    }
+
+    private void importAccountsFile() {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("*/*");
-        startActivityForResult(i, REQ_IMPORT);
+        launchForResult(i, REQ_IMPORT);
+    }
+
+    private static final int REQ_IMPORT_M3U = 45;
+
+    private void importLocalM3u() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        startActivityForResult(i, REQ_IMPORT_M3U);
+    }
+
+    private String readUriText(android.net.Uri uri, int cap) throws Exception {
+        StringBuilder sb = new StringBuilder();
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(
+                getContentResolver().openInputStream(uri),
+                StandardCharsets.UTF_8))) {
+            char[] buf = new char[8192]; int n;
+            while ((n = br.read(buf)) > 0) {
+                sb.append(buf, 0, n);
+                if (sb.length() > cap) throw new Exception("File too big");
+            }
+        }
+        return sb.toString();
+    }
+
+    /** Accounts text may be a BackupCrypto envelope: prompt + decrypt. */
+    private void handleAccountsText(String text) {
+        if (BackupCrypto.isEncrypted(text)) {
+            ui.post(() -> promptPassword("Encrypted file — enter password",
+                    pass -> new Thread(() -> {
+                        try {
+                            String plain = BackupCrypto.decrypt(text, pass);
+                            java.util.List<Account> list =
+                                    parseAccounts(plain);
+                            ui.post(() -> pickImported(list));
+                        } catch (Exception e) {
+                            ui.post(() -> Toast.makeText(this,
+                                    "Could not decrypt (wrong password?)",
+                                    Toast.LENGTH_LONG).show());
+                        } finally {
+                            java.util.Arrays.fill(pass, '\0');
+                        }
+                    }, "import-dec").start()));
+            return;
+        }
+        try {
+            java.util.List<Account> list = parseAccounts(text);
+            ui.post(() -> pickImported(list));
+        } catch (Exception e) {
+            ui.post(() -> Toast.makeText(this,
+                    "Import failed: not a valid accounts file ("
+                            + e.getMessage() + ")",
+                    Toast.LENGTH_LONG).show());
+        }
     }
 
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
-        if (res != RESULT_OK || data == null || data.getData() == null) return;
+        if (res != RESULT_OK || data == null || data.getData() == null) {
+            if (req == REQ_EXPORT && pendingExportPass != null) {
+                java.util.Arrays.fill(pendingExportPass, '\0');
+                pendingExportPass = null;
+            }
+            return;
+        }
         android.net.Uri uri = data.getData();
         if (req == REQ_EXPORT) {
+            final char[] pass = pendingExportPass;
+            pendingExportPass = null;
             new Thread(() -> {
                 try {
                     JSONObject root = new JSONObject();
@@ -2253,77 +3626,137 @@ public class MainActivity extends Activity {
                     for (Account a : store.accounts()) {
                         JSONObject o = new JSONObject();
                         o.put("name", a.name); o.put("server", a.server);
-                        o.put("user", a.user); o.put("pass", a.pass); o.put("m3u", a.m3u);
+                        o.put("user", a.user); o.put("pass", a.pass);
+                        o.put("m3u", a.m3u);
                         arr.put(o);
                     }
                     root.put("accounts", arr);
-                    try (OutputStream os = getContentResolver().openOutputStream(uri)) {
-                        os.write(root.toString(2).getBytes(StandardCharsets.UTF_8));
+                    String out = root.toString(2);
+                    if (pass != null) out = BackupCrypto.encrypt(out, pass);
+                    try (OutputStream os =
+                            getContentResolver().openOutputStream(uri)) {
+                        os.write(out.getBytes(StandardCharsets.UTF_8));
                     }
-                    ui.post(() -> Toast.makeText(this, "Exported " + store.accounts().size() + " account(s). "
-                            + "It contains plain-text passwords — keep it private.",
+                    ui.post(() -> Toast.makeText(this,
+                            "Exported " + store.accounts().size()
+                                    + " account(s)"
+                                    + (pass != null
+                                            ? " (password-encrypted)."
+                                            : ". It contains plain-text "
+                                                    + "passwords — keep it "
+                                                    + "private."),
                             Toast.LENGTH_LONG).show());
                 } catch (Exception e) {
-                    ui.post(() -> Toast.makeText(this, "Export failed: " + e.getMessage(),
+                    ui.post(() -> Toast.makeText(this,
+                            "Export failed: " + e.getMessage(),
                             Toast.LENGTH_LONG).show());
+                } finally {
+                    if (pass != null) java.util.Arrays.fill(pass, '\0');
                 }
             }, "export").start();
         } else if (req == REQ_IMPORT) {
             new Thread(() -> {
                 try {
-                    StringBuilder sb = new StringBuilder();
-                    try (BufferedReader br = new BufferedReader(new InputStreamReader(
-                            getContentResolver().openInputStream(uri), StandardCharsets.UTF_8))) {
-                        char[] buf = new char[8192]; int n;
-                        while ((n = br.read(buf)) > 0) {
-                            sb.append(buf, 0, n);
-                            if (sb.length() > 1_000_000) throw new Exception("File too big");
-                        }
-                    }
-                    java.util.List<Account> list = parseAccounts(sb.toString());
-                    ui.post(() -> pickImported(list));
+                    handleAccountsText(readUriText(uri, 1_000_000));
                 } catch (Exception e) {
                     ui.post(() -> Toast.makeText(this,
-                            "Import failed: not a valid accounts file (" + e.getMessage() + ")",
+                            "Import failed: " + e.getMessage(),
                             Toast.LENGTH_LONG).show());
                 }
             }, "import").start();
+        } else if (req == REQ_IMPORT_M3U) {
+            new Thread(() -> {
+                try {
+                    String display = "playlist.m3u";
+                    try (android.database.Cursor c = getContentResolver()
+                            .query(uri, null, null, null, null)) {
+                        if (c != null && c.moveToFirst()) {
+                            int idx = c.getColumnIndex(
+                                    android.provider.OpenableColumns
+                                            .DISPLAY_NAME);
+                            if (idx >= 0 && c.getString(idx) != null)
+                                display = c.getString(idx);
+                        }
+                    } catch (Exception ignored) { }
+                    String safe = display.replaceAll("[^A-Za-z0-9._-]", "_");
+                    if (safe.isEmpty()) safe = "playlist.m3u";
+                    java.io.File dir = new java.io.File(getFilesDir(),
+                            "playlists");
+                    if (!dir.exists()) dir.mkdirs();
+                    // Deterministic content-addressed copy: importing
+                    // the same file again updates the same account
+                    // instead of piling up timestamped duplicates.
+                    java.io.File tmp = new java.io.File(dir,
+                            ".import-" + System.nanoTime() + ".tmp");
+                    long total = 0;
+                    java.security.MessageDigest md =
+                            java.security.MessageDigest.getInstance("SHA-256");
+                    try (java.io.InputStream in =
+                            getContentResolver().openInputStream(uri);
+                         OutputStream os =
+                            new java.io.FileOutputStream(tmp)) {
+                        byte[] buf = new byte[65536]; int n;
+                        while ((n = in.read(buf)) > 0) {
+                            total += n;
+                            if (total > 64L * 1024 * 1024)
+                                throw new Exception("Playlist file too big");
+                            md.update(buf, 0, n);
+                            os.write(buf, 0, n);
+                        }
+                    }
+                    StringBuilder hex = new StringBuilder();
+                    for (byte b : md.digest())
+                        hex.append(String.format(
+                                java.util.Locale.US, "%02x", b));
+                    java.io.File dst = new java.io.File(dir,
+                            hex.substring(0, 16) + "-" + safe);
+                    if (dst.exists()) tmp.delete();
+                    else if (!tmp.renameTo(dst)) {
+                        tmp.delete();
+                        throw new Exception("Could not save playlist file");
+                    }
+                    Account a = new Account();
+                    a.name = display.replaceAll(
+                            "(?i)\\.(m3u8?|txt)$", "");
+                    if (a.name.trim().isEmpty()) a.name = "Local playlist";
+                    // Api reads file:// M3U accounts from local storage.
+                    a.m3u = "file://" + dst.getAbsolutePath();
+                    Account saved = store.upsertAccount(a);
+                    ui.post(() -> useImported(saved));
+                } catch (Exception e) {
+                    ui.post(() -> Toast.makeText(this,
+                            "M3U import failed: " + e.getMessage(),
+                            Toast.LENGTH_LONG).show());
+                }
+            }, "import-m3u").start();
         } else if (req == REQ_EXPORT_BK) {
             new Thread(() -> {
                 try {
-                    try (OutputStream os = getContentResolver().openOutputStream(uri)) {
-                        os.write(backupJson().toString(2).getBytes(StandardCharsets.UTF_8));
+                    try (OutputStream os =
+                            getContentResolver().openOutputStream(uri)) {
+                        os.write(backupJson().toString(2)
+                                .getBytes(StandardCharsets.UTF_8));
                     }
                     ui.post(() -> Toast.makeText(this,
-                            "Exported " + store.favs.size() + " favourite(s) and "
-                                    + store.history().size() + " history entries.",
+                            "Exported " + store.favs.size()
+                                    + " favourite(s) and "
+                                    + store.history().size()
+                                    + " history entries. No server, "
+                                    + "username or password in the file.",
                             Toast.LENGTH_LONG).show());
                 } catch (Exception e) {
-                    ui.post(() -> Toast.makeText(this, "Export failed: " + e.getMessage(),
+                    ui.post(() -> Toast.makeText(this,
+                            "Export failed: " + e.getMessage(),
                             Toast.LENGTH_LONG).show());
                 }
             }, "export-bk").start();
         } else if (req == REQ_IMPORT_BK) {
             new Thread(() -> {
                 try {
-                    StringBuilder sb = new StringBuilder();
-                    try (BufferedReader br = new BufferedReader(new InputStreamReader(
-                            getContentResolver().openInputStream(uri), StandardCharsets.UTF_8))) {
-                        char[] buf = new char[8192]; int n;
-                        while ((n = br.read(buf)) > 0) {
-                            sb.append(buf, 0, n);
-                            if (sb.length() > 2_000_000) throw new Exception("File too big");
-                        }
-                    }
-                    String result = applyBackup(sb.toString());
-                    ui.post(() -> {
-                        Toast.makeText(this, result, Toast.LENGTH_LONG).show();
-                        if (acct != null) { refreshCats(); refreshItems(); }
-                        else if (acct != null) showHome(true);
-                    });
+                    handleBackupText(readUriText(uri, 2_000_000));
                 } catch (Exception e) {
                     ui.post(() -> Toast.makeText(this,
-                            "Import failed: not a valid backup file (" + e.getMessage() + ")",
+                            "Import failed: " + e.getMessage(),
                             Toast.LENGTH_LONG).show());
                 }
             }, "import-bk").start();
@@ -2331,17 +3764,24 @@ public class MainActivity extends Activity {
     }
 
     static java.util.List<Account> parseAccounts(String json) throws Exception {
-        JSONObject root = new JSONObject(json.trim());
-        JSONArray arr = root.optJSONArray("accounts");
-        if (arr == null) { // tolerate a single bare account object
-            arr = new JSONArray(); arr.put(root);
+        String text = json.trim();
+        JSONArray arr;
+        if (text.startsWith("[")) {
+            arr = new JSONArray(text); // bare array of accounts
+        } else {
+            JSONObject root = new JSONObject(text);
+            arr = root.optJSONArray("accounts");
+            if (arr == null) { // tolerate a single bare account object
+                arr = new JSONArray(); arr.put(root);
+            }
         }
         java.util.List<Account> out = new java.util.ArrayList<>();
         for (int i = 0; i < arr.length(); i++) {
             JSONObject o = arr.optJSONObject(i);
             if (o == null) continue;
             Account a = new Account();
-            a.name = o.optString("name", "Imported account");
+            a.name = o.optString("name", "");
+            if (a.name.trim().isEmpty()) a.name = "Imported account";
             a.server = o.optString("server", o.optString("host", ""));
             a.user = o.optString("user", o.optString("username", ""));
             a.pass = o.optString("pass", o.optString("password", ""));
@@ -2365,12 +3805,14 @@ public class MainActivity extends Activity {
                 .setTitle("Imported " + saved.size() + " accounts — open which?")
                 .setItems(labels, (d, w) -> {
                     if (w == 0) {
-                        allMode = true; store.setActiveId("all"); selCat = null;
+                        allMode = true; store.setActiveId("all");
+                        selCat = null; selSpecial = 0;
                         clearSavedHomeState();
                         acct = store.account();
                         Toast.makeText(this, "Imported " + saved.size() + " accounts",
                                 Toast.LENGTH_SHORT).show();
                         showHome(true);
+                        loadCatalogue(false, saved);
                     } else useImported(saved.get(w - 1));
                 }).show();
     }
@@ -2382,13 +3824,17 @@ public class MainActivity extends Activity {
         store.setActiveId(a.id);
         Toast.makeText(this, "Imported account: " + a.name, Toast.LENGTH_SHORT).show();
         showHome(true);
+        loadCatalogue(false,
+                java.util.Collections.singletonList(a));
     }
 
 
     // ---------- History + favourites backup ----------
-    // Format: {"favourites":[{"key":"0:123","name":"..","kind":0}],
-    //          "history":[{"key":"1:45","name":"..","kind":1,"pos":123000,"watched":true,"at":0}]}
-    // Import merges with what is on this box; nothing existing is removed.
+    // Privacy format: keys are "<fingerprint>:kind:id" where the
+    // fingerprint is a truncated SHA-256 of server+user (or the M3U
+    // address). No server/user/pass/URL is written. Old files with
+    // raw account ids (or bare kind:id) still import. Import merges;
+    // nothing existing is removed.
     private static final int REQ_EXPORT_BK = 43, REQ_IMPORT_BK = 44;
 
     private String nameForKey(String key) {
@@ -2397,12 +3843,32 @@ public class MainActivity extends Activity {
         return it == null ? "" : it.name;
     }
 
+    /** Privacy fingerprint for an account: hash only, no credentials. */
+    private static String fingerprint(Account a) {
+        return Store.fingerprint(a);
+    }
+
+    /** acctId:kind:id -> fingerprint:kind:id for export. */
+    private String fingerprintKey(String key) {
+        String[] parts = key.split(":", 3);
+        if (parts.length == 3) {
+            for (Account a : store.accounts())
+                if (a.id.equals(parts[0]))
+                    return fingerprint(a) + ":" + parts[1] + ":" + parts[2];
+            return key; // unknown account: leave (imports will skip it)
+        }
+        if (parts.length == 2 && acct != null)
+            return fingerprint(acct) + ":" + parts[0] + ":" + parts[1];
+        return key;
+    }
+
     private JSONObject backupJson() throws Exception {
         JSONObject root = new JSONObject();
+        root.put("format", "fingerprint-v1");
         JSONArray favs = new JSONArray();
         for (String k : store.favs) {
             JSONObject o = new JSONObject();
-            o.put("key", k); o.put("name", nameForKey(k));
+            o.put("key", fingerprintKey(k)); o.put("name", nameForKey(k));
             o.put("kind", kindOf(k));
             favs.put(o);
         }
@@ -2410,7 +3876,8 @@ public class MainActivity extends Activity {
         JSONArray hist = new JSONArray();
         for (Store.Hist h : store.history()) {
             JSONObject o = new JSONObject();
-            o.put("key", h.key); o.put("name", h.name); o.put("kind", h.kind);
+            o.put("key", fingerprintKey(h.key));
+            o.put("name", h.name); o.put("kind", h.kind);
             o.put("pos", store.resume(h.key));
             o.put("watched", store.watched.contains(h.key));
             o.put("at", h.at);
@@ -2433,27 +3900,163 @@ public class MainActivity extends Activity {
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("application/json");
         i.putExtra(Intent.EXTRA_TITLE, "egymayor-backup.json");
-        startActivityForResult(i, REQ_EXPORT_BK);
+        launchForResult(i, REQ_EXPORT_BK);
     }
 
     private void importBackup() {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("*/*");
-        startActivityForResult(i, REQ_IMPORT_BK);
+        launchForResult(i, REQ_IMPORT_BK);
     }
 
-    private String applyBackup(String json) throws Exception {
+    /** Backup text may be encrypted; unknown fingerprint gets a picker. */
+    private void handleBackupText(String text) {
+        if (BackupCrypto.isEncrypted(text)) {
+            ui.post(() -> promptPassword("Encrypted file — enter password",
+                    pass -> new Thread(() -> {
+                        try {
+                            handleBackupText(
+                                    BackupCrypto.decrypt(text, pass));
+                        } catch (Exception e) {
+                            ui.post(() -> Toast.makeText(this,
+                                    "Could not decrypt (wrong password?)",
+                                    Toast.LENGTH_LONG).show());
+                        } finally {
+                            java.util.Arrays.fill(pass, '\0');
+                        }
+                    }, "import-bk-dec").start()));
+            return;
+        }
+        java.util.Set<String> unknown;
+        try {
+            unknown = unknownFingerprints(text);
+        } catch (Exception e) {
+            ui.post(() -> Toast.makeText(this,
+                    "Import failed: not a valid backup file ("
+                            + e.getMessage() + ")",
+                    Toast.LENGTH_LONG).show());
+            return;
+        }
+        if (unknown.size() == 1 && !store.accounts().isEmpty()) {
+            String fp = unknown.iterator().next();
+            java.util.List<Account> list = store.accounts();
+            String[] labels = new String[list.size() + 1];
+            for (int i = 0; i < list.size(); i++)
+                labels[i] = "Use account: " + list.get(i).name;
+            labels[list.size()] = "Skip those entries";
+            ui.post(() -> new AlertDialog.Builder(this)
+                    .setTitle("Backup is from an unknown account")
+                    .setMessage("Which account on this box should its "
+                            + "favourites/history belong to?")
+                    .setItems(labels, (d, w) -> {
+                        java.util.Map<String, String> override =
+                                new java.util.HashMap<>();
+                        override.put(fp, w < list.size()
+                                ? list.get(w).id : "");
+                        runApplyBackup(text, override);
+                    }).show());
+            return;
+        }
+        runApplyBackup(text, null);
+    }
+
+    private void runApplyBackup(String json,
+            java.util.Map<String, String> override) {
+        new Thread(() -> {
+            try {
+                String result = applyBackup(json, override);
+                ui.post(() -> {
+                    Toast.makeText(this, result, Toast.LENGTH_LONG).show();
+                    if (acct != null && screen == SCR_HOME) {
+                        refreshCats(); refreshItems();
+                    }
+                });
+            } catch (Exception e) {
+                ui.post(() -> Toast.makeText(this,
+                        "Import failed: not a valid backup file ("
+                                + e.getMessage() + ")",
+                        Toast.LENGTH_LONG).show());
+            }
+        }, "import-bk-apply").start();
+    }
+
+    /** Fingerprints in the file that match no account on this box. */
+    private java.util.Set<String> unknownFingerprints(String json)
+            throws Exception {
+        java.util.Set<String> known = new java.util.HashSet<>();
+        for (Account a : store.accounts()) {
+            known.add(fingerprint(a));
+            known.add(a.id); // old-format raw ids
+        }
         JSONObject root = new JSONObject(json.trim());
-        int favAdded = 0, histAdded = 0;
+        java.util.Set<String> unknown = new java.util.HashSet<>();
+        java.util.List<String> keys = new ArrayList<>();
+        JSONArray favs = root.optJSONArray("favourites");
+        if (favs == null) favs = root.optJSONArray("favorites");
+        if (favs != null) for (int i = 0; i < favs.length(); i++) {
+            Object e = favs.opt(i);
+            keys.add(e instanceof JSONObject
+                    ? ((JSONObject) e).optString("key")
+                    : String.valueOf(e));
+        }
+        JSONArray hist = root.optJSONArray("history");
+        if (hist != null) for (int i = 0; i < hist.length(); i++) {
+            JSONObject o = hist.optJSONObject(i);
+            if (o != null) keys.add(o.optString("key"));
+        }
+        for (String k : keys) {
+            String[] parts = k.split(":", 3);
+            if (parts.length == 3 && !known.contains(parts[0]))
+                unknown.add(parts[0]);
+        }
+        return unknown;
+    }
+
+    /**
+     * Remap an imported key to a local account id. Returns null to
+     * skip (unknown fingerprint / user chose skip).
+     */
+    private String remapKey(String key,
+            java.util.Map<String, String> fpToId,
+            java.util.Set<String> localIds,
+            java.util.Map<String, String> override) {
+        String[] parts = key.split(":", 3);
+        if (parts.length == 2) { // old bare kind:id -> active account
+            return acct == null ? key : acct.id + ":" + key;
+        }
+        if (parts.length != 3) return null;
+        String id = fpToId.get(parts[0]);
+        if (id == null && localIds.contains(parts[0])) id = parts[0];
+        if (id == null && override != null
+                && override.containsKey(parts[0]))
+            id = override.get(parts[0]);
+        if (id == null || id.isEmpty()) return null;
+        return id + ":" + parts[1] + ":" + parts[2];
+    }
+
+    private String applyBackup(String json,
+            java.util.Map<String, String> override) throws Exception {
+        JSONObject root = new JSONObject(json.trim());
+        java.util.Map<String, String> fpToId = new java.util.HashMap<>();
+        java.util.Set<String> localIds = new java.util.HashSet<>();
+        for (Account a : store.accounts()) {
+            fpToId.put(fingerprint(a), a.id);
+            localIds.add(a.id);
+        }
+        int favAdded = 0, histAdded = 0, skipped = 0;
         java.util.Set<String> newFavs = new java.util.HashSet<>();
         JSONArray favs = root.optJSONArray("favourites");
         if (favs == null) favs = root.optJSONArray("favorites");
         if (favs != null) for (int i = 0; i < favs.length(); i++) {
             Object e = favs.opt(i);
-            String k = e instanceof JSONObject ? ((JSONObject) e).optString("key")
+            String raw = e instanceof JSONObject
+                    ? ((JSONObject) e).optString("key")
                     : String.valueOf(e);
-            if (k.length() > 0 && !store.favs.contains(k)) { newFavs.add(k); favAdded++; }
+            if (raw.length() == 0) continue;
+            String k = remapKey(raw, fpToId, localIds, override);
+            if (k == null) { skipped++; continue; }
+            if (!store.favs.contains(k)) { newFavs.add(k); favAdded++; }
         }
         java.util.Set<String> newWatched = new java.util.HashSet<>();
         java.util.List<Store.Hist> merged = store.history();
@@ -2463,8 +4066,10 @@ public class MainActivity extends Activity {
         if (hist != null) for (int i = 0; i < hist.length(); i++) {
             JSONObject o = hist.optJSONObject(i);
             if (o == null) continue;
-            String k = o.optString("key");
-            if (k.length() == 0) continue;
+            String raw = o.optString("key");
+            if (raw.length() == 0) continue;
+            String k = remapKey(raw, fpToId, localIds, override);
+            if (k == null) { skipped++; continue; }
             if (o.optBoolean("watched")) newWatched.add(k);
             long pos = o.optLong("pos");
             if (pos > 0 && store.resume(k) == 0) store.setResume(k, pos, 0);
@@ -2478,18 +4083,22 @@ public class MainActivity extends Activity {
         merged.sort((a, b) -> Long.compare(b.at, a.at));
         store.saveHistory(merged);
         store.mergeFavsWatched(newFavs, newWatched);
-        // A combined file may also carry accounts.
+        // A combined old file may also carry accounts.
         String extra = "";
         if (root.optJSONArray("accounts") != null) {
             java.util.List<Account> list = parseAccounts(json);
-            if (!list.isEmpty() && acct == null) { acct = list.get(0); store.saveAccount(acct); }
+            if (!list.isEmpty() && acct == null) {
+                acct = list.get(0); store.saveAccount(acct);
+            }
             extra = " Accounts in file: " + list.size() + ".";
         }
         return "Imported " + favAdded + " favourite(s) and " + histAdded
                 + " history entr" + (histAdded == 1 ? "y" : "ies")
+                + (skipped > 0 ? ". Skipped " + skipped
+                        + " entr" + (skipped == 1 ? "y" : "ies")
+                        + " from unknown account(s)" : "")
                 + ". Nothing already on this box was removed." + extra;
     }
-
 
     // ---------- Settings ----------
     private void settingsDialog() {
@@ -2516,7 +4125,7 @@ public class MainActivity extends Activity {
                     + " · Series " + store.setting("player_series", "Internal"),
             "Resume prompt: " + (store.settingBool("resume_prompt", true) ? "On" : "Off"),
             "Home & layout: " + (store.settingBool("dashboard", false) ? "Dashboard" : "Lists")
-                    + " · " + store.setting("layout", "List"),
+                    + " · " + store.setting("layout", "Grid"),
             "Background: daily update " + (store.settingBool("daily_update", false) ? "On" : "Off")
                     + " · boot autostart " + (store.settingBool("boot_autostart", false) ? "On" : "Off"),
             "Speed test server",
@@ -2528,6 +4137,15 @@ public class MainActivity extends Activity {
             "Clear watch history",
             "Clear favourites",
             "About EgyMayorStreamMuse",
+            "Engine: " + store.setting("engine", "Auto"),
+            "UI size: " + uiSize(),
+            "Hide duplicate titles: "
+                    + (store.settingBool("dedupe_titles", false) ? "On" : "Off"),
+            "Poster mode: " + store.setting("poster_mode", "Idle"),
+            "Diagnostics",
+            "Crash report",
+            "Reset dead channels (" + Learn.deadCount(store) + ")",
+            "Grid columns: " + gridColsSummary(),
         };
         // Full-screen scrollable settings (dialog lists don't scroll
         // reliably with a TV remote).
@@ -2551,9 +4169,22 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         blp.bottomMargin = Ui.dp(this, 16);
         root.addView(bar, blp);
-        // Two-column grid: every setting visible on one screen, no scroll.
+        // Adaptive grid: 3-6 columns by width, card height and font
+        // shrink so every setting fits one screen, no scroll.
+        float density = getResources().getDisplayMetrics().density;
+        int widthDp = (int) (getResources().getDisplayMetrics().widthPixels
+                / density);
+        int heightDp = (int) (getResources().getDisplayMetrics().heightPixels
+                / density);
+        final int cols = Math.max(3, Math.min(6, widthDp / 240));
+        final int rows = (labels.length + cols - 1) / cols;
+        // Root padding 48 + bar ~64 + spacing; keep a safety margin.
+        final int cardHdp = Math.max(28,
+                (heightDp - 48 - 72 - (rows - 1) * 10) / rows);
+        final float titleSp = cardHdp >= 64 ? 15f : cardHdp >= 52 ? 14f
+                : cardHdp >= 44 ? 13f : cardHdp >= 36 ? 12f : 11f;
         android.widget.GridView list = new android.widget.GridView(this);
-        list.setNumColumns(3);
+        list.setNumColumns(cols);
         list.setBackgroundColor(Ui.BG);
         list.setHorizontalSpacing(Ui.dp(this, 12));
         list.setVerticalSpacing(Ui.dp(this, 10));
@@ -2573,19 +4204,28 @@ public class MainActivity extends Activity {
                     card.setOrientation(LinearLayout.VERTICAL);
                     card.setGravity(Gravity.CENTER_VERTICAL);
                     card.setBackground(Ui.focusBg(getContext()));
-                    card.setPadding(Ui.dp(getContext(), 14), Ui.dp(getContext(), 7),
-                            Ui.dp(getContext(), 14), Ui.dp(getContext(), 7));
+                    card.setPadding(Ui.dp(getContext(), 14), Ui.dp(getContext(), 4),
+                            Ui.dp(getContext(), 14), Ui.dp(getContext(), 4));
+                    card.setLayoutParams(new android.widget.AbsListView
+                            .LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                                    Ui.dp(getContext(), cardHdp)));
                     title = new TextView(getContext());
-                    title.setTextColor(Ui.TXT); title.setTextSize(14);
+                    title.setTextColor(Ui.TXT); title.setTextSize(titleSp);
                     title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
                     title.setSingleLine(true);
                     title.setEllipsize(android.text.TextUtils.TruncateAt.END);
                     value = new TextView(getContext());
-                    value.setTextColor(Ui.ACCENT); value.setTextSize(13);
+                    value.setTextColor(Ui.ACCENT);
+                    value.setTextSize(titleSp - 1);
                     value.setSingleLine(true);
                     value.setEllipsize(android.text.TextUtils.TruncateAt.END);
                     card.addView(title); card.addView(value);
                 }
+                card.setLayoutParams(new android.widget.AbsListView
+                        .LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                                Ui.dp(getContext(), cardHdp)));
+                title.setTextSize(titleSp);
+                value.setTextSize(titleSp - 1);
                 String label = getItem(pos);
                 int colon = label.indexOf(": ");
                 if (colon > 0) {
@@ -2639,7 +4279,6 @@ public class MainActivity extends Activity {
                         case 16: setPinDialog(); break;
                         case 17:
                             for (String hid : store.hiddenCats()) store.setCatHidden(hid, false);
-                            refreshCats(); refreshItems();
                             Toast.makeText(this, "All categories visible", Toast.LENGTH_SHORT).show();
                             settingsDialog(); break;
                         case 18:
@@ -2656,9 +4295,38 @@ public class MainActivity extends Activity {
                             Toast.makeText(this, "Watch history cleared", Toast.LENGTH_SHORT).show();
                             break;
                         case 22:
-                            store.clearFavs(); refreshItems();
+                            store.clearFavs();
                             Toast.makeText(this, "Favourites cleared", Toast.LENGTH_SHORT).show();
                             break;
+                        case 24: pickSetting("Engine", "engine",
+                                new String[]{"Auto", "Media3", "Built-in"});
+                            break;
+                        case 25: pickSetting("UI size", "ui_size",
+                                new String[]{"S", "M", "L"}); break;
+                        case 26:
+                            store.setSettingBool("dedupe_titles",
+                                    !store.settingBool("dedupe_titles", false));
+                            settingsDialog(); break;
+                        case 27:
+                            new AlertDialog.Builder(this)
+                                    .setTitle("Poster mode")
+                                    .setItems(new String[]{"Off", "Idle",
+                                            "Always"}, (d2, w2) -> {
+                                        String[] vals = {"Off", "Idle",
+                                                "Always"};
+                                        posterMode = vals[w2];
+                                        store.setPosterMode(vals[w2]);
+                                        settingsDialog();
+                                    }).show();
+                            break;
+                        case 28: diagnosticsDialog(); break;
+                        case 29: crashReportDialog(); break;
+                        case 31: gridColsDialog(); break;
+                        case 30:
+                            Learn.resetDead(store);
+                            Toast.makeText(this, "Dead channel marks cleared",
+                                    Toast.LENGTH_SHORT).show();
+                            settingsDialog(); break;
                         default:
                             new AlertDialog.Builder(this).setTitle("EgyMayorStreamMuse")
                                     .setMessage("Performance-first IPTV player.\n"
@@ -2668,6 +4336,87 @@ public class MainActivity extends Activity {
                                     .setPositiveButton("OK", null).show();
                     }
         });
+    }
+
+    private void copyText(String label, String text) {
+        android.content.ClipboardManager cm =
+                (android.content.ClipboardManager)
+                        getSystemService(CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(android.content.ClipData
+                    .newPlainText(label, text));
+            Toast.makeText(this, "Copied to clipboard",
+                    Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void diagnosticsDialog() {
+        Toast.makeText(this, "Collecting diagnostics…",
+                Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            List<String> ids = allIds();
+            long[] t = ids.isEmpty() ? new long[3] : db.totals(ids);
+            String text = Crash.diagnostics(this, store)
+                    + "Catalogue: " + t[0] + " live · " + t[1]
+                    + " movies · " + t[2] + " series\n"
+                    + "Screen: "
+                    + getResources().getDisplayMetrics().widthPixels + "x"
+                    + getResources().getDisplayMetrics().heightPixels
+                    + " @ " + getResources().getDisplayMetrics().density
+                    + "\nEngine: " + store.setting("engine", "Auto")
+                    + " · UI size: " + uiSize()
+                    + " · Dedupe titles: "
+                    + (store.settingBool("dedupe_titles", false)
+                            ? "On" : "Off")
+                    + "\nHidden categories: " + store.hiddenCats().size()
+                    + " · Locked (known): " + lockedCatIds.size()
+                    + " · Dead channels: " + Learn.deadCount(store)
+                    + "\nLive preview: "
+                    + (store.settingBool("live_preview", true)
+                            ? "On" : "Off")
+                    + " · Dashboard: "
+                    + (store.settingBool("dashboard", false)
+                            ? "On" : "Off");
+            ui.post(() -> new AlertDialog.Builder(this)
+                    .setTitle("Diagnostics").setMessage(text)
+                    .setPositiveButton("Copy", (d, w) ->
+                            copyText("diagnostics", text))
+                    .setNegativeButton("Close", null).show());
+        }, "diag").start();
+    }
+
+    private void crashReportDialog() {
+        new Thread(() -> {
+            String report = Crash.lastCrashReport(this);
+            ui.post(() -> {
+                if (report == null || report.trim().isEmpty()) {
+                    new AlertDialog.Builder(this)
+                            .setTitle("Crash report")
+                            .setMessage("No crash report on this device.")
+                            .setPositiveButton("OK", null).show();
+                    return;
+                }
+                new AlertDialog.Builder(this)
+                        .setTitle("Crash report").setMessage(report)
+                        .setPositiveButton("Copy", (d, w) ->
+                                copyText("crash report", report))
+                        .setNeutralButton("Share", (d, w) -> {
+                            Intent i = new Intent(Intent.ACTION_SEND);
+                            i.setType("text/plain");
+                            i.putExtra(Intent.EXTRA_SUBJECT,
+                                    "EgyMayorStreamMuse crash report");
+                            i.putExtra(Intent.EXTRA_TEXT, report);
+                            try {
+                                startActivity(Intent.createChooser(i,
+                                        "Share crash report"));
+                            } catch (Exception e) {
+                                Toast.makeText(this, "No app to share with",
+                                        Toast.LENGTH_SHORT).show();
+                            }
+                        })
+                        .setNegativeButton("Close", null).show();
+            });
+        }, "crash").start();
     }
 
     private void sortDialogFromSettings() {
@@ -2705,7 +4454,7 @@ public class MainActivity extends Activity {
     private void homeLayoutDialog() {
         String[] opts = {
             "Dashboard home: " + (store.settingBool("dashboard", false) ? "On" : "Off"),
-            "Movies/Series layout: " + store.setting("layout", "List"),
+            "Movies/Series layout: " + store.setting("layout", "Grid"),
             "Live channel preview: " + (store.settingBool("live_preview", true) ? "On" : "Off"),
         };
         new AlertDialog.Builder(this).setTitle("Home & layout")
@@ -2715,7 +4464,7 @@ public class MainActivity extends Activity {
                                 !store.settingBool("dashboard", false));
                         settingsDialog();
                     } else if (w == 1) {
-                        String next = "Grid".equals(store.setting("layout", "List"))
+                        String next = "Grid".equals(store.setting("layout", "Grid"))
                                 ? "List" : "Grid";
                         store.setSetting("layout", next);
                         store.setSetting("view_1", next);
@@ -2727,6 +4476,32 @@ public class MainActivity extends Activity {
                         settingsDialog();
                     }
                 }).show();
+    }
+
+    /** Settings: grid columns per section (Auto or 3-8), persisted
+     *  as grid_cols_<tab>; the main-screen Cols button cycles the
+     *  current section the same way. */
+    private void gridColsDialog() {
+        String[] names = {"Live", "Movies", "Series"};
+        String[] opts = new String[3];
+        for (int t = 0; t < 3; t++) {
+            int v = gridColsSetting(t);
+            opts[t] = names[t] + " grid columns: "
+                    + (v == 0 ? "Auto (UI size)" : String.valueOf(v));
+        }
+        new AlertDialog.Builder(this).setTitle("Grid columns")
+                .setItems(opts, (d, w) -> {
+                    String[] vals = {"Auto", "3", "4", "5", "6", "7", "8"};
+                    new AlertDialog.Builder(this)
+                            .setTitle(names[w] + " grid columns")
+                            .setItems(vals, (d2, w2) -> {
+                                store.setSetting("grid_cols_" + w,
+                                        w2 == 0 ? "0" : vals[w2]);
+                                gridColsDialog();
+                            }).show();
+                })
+                .setNegativeButton("Back", (d, w) -> settingsDialog())
+                .show();
     }
 
     private void backgroundDialog() {
@@ -2741,7 +4516,10 @@ public class MainActivity extends Activity {
                     if (w == 0) {
                         boolean on = !store.settingBool("daily_update", false);
                         store.setSettingBool("daily_update", on);
-                        Receivers.schedule(this, on);
+                        if (!Receivers.schedule(this, on) && on)
+                            Toast.makeText(this,
+                                    "Could not schedule the daily update on this device",
+                                    Toast.LENGTH_LONG).show();
                     } else {
                         store.setSettingBool("boot_autostart",
                                 !store.settingBool("boot_autostart", false));
@@ -2751,9 +4529,17 @@ public class MainActivity extends Activity {
     }
 
     private void speedTestDialog() {
-        if (acct == null) return;
-        Toast.makeText(this, "Testing server speed…", Toast.LENGTH_SHORT).show();
-        final Account a = acct;
+        Account chosen = acct;
+        if (chosen == null && !store.accounts().isEmpty())
+            chosen = store.accounts().get(0);
+        if (chosen == null) {
+            Toast.makeText(this, "Add an account first",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Toast.makeText(this, "Testing " + chosen.name + " speed…",
+                Toast.LENGTH_SHORT).show();
+        final Account a = chosen;
         new Thread(() -> {
             String result = new Api(a).speedTest();
             ui.post(() -> new AlertDialog.Builder(this)
@@ -2776,6 +4562,9 @@ public class MainActivity extends Activity {
     private void itemMenu(Item it) {
         java.util.List<String> opts = new ArrayList<>();
         opts.add(store.favs.contains(it.key()) ? "Remove from favourites" : "★ Add to favourites");
+        if (it.kind == 0)
+            opts.add(Learn.isDead(store, it.key())
+                    ? "Clear dead mark ✕" : "Mark as dead ✕");
         if (it.kind == 0 && it.archiveDays > 0) opts.add("Catch-up ⟲ " + it.archiveDays + " days");
         opts.add("Play in external player (VLC/MX)");
         new AlertDialog.Builder(this).setTitle(it.name)
@@ -2785,6 +4574,12 @@ public class MainActivity extends Activity {
                         boolean now = store.toggleFav(it.key());
                         Toast.makeText(this, (now ? "★ Added: " : "Removed: ") + it.name,
                                 Toast.LENGTH_SHORT).show();
+                        refreshItems();
+                    } else if (o.startsWith("Clear dead")) {
+                        Learn.clearDead(store, it.key());
+                        refreshItems();
+                    } else if (o.startsWith("Mark as dead")) {
+                        Learn.markDead(store, it.key());
                         refreshItems();
                     } else if (o.startsWith("Catch-up")) catchup(it);
                     else externalPlay(it);
@@ -2836,6 +4631,7 @@ public class MainActivity extends Activity {
 
 
 
+    
     private void catchup(Item it) {
         String[] opts = new String[Math.min(it.archiveDays, 7) * 2];
         for (int i = 0; i < opts.length; i++) {
@@ -2851,12 +4647,6 @@ public class MainActivity extends Activity {
                 }).show();
     }
 
-    private void playCatchup(Item it, Api.Prog p) {
-        int mins = (int) Math.max(1, (p.end - p.start) / 60000);
-        String url = new Api(accountFor(it)).catchupUrl(it, p.start, mins);
-        playUrl(it, url);
-    }
-
     private void playUrl(Item it, String url) {
         store.addHistory(it.key(), it.name, it.kind);
         Intent i = new Intent(this, PlayerActivity.class);
@@ -2865,6 +4655,10 @@ public class MainActivity extends Activity {
         i.putStringArrayListExtra("keys", new ArrayList<>(java.util.Collections.singletonList(it.key())));
         i.putExtra("start", 0);
         i.putExtra("live", false);
+        i.putExtra("kind", it.kind);
+        i.putExtra("noResume", true); // catch-up: don't save resume
+        i.putExtra("acctId", it.acctId);
+        stopPreview(true);
         startActivity(i);
     }
 
@@ -2875,22 +4669,65 @@ public class MainActivity extends Activity {
             return;
         }
         store.setSettingBool("lock_" + c.id, true);
-        Toast.makeText(this, "Locked: " + c.name, Toast.LENGTH_SHORT).show();
+        lockedCatIds.add(c.id);
+        unlockedCatIds.remove(c.id);
+        if (c.id.equals(selCat)) {
+            selCat = null; selSpecial = 0; catStateSeq++;
+        }
+        refreshCats(); refreshItems();
+        Toast.makeText(this, "Locked: " + c.name.trim(),
+                Toast.LENGTH_SHORT).show();
     }
 
-    private void askPin(Runnable ok) {
+    private void askPin(Runnable ok) { askPin(null, ok); }
+
+    private int pinFailures;
+    private long pinLockedUntil;
+
+    private void askPin(String catId, Runnable ok) {
+        long wait = pinLockedUntil - System.currentTimeMillis();
+        if (wait > 0) {
+            Toast.makeText(this, "Too many wrong PINs — wait "
+                    + (wait / 1000 + 1) + "s", Toast.LENGTH_LONG).show();
+            return;
+        }
         android.widget.EditText in = Ui.field(this, "Enter PIN", true);
         in.setInputType(android.text.InputType.TYPE_CLASS_NUMBER
                 | android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD);
         new AlertDialog.Builder(this).setTitle("Parental PIN").setView(in)
                 .setPositiveButton("Unlock", (d, w) -> {
-                    if (store.checkPin(in.getText().toString())) ok.run();
-                    else Toast.makeText(this, "Wrong PIN", Toast.LENGTH_SHORT).show();
+                    if (store.checkPin(in.getText().toString())) {
+                        pinFailures = 0;
+                        pinUnlockedThisSession = true;
+                        // Only this category unlocks: unlocking one must
+                        // not expose every other locked category.
+                        if (catId != null) unlockedCatIds.add(catId);
+                        ok.run();
+                    } else {
+                        if (++pinFailures >= 5) {
+                            pinFailures = 0;
+                            pinLockedUntil =
+                                    System.currentTimeMillis() + 60000;
+                            Toast.makeText(this,
+                                    "Too many wrong PINs — locked for 60s",
+                                    Toast.LENGTH_LONG).show();
+                        } else Toast.makeText(this, "Wrong PIN",
+                                Toast.LENGTH_SHORT).show();
+                    }
                 })
                 .setNegativeButton("Cancel", null).show();
     }
 
     private void setPinDialog() {
+        // Changing/removing an existing PIN requires the current one:
+        // otherwise anyone with the remote could just remove it.
+        if (store.hasPin() && !pinUnlockedThisSession) {
+            askPin(null, () -> {
+                pinUnlockedThisSession = true;
+                setPinDialog();
+            });
+            return;
+        }
         android.widget.EditText in = Ui.field(this,
                 store.hasPin() ? "New PIN (empty = remove)" : "Choose a PIN (4+ digits)", true);
         in.setInputType(android.text.InputType.TYPE_CLASS_NUMBER
@@ -2898,7 +4735,9 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("Parental PIN").setView(in)
                 .setPositiveButton("Save", (d, w) -> {
                     String pin = in.getText().toString().trim();
-                    if (pin.isEmpty()) { store.setPin(null); Toast.makeText(this,
+                    if (pin.isEmpty()) { store.setPin(null);
+                        unlockedCatIds.clear(); pinUnlockedThisSession = false;
+                        Toast.makeText(this,
                             "PIN removed", Toast.LENGTH_SHORT).show(); }
                     else if (pin.length() < 4) Toast.makeText(this,
                             "PIN must be at least 4 digits", Toast.LENGTH_SHORT).show();

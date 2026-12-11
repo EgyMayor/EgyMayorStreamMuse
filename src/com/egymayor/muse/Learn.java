@@ -1,0 +1,261 @@
+package com.egymayor.muse;
+
+import androidx.media3.exoplayer.ExoPlayer;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Learned playback state, persisted through Store settings (set_learn_*).
+ *
+ * Everything the player discovers about a channel / host / account that
+ * actually worked is remembered here so the next open starts from the
+ * winning combination instead of re-running the whole fallback ladder:
+ * engine, URL form, User-Agent, audio decoder mode, buffer level,
+ * no-Range safe mode, track languages, aspect, and dead-channel marks.
+ *
+ * Keys are item keys (acctId:kind:id); hosts are bare host names.
+ * Both are sanitised before becoming setting-key suffixes, so a hostile
+ * or odd key can never collide with a real setting name.
+ *
+ * MainActivity contracts:
+ *  - isDead/markDead/clearDead/resetDead/deadCount for list ✕ marks and
+ *    a Settings "reset dead channels" row.
+ *  - Preview carry-over: build the preview ExoPlayer, then call
+ *    handOver(player, itemKey, url) and launch PlayerActivity with
+ *    intent extras "carryKey" = itemKey and "acctId" = account id.
+ *    PlayerActivity adopts the running player (no reconnect) when the
+ *    key matches, and releases the holder otherwise. After handOver,
+ *    Main must not touch or release the player.
+ */
+final class Learn {
+    private Learn() { }
+
+    static final String ENGINE_MEDIA3 = "Media3";
+    static final String ENGINE_BUILTIN = "Built-in";
+    static final String ENGINE_AUTO = "Auto";
+
+    private static final int DEAD_CAP = 500;
+
+    // ---- key hygiene -------------------------------------------------
+    static String san(String s) {
+        if (s == null) return "";
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            sb.append((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.'
+                    ? c : '_');
+        }
+        return sb.toString();
+    }
+
+    static String hostOf(String url) {
+        try {
+            String h = android.net.Uri.parse(url).getHost();
+            return h == null ? "" : h.toLowerCase(java.util.Locale.US);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    // ---- engine ------------------------------------------------------
+    /** Learned engine for an item, then its host; "" when unknown. */
+    static String learnedEngine(Store st, String key, String host) {
+        String e = st.setting("learn_engine_" + san(key), "");
+        if (isEngine(e)) return e;
+        e = st.setting("learn_engine_host_" + san(host), "");
+        return isEngine(e) ? e : "";
+    }
+
+    static boolean isEngine(String e) {
+        return ENGINE_MEDIA3.equals(e) || ENGINE_BUILTIN.equals(e);
+    }
+
+    static void rememberEngine(Store st, String key, String host, String engine) {
+        if (!isEngine(engine)) return;
+        st.setSetting("learn_engine_" + san(key), engine);
+        if (host != null && host.length() > 0)
+            st.setSetting("learn_engine_host_" + san(host), engine);
+    }
+
+    // ---- URL form + User-Agent --------------------------------------
+    /** Winning format index for an item; -1 when unknown. */
+    static int learnedFmt(Store st, String key) {
+        try { return Integer.parseInt(st.setting("learn_fmt_" + san(key), "-1")); }
+        catch (Exception e) { return -1; }
+    }
+
+    static void rememberFmt(Store st, String key, int fmtIdx) {
+        st.setSetting("learn_fmt_" + san(key), Integer.toString(fmtIdx));
+    }
+
+    /** Winning UA index for a host; -1 when unknown. */
+    static int learnedUa(Store st, String host) {
+        try { return Integer.parseInt(st.setting("learn_ua_host_" + san(host), "-1")); }
+        catch (Exception e) { return -1; }
+    }
+
+    static void rememberUa(Store st, String host, int uaIdx) {
+        if (host != null && host.length() > 0)
+            st.setSetting("learn_ua_host_" + san(host), Integer.toString(uaIdx));
+    }
+
+    // ---- audio decoder mode per mime --------------------------------
+    /** "SW" (FFmpeg) or "HW" (platform MediaCodec); "" when unknown. */
+    static String learnedAmode(Store st, String mime) {
+        if (mime == null || mime.length() == 0) return "";
+        String m = st.setting("learn_amode_" + san(mime), "");
+        return "SW".equals(m) || "HW".equals(m) ? m : "";
+    }
+
+    static void rememberAmode(Store st, String mime, boolean software) {
+        if (mime == null || mime.length() == 0) return;
+        st.setSetting("learn_amode_" + san(mime), software ? "SW" : "HW");
+    }
+
+    // ---- no-Range safe mode per host --------------------------------
+    static boolean noRange(Store st, String host) {
+        return host != null && host.length() > 0
+                && "1".equals(st.setting("learn_norange_" + san(host), ""));
+    }
+
+    static void rememberNoRange(Store st, String host) {
+        if (host != null && host.length() > 0)
+            st.setSetting("learn_norange_" + san(host), "1");
+    }
+
+    // ---- adaptive buffer per account --------------------------------
+    /** "Small" / "Auto" / "Large"; "" when nothing learned yet. */
+    static String learnedBuffer(Store st, String acct) {
+        String b = st.setting("learn_buf_" + san(acct), "");
+        return "Small".equals(b) || "Auto".equals(b) || "Large".equals(b) ? b : "";
+    }
+
+    /**
+     * Step the learned buffer up one notch (Small→Auto→Large) after a
+     * stall. Returns the new level, or "" when already at Large.
+     * Applied on the next player build (the stall handler rebuilds).
+     */
+    static String stepBufferUp(Store st, String acct, String currentEffective) {
+        String cur = learnedBuffer(st, acct);
+        if (cur.length() == 0) cur = currentEffective;
+        String next = "Small".equals(cur) ? "Auto"
+                : "Auto".equals(cur) ? "Large" : "";
+        if (next.length() > 0) st.setSetting("learn_buf_" + san(acct), next);
+        return next;
+    }
+
+    // ---- track language + aspect per item ---------------------------
+    /** "audioLang|textLang" ("off" = subtitles off); "" when unknown. */
+    static String learnedTracks(Store st, String key) {
+        return st.setting("learn_track_" + san(key), "");
+    }
+
+    static void rememberTracks(Store st, String key, String audioLang, String textLang) {
+        st.setSetting("learn_track_" + san(key),
+                (audioLang == null ? "" : audioLang) + "|"
+                        + (textLang == null ? "" : textLang));
+    }
+
+    /** "Fill" / "Fit"; "" when unknown. */
+    static String learnedAspect(Store st, String key) {
+        String a = st.setting("learn_aspect_" + san(key), "");
+        return "Fill".equals(a) || "Fit".equals(a) ? a : "";
+    }
+
+    static void rememberAspect(Store st, String key, boolean fill) {
+        st.setSetting("learn_aspect_" + san(key), fill ? "Fill" : "Fit");
+    }
+
+    // ---- dead channels ----------------------------------------------
+    // Stored as one comma-separated setting (learn_dead), FIFO-capped.
+    // Item keys are acctId:kind:id and never contain commas; any comma
+    // in a foreign key is stripped before storage.
+    private static String deadKey(String key) {
+        return key == null ? "" : key.replace(",", "_");
+    }
+
+    static List<String> deadKeys(Store st) {
+        List<String> out = new ArrayList<>();
+        String raw = st.setting("learn_dead", "");
+        if (raw.length() == 0) return out;
+        for (String k : raw.split(",")) if (k.length() > 0) out.add(k);
+        return out;
+    }
+
+    static boolean isDead(Store st, String key) {
+        if (key == null || key.length() == 0) return false;
+        return deadKeys(st).contains(deadKey(key));
+    }
+
+    static int deadCount(Store st) { return deadKeys(st).size(); }
+
+    static void markDead(Store st, String key) {
+        String k = deadKey(key);
+        if (k.length() == 0) return;
+        List<String> list = deadKeys(st);
+        list.remove(k);
+        list.add(k);
+        while (list.size() > DEAD_CAP) list.remove(0);
+        st.setSetting("learn_dead", join(list));
+    }
+
+    static void clearDead(Store st, String key) {
+        List<String> list = deadKeys(st);
+        if (list.remove(deadKey(key))) st.setSetting("learn_dead", join(list));
+    }
+
+    static void resetDead(Store st) { st.setSetting("learn_dead", ""); }
+
+    private static String join(List<String> list) {
+        StringBuilder sb = new StringBuilder();
+        for (String k : list) {
+            if (sb.length() > 0) sb.append(',');
+            sb.append(k);
+        }
+        return sb.toString();
+    }
+
+    // ---- preview carry-over holder ----------------------------------
+    // Main hands a running preview player over; PlayerActivity adopts it
+    // when the intent's carryKey matches. Exactly one holder at a time;
+    // handing over a new player releases any previous un-adopted one.
+    private static ExoPlayer carryPlayer;
+    private static String carryKey = "";
+    private static String carryUrl = "";
+
+    static synchronized void handOver(ExoPlayer player, String key, String url) {
+        releaseCarryLocked();
+        carryPlayer = player;
+        carryKey = key == null ? "" : key;
+        carryUrl = url == null ? "" : url;
+    }
+
+    static synchronized boolean hasCarry(String key) {
+        return carryPlayer != null && key != null && key.equals(carryKey);
+    }
+
+    static synchronized String carryUrl() { return carryUrl; }
+
+    /** Take the held player if the key matches (holder cleared), else null. */
+    static synchronized ExoPlayer adopt(String key) {
+        if (!hasCarry(key)) return null;
+        ExoPlayer p = carryPlayer;
+        carryPlayer = null;
+        carryKey = "";
+        carryUrl = "";
+        return p;
+    }
+
+    static synchronized void releaseCarry() { releaseCarryLocked(); }
+
+    private static void releaseCarryLocked() {
+        if (carryPlayer != null) {
+            try { carryPlayer.release(); } catch (Exception ignored) { }
+        }
+        carryPlayer = null;
+        carryKey = "";
+        carryUrl = "";
+    }
+}
