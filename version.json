@@ -1,8 +1,8 @@
 {
-  "versionCode": 6,
-  "versionName": "0.6.0",
-  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/EgyMayorStreamMuse-v0.6.0.apk",
+  "versionCode": 7,
+  "versionName": "0.6.1",
+  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/EgyMayorStreamMuse-v0.6.1.apk",
   "size": 5918030,
-  "sha256": "32a0a45a08b5bdd8749087dce9bf466c323603465da59a18b0d54ce14b7094d1",
-  "notes": "FFmpeg software audio (AC3/E-AC3/DTS/TrueHD) fixes silent channels. AFR, passthrough, tunneling, PiP, catch-up, continue watching, posters, parental PIN. No EPG/recording/multiview by design: lean and fast."
+  "sha256": "9164a1d2f9aa00c38fb22994908243f3cf4b9739ed199c516688f40bbfe2d469",
+  "notes": "Silent background update download; one Android confirmation to install."
 }

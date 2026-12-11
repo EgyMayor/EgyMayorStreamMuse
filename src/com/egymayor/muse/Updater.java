@@ -65,7 +65,13 @@ final class Updater {
                 String sha = info.optString("sha256", "");
                 int cur = currentCode();
                 act.runOnUiThread(() -> {
-                    if (code > cur) offer(name, apkUrl, sha);
+                    if (code > cur && !manual) {
+                        // Silent background download + verify; only the final
+                        // Android install confirmation needs the user.
+                        Toast.makeText(act, "Downloading update " + name + "…",
+                                Toast.LENGTH_SHORT).show();
+                        download(apkUrl, sha);
+                    } else if (code > cur) offer(name, apkUrl, sha);
                     else if (manual) Toast.makeText(act,
                             "You have the latest version (" + currentName() + ")",
                             Toast.LENGTH_SHORT).show();
