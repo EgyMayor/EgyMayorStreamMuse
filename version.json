@@ -1,8 +1,8 @@
 {
-  "versionCode": 10,
-  "versionName": "0.6.4",
-  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/EgyMayorStreamMuse-v0.6.4.apk",
+  "versionCode": 11,
+  "versionName": "0.6.5",
+  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/EgyMayorStreamMuse-v0.6.5.apk",
   "size": 5918030,
-  "sha256": "c41d2add4c6049e66c0c49036aeb824d04f2a177a5f28b6ca6e3045944228a90",
-  "notes": "Settings is now a full-screen scrollable list for TV remotes."
+  "sha256": "efd9a01692b69c4a9420d40de969a0ced1119bde2cdf7afb6ab4eaae85654e6b",
+  "notes": "Settings fits one screen in two columns, no scrolling."
 }

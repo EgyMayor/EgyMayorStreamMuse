@@ -890,9 +890,21 @@ public class MainActivity extends Activity {
         bar.addView(back);
         bar.addView(Ui.text(this, "  Settings  ·  v" + versionName(), 20, Ui.TXT, true));
         root.addView(bar);
-        ListView list = new ListView(this);
+        // Two-column grid: every setting visible on one screen, no scroll.
+        android.widget.GridView list = new android.widget.GridView(this);
+        list.setNumColumns(2);
         list.setBackgroundColor(Ui.BG);
-        list.setAdapter(rowAdapter(java.util.Arrays.asList(labels)));
+        list.setAdapter(new ArrayAdapter<String>(this,
+                android.R.layout.simple_list_item_1, labels) {
+            @Override public View getView(int pos, View convert, ViewGroup parent) {
+                TextView t = (TextView) super.getView(pos, convert, parent);
+                t.setTextColor(Ui.TXT); t.setTextSize(15);
+                t.setPadding(Ui.dp(getContext(), 14), Ui.dp(getContext(), 10),
+                        Ui.dp(getContext(), 14), Ui.dp(getContext(), 10));
+                t.setBackground(Ui.focusBg(getContext()));
+                return t;
+            }
+        });
         root.addView(list, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         setContentView(root);
