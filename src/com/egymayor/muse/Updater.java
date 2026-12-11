@@ -110,7 +110,7 @@ final class Updater {
     }
 
     private JSONObject fetchInfo() throws Exception {
-        HttpURLConnection conn = openAllowed(UPDATE_URL, true);
+        HttpURLConnection conn = openAllowed(UPDATE_URL + "?t=" + System.currentTimeMillis(), true); // cache-buster: GitHub CDN caches 5 min
         StringBuilder sb = new StringBuilder();
         try (BufferedReader br = new BufferedReader(
                 new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
