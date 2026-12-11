@@ -223,6 +223,18 @@ public class MainActivity extends Activity {
         return (acct == null ? "Account" : acct.name) + " ▾";
     }
 
+    private final java.util.Map<String, String> acctNames = new java.util.HashMap<>();
+
+    private String accountName(String id) {
+        String n = acctNames.get(id);
+        if (n == null) {
+            n = "";
+            for (Account a : store.accounts()) if (a.id.equals(id)) n = a.name;
+            acctNames.put(id, n);
+        }
+        return n;
+    }
+
     private Account accountFor(Item it) {
         for (Account a : store.accounts()) if (a.id.equals(it.acctId)) return a;
         return acct;
@@ -412,9 +424,9 @@ public class MainActivity extends Activity {
             mCats.add(mc);
         }
         for (Item it : items) {
-            it.acctId = a.id; it.acctName = a.name;
+            it.acctId = a.id;
             it.cat = a.id + "|" + it.cat;
-            it.url = api.streamUrl(it);
+            // URL computed on demand at play time (M3U keeps its own).
             mItems.add(it);
         }
     }
@@ -499,7 +511,7 @@ public class MainActivity extends Activity {
         String extra = (it.archiveDays > 0 ? "  ⟲" + it.archiveDays + "d" : "")
                 + (it.rating > 0 ? "  ★" + String.format(java.util.Locale.US, "%.1f", it.rating) : "");
         return mark + it.name + done + extra + kind
-                + (allMode && it.acctName.length() > 0 ? "  · " + it.acctName : "");
+                + (allMode ? "  · " + accountName(it.acctId) : "");
     }
 
     private ArrayAdapter<String> rowAdapter(List<String> labels) {
@@ -563,8 +575,7 @@ public class MainActivity extends Activity {
                 Account a = accountFor(series);
                 List<Item> eps = new Api(a).episodes(series.id);
                 for (Item ep : eps) {
-                    ep.acctId = a.id; ep.acctName = a.name;
-                    ep.url = new Api(a).streamUrl(ep);
+                    ep.acctId = a.id;
                 }
                 ui.post(() -> {
                     if (eps.isEmpty()) { status.setText("No episodes returned for " + series.name); return; }

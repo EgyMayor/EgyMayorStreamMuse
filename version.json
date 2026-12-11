@@ -1,8 +1,8 @@
 {
-  "versionCode": 15,
-  "versionName": "0.6.9",
-  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/EgyMayorStreamMuse-v0.6.9.apk",
+  "versionCode": 16,
+  "versionName": "0.7.0",
+  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/EgyMayorStreamMuse-v0.7.0.apk",
   "size": 5918030,
-  "sha256": "182e9299b453efea6a36632b154158c5d5fa8fbdf1b5eb25f427ddefe505f211",
-  "notes": "Fix update certificate check on boxes that return no archive signer info."
+  "sha256": "fe69e5299705ac232a5d444ce2e17bcb733d021cec54fe6ad19995b8de22171a",
+  "notes": "Memory management for large lists: streaming cache, slim items, large heap."
 }
