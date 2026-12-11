@@ -1,8 +1,8 @@
 {
-  "versionCode": 24,
-  "versionName": "0.9.4",
-  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/EgyMayorStreamMuse-v0.9.4.apk",
-  "size": 5950798,
-  "sha256": "f05f6a48ec489063d47b374d570287b2de756110fabd715da5f6147b209d8980",
-  "notes": "Forced update progress box: blocking dialog with progress bar, percent and MB; old version cannot be used during update."
+  "versionCode": 25,
+  "versionName": "0.9.5",
+  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/EgyMayorStreamMuse-v0.9.5.apk",
+  "size": 5958990,
+  "sha256": "58b19e5693098090ede704b6a220f5c5d4b5e407eb24716ac2bc58d5ee6ca6f0",
+  "notes": "Back navigation, all servers refresh, search on one line, category selection, live preview, playback + scrolling/paging fixes, per-section list/grid and favourites/continue."
 }

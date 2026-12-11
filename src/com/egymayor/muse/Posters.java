@@ -23,17 +23,34 @@ final class Posters {
     private static final Handler UI = new Handler(Looper.getMainLooper());
 
     static volatile boolean paused;
+    private static final java.util.Set<String> IN_FLIGHT =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+    private static final java.util.Set<String> FAILED =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
 
     static void load(ImageView view, String url) {
-        if (paused) { view.setTag(url); view.setImageBitmap(null); return; }
+        // Same poster already showing: keep it (clearing first was
+        // the scroll flicker — every rebind blanked the thumb).
+        if (url != null && url.equals(view.getTag())
+                && view.getDrawable() != null) return;
         view.setTag(url);
-        view.setImageBitmap(null);
-        if (url == null || url.length() == 0) return;
+        if (url == null || url.length() == 0) {
+            view.setImageBitmap(null);
+            return;
+        }
         Bitmap hit = CACHE.get(url);
         if (hit != null) { view.setImageBitmap(hit); return; }
+        view.setImageBitmap(null); // placeholder initial shows through
+        if (paused || FAILED.contains(url)) return;
+        if (!IN_FLIGHT.add(url)) return; // dedupe concurrent fetches
         POOL.submit(() -> {
             Bitmap bmp = fetch(url);
-            if (bmp == null) return;
+            IN_FLIGHT.remove(url);
+            if (bmp == null) {
+                if (FAILED.size() > 500) FAILED.clear();
+                FAILED.add(url);
+                return;
+            }
             CACHE.put(url, bmp);
             UI.post(() -> { if (url.equals(view.getTag())) view.setImageBitmap(bmp); });
         });

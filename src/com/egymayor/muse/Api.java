@@ -83,8 +83,13 @@ final class Api {
                 return null;
             });
             readStreams(apiUrl(STREAM_ACTIONS[kind]), kind, sink);
-            cats.get();
-        } finally { pool.shutdown(); }
+            try { cats.get(); }
+            catch (java.util.concurrent.ExecutionException e) {
+                Throwable cause = e.getCause();
+                if (cause instanceof Exception) throw (Exception) cause;
+                throw e;
+            }
+        } finally { pool.shutdownNow(); }
     }
 
     /** M3U is one interleaved file: single pass, caller chunk-commits. */

@@ -9,6 +9,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
@@ -99,10 +100,20 @@ public class PlayerActivity extends Activity {
         keys = getIntent().getStringArrayListExtra("keys");
         idx = getIntent().getIntExtra("start", 0);
         live = getIntent().getBooleanExtra("live", false);
-        if (urls == null || urls.isEmpty()) { finish(); return; }
-        buildUi();
-        buildPlayer();
-        start(idx, true);
+        if (urls == null || urls.isEmpty()) {
+            Toast.makeText(this, "No stream to play", Toast.LENGTH_LONG).show();
+            finish(); return;
+        }
+        try {
+            buildUi();
+            buildPlayer();
+            start(idx, true);
+        } catch (Exception e) {
+            Toast.makeText(this, "Player failed to start: "
+                    + e.getMessage(), Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
         ui.postDelayed(watchdog, 2000);
         showBar();
     }
@@ -131,6 +142,7 @@ public class PlayerActivity extends Activity {
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER);
         bar.setBackground(Ui.scrim(false));
+        addBtn("← Back", v -> { savePos(); finish(); });
         addBtn("◀◀ Prev", v -> zap(-1));
         addBtn("▶ ❚❚", v -> toggle());
         addBtn("Next ▶▶", v -> zap(1));
@@ -150,6 +162,7 @@ public class PlayerActivity extends Activity {
         root.addView(bar, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
         root.setOnClickListener(v -> showBar());
+        root.setOnContextClickListener(v -> { handleBack(); return true; });
         setContentView(root);
     }
 
@@ -510,6 +523,28 @@ public class PlayerActivity extends Activity {
     private void savePos() {
         if (!live && player != null)
             store.setResume(keys.get(idx), player.getCurrentPosition(), player.getDuration());
+    }
+
+    /** Back: hide controls first, then leave to the lists. */
+    private void handleBack() {
+        if (bar != null && bar.getVisibility() == View.VISIBLE) {
+            ui.removeCallbacks(hideBar);
+            bar.setVisibility(View.GONE);
+        } else {
+            savePos();
+            finish();
+        }
+    }
+
+    @Override public void onBackPressed() { handleBack(); }
+
+    @Override public boolean dispatchGenericMotionEvent(MotionEvent e) {
+        if (e.getAction() == MotionEvent.ACTION_BUTTON_PRESS
+                && (e.getButtonState() & MotionEvent.BUTTON_BACK) != 0) {
+            handleBack();
+            return true;
+        }
+        return super.dispatchGenericMotionEvent(e);
     }
 
     @Override public boolean onKeyDown(int code, KeyEvent e) {

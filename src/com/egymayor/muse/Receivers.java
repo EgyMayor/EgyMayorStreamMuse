@@ -53,7 +53,7 @@ public class Receivers extends BroadcastReceiver {
                 long now = System.currentTimeMillis();
                 for (Account a : store.accounts()) {
                     long updated = db.lastRefresh(a.id);
-                    if (updated > 0 && now - updated < TTL_MS && db.hasData(a.id))
+                    if (updated > 0 && updated <= now && now - updated < TTL_MS && db.hasData(a.id))
                         continue; // fresh enough: respect TTL
                     boolean ok = true;
                     if (a.isM3u()) {
