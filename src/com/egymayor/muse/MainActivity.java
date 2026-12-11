@@ -125,6 +125,8 @@ public class MainActivity extends Activity {
         refresh.setOnClickListener(v -> loadCatalogue());
         acctBtn = Ui.button(this, acctLabel());
         acctBtn.setOnClickListener(v -> accountSwitcher());
+        TextView ver = Ui.text(this, "v" + versionName(), 13, Ui.DIM, false);
+        bar.addView(ver);
         Button settings = Ui.button(this, "⚙ Settings");
         settings.setOnClickListener(v -> settingsDialog());
         bar.addView(refresh); bar.addView(acctBtn); bar.addView(settings);
@@ -263,55 +265,115 @@ public class MainActivity extends Activity {
                 }).show();
     }
 
+    private volatile int loadGen;
+
+    /**
+     * Cache-first, incremental loading: show cached catalogues instantly,
+     * then each account refreshes in the background and merges in as soon
+     * as it arrives. The UI never waits for the slowest account.
+     */
     private void loadCatalogue() {
-        status.setText(allMode ? "Loading all accounts…" : "Loading catalogue…");
+        final int gen = ++loadGen;
         final long t0 = System.nanoTime();
         final java.util.List<Account> targets = allMode
                 ? store.accounts()
                 : java.util.Collections.singletonList(acct);
+        status.setText("Loading…");
         new Thread(() -> {
-            try {
-                Catalogue merged = new Catalogue();
-                java.util.List<String> errors = new ArrayList<>();
-                java.util.concurrent.ExecutorService pool =
-                        java.util.concurrent.Executors.newFixedThreadPool(
-                                Math.min(4, Math.max(1, targets.size())));
-                java.util.List<java.util.concurrent.Future<?>> jobs = new ArrayList<>();
-                for (Account a : targets) {
-                    jobs.add(pool.submit(() -> {
-                        try {
-                            Catalogue c = new Api(a).load();
-                            synchronized (merged) { mergeInto(merged, c, a); }
-                        } catch (Exception e) {
-                            synchronized (errors) { errors.add(a.name + ": " + friendly(e)); }
-                        }
-                        return null;
-                    }));
-                }
-                for (java.util.concurrent.Future<?> j : jobs) j.get();
-                pool.shutdown();
-                if (merged.live.isEmpty() && merged.vod.isEmpty() && merged.series.isEmpty()
-                        && !errors.isEmpty())
-                    throw new Exception(String.join("; ", errors));
-                List<Item> all = new ArrayList<>(merged.live.size() + merged.vod.size() + merged.series.size());
-                all.addAll(merged.live); all.addAll(merged.vod); all.addAll(merged.series);
-                SearchIndex idx = new SearchIndex(all);
-                long ms = (System.nanoTime() - t0) / 1_000_000;
-                ui.post(() -> {
-                    cat = merged; index = idx;
-                    status.setText(merged.live.size() + " live · " + merged.vod.size() + " movies · "
-                            + merged.series.size() + " series · loaded in " + ms + " ms"
-                            + (allMode ? " · " + targets.size() + " accounts" : "")
-                            + (merged.expiry.isEmpty() ? "" : " · expires " + merged.expiry)
-                            + (errors.isEmpty() ? "" : " · failed: " + String.join("; ", errors)));
-                    refreshCats(); refreshItems();
-                    itemList.requestFocus();
+            Cache cache = new Cache(this);
+            java.util.Map<String, Catalogue> byAccount =
+                    new java.util.concurrent.ConcurrentHashMap<>();
+            // 1) Cached data first — instant.
+            for (Account a : targets) {
+                Catalogue c = cache.load(a.id);
+                if (c != null) byAccount.put(a.id, c);
+            }
+            if (!byAccount.isEmpty() && gen == loadGen)
+                publish(targets, byAccount, gen, t0, "cached · refreshing…");
+            // 2) Refresh each account in parallel; publish as each lands.
+            java.util.List<String> errors =
+                    java.util.Collections.synchronizedList(new ArrayList<>());
+            java.util.concurrent.ExecutorService pool =
+                    java.util.concurrent.Executors.newFixedThreadPool(
+                            Math.min(4, Math.max(1, targets.size())));
+            java.util.concurrent.CountDownLatch done =
+                    new java.util.concurrent.CountDownLatch(targets.size());
+            for (Account a : targets) {
+                pool.submit(() -> {
+                    try {
+                        Catalogue c = new Api(a).load();
+                        cache.save(a.id, c);
+                        byAccount.put(a.id, c);
+                        if (gen == loadGen)
+                            publish(targets, byAccount, gen, t0,
+                                    "refreshing " + byAccount.size() + "/" + targets.size() + "…");
+                    } catch (Exception e) {
+                        errors.add(a.name + ": " + friendly(e));
+                    } finally {
+                        done.countDown();
+                    }
+                    return null;
                 });
-            } catch (Exception e) {
-                ui.post(() -> status.setText("Could not load: " + friendly(e)
+            }
+            try { done.await(); } catch (InterruptedException ignored) { }
+            pool.shutdown();
+            if (gen != loadGen) return;
+            if (byAccount.isEmpty()) {
+                ui.post(() -> status.setText("Could not load: "
+                        + String.join("; ", errors)
                         + "  Press ⟳ to retry, or switch account."));
+            } else {
+                publish(targets, byAccount, gen, t0,
+                        errors.isEmpty() ? "" : "failed: " + String.join("; ", errors));
             }
         }, "catalogue").start();
+    }
+
+    /** Merge whatever accounts are ready and show them (background thread). */
+    private void publish(java.util.List<Account> targets,
+                         java.util.Map<String, Catalogue> byAccount,
+                         int gen, long t0, String note) {
+        Catalogue merged = new Catalogue();
+        for (Account a : targets) {
+            Catalogue c = byAccount.get(a.id);
+            if (c == null) continue;
+            // Deep-copy items/cats: mergeInto mutates ids/urls.
+            Catalogue copy = new Catalogue();
+            copy.expiry = c.expiry; copy.connections = c.connections;
+            for (Cat x : c.liveCats) copy.liveCats.add(copyCat(x));
+            for (Cat x : c.vodCats) copy.vodCats.add(copyCat(x));
+            for (Cat x : c.serCats) copy.serCats.add(copyCat(x));
+            for (Item x : c.live) copy.live.add(copyItem(x));
+            for (Item x : c.vod) copy.vod.add(copyItem(x));
+            for (Item x : c.series) copy.series.add(copyItem(x));
+            mergeInto(merged, copy, a);
+        }
+        List<Item> all = new ArrayList<>(merged.live.size() + merged.vod.size() + merged.series.size());
+        all.addAll(merged.live); all.addAll(merged.vod); all.addAll(merged.series);
+        SearchIndex idx = new SearchIndex(all);
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+        ui.post(() -> {
+            if (gen != loadGen) return;
+            cat = merged; index = idx;
+            status.setText(merged.live.size() + " live · " + merged.vod.size() + " movies · "
+                    + merged.series.size() + " series · " + ms + " ms"
+                    + (allMode ? " · " + byAccount.size() + "/" + targets.size() + " accounts" : "")
+                    + (merged.expiry.isEmpty() ? "" : " · expires " + merged.expiry)
+                    + (note.isEmpty() ? "" : " · " + note));
+            refreshCats(); refreshItems();
+        });
+    }
+
+    private static Cat copyCat(Cat x) {
+        Cat c = new Cat(); c.id = x.id; c.name = x.name; c.count = x.count; return c;
+    }
+
+    private static Item copyItem(Item x) {
+        Item it = new Item();
+        it.id = x.id; it.name = x.name; it.img = x.img; it.cat = x.cat;
+        it.ext = x.ext; it.url = x.url; it.kind = x.kind;
+        it.archiveDays = x.archiveDays; it.rating = x.rating; it.year = x.year;
+        return it;
     }
 
     private void mergeInto(Catalogue merged, Catalogue c, Account a) {
@@ -406,21 +468,21 @@ public class MainActivity extends Activity {
     }
 
     private void bindItems() {
-        List<String> labels = new ArrayList<>(shown.size());
-        int num = 0;
-        for (Item it : shown) {
-            num++;
-            String mark = (tab == 0 && search.getText().toString().isEmpty() ? num + "  " : "")
-                    + (store.favs.contains(it.key()) ? "★ " : "");
-            String done = store.watched.contains(it.key()) ? " ✓" : "";
-            String kind = tab >= 3 || !search.getText().toString().isEmpty()
-                    ? (it.kind == 0 ? "  · live" : it.kind == 1 ? "  · movie" : "  · series") : "";
-            String extra = (it.archiveDays > 0 ? "  ⟲" + it.archiveDays + "d" : "")
-                    + (it.rating > 0 ? "  ★" + String.format(java.util.Locale.US, "%.1f", it.rating) : "");
-            labels.add(mark + it.name + done + extra + kind
-                    + (allMode && it.acctName.length() > 0 ? "  · " + it.acctName : ""));
-        }
-        itemList.setAdapter(itemAdapter(labels));
+        // Labels are built lazily per visible row in the adapter —
+        // pre-building 20k strings was hanging the UI.
+        itemList.setAdapter(itemAdapter());
+    }
+
+    private String labelFor(int pos, Item it) {
+        String mark = (tab == 0 && search.getText().toString().isEmpty() ? (pos + 1) + "  " : "")
+                + (store.favs.contains(it.key()) ? "★ " : "");
+        String done = store.watched.contains(it.key()) ? " ✓" : "";
+        String kind = tab >= 3 || !search.getText().toString().isEmpty()
+                ? (it.kind == 0 ? "  · live" : it.kind == 1 ? "  · movie" : "  · series") : "";
+        String extra = (it.archiveDays > 0 ? "  ⟲" + it.archiveDays + "d" : "")
+                + (it.rating > 0 ? "  ★" + String.format(java.util.Locale.US, "%.1f", it.rating) : "");
+        return mark + it.name + done + extra + kind
+                + (allMode && it.acctName.length() > 0 ? "  · " + it.acctName : "");
     }
 
     private ArrayAdapter<String> rowAdapter(List<String> labels) {
@@ -437,8 +499,8 @@ public class MainActivity extends Activity {
     }
 
     /** Item rows with poster/channel-logo thumbnail. */
-    private ArrayAdapter<String> itemAdapter(List<String> labels) {
-        return new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, labels) {
+    private ArrayAdapter<Item> itemAdapter() {
+        return new ArrayAdapter<Item>(this, android.R.layout.simple_list_item_1, shown) {
             @Override public View getView(int pos, View convert, ViewGroup parent) {
                 LinearLayout row;
                 android.widget.ImageView img;
@@ -463,8 +525,9 @@ public class MainActivity extends Activity {
                             ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
                     row.setBackground(Ui.focusBg(getContext()));
                 }
-                t.setText(getItem(pos));
-                if (pos < shown.size()) Posters.load(img, shown.get(pos).img);
+                Item it = getItem(pos);
+                t.setText(labelFor(pos, it));
+                Posters.load(img, it.img);
                 return row;
             }
         };
@@ -997,6 +1060,12 @@ public class MainActivity extends Activity {
 
 
 
+
+    private String versionName() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception e) { return "?"; }
+    }
 
     private LinearLayout col() {
         LinearLayout root = new LinearLayout(this);

@@ -1,8 +1,8 @@
 {
-  "versionCode": 7,
-  "versionName": "0.6.1",
-  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/EgyMayorStreamMuse-v0.6.1.apk",
+  "versionCode": 9,
+  "versionName": "0.6.3",
+  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/EgyMayorStreamMuse-v0.6.3.apk",
   "size": 5918030,
-  "sha256": "9164a1d2f9aa00c38fb22994908243f3cf4b9739ed199c516688f40bbfe2d469",
-  "notes": "Silent background update download; one Android confirmation to install."
+  "sha256": "8053240a0bc64534a38f9b70f814ff1f8b5be22c52a024475374284459169929",
+  "notes": "Cache-first instant loading, incremental all-accounts merge, hang fix, version on main screen."
 }
