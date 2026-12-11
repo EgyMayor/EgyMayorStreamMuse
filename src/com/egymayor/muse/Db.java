@@ -37,16 +37,50 @@ final class Db extends SQLiteOpenHelper {
                 + "img TEXT,cat TEXT,ext TEXT,url TEXT,archive INT,rating REAL,"
                 + "nameNorm TEXT,seq INT)");
         db.execSQL("CREATE TABLE cats(acctId TEXT,kind INT,id TEXT,name TEXT,count INT,seq INT)");
-        db.execSQL("CREATE TABLE meta(acctId TEXT PRIMARY KEY,expiry TEXT,connections TEXT)");
-        db.execSQL("CREATE INDEX idx_items_kind_cat ON items(kind,cat)");
-        db.execSQL("CREATE INDEX idx_items_acct ON items(acctId)");
-        db.execSQL("CREATE INDEX idx_items_norm ON items(nameNorm)");
-        db.execSQL("CREATE INDEX idx_items_key ON items(acctId,kind,id)");
-        db.execSQL("CREATE INDEX idx_cats ON cats(acctId,kind)");
+        db.execSQL("CREATE TABLE meta(acctId TEXT PRIMARY KEY,expiry TEXT,"
+                + "connections TEXT,updatedAt INT DEFAULT 0)");
+        createIndexes(db);
         createStaging(db);
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int o, int n) { }
+
+    private static void createIndexes(SQLiteDatabase db) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_items_kind_cat ON items(kind,cat)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_items_acct ON items(acctId)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_items_norm ON items(nameNorm)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_items_key ON items(acctId,kind,id)");
+        // Composite indexes for the hot UI queries: page/count by
+        // account+kind(+cat) in provider order, totals by account+kind.
+        // Without these every page query sorted/scanned 10k-100k rows.
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_items_acct_kind_seq"
+                + " ON items(acctId,kind,seq)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_items_acct_kind_cat_seq"
+                + " ON items(acctId,kind,cat,seq)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_items_acct_seq"
+                + " ON items(acctId,seq)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_cats ON cats(acctId,kind,seq)");
+    }
+
+    @Override public void onOpen(SQLiteDatabase db) {
+        // Migrate pre-0.9.2 databases (runs once, on a background thread:
+        // first DB touch is never on the main thread any more).
+        createIndexes(db);
+        boolean hasUpdatedAt = false;
+        try (Cursor c = db.rawQuery("PRAGMA table_info(meta)", null)) {
+            while (c.moveToNext())
+                if ("updatedAt".equals(c.getString(1))) hasUpdatedAt = true;
+        }
+        if (!hasUpdatedAt) {
+            db.execSQL("ALTER TABLE meta ADD COLUMN updatedAt INT DEFAULT 0");
+            // Old versions re-downloaded on every launch, so existing
+            // data is recent: stamp it now so the first 0.9.2 launch
+            // is instant instead of one more full refresh.
+            db.execSQL("UPDATE meta SET updatedAt=?",
+                    new String[]{String.valueOf(System.currentTimeMillis())});
+        }
+        createStaging(db);
+    }
 
     private static void createStaging(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE IF NOT EXISTS items_stage(acctId TEXT,kind INT,id TEXT,"
@@ -181,8 +215,10 @@ final class Db extends SQLiteOpenHelper {
                             new String[]{acctId, String.valueOf(kind)});
                 }
                 if (!expiry.isEmpty() || !connections.isEmpty() || kind == 0)
-                    db.execSQL("INSERT OR REPLACE INTO meta VALUES(?,?,?)",
-                            new String[]{acctId, expiry, connections});
+                    db.execSQL("INSERT OR REPLACE INTO meta"
+                            + "(acctId,expiry,connections,updatedAt) VALUES(?,?,?,"
+                            + "COALESCE((SELECT updatedAt FROM meta WHERE acctId=?),0))",
+                            new String[]{acctId, expiry, connections, acctId});
                 db.setTransactionSuccessful();
             } finally {
                 db.endTransaction();
@@ -217,8 +253,35 @@ final class Db extends SQLiteOpenHelper {
     }
 
     boolean hasData(List<String> acctIds) {
-        return count("SELECT COUNT(*) FROM items WHERE acctId IN (" + marks(acctIds.size()) + ")",
-                acctIds) > 0;
+        if (acctIds.isEmpty()) return false;
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT 1 FROM items WHERE acctId IN (" + marks(acctIds.size())
+                        + ") LIMIT 1", acctIds.toArray(new String[0]))) {
+            return c.moveToFirst();
+        }
+    }
+
+    boolean hasData(String acctId) {
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT 1 FROM items WHERE acctId=? LIMIT 1", new String[]{acctId})) {
+            return c.moveToFirst();
+        }
+    }
+
+    /** Last successful full refresh for an account, epoch ms (0 = never). */
+    long lastRefresh(String acctId) {
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT updatedAt FROM meta WHERE acctId=?", new String[]{acctId})) {
+            return c.moveToFirst() ? c.getLong(0) : 0;
+        } catch (Exception e) { return 0; }
+    }
+
+    void markRefreshed(String acctId) {
+        SQLiteDatabase db = getWritableDatabase();
+        db.execSQL("INSERT OR IGNORE INTO meta(acctId,expiry,connections,updatedAt)"
+                + " VALUES(?,'','',0)", new String[]{acctId});
+        db.execSQL("UPDATE meta SET updatedAt=? WHERE acctId=?",
+                new String[]{String.valueOf(System.currentTimeMillis()), acctId});
     }
 
     long[] totals(List<String> acctIds) {

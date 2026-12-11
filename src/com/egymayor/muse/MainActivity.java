@@ -146,7 +146,7 @@ public class MainActivity extends Activity {
         View spacer = new View(this);
         bar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
         Button refresh = Ui.button(this, "⟳");
-        refresh.setOnClickListener(v -> loadCatalogue());
+        refresh.setOnClickListener(v -> loadCatalogue(true));
         acctBtn = Ui.button(this, acctLabel());
         acctBtn.setOnClickListener(v -> accountSwitcher());
         TextView ver = Ui.text(this, "v" + versionName(), 12, Ui.FAINT, true);
@@ -354,12 +354,12 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("Switch account")
                 .setItems(labels, (d, w) -> {
                     if (w == 0) {
-                        allMode = true; store.setActiveId("all"); selCat = null;
-                        acctBtn.setText(acctLabel()); loadCatalogue();
+                        allMode = true; store.setActiveId("all");
+                        onAccountSwitched();
                     } else if (w <= list.size()) {
-                        allMode = false; acct = list.get(w - 1); selCat = null;
+                        allMode = false; acct = list.get(w - 1);
                         store.setActiveId(acct.id);
-                        acctBtn.setText(acctLabel()); loadCatalogue();
+                        onAccountSwitched();
                     } else if (w == list.size() + 1) {
                         showLogin();
                     } else if (w == list.size() + 2) {
@@ -385,6 +385,33 @@ public class MainActivity extends Activity {
     }
 
     private volatile int loadGen;
+    // Separate generation for UI list queries: a background refresh
+    // starting/finishing must never drop a pending categories/items
+    // update (that was the empty-list-on-account-switch bug).
+    private volatile int uiGen;
+    private boolean preserveNextBind; // background publish: keep scroll
+    private static final long REFRESH_TTL_MS = 6L * 60 * 60 * 1000;
+
+    /** Account changed: clear filters, show DB lists NOW, refresh if stale. */
+    private void onAccountSwitched() {
+        selCat = null;
+        uiGen++;
+        if (search != null && search.getText().length() > 0) search.setText("");
+        if (catSearch != null && catSearch.getText().length() > 0) catSearch.setText("");
+        acctBtn.setText(acctLabel());
+        status.setText("Loading lists…");
+        refreshCats();
+        refreshItems();
+        loadCatalogue(false);
+    }
+
+    private static String ageText(long updatedAt) {
+        long mins = Math.max(0, (System.currentTimeMillis() - updatedAt) / 60000);
+        if (mins < 2) return "just now";
+        if (mins < 60) return mins + "m ago";
+        long h = mins / 60, m = mins % 60;
+        return m == 0 ? h + "h ago" : h + "h " + m + "m ago";
+    }
     private static final int PAGE = 200;
 
     private List<String> targetIds() {
@@ -404,54 +431,92 @@ public class MainActivity extends Activity {
      * (often huge) catalogue. A failed stage keeps its old data and
      * does not block the other stages or servers.
      */
-    private void loadCatalogue() {
+    private void loadCatalogue() { loadCatalogue(false); }
+
+    /**
+     * TTL-aware: accounts refreshed <6h ago are NOT re-downloaded.
+     * Lists come from SQLite instantly; only stale/new accounts (or a
+     * manual ⟳ force) hit the network, in background, staged.
+     */
+    private void loadCatalogue(boolean force) {
         final int gen = ++loadGen;
         final long t0 = System.nanoTime();
         final List<Account> targets = allMode
                 ? store.accounts() : java.util.Collections.singletonList(acct);
         final List<String> ids = targetIds();
-        status.setText(db.hasData(ids) ? "Refreshing…" : "Loading live channels…");
+        if (targets.isEmpty() || targets.get(0) == null) return;
+        status.setText("Loading lists…");
         new Thread(() -> {
-            if (db.hasData(ids) && gen == loadGen)
+            long now = System.currentTimeMillis();
+            List<Account> stale = new ArrayList<>();
+            long oldestFresh = Long.MAX_VALUE;
+            for (Account a : targets) {
+                long updated = db.lastRefresh(a.id);
+                boolean fresh = !force && updated > 0
+                        && now - updated < REFRESH_TTL_MS && db.hasData(a.id);
+                if (fresh) oldestFresh = Math.min(oldestFresh, updated);
+                else stale.add(a);
+            }
+            if (gen != loadGen) return;
+            if (stale.isEmpty()) {
+                publish(gen, t0, ids, targets.size(),
+                        "Lists ready · updated " + ageText(oldestFresh)
+                                + " · press ⟳ to refresh");
+                return;
+            }
+            if (db.hasData(ids))
                 publish(gen, t0, ids, targets.size(), "refreshing…");
+            else ui.post(() -> { if (gen == loadGen)
+                    status.setText("Loading live channels…"); });
             java.util.List<String> errors =
                     java.util.Collections.synchronizedList(new ArrayList<>());
             java.util.concurrent.ExecutorService pool =
                     java.util.concurrent.Executors.newFixedThreadPool(
-                            Math.min(3, Math.max(1, targets.size())));
+                            Math.min(3, Math.max(1, stale.size())));
             java.util.concurrent.CountDownLatch done =
-                    new java.util.concurrent.CountDownLatch(targets.size());
+                    new java.util.concurrent.CountDownLatch(stale.size());
             long[] lastPublish = {0};
-            for (Account a : targets) {
+            for (Account a : stale) {
                 pool.submit(() -> {
                     try {
-                        if (a.isM3u()) loadM3uStaged(a, gen, t0, ids, targets.size(),
-                                lastPublish);
-                        else for (int kind = 0; kind < 3; kind++) {
-                            Db.Writer w = db.new Writer(a.id, kind);
-                            try {
-                                new Api(a).loadStage(kind, w);
-                                w.commit();
-                            } catch (Exception e) {
-                                w.rollback();
-                                errors.add(a.name + " " + STAGE_NAMES[kind]
-                                        + ": " + friendly(e));
-                                if (kind == 0) break; // auth/server down: skip rest
-                                continue;
-                            }
-                            if (gen == loadGen) {
-                                long now = System.currentTimeMillis();
-                                // Live stage publishes immediately; later
-                                // stages debounced to avoid UI churn.
-                                if (kind == 0 || now - lastPublish[0] > 500) {
-                                    lastPublish[0] = now;
-                                    publish(gen, t0, ids, targets.size(),
-                                            a.name + ": " + STAGE_NAMES[kind] + " ready"
-                                                    + (kind < 2 ? " · loading "
-                                                            + STAGE_NAMES[kind + 1] + "…" : ""));
+                        boolean ok;
+                        if (a.isM3u()) {
+                            ok = loadM3uStaged(a, gen, t0, ids, targets.size(),
+                                    lastPublish);
+                        } else {
+                            ok = true;
+                            for (int kind = 0; kind < 3; kind++) {
+                                // Superseded by a newer switch/refresh:
+                                // stop downloading instead of contending
+                                // with the lists the user is looking at.
+                                if (gen != loadGen) { ok = false; break; }
+                                Db.Writer w = db.new Writer(a.id, kind);
+                                try {
+                                    new Api(a).loadStage(kind, w);
+                                    w.commit();
+                                } catch (Exception e) {
+                                    w.rollback();
+                                    ok = false;
+                                    errors.add(a.name + " " + STAGE_NAMES[kind]
+                                            + ": " + friendly(e));
+                                    if (kind == 0) break;
+                                    continue;
+                                }
+                                if (gen == loadGen) {
+                                    long tnow = System.currentTimeMillis();
+                                    if (kind == 0 || tnow - lastPublish[0] > 500) {
+                                        lastPublish[0] = tnow;
+                                        publish(gen, t0, ids, targets.size(),
+                                                a.name + ": " + STAGE_NAMES[kind]
+                                                        + " ready" + (kind < 2
+                                                        ? " · loading "
+                                                        + STAGE_NAMES[kind + 1] + "…"
+                                                        : ""));
+                                    }
                                 }
                             }
                         }
+                        if (ok) db.markRefreshed(a.id);
                     } finally { done.countDown(); }
                     return null;
                 });
@@ -463,12 +528,13 @@ public class MainActivity extends Activity {
                 ui.post(() -> status.setText("Could not load: " + String.join("; ", errors)
                         + "  Press ⟳ to retry, or switch account."));
             else publish(gen, t0, ids, targets.size(),
-                    errors.isEmpty() ? "" : "failed: " + String.join("; ", errors));
+                    errors.isEmpty() ? "Lists ready · updated just now"
+                            : "failed: " + String.join("; ", errors));
         }, "catalogue").start();
     }
 
     /** M3U: one interleaved file, chunk-committed so rows show early. */
-    private void loadM3uStaged(Account a, int gen, long t0, List<String> ids,
+    private boolean loadM3uStaged(Account a, int gen, long t0, List<String> ids,
                                int total, long[] lastPublish) {
         Db.Writer w = db.new Writer(a.id, -1);
         try {
@@ -491,10 +557,12 @@ public class MainActivity extends Activity {
             w.commit();
             if (gen == loadGen)
                 publish(gen, t0, ids, total, a.name + ": ready");
+            return true;
         } catch (Exception e) {
             w.rollback();
             if (gen == loadGen)
                 publish(gen, t0, ids, total, a.name + " failed: " + friendly(e));
+            return false;
         }
     }
 
@@ -510,6 +578,7 @@ public class MainActivity extends Activity {
                     + (allMode ? " · " + total + " servers" : "")
                     + (!expiry.isEmpty() ? " · expires " + expiry : "")
                     + (note.isEmpty() ? "" : " · " + note));
+            preserveNextBind = true; // background update: never blank/jump
             refreshCats(); refreshItems();
         });
     }
@@ -523,16 +592,18 @@ public class MainActivity extends Activity {
     }
 
     private void refreshCats() {
-        final int gen = loadGen;
+        final int gen = uiGen;
         final int t = tab;
         final List<String> ids = targetIds();
         new Thread(() -> {
             List<Cat> cats = t < 3 ? db.cats(ids, t, allMode, acctNameMap())
                     : new ArrayList<>();
-            long total = t < 3 ? db.totals(ids)[t] : 0;
+            long total = 0;
+            for (Cat c : cats) total += c.count;
+            final long catTotalFinal = total;
             ui.post(() -> {
-                if (gen != loadGen || t != tab) return;
-                catTotal = total;
+                if (gen != uiGen || t != tab) return;
+                catTotal = catTotalFinal;
                 java.util.Set<String> hidden = store.hiddenCats();
                 allCats = new ArrayList<>();
                 for (Cat c : cats) if (!hidden.contains(c.id)) allCats.add(c);
@@ -607,12 +678,12 @@ public class MainActivity extends Activity {
 
     private void loadFirstPage() {
         final Db.Query q = query;
-        final int gen = loadGen;
+        final int gen = uiGen;
         new Thread(() -> {
             long total = db.count(q);
             List<Item> page = db.page(q, 0, PAGE);
             ui.post(() -> {
-                if (gen != loadGen || q != query) return;
+                if (gen != uiGen || q != query) return;
                 shown = page; totalShown = total; baseOffset = 0;
                 bindItems();
             });
@@ -722,7 +793,17 @@ public class MainActivity extends Activity {
     }
 
     private void bindItems() {
+        boolean preserve = preserveNextBind;
+        preserveNextBind = false;
+        int first = preserve ? itemList.getFirstVisiblePosition() : 0;
+        int sel = preserve ? itemList.getSelectedItemPosition() : 0;
+        int catFirst = preserve ? catList.getFirstVisiblePosition() : 0;
         itemList.setAdapter(itemAdapter());
+        if (preserve) {
+            if (first > 0) itemList.setSelectionFromTop(first, 0);
+            else if (sel > 0) itemList.setSelection(sel);
+            if (catFirst > 0) catList.setSelectionFromTop(catFirst, 0);
+        }
     }
 
     private String metaFor(Item it) {
