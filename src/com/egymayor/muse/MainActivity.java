@@ -354,10 +354,10 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("Switch account")
                 .setItems(labels, (d, w) -> {
                     if (w == 0) {
-                        allMode = true; store.setActiveId("all");
+                        allMode = true; store.setActiveId("all"); selCat = null;
                         acctBtn.setText(acctLabel()); loadCatalogue();
                     } else if (w <= list.size()) {
-                        allMode = false; acct = list.get(w - 1);
+                        allMode = false; acct = list.get(w - 1); selCat = null;
                         store.setActiveId(acct.id);
                         acctBtn.setText(acctLabel()); loadCatalogue();
                     } else if (w == list.size() + 1) {
@@ -574,7 +574,7 @@ public class MainActivity extends Activity {
             }
         } else if (tab < 3) {
             w.append(" AND kind=?"); args.add(String.valueOf(tab));
-            if (selCat != null) {
+            if (selCat != null && ids.contains(selCat.substring(0, Math.max(0, selCat.indexOf('|'))))) {
                 int bar = selCat.indexOf('|');
                 w.append(" AND acctId=? AND cat=?");
                 args.add(selCat.substring(0, bar));
@@ -1134,7 +1134,7 @@ public class MainActivity extends Activity {
                 .setTitle("Imported " + saved.size() + " accounts — open which?")
                 .setItems(labels, (d, w) -> {
                     if (w == 0) {
-                        allMode = true; store.setActiveId("all");
+                        allMode = true; store.setActiveId("all"); selCat = null;
                         acct = store.account();
                         Toast.makeText(this, "Imported " + saved.size() + " accounts",
                                 Toast.LENGTH_SHORT).show();
