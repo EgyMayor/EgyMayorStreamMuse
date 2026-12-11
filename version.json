@@ -1,8 +1,8 @@
 {
-  "versionCode": 23,
-  "versionName": "0.9.3",
-  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/EgyMayorStreamMuse-v0.9.3.apk",
-  "size": 5942606,
-  "sha256": "ae19ec243cf3223fa41806368fb593a9e8c217f694513fffed1d62db70332609",
-  "notes": "Smarters-inspired: search hints, sort menu, resume prompt, per-type players, decoder choice, dashboard, poster grid, sub-categories, speed test, daily update/boot options, account panel."
+  "versionCode": 24,
+  "versionName": "0.9.4",
+  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/EgyMayorStreamMuse-v0.9.4.apk",
+  "size": 5950798,
+  "sha256": "f05f6a48ec489063d47b374d570287b2de756110fabd715da5f6147b209d8980",
+  "notes": "Forced update progress box: blocking dialog with progress bar, percent and MB; old version cannot be used during update."
 }

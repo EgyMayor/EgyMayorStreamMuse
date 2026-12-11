@@ -3,12 +3,20 @@ package com.egymayor.muse;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
 import android.net.Uri;
 import android.os.Build;
+import android.os.StatFs;
 import android.provider.Settings;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.core.content.FileProvider;
@@ -19,98 +27,193 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.Locale;
 
 /**
- * Automatic updates, EgyMayor-style but stricter:
- *  - HTTPS only, host allow-list for the version file and every redirect hop
- *  - SHA-256 of the downloaded APK must match version.json
- *  - Package name must match, version must be newer, and the signing
- *    certificate must match the installed app before install is offered
- *  - Auto-check throttled to once per 12 hours; manual check anytime
+ * Forced updates with a blocking progress box.
+ *
+ * Security (unchanged): HTTPS only, host allow-list for the version file
+ * and every redirect hop, cache-buster on the version check, SHA-256 must
+ * match version.json, package must match, version must be newer, signing
+ * certificate must match (positive mismatch rejected; Android also
+ * enforces signatures at install).
+ *
+ * Forced semantics: once a newer version is known — or the check cannot
+ * complete — the old version cannot be used. A non-dismissible dialog
+ * (Back / touch-outside do nothing) shows phase, progress bar, percent
+ * and MB; the only actions are the phase action (Update now / Retry /
+ * Install) and Close app. There is no "Later".
+ *
+ * State is static + persisted (known update in prefs, APK in cache), so
+ * backgrounding, rotation, installer/permission detours and process
+ * death all return to the same blocking box.
  */
 final class Updater {
     static final String UPDATE_URL =
             "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/version.json";
-    private static final long THROTTLE_MS = 60L * 60 * 1000; // check hourly
     private static final long MAX_APK = 60L * 1024 * 1024;
 
-    private final Activity act;
-    private final android.content.SharedPreferences sp;
-
-    Updater(Activity act) {
-        this.act = act;
-        sp = act.getSharedPreferences("muse", Activity.MODE_PRIVATE);
+    private enum Phase {
+        IDLE, CHECKING, AVAILABLE, DOWNLOADING, VERIFYING,
+        READY, PERMISSION, INSTALLING, ERROR
     }
 
-    void autoCheck() {
-        check(false); // every launch: forced updates must not wait
+    // ---- static state: survives activity recreation within the process
+    private static Phase phase = Phase.IDLE;
+    private static String newName = "", apkUrl = "", sha = "", error = "";
+    private static int newCode = 0;
+    private static long expectedSize = 0, downloaded = 0, totalBytes = 0;
+    private static boolean manualCheck = false;
+    private static boolean installerLaunched = false;
+    private static boolean permissionLaunched = false;
+    private static long lastUiMs = 0;
+    private static int lastPct = -1;
+
+    private static Activity act;
+    private static AlertDialog dialog;
+    private static TextView statusTv, detailTv;
+    private static ProgressBar bar;
+    private static Button primaryBtn, closeBtn;
+
+    private final SharedPreferences sp;
+
+    Updater(Activity a) {
+        act = a;
+        sp = a.getSharedPreferences("muse", Activity.MODE_PRIVATE);
     }
+
+    // ---------------------------------------------------------------- entry
+
+    void autoCheck() { check(false); }
 
     void check(boolean manual) {
-        sp.edit().putLong("upd_last", System.currentTimeMillis()).apply();
+        manualCheck = manual;
+        synchronized (Updater.class) {
+            if (phase == Phase.DOWNLOADING || phase == Phase.VERIFYING
+                    || phase == Phase.CHECKING || phase == Phase.INSTALLING) {
+                showDialog(); // already in the forced flow; just re-show the box
+                return;
+            }
+        }
+        // A previously-known newer version blocks immediately, even offline.
+        loadKnown();
+        if (newCode > currentCode()) {
+            setPhase(Phase.AVAILABLE, null);
+            showDialog();
+            // Still refresh metadata in the background (newer still / fixed URL).
+            fetchInBackground(true);
+            return;
+        }
+        setPhase(Phase.CHECKING, null);
+        if (manual) showDialog();
+        else {
+            // Avoid flashing a box on every launch when already latest:
+            // show it only if the check is still running after a grace period.
+            act.getWindow().getDecorView().postDelayed(() -> {
+                synchronized (Updater.class) {
+                    if (phase == Phase.CHECKING) showDialog();
+                }
+            }, 700);
+        }
+        fetchInBackground(false);
+    }
+
+    /** MainActivity.onResume: restore the box after installer / settings
+     *  detours, backgrounding or recreation. */
+    static void onResume(Activity a) {
+        act = a;
+        synchronized (Updater.class) {
+            if (phase == Phase.IDLE) return;
+            if (phase == Phase.INSTALLING && installerLaunched) {
+                // Back in the old version: install was cancelled or failed.
+                installerLaunched = false;
+                phase = Phase.READY;
+                error = "Install was not completed. Tap Install to try again.";
+            } else if (phase == Phase.PERMISSION && permissionLaunched) {
+                permissionLaunched = false;
+                if (canInstall()) {
+                    phase = Phase.READY;
+                    error = "";
+                    showDialog();
+                    installCached();
+                    return;
+                }
+                error = "Install permission is still off. Allow it, then come back.";
+            }
+        }
+        showDialog();
+        refreshUi(true);
+    }
+
+    static void onDestroy(Activity a) {
+        synchronized (Updater.class) {
+            if (act == a) {
+                if (dialog != null) { try { dialog.dismiss(); } catch (Exception ignored) { } }
+                dialog = null; statusTv = null; detailTv = null;
+                bar = null; primaryBtn = null; closeBtn = null;
+                act = null; // state itself persists for the next activity
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- check
+
+    private void fetchInBackground(boolean knownAlready) {
         new Thread(() -> {
             try {
                 JSONObject info = fetchInfo();
                 int code = info.optInt("versionCode", 0);
                 String name = info.optString("versionName", "");
-                String apkUrl = info.optString("apkUrl", "");
-                String sha = info.optString("sha256", "");
-                int cur = currentCode();
-                act.runOnUiThread(() -> {
-                    if (code > cur && !manual) {
-                        // Silent background download + verify; only the final
-                        // Android install confirmation needs the user.
-                        offer(name, apkUrl, sha);
-                    } else if (code > cur) offer(name, apkUrl, sha);
-                    else if (manual) Toast.makeText(act,
-                            "You have the latest version (" + currentName() + ")",
-                            Toast.LENGTH_SHORT).show();
-                });
+                String url = info.optString("apkUrl", "");
+                String s = info.optString("sha256", "");
+                long size = info.optLong("size", 0);
+                if (code > currentCode()) {
+                    if (url.isEmpty()) throw new Exception("Version file has no download address");
+                    synchronized (Updater.class) {
+                        // A different build than the cached one invalidates cache.
+                        if (!s.equalsIgnoreCase(sha)) deleteCached();
+                        newCode = code; newName = name; apkUrl = url; sha = s;
+                        expectedSize = size;
+                    }
+                    saveKnown();
+                    if (!knownAlready || phase == Phase.CHECKING) {
+                        setPhase(Phase.AVAILABLE, null);
+                        postShow();
+                    } else refreshUi(true);
+                } else {
+                    clearKnown();
+                    synchronized (Updater.class) { phase = Phase.IDLE; }
+                    post(() -> {
+                        dismissDialog();
+                        if (manualCheck) Toast.makeText(act,
+                                "You're on the latest version (" + currentName() + ")",
+                                Toast.LENGTH_LONG).show();
+                    });
+                }
             } catch (Exception e) {
-                if (manual) act.runOnUiThread(() -> Toast.makeText(act,
-                        "Update check failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                if (knownAlready) {
+                    // Known update still blocks; metadata refresh just failed.
+                    refreshUi(true);
+                    return;
+                }
+                // Unknown state: forced semantics — block with Retry / Close.
+                setPhase(Phase.ERROR, "Could not check for updates: " + friendly(e)
+                        + "\nCheck your internet connection, then Retry.");
+                postShow();
             }
         }, "updater").start();
     }
 
-    private int currentCode() {
-        try {
-            PackageInfo pi = act.getPackageManager().getPackageInfo(act.getPackageName(), 0);
-            return (int) (Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : pi.versionCode);
-        } catch (Exception e) { return 0; }
-    }
-
-    private String currentName() {
-        try {
-            return act.getPackageManager().getPackageInfo(act.getPackageName(), 0).versionName;
-        } catch (Exception e) { return "?"; }
-    }
-
-    /** Forced update: old versions cannot be used. Blocking dialog,
-     *  no dismiss, no "Later" — update or close the app. */
-    private void offer(String name, String apkUrl, String sha) {
-        AlertDialog d = new AlertDialog.Builder(act)
-                .setTitle("Update required")
-                .setMessage("Version " + name + " is required (installed: " + currentName() + ").\n\n"
-                        + "This old version can no longer be used. "
-                        + "Android will ask you to confirm the install. "
-                        + "Your accounts and history stay.")
-                .setCancelable(false)
-                .setPositiveButton("Update now", (dlg, w) -> download(apkUrl, sha))
-                .setNegativeButton("Close app", (dlg, w) -> act.finishAffinity())
-                .create();
-        d.setCanceledOnTouchOutside(false);
-        d.show();
-    }
-
     private JSONObject fetchInfo() throws Exception {
-        HttpURLConnection conn = openAllowed(UPDATE_URL + "?t=" + System.currentTimeMillis(), true); // cache-buster: GitHub CDN caches 5 min
+        HttpURLConnection conn = openAllowed(
+                UPDATE_URL + "?t=" + System.currentTimeMillis(), true, null);
         StringBuilder sb = new StringBuilder();
         try (BufferedReader br = new BufferedReader(
                 new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
@@ -120,40 +223,111 @@ final class Updater {
                 sb.append(buf, 0, n);
                 if (sb.length() > 65536) throw new Exception("Version file too big");
             }
-        }
+        } finally { conn.disconnect(); }
         return new JSONObject(sb.toString());
     }
 
-    private void download(String apkUrl, String sha) {
-        Toast.makeText(act, "Downloading update…", Toast.LENGTH_SHORT).show();
+    // ------------------------------------------------------------- download
+
+    private void startDownloadOrInstall() {
+        // Cached, already-verified APK? Skip straight to install.
+        setPhase(Phase.VERIFYING, null);
+        refreshUi(true);
         new Thread(() -> {
+            File apk = cachedApk();
+            if (apk.exists() && apk.length() > 0) {
+                try {
+                    verify(apk, sha);
+                    downloaded = totalBytes = apk.length();
+                    setPhase(Phase.READY, null);
+                    postShow();
+                    return;
+                } catch (Exception bad) {
+                    deleteCached(); // corrupt/stale cache: fetch fresh below
+                }
+            }
+            download();
+        }, "update-verify-cache").start();
+    }
+
+    private void download() {
+        setPhase(Phase.DOWNLOADING, null);
+        refreshUi(true);
+        new Thread(() -> {
+            File part = partFile();
             try {
-                File out = new File(act.getCacheDir(), "update.apk");
-                HttpURLConnection conn = openAllowed(apkUrl, false);
-                long total = 0;
+                long have = part.exists() ? part.length() : 0;
+                if (expectedSize > 0 && have >= expectedSize) { part.delete(); have = 0; }
+                checkStorage(expectedSize > 0 ? expectedSize - have : 8L * 1024 * 1024);
+
+                HttpURLConnection conn = openAllowed(apkUrl, false,
+                        have > 0 ? "bytes=" + have + "-" : null);
+                boolean append = have > 0 && conn.getResponseCode() == 206;
+                if (!append) have = 0;
+                long len = conn.getContentLengthLong();
+                totalBytes = len > 0 ? have + len : expectedSize;
+                downloaded = have;
+                refreshUi(true);
+
                 try (InputStream in = conn.getInputStream();
-                     FileOutputStream fos = new FileOutputStream(out)) {
+                     FileOutputStream fos = new FileOutputStream(part, append)) {
                     byte[] buf = new byte[65536];
                     int n;
                     while ((n = in.read(buf)) > 0) {
-                        total += n;
-                        if (total > MAX_APK) throw new Exception("Update file too big");
                         fos.write(buf, 0, n);
+                        downloaded += n;
+                        if (downloaded > MAX_APK)
+                            throw new Exception("Update file is too big, rejected");
+                        refreshUi(false); // throttled
                     }
+                    fos.flush();
+                } finally { conn.disconnect(); }
+
+                if (expectedSize > 0 && downloaded != expectedSize)
+                    throw new Exception("Download incomplete (" + mb(downloaded)
+                            + " of " + mb(expectedSize) + "). Retry to resume.");
+                File apk = cachedApk();
+                deleteCached();
+                if (!part.renameTo(apk)) throw new Exception("Could not save the update file");
+
+                setPhase(Phase.VERIFYING, null);
+                refreshUi(true);
+                try {
+                    verify(apk, sha);
+                } catch (Exception bad) {
+                    deleteCached(); // never offer a bad file again
+                    throw bad;
                 }
-                verify(out, sha);
-                act.runOnUiThread(() -> install(out));
+                downloaded = totalBytes = apk.length();
+                setPhase(Phase.READY, null);
+                postShow();
             } catch (Exception e) {
-                act.runOnUiThread(() -> Toast.makeText(act,
-                        "Update failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                // Partial .part is kept so Retry resumes where it stopped.
+                setPhase(Phase.ERROR, "Download failed: " + friendly(e)
+                        + "\nThe old version stays blocked. Retry to continue.");
+                postShow();
             }
         }, "update-download").start();
     }
 
+    private void checkStorage(long need) throws Exception {
+        try {
+            StatFs fs = new StatFs(act.getCacheDir().getAbsolutePath());
+            long free = fs.getAvailableBytes();
+            if (free < need + 4L * 1024 * 1024)
+                throw new Exception("Not enough free storage (" + mb(free)
+                        + " free). Free some space, then Retry.");
+        } catch (Exception e) {
+            if (e.getMessage() != null && e.getMessage().startsWith("Not enough")) throw e;
+            // StatFs itself failed: let the download try anyway.
+        }
+    }
+
+    // --------------------------------------------------------------- verify
+
     private void verify(File apk, String expectedSha) throws Exception {
         if (expectedSha != null && expectedSha.length() == 64) {
-            String actual = sha256(apk);
-            if (!actual.equalsIgnoreCase(expectedSha))
+            if (!sha256(apk).equalsIgnoreCase(expectedSha))
                 throw new Exception("Downloaded file does not match its SHA-256, rejected");
         }
         PackageManager pm = act.getPackageManager();
@@ -182,8 +356,7 @@ final class Updater {
         if (sigs == null || sigs.length == 0)
             sigs = pi.signingInfo.getSigningCertificateHistory();
         if (sigs == null || sigs.length == 0) return null;
-        MessageDigest md = MessageDigest.getInstance("SHA-256");
-        return hex(md.digest(sigs[0].toByteArray()));
+        return hex(MessageDigest.getInstance("SHA-256").digest(sigs[0].toByteArray()));
     }
 
     private static String sha256(File f) throws Exception {
@@ -202,30 +375,315 @@ final class Updater {
         return sb.toString();
     }
 
-    private void install(File apk) {
-        if (Build.VERSION.SDK_INT >= 26 && !act.getPackageManager().canRequestPackageInstalls()) {
-            Toast.makeText(act,
-                    "Allow EgyMayorStreamMuse to install apps in the next screen, "
-                            + "press Back, then choose Check for updates again.",
-                    Toast.LENGTH_LONG).show();
-            try {
-                act.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:" + act.getPackageName())));
-            } catch (Exception e) {
-                Toast.makeText(act, "This box has no screen for 'Install unknown apps'. "
-                        + "Install the APK by hand instead.", Toast.LENGTH_LONG).show();
-            }
-            return;
-        }
-        Uri uri = FileProvider.getUriForFile(act, act.getPackageName() + ".files", apk);
-        Intent i = new Intent(Intent.ACTION_VIEW);
-        i.setDataAndType(uri, "application/vnd.android.package-archive");
-        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-        act.startActivity(i);
+    // -------------------------------------------------------------- install
+
+    private static boolean canInstall() {
+        return Build.VERSION.SDK_INT < 26
+                || act.getPackageManager().canRequestPackageInstalls();
     }
 
-    /** HTTPS + host allow-list, redirects followed manually hop by hop. */
-    private HttpURLConnection openAllowed(String url, boolean start) throws Exception {
+    private static void installCached() {
+        if (act == null) return;
+        File apk = new File(act.getCacheDir(), "update.apk");
+        if (!apk.exists()) { // vanished (cache cleared): back to download
+            phase = Phase.AVAILABLE;
+            error = "The downloaded update is gone. Tap Update now to fetch it again.";
+            showDialog(); refreshUi(true);
+            return;
+        }
+        if (!canInstall()) {
+            phase = Phase.PERMISSION;
+            error = "Android needs your permission to install the update. "
+                    + "Tap Open settings, allow EgyMayorStreamMuse, then come back.";
+            showDialog(); refreshUi(true);
+            return;
+        }
+        try {
+            Uri uri = FileProvider.getUriForFile(act, act.getPackageName() + ".files", apk);
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(uri, "application/vnd.android.package-archive");
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            phase = Phase.INSTALLING;
+            installerLaunched = true;
+            error = "";
+            showDialog(); refreshUi(true);
+            act.startActivity(i);
+        } catch (Exception e) {
+            phase = Phase.READY;
+            installerLaunched = false;
+            error = "Could not open the installer: " + friendly(e);
+            showDialog(); refreshUi(true);
+        }
+    }
+
+    private static void openInstallSettings() {
+        try {
+            permissionLaunched = true;
+            act.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + act.getPackageName())));
+        } catch (Exception e) {
+            permissionLaunched = false;
+            error = "This box has no 'Install unknown apps' screen. "
+                    + "Allow installs for EgyMayorStreamMuse in Android Settings, then come back.";
+            refreshUi(true);
+        }
+    }
+
+    // ------------------------------------------------------------------ UI
+
+    private static void showDialog() {
+        if (act == null || act.isFinishing()) return;
+        act.runOnUiThread(() -> {
+            if (act == null || act.isFinishing()) return;
+            if (dialog != null && dialog.isShowing()) { refreshUi(true); return; }
+
+            LinearLayout root = new LinearLayout(act);
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.setBackground(Ui.round(act, Ui.SURF, Ui.LINE, 20));
+            int p = Ui.dp(act, 28);
+            root.setPadding(p, p, p, p);
+
+            TextView title = Ui.text(act, "Update required", 26, Ui.TXT, true);
+            root.addView(title);
+            TextView ver = Ui.text(act, "", 16, Ui.DIM, false);
+            ver.setTag("ver");
+            root.addView(ver, lp(0, 6, 0, 14));
+
+            statusTv = Ui.text(act, "", 17, Ui.TXT, true);
+            root.addView(statusTv);
+            bar = new ProgressBar(act, null, android.R.attr.progressBarStyleHorizontal);
+            bar.setMax(1000);
+            root.addView(bar, lp(0, 12, 0, 8));
+            detailTv = Ui.text(act, "", 15, Ui.DIM, false);
+            root.addView(detailTv, lp(0, 0, 0, 18));
+
+            LinearLayout row = new LinearLayout(act);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.END);
+            closeBtn = Ui.button(act, "Close app");
+            closeBtn.setOnClickListener(v -> { if (act != null) act.finishAffinity(); });
+            primaryBtn = Ui.primaryButton(act, "Update now");
+            primaryBtn.setOnClickListener(v -> onPrimary());
+            row.addView(closeBtn, lp(0, 0, 12, 0));
+            row.addView(primaryBtn);
+            root.addView(row);
+
+            dialog = new AlertDialog.Builder(act).setView(root).create();
+            dialog.setCancelable(false);            // Back does nothing
+            dialog.setCanceledOnTouchOutside(false); // touch outside does nothing
+            dialog.getWindow().setBackgroundDrawable(
+                    new android.graphics.drawable.ColorDrawable(0));
+            dialog.show();
+            // Keep a reference to the version line for refreshUi.
+            root.setTag(ver);
+            dialog.getWindow().getDecorView().setTag(root);
+            refreshUi(true);
+            primaryBtn.requestFocus();
+        });
+    }
+
+    private static LinearLayout.LayoutParams lp(int l, int t, int r, int b) {
+        LinearLayout.LayoutParams x = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        if (act != null) x.setMargins(Ui.dp(act, l), Ui.dp(act, t), Ui.dp(act, r), Ui.dp(act, b));
+        return x;
+    }
+
+    private static void onPrimary() {
+        Phase ph;
+        synchronized (Updater.class) { ph = phase; }
+        switch (ph) {
+            case AVAILABLE:
+                new Updater(act).startDownloadOrInstall();
+                break;
+            case READY:
+                installCached();
+                break;
+            case PERMISSION:
+                openInstallSettings();
+                break;
+            case ERROR:
+                // Retry whatever failed: known update -> resume download,
+                // unknown state -> re-check.
+                Updater u = new Updater(act);
+                if (newCode > u.currentCode() && !apkUrl.isEmpty())
+                    u.startDownloadOrInstall();
+                else {
+                    synchronized (Updater.class) { phase = Phase.IDLE; }
+                    u.check(manualCheck);
+                }
+                break;
+            default:
+                break; // busy phases: button disabled anyway
+        }
+    }
+
+    private static void refreshUi(boolean force) {
+        if (act == null) return;
+        long now = System.currentTimeMillis();
+        int pct = totalBytes > 0 ? (int) Math.min(100, downloaded * 100 / totalBytes) : -1;
+        if (!force && now - lastUiMs < 120 && pct == lastPct) return;
+        lastUiMs = now; lastPct = pct;
+        act.runOnUiThread(() -> {
+            if (dialog == null || !dialog.isShowing() || statusTv == null) return;
+            Phase ph; String err, nm;
+            long dl, tot;
+            synchronized (Updater.class) {
+                ph = phase; err = error; nm = newName; dl = downloaded; tot = totalBytes;
+            }
+            Object rootTag = dialog.getWindow().getDecorView().getTag();
+            if (rootTag instanceof View && ((View) rootTag).getTag() instanceof TextView) {
+                ((TextView) ((View) rootTag).getTag()).setText(
+                        "Installed " + currentNameStatic()
+                                + (nm.isEmpty() ? "" : "  →  New " + nm)
+                                + "\nThis old version can no longer be used. "
+                                + "Your accounts and history stay.");
+            }
+            String status, detail, primary;
+            boolean busy = false, determinate = true;
+            int progress = 0;
+            switch (ph) {
+                case CHECKING:
+                    status = "Checking for updates…";
+                    detail = "Please wait."; primary = "Checking…";
+                    busy = true; determinate = false; break;
+                case AVAILABLE:
+                    status = "A new version is ready to download.";
+                    detail = expectedSize > 0 ? "Size: " + mb(expectedSize) : "";
+                    primary = "Update now"; break;
+                case DOWNLOADING:
+                    status = "Downloading update…";
+                    if (tot > 0) {
+                        progress = (int) Math.min(1000, dl * 1000 / tot);
+                        detail = pctOf(dl, tot) + "%  ·  " + mb(dl) + " of " + mb(tot);
+                    } else {
+                        determinate = false;
+                        detail = mb(dl) + " downloaded";
+                    }
+                    primary = "Downloading…"; busy = true; break;
+                case VERIFYING:
+                    status = "Verifying download…";
+                    detail = "Checking file integrity and signature.";
+                    primary = "Verifying…"; busy = true; determinate = false; break;
+                case READY:
+                    status = "Ready to install.";
+                    detail = err.isEmpty()
+                            ? "Android will ask you to confirm the install." : err;
+                    primary = "Install update"; progress = 1000; break;
+                case PERMISSION:
+                    status = "Install permission needed.";
+                    detail = err; primary = "Open settings"; progress = 1000; break;
+                case INSTALLING:
+                    status = "Installing…";
+                    detail = "Confirm the install in the Android screen.";
+                    primary = "Installing…"; busy = true; determinate = false; break;
+                case ERROR:
+                    status = "Update problem.";
+                    detail = err; primary = "Retry"; break;
+                default:
+                    status = ""; detail = ""; primary = "Update now"; break;
+            }
+            statusTv.setText(status);
+            detailTv.setText(detail);
+            detailTv.setTextColor(ph == Phase.ERROR ? Ui.ERR : Ui.DIM);
+            bar.setIndeterminate(!determinate);
+            if (determinate) bar.setProgress(progress);
+            primaryBtn.setText(primary);
+            primaryBtn.setEnabled(!busy);
+            primaryBtn.setAlpha(busy ? 0.5f : 1f);
+            closeBtn.setEnabled(true);
+            if (!busy && !primaryBtn.isFocused() && !closeBtn.isFocused())
+                primaryBtn.requestFocus();
+        });
+    }
+
+    private static void dismissDialog() {
+        if (dialog != null) { try { dialog.dismiss(); } catch (Exception ignored) { } }
+        dialog = null;
+    }
+
+    // ------------------------------------------------------------- helpers
+
+    private void setPhase(Phase ph, String err) {
+        synchronized (Updater.class) { phase = ph; error = err == null ? "" : err; }
+    }
+
+    private void post(Runnable r) { if (act != null) act.runOnUiThread(r); }
+    private void postShow() { post(() -> { showDialog(); refreshUi(true); }); }
+
+    private File cachedApk() { return new File(act.getCacheDir(), "update.apk"); }
+    private File partFile() { return new File(act.getCacheDir(), "update.apk.part"); }
+    private void deleteCached() {
+        try { cachedApk().delete(); } catch (Exception ignored) { }
+    }
+
+    private void loadKnown() {
+        synchronized (Updater.class) {
+            newCode = sp.getInt("upd_code", 0);
+            newName = sp.getString("upd_name", "");
+            apkUrl = sp.getString("upd_url", "");
+            sha = sp.getString("upd_sha", "");
+            expectedSize = sp.getLong("upd_size", 0);
+        }
+    }
+
+    private void saveKnown() {
+        synchronized (Updater.class) {
+            sp.edit().putInt("upd_code", newCode).putString("upd_name", newName)
+                    .putString("upd_url", apkUrl).putString("upd_sha", sha)
+                    .putLong("upd_size", expectedSize).apply();
+        }
+    }
+
+    private void clearKnown() {
+        sp.edit().remove("upd_code").remove("upd_name").remove("upd_url")
+                .remove("upd_sha").remove("upd_size").apply();
+        synchronized (Updater.class) { newCode = 0; }
+    }
+
+    private int currentCode() {
+        try {
+            PackageInfo pi = act.getPackageManager().getPackageInfo(act.getPackageName(), 0);
+            return (int) (Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : pi.versionCode);
+        } catch (Exception e) { return 0; }
+    }
+
+    private String currentName() { return currentNameStatic(); }
+
+    private static String currentNameStatic() {
+        try {
+            String v = act.getPackageManager()
+                    .getPackageInfo(act.getPackageName(), 0).versionName;
+            return v == null ? "?" : v;
+        } catch (Exception e) { return "?"; }
+    }
+
+    private static String mb(long bytes) {
+        return String.format(Locale.US, "%.1f MB", bytes / 1048576.0);
+    }
+
+    private static int pctOf(long dl, long tot) {
+        return tot > 0 ? (int) Math.min(100, dl * 100 / tot) : 0;
+    }
+
+    private static String friendly(Exception e) {
+        String m = e.getMessage();
+        if (m == null || m.isEmpty()) m = e.getClass().getSimpleName();
+        if (m.contains("Unable to resolve host") || m.contains("No address associated"))
+            return "No internet connection.";
+        if (m.contains("timed out") || m.contains("Timeout"))
+            return "The server took too long to answer.";
+        if (e instanceof IOException && m.contains("ENOSPC"))
+            return "Not enough free storage.";
+        return m;
+    }
+
+    /** HTTPS + host allow-list, redirects followed manually hop by hop.
+     *  rangeHeader (nullable) enables download resume; a 206 is returned
+     *  to the caller, a 200 means the server ignored the range. */
+    private HttpURLConnection openAllowed(String url, boolean start,
+                                          String rangeHeader) throws Exception {
         String cur = url;
         for (int hop = 0; hop < 6; hop++) {
             URL u = new URL(cur);
@@ -239,6 +697,7 @@ final class Updater {
             conn.setReadTimeout(60000);
             conn.setRequestProperty("User-Agent", "EgyMayorStreamMuse-updater");
             conn.setRequestProperty("Cache-Control", "no-cache");
+            if (rangeHeader != null) conn.setRequestProperty("Range", rangeHeader);
             int code = conn.getResponseCode();
             if (code >= 300 && code < 400) {
                 String loc = conn.getHeaderField("Location");
@@ -246,6 +705,10 @@ final class Updater {
                 cur = new URL(u, loc).toString();
                 conn.disconnect();
                 continue;
+            }
+            if (code == 416) { // range beyond file: treat as restart signal
+                conn.disconnect();
+                return openAllowed(url, start, null);
             }
             if (code < 200 || code >= 300)
                 throw new Exception("Server answered HTTP " + code);
@@ -256,7 +719,7 @@ final class Updater {
 
     private static boolean allowedHost(String host, boolean start) {
         if (host == null) return false;
-        host = host.toLowerCase(java.util.Locale.US);
+        host = host.toLowerCase(Locale.US);
         if (start) return host.equals("raw.githubusercontent.com")
                 || host.equals("egymayor.github.io")
                 || host.equals("github.com");

@@ -73,6 +73,16 @@ public class MainActivity extends Activity {
         new Updater(this).autoCheck(); // forced update check every launch
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        Updater.onResume(this); // restore blocking update box if needed
+    }
+
+    @Override protected void onDestroy() {
+        Updater.onDestroy(this);
+        super.onDestroy();
+    }
+
     // ---------- Login ----------
     private void showLogin() {
         LinearLayout root = col();
