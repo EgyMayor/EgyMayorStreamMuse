@@ -464,8 +464,14 @@ final class Updater {
             closeBtn.setOnClickListener(v -> { if (act != null) act.finishAffinity(); });
             primaryBtn = Ui.primaryButton(act, "Update now");
             primaryBtn.setOnClickListener(v -> onPrimary());
-            row.addView(closeBtn, lp(0, 0, 12, 0));
-            row.addView(primaryBtn);
+            LinearLayout.LayoutParams cb = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            cb.rightMargin = Ui.dp(act, 12);
+            row.addView(closeBtn, cb);
+            row.addView(primaryBtn, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT));
             root.addView(row);
 
             dialog = new AlertDialog.Builder(act).setView(root).create();
