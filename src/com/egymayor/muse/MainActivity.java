@@ -50,6 +50,8 @@ public class MainActivity extends Activity {
 
     private TextView status;
     private ListView catList, itemList;
+    private android.widget.GridView itemGrid;
+    private Button sortBtn;
     private EditText search;
     private int tab; // 0 live 1 movies 2 series 3 favourites
     private List<Item> shown = new ArrayList<>();
@@ -65,7 +67,9 @@ public class MainActivity extends Activity {
         db = new Db(this);
         acct = store.account();
         allMode = "all".equals(store.activeId()) && store.accounts().size() > 1;
-        if (acct == null) showLogin(); else showHome(true);
+        if (acct == null) showLogin();
+        else if (store.settingBool("dashboard", false)) showDashboard();
+        else showHome(true);
         new Updater(this).autoCheck(); // forced update check every launch
     }
 
@@ -134,7 +138,8 @@ public class MainActivity extends Activity {
             final int t = i;
             Button btn = Ui.button(this, tabs[i]);
             btn.setOnClickListener(v -> {
-                tab = t; selCat = null; paintTabs(); refreshCats(); refreshItems();
+                tab = t; selCat = null; paintTabs(); updateSearchHints();
+                refreshCats(); refreshItems();
             });
             tabBtns.add(btn);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -145,6 +150,11 @@ public class MainActivity extends Activity {
         paintTabs();
         View spacer = new View(this);
         bar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+        if (store.settingBool("dashboard", false)) {
+            Button home = Ui.button(this, "⌂");
+            home.setOnClickListener(v -> showDashboard());
+            bar.addView(home);
+        }
         Button refresh = Ui.button(this, "⟳");
         refresh.setOnClickListener(v -> loadCatalogue(true));
         acctBtn = Ui.button(this, acctLabel());
@@ -180,6 +190,12 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         clp.leftMargin = Ui.dp(this, 8);
         searchRow.addView(clearSearch, clp);
+        sortBtn = Ui.button(this, "⇅ " + store.setting("sort", "Provider order"));
+        sortBtn.setOnClickListener(v -> sortDialog());
+        LinearLayout.LayoutParams solp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        solp.leftMargin = Ui.dp(this, 8);
+        searchRow.addView(sortBtn, solp);
         status = Ui.text(this, "Loading…", 13, Ui.DIM, false);
         status.setSingleLine(true);
         status.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -223,11 +239,21 @@ public class MainActivity extends Activity {
         });
         body.addView(itemList, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        itemGrid = new android.widget.GridView(this);
+        itemGrid.setNumColumns(4);
+        itemGrid.setBackgroundColor(Ui.BG);
+        itemGrid.setHorizontalSpacing(Ui.dp(this, 10));
+        itemGrid.setVerticalSpacing(Ui.dp(this, 10));
+        itemGrid.setSelector(new android.graphics.drawable.ColorDrawable(0));
+        itemGrid.setVerticalScrollBarEnabled(false);
+        itemGrid.setVisibility(View.GONE);
+        body.addView(itemGrid, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         root.addView(body, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         setContentView(root);
 
-        for (ListView lv : new ListView[]{catList, itemList}) {
+        for (android.widget.AbsListView lv : new android.widget.AbsListView[]{catList, itemList, itemGrid}) {
             lv.setOnGenericMotionListener((v, e) -> {
                 if (e.getAction() == android.view.MotionEvent.ACTION_SCROLL) {
                     float dy = e.getAxisValue(android.view.MotionEvent.AXIS_VSCROLL);
@@ -261,6 +287,21 @@ public class MainActivity extends Activity {
             itemMenu(shown.get(pos));
             return true;
         });
+        itemGrid.setOnScrollListener(new android.widget.AbsListView.OnScrollListener() {
+            @Override public void onScrollStateChanged(android.widget.AbsListView v, int st) {
+                Posters.paused = st != SCROLL_STATE_IDLE;
+                if (!Posters.paused) itemGrid.invalidateViews();
+            }
+            @Override public void onScroll(android.widget.AbsListView v, int first, int visible, int total) {
+                if (total > 0 && first + visible >= total - 50) loadNextPage();
+                if (first < 20 && baseOffset > 0) loadPrevPage();
+            }
+        });
+        itemGrid.setOnItemClickListener((p, v, pos, id) -> open(shown.get(pos), baseOffset + pos));
+        itemGrid.setOnItemLongClickListener((p, v, pos, id) -> {
+            itemMenu(shown.get(pos));
+            return true;
+        });
         catList.setOnItemLongClickListener((p, v, pos, id) -> {
             if (pos > 0) catMenu(shownCats.get(pos - 1));
             return true;
@@ -280,7 +321,109 @@ public class MainActivity extends Activity {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) { }
         });
+        updateSearchHints();
+        if (!versionName().equals(store.setting("hint_shown", ""))) {
+            store.setSetting("hint_shown", versionName());
+            Toast.makeText(this, "Tip: long-press (or ⋮ / right-click) an item for "
+                    + "favourite, catch-up and external player. Long-press a "
+                    + "category to hide or lock it.", Toast.LENGTH_LONG).show();
+        }
         if (load) loadCatalogue(); else { refreshCats(); refreshItems(); }
+    }
+
+    private static final String[] SORTS = {"Provider order", "A–Z", "Z–A",
+            "Channel number", "Newest added"};
+
+    private void sortDialog() {
+        new AlertDialog.Builder(this).setTitle("Sort")
+                .setItems(SORTS, (d, w) -> {
+                    store.setSetting("sort", SORTS[w]);
+                    if (sortBtn != null) sortBtn.setText("⇅ " + SORTS[w]);
+                    refreshItems();
+                }).show();
+    }
+
+    /** Per-surface search hints (Smarters lesson). */
+    private void updateSearchHints() {
+        if (search == null) return;
+        String[] hints = {"🔍  Search live channels…", "🔍  Search movies…",
+                "🔍  Search series…", "🔍  Search favourites…",
+                "🔍  Search continue watching…"};
+        search.setHint(hints[Math.min(tab, 4)]);
+        if (catSearch != null) {
+            String[] ch = {"Search live categories…", "Search movie categories…",
+                    "Search series categories…", "Categories", "Categories"};
+            catSearch.setHint(ch[Math.min(tab, 4)]);
+        }
+    }
+
+    private boolean isGrid() {
+        return "Grid".equals(store.setting("layout", "List")) && (tab == 1 || tab == 2)
+                && search != null && search.getText().toString().trim().isEmpty();
+    }
+
+    private android.widget.AbsListView activeList() {
+        return isGrid() && itemGrid != null ? itemGrid : itemList;
+    }
+
+    /** Optional dashboard home: big tiles + clock + account + version. */
+    private void showDashboard() {
+        LinearLayout root = col();
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        TextView brand = Ui.text(this, "", 30, Ui.TXT, true);
+        brand.setText(new android.text.SpannableStringBuilder()
+                .append("Egy", new android.text.style.ForegroundColorSpan(Ui.TXT), 0)
+                .append("Mayor", new android.text.style.ForegroundColorSpan(Ui.ACCENT), 0)
+                .append(" Stream", new android.text.style.ForegroundColorSpan(Ui.TXT), 0));
+        top.addView(brand);
+        View sp = new View(this);
+        top.addView(sp, new LinearLayout.LayoutParams(0, 1, 1f));
+        TextView clock = Ui.text(this,
+                new java.text.SimpleDateFormat("EEE dd MMM  HH:mm", java.util.Locale.US)
+                        .format(new java.util.Date()), 20, Ui.DIM, true);
+        top.addView(clock);
+        root.addView(top);
+        TextView sub = Ui.text(this, acctLabel().replace(" ▾", "")
+                + "   ·   v" + versionName()
+                + "   ·   Long-press items for favourite / catch-up / external player",
+                15, Ui.FAINT, false);
+        LinearLayout.LayoutParams sublp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sublp.topMargin = Ui.dp(this, 8); sublp.bottomMargin = Ui.dp(this, 24);
+        root.addView(sub, sublp);
+        String[] tiles = {"📺  Live TV", "🎬  Movies", "🍿  Series",
+                "★  Favourites", "↺  Continue", "⚙  Settings"};
+        android.widget.GridView grid = new android.widget.GridView(this);
+        grid.setNumColumns(3);
+        grid.setHorizontalSpacing(Ui.dp(this, 16));
+        grid.setVerticalSpacing(Ui.dp(this, 16));
+        grid.setSelector(new android.graphics.drawable.ColorDrawable(0));
+        grid.setAdapter(new ArrayAdapter<String>(this,
+                android.R.layout.simple_list_item_1, tiles) {
+            @Override public View getView(int pos, View convert, ViewGroup parent) {
+                TextView t = convert instanceof TextView ? (TextView) convert
+                        : new TextView(getContext());
+                t.setText(getItem(pos));
+                t.setTextColor(Ui.TXT); t.setTextSize(24);
+                t.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                t.setGravity(Gravity.CENTER);
+                t.setBackground(Ui.focusBg(getContext()));
+                t.setLayoutParams(new android.widget.AbsListView.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(getContext(), 150)));
+                return t;
+            }
+        });
+        grid.setOnItemClickListener((p, v, pos, id) -> {
+            if (pos == 5) { showHome(false); settingsDialog(); return; }
+            tab = pos; selCat = null;
+            showHome(true);
+        });
+        root.addView(grid, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        setContentView(root);
+        grid.requestFocus();
     }
 
     private void catMenu(Cat c) {
@@ -297,10 +440,23 @@ public class MainActivity extends Activity {
     }
 
     private void accountDialog() {
-        String info = acct.isM3u() ? "M3U playlist" :
-                acct.base() + "\nUser: " + acct.user
-                + (!expiry.isEmpty() ? "\nExpires: " + expiry : "")
-                + (!connections.isEmpty() ? "\nConnections: " + connections : "");
+        new Thread(() -> {
+            StringBuilder sb = new StringBuilder();
+            for (Account a : store.accounts()) {
+                long upd = db.lastRefresh(a.id);
+                String[] meta = db.meta(a.id);
+                if (sb.length() > 0) sb.append("\n\n");
+                sb.append(a.name).append(a.isM3u() ? "  (M3U)" : "  " + a.base());
+                sb.append("\nLists: ").append(upd > 0 ? "updated " + ageText(upd) : "never updated");
+                if (!meta[0].isEmpty()) sb.append("  ·  Expires: ").append(meta[0]);
+                if (!meta[1].isEmpty()) sb.append("  ·  Connections: ").append(meta[1]);
+            }
+            String info = sb.toString();
+            ui.post(() -> showAccountDialog(info));
+        }, "acct-panel").start();
+    }
+
+    private void showAccountDialog(String info) {
         String[] actions = {"Check for updates", "Export accounts to file",
                 "Import accounts from file", "Export history + favourites",
                 "Import history + favourites", "Remove account"};
@@ -341,13 +497,24 @@ public class MainActivity extends Activity {
 
     private void accountSwitcher() {
         java.util.List<Account> list = store.accounts();
-        String[] labels = new String[list.size() + 4];
-        labels[0] = (allMode ? "● " : "") + "All accounts combined (" + list.size() + ")";
-        for (int i = 0; i < list.size(); i++) {
-            Account a = list.get(i);
-            labels[i + 1] = (!allMode && acct != null && a.id.equals(acct.id) ? "● " : "")
-                    + a.name + "  ·  " + (a.isM3u() ? "M3U" : a.server);
-        }
+        new Thread(() -> {
+            String[] labels = new String[list.size() + 4];
+            labels[0] = (allMode ? "● " : "") + "All accounts combined (" + list.size() + ")";
+            for (int i = 0; i < list.size(); i++) {
+                Account a = list.get(i);
+                long upd = db.lastRefresh(a.id);
+                String[] meta = db.meta(a.id);
+                labels[i + 1] = (!allMode && acct != null && a.id.equals(acct.id) ? "● " : "")
+                        + a.name
+                        + (upd > 0 ? "  ·  updated " + ageText(upd) : "  ·  never updated")
+                        + (!meta[0].isEmpty() ? "  ·  expires " + meta[0] : "")
+                        + (!meta[1].isEmpty() ? "  ·  conn " + meta[1] : "");
+            }
+            ui.post(() -> showAccountSwitcher(list, labels));
+        }, "acct-panel").start();
+    }
+
+    private void showAccountSwitcher(java.util.List<Account> list, String[] labels) {
         labels[list.size() + 1] = "＋ Add account";
         labels[list.size() + 2] = "Import / export / updates…";
         labels[list.size() + 3] = "Remove an account…";
@@ -605,8 +772,26 @@ public class MainActivity extends Activity {
                 if (gen != uiGen || t != tab) return;
                 catTotal = catTotalFinal;
                 java.util.Set<String> hidden = store.hiddenCats();
+                List<Cat> visible = new ArrayList<>();
+                for (Cat c : cats) if (!hidden.contains(c.id)) visible.add(c);
+                // Sub-categories: children follow their parent, indented.
+                java.util.Set<String> idsPresent = new java.util.HashSet<>();
+                for (Cat c : visible) idsPresent.add(c.id);
                 allCats = new ArrayList<>();
-                for (Cat c : cats) if (!hidden.contains(c.id)) allCats.add(c);
+                java.util.Set<String> placed = new java.util.HashSet<>();
+                for (Cat c : visible) {
+                    if (c.parent != null && !c.parent.isEmpty()
+                            && idsPresent.contains(c.parent)) continue;
+                    allCats.add(c); placed.add(c.id);
+                    for (Cat ch : visible) {
+                        if (c.id.equals(ch.parent)) {
+                            if (!ch.name.startsWith("    "))
+                                ch.name = "    ↳ " + ch.name;
+                            allCats.add(ch); placed.add(ch.id);
+                        }
+                    }
+                }
+                for (Cat c : visible) if (!placed.contains(c.id)) allCats.add(c);
                 applyCatFilter();
             });
         }, "cats").start();
@@ -647,9 +832,17 @@ public class MainActivity extends Activity {
             w.append(" AND kind=?"); args.add(String.valueOf(tab));
             if (selCat != null && ids.contains(selCat.substring(0, Math.max(0, selCat.indexOf('|'))))) {
                 int bar = selCat.indexOf('|');
-                w.append(" AND acctId=? AND cat=?");
+                // Parent category includes its sub-categories.
+                List<String> catIds = new ArrayList<>();
+                catIds.add(selCat.substring(bar + 1));
+                for (Cat c : allCats)
+                    if (selCat.equals(c.parent) && c.id != null) {
+                        int b2 = c.id.indexOf('|');
+                        if (b2 > 0) catIds.add(c.id.substring(b2 + 1));
+                    }
+                w.append(" AND acctId=? AND cat IN (").append(Db.marks(catIds.size())).append(")");
                 args.add(selCat.substring(0, bar));
-                args.add(selCat.substring(bar + 1));
+                args.addAll(catIds);
             } else {
                 // Exclude hidden categories.
                 for (String h : store.hiddenCats()) {
@@ -661,9 +854,13 @@ public class MainActivity extends Activity {
             }
         }
         q.where = w.toString(); q.args = args;
-        if ("A–Z".equals(store.setting("sort", "Provider order")) && tab < 3
-                && (searchQ == null || searchQ.isEmpty()))
-            q.order = "nameNorm";
+        switch (store.setting("sort", "Provider order")) {
+            case "A–Z": q.order = "nameNorm,acctId,seq"; break;
+            case "Z–A": q.order = "nameNorm DESC,acctId,seq"; break;
+            case "Channel number": q.order = "acctId,seq"; break; // provider seq = channel no.
+            case "Newest added": q.order = "seq DESC,acctId"; break;
+            default: q.order = "acctId,seq";
+        }
         return q;
     }
 
@@ -704,16 +901,16 @@ public class MainActivity extends Activity {
                 // Sliding window: never hold more than 600 rows.
                 if (shown.size() > 600) {
                     int drop = shown.size() - 400;
-                    int sel = itemList.getFirstVisiblePosition();
+                    int sel = activeList().getFirstVisiblePosition();
                     shown.subList(0, drop).clear();
                     baseOffset += drop;
-                    if (itemList.getAdapter() instanceof ArrayAdapter)
-                        ((ArrayAdapter<?>) itemList.getAdapter()).notifyDataSetChanged();
-                    itemList.setSelection(Math.max(0, sel - drop));
+                    if (activeList().getAdapter() instanceof ArrayAdapter)
+                        ((ArrayAdapter<?>) activeList().getAdapter()).notifyDataSetChanged();
+                    activeList().setSelection(Math.max(0, sel - drop));
                     return;
                 }
-                if (itemList.getAdapter() instanceof ArrayAdapter)
-                    ((ArrayAdapter<?>) itemList.getAdapter()).notifyDataSetChanged();
+                if (activeList().getAdapter() instanceof ArrayAdapter)
+                    ((ArrayAdapter<?>) activeList().getAdapter()).notifyDataSetChanged();
             });
         }, "page-next").start();
     }
@@ -732,9 +929,9 @@ public class MainActivity extends Activity {
                 shown.addAll(0, page);
                 baseOffset = offset;
                 if (shown.size() > 600) shown.subList(400, shown.size()).clear();
-                if (itemList.getAdapter() instanceof ArrayAdapter)
-                    ((ArrayAdapter<?>) itemList.getAdapter()).notifyDataSetChanged();
-                itemList.setSelection(added);
+                if (activeList().getAdapter() instanceof ArrayAdapter)
+                    ((ArrayAdapter<?>) activeList().getAdapter()).notifyDataSetChanged();
+                activeList().setSelection(added);
             });
         }, "page-prev").start();
     }
@@ -751,7 +948,11 @@ public class MainActivity extends Activity {
                     if (it != null) out.add(it);
                     if (out.size() >= 1000) break;
                 }
-                out.sort((a, b) -> a.name.compareToIgnoreCase(b.name));
+                if ("Z–A".equals(store.setting("sort", "Provider order")))
+                    out.sort((a, b) -> b.name.compareToIgnoreCase(a.name));
+                else if (!"Provider order".equals(store.setting("sort", "Provider order"))
+                        && !"Newest added".equals(store.setting("sort", "Provider order")))
+                    out.sort((a, b) -> a.name.compareToIgnoreCase(b.name));
             } else {
                 for (Store.Hist h : store.history()) {
                     Item it = itemForKey(h.key);
@@ -778,6 +979,31 @@ public class MainActivity extends Activity {
 
     private void doSearch(String q) {
         if (q.isEmpty()) { refreshItems(); return; }
+        if (tab >= 3) { // search within favourites / continue
+            final int t = tab;
+            new Thread(() -> {
+                List<Item> out = new ArrayList<>();
+                String nq = SearchIndex.normalize(q);
+                if (t == 3) {
+                    for (String k : store.favs) {
+                        Item it = itemForKey(k);
+                        if (it != null && SearchIndex.normalize(it.name).contains(nq)) out.add(it);
+                    }
+                } else {
+                    for (Store.Hist h : store.history()) {
+                        Item it = itemForKey(h.key);
+                        if (it != null && SearchIndex.normalize(it.name).contains(nq)) out.add(it);
+                    }
+                }
+                ui.post(() -> {
+                    if (t != tab) return;
+                    shown = out; totalShown = out.size(); baseOffset = 0;
+                    bindItems();
+                    status.setText(out.size() + " result(s) for “" + q + "”");
+                });
+            }, "search-keys").start();
+            return;
+        }
         query = buildQuery(q);
         final Db.Query qq = query;
         new Thread(() -> {
@@ -795,15 +1021,95 @@ public class MainActivity extends Activity {
     private void bindItems() {
         boolean preserve = preserveNextBind;
         preserveNextBind = false;
-        int first = preserve ? itemList.getFirstVisiblePosition() : 0;
-        int sel = preserve ? itemList.getSelectedItemPosition() : 0;
+        android.widget.AbsListView active = activeList();
+        int first = preserve ? active.getFirstVisiblePosition() : 0;
+        int sel = preserve ? active.getSelectedItemPosition() : 0;
         int catFirst = preserve ? catList.getFirstVisiblePosition() : 0;
-        itemList.setAdapter(itemAdapter());
+        boolean grid = isGrid();
+        itemList.setVisibility(grid ? View.GONE : View.VISIBLE);
+        if (itemGrid != null) itemGrid.setVisibility(grid ? View.VISIBLE : View.GONE);
+        active.setAdapter(grid ? gridAdapter() : itemAdapter());
+        if (shown.isEmpty())
+            status.setText("Nothing here yet. Try another category, clear search, "
+                    + "or press ⟳ to refresh. Long-press an item for favourite / "
+                    + "catch-up / external player.");
         if (preserve) {
-            if (first > 0) itemList.setSelectionFromTop(first, 0);
-            else if (sel > 0) itemList.setSelection(sel);
+            if (first > 0) active.setSelectionFromTop(first, 0);
+            else if (sel > 0) active.setSelection(sel);
             if (catFirst > 0) catList.setSelectionFromTop(catFirst, 0);
         }
+    }
+
+    /** Poster grid for movies/series: poster + title, same paging data. */
+    private ArrayAdapter<Item> gridAdapter() {
+        return new ArrayAdapter<Item>(this, android.R.layout.simple_list_item_1, shown) {
+            @Override public View getView(int pos, View convert, ViewGroup parent) {
+                LinearLayout cell;
+                android.widget.ImageView img;
+                TextView initial, title, meta;
+                if (convert instanceof LinearLayout
+                        && ((LinearLayout) convert).getChildCount() == 3) {
+                    cell = (LinearLayout) convert;
+                    android.widget.FrameLayout fr =
+                            (android.widget.FrameLayout) cell.getChildAt(0);
+                    initial = (TextView) fr.getChildAt(0);
+                    img = (android.widget.ImageView) fr.getChildAt(1);
+                    title = (TextView) cell.getChildAt(1);
+                    meta = (TextView) cell.getChildAt(2);
+                } else {
+                    cell = new LinearLayout(getContext());
+                    cell.setOrientation(LinearLayout.VERTICAL);
+                    cell.setBackground(Ui.focusBg(getContext()));
+                    cell.setPadding(Ui.dp(getContext(), 8), Ui.dp(getContext(), 8),
+                            Ui.dp(getContext(), 8), Ui.dp(getContext(), 8));
+                    cell.setLayoutParams(new android.widget.AbsListView.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(getContext(), 210)));
+                    android.widget.FrameLayout fr = new android.widget.FrameLayout(getContext());
+                    fr.setBackground(Ui.round(getContext(), Ui.SURF2, 0, 10));
+                    fr.setClipToOutline(true);
+                    fr.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                        @Override public void getOutline(View v, android.graphics.Outline o) {
+                            o.setRoundRect(0, 0, v.getWidth(), v.getHeight(),
+                                    Ui.dp(getContext(), 10));
+                        }
+                    });
+                    initial = new TextView(getContext());
+                    initial.setTextColor(Ui.ACCENT); initial.setTextSize(34);
+                    initial.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                    initial.setGravity(Gravity.CENTER);
+                    fr.addView(initial, new android.widget.FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT));
+                    img = new android.widget.ImageView(getContext());
+                    img.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+                    fr.addView(img, new android.widget.FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT));
+                    cell.addView(fr, new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(getContext(), 140)));
+                    title = new TextView(getContext());
+                    title.setTextColor(Ui.TXT); title.setTextSize(14);
+                    title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                    title.setSingleLine(true);
+                    title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    cell.addView(title);
+                    meta = new TextView(getContext());
+                    meta.setTextColor(Ui.DIM); meta.setTextSize(12);
+                    meta.setSingleLine(true);
+                    meta.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    cell.addView(meta);
+                }
+                Item it = getItem(pos);
+                initial.setText(it.name.isEmpty() ? "?"
+                        : it.name.substring(0, 1).toUpperCase());
+                img.setImageDrawable(null);
+                if (it.img != null && !it.img.isEmpty()) Posters.load(img, it.img);
+                title.setText((store.favs.contains(it.key()) ? "★ " : "") + it.name);
+                meta.setText(metaFor(it));
+                cell.setOnContextClickListener(v -> { itemMenu(it); return true; });
+                return cell;
+            }
+        };
     }
 
     private String metaFor(Item it) {
@@ -1046,6 +1352,62 @@ public class MainActivity extends Activity {
     }
 
     private void play(Item it, List<Item> siblings) {
+        // Per-content-type player choice.
+        String choice = playerChoiceFor(it.kind);
+        if (!"Internal".equals(choice)) {
+            if (launchExternal(it, choice)) {
+                store.addHistory(it.key(), it.name, it.kind);
+                return;
+            }
+            Toast.makeText(this, choice + " player not found — using internal player",
+                    Toast.LENGTH_LONG).show();
+        }
+        // Resume prompt for movies/episodes.
+        long resume = (it.kind == 1 || it.kind == 3) ? store.resume(it.key()) : 0;
+        if (resume > 0 && store.settingBool("resume_prompt", true)) {
+            String at = String.format(java.util.Locale.US, "%d:%02d",
+                    resume / 60000, (resume / 1000) % 60);
+            new AlertDialog.Builder(this).setTitle(it.name)
+                    .setItems(new String[]{"▶ Continue from " + at, "↺ Start over"},
+                            (d, w) -> {
+                                if (w == 1) store.setResume(it.key(), 0, 0);
+                                playInternal(it, siblings);
+                            }).show();
+            return;
+        }
+        playInternal(it, siblings);
+    }
+
+    private String playerChoiceFor(int kind) {
+        String key = kind == 0 ? "player_live" : kind == 1 ? "player_movie" : "player_series";
+        return store.setting(key, "Internal");
+    }
+
+    /** Launch VLC / MX / user-chosen external player. Returns success. */
+    private boolean launchExternal(Item it, String choice) {
+        String url = it.url != null && it.url.length() > 0 ? it.url
+                : new Api(accountFor(it)).streamUrl(it);
+        Intent i = new Intent(Intent.ACTION_VIEW);
+        i.setDataAndType(android.net.Uri.parse(url), "video/*");
+        i.putExtra("title", it.name);
+        if ("VLC".equals(choice)) i.setPackage("org.videolan.vlc");
+        else if ("MX Player".equals(choice)) i.setPackage("com.mxtech.videoplayer.ad");
+        else if ("Custom".equals(choice)) {
+            String pkg = store.setting("ext_player_pkg", "");
+            if (pkg.isEmpty()) return false;
+            i.setPackage(pkg);
+        }
+        try { startActivity(i); return true; }
+        catch (Exception e) {
+            if ("MX Player".equals(choice)) {
+                i.setPackage("com.mxtech.videoplayer.pro");
+                try { startActivity(i); return true; } catch (Exception ignored) { }
+            }
+            return false;
+        }
+    }
+
+    private void playInternal(Item it, List<Item> siblings) {
         store.addHistory(it.key(), it.name, it.kind);
         ArrayList<String> urls = new ArrayList<>(), names = new ArrayList<>(), keys = new ArrayList<>();
         int start = 0;
@@ -1352,6 +1714,16 @@ public class MainActivity extends Activity {
             "Default aspect: " + store.setting("aspect", "Fit"),
             "Player name (User-Agent): " + store.setting("ua", "EgyMayorStreamMuse"),
             "Sort channels/movies: " + store.setting("sort", "Provider order"),
+            "Decoder (audio): " + store.setting("decoder", "Software (FFmpeg audio)"),
+            "Players per type: Live " + store.setting("player_live", "Internal")
+                    + " · Movies " + store.setting("player_movie", "Internal")
+                    + " · Series " + store.setting("player_series", "Internal"),
+            "Resume prompt: " + (store.settingBool("resume_prompt", true) ? "On" : "Off"),
+            "Home & layout: " + (store.settingBool("dashboard", false) ? "Dashboard" : "Lists")
+                    + " · " + store.setting("layout", "List"),
+            "Background: daily update " + (store.settingBool("daily_update", false) ? "On" : "Off")
+                    + " · boot autostart " + (store.settingBool("boot_autostart", false) ? "On" : "Off"),
+            "Speed test server",
             "Parental PIN: " + (store.hasPin() ? "set" : "not set"),
             "Unhide all categories",
             "Audio passthrough (AC3/DTS to TV/AVR): " + (store.settingBool("passthrough", false) ? "On" : "Off"),
@@ -1385,7 +1757,7 @@ public class MainActivity extends Activity {
         root.addView(bar, blp);
         // Two-column grid: every setting visible on one screen, no scroll.
         android.widget.GridView list = new android.widget.GridView(this);
-        list.setNumColumns(2);
+        list.setNumColumns(3);
         list.setBackgroundColor(Ui.BG);
         list.setHorizontalSpacing(Ui.dp(this, 12));
         list.setVerticalSpacing(Ui.dp(this, 10));
@@ -1405,10 +1777,10 @@ public class MainActivity extends Activity {
                     card.setOrientation(LinearLayout.VERTICAL);
                     card.setGravity(Gravity.CENTER_VERTICAL);
                     card.setBackground(Ui.focusBg(getContext()));
-                    card.setPadding(Ui.dp(getContext(), 18), Ui.dp(getContext(), 9),
-                            Ui.dp(getContext(), 18), Ui.dp(getContext(), 9));
+                    card.setPadding(Ui.dp(getContext(), 14), Ui.dp(getContext(), 7),
+                            Ui.dp(getContext(), 14), Ui.dp(getContext(), 7));
                     title = new TextView(getContext());
-                    title.setTextColor(Ui.TXT); title.setTextSize(15);
+                    title.setTextColor(Ui.TXT); title.setTextSize(14);
                     title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
                     title.setSingleLine(true);
                     title.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -1456,28 +1828,37 @@ public class MainActivity extends Activity {
                                 new String[]{"Fit", "Fill"}); break;
                         case 8: pickSetting("Player name (User-Agent)", "ua",
                                 new String[]{"EgyMayorStreamMuse", "ExoPlayer", "VLC", "Browser"}); break;
-                        case 9: pickSetting("Sort", "sort",
-                                new String[]{"Provider order", "A–Z"}); break;
-                        case 10: setPinDialog(); break;
-                        case 11:
+                        case 9: sortDialogFromSettings(); break;
+                        case 10: pickSetting("Decoder (audio)", "decoder",
+                                new String[]{"Software (FFmpeg audio)", "Hardware"}); break;
+                        case 11: playersDialog(); break;
+                        case 12:
+                            store.setSettingBool("resume_prompt",
+                                    !store.settingBool("resume_prompt", true));
+                            settingsDialog(); break;
+                        case 13: homeLayoutDialog(); break;
+                        case 14: backgroundDialog(); break;
+                        case 15: speedTestDialog(); break;
+                        case 16: setPinDialog(); break;
+                        case 17:
                             for (String hid : store.hiddenCats()) store.setCatHidden(hid, false);
                             refreshCats(); refreshItems();
                             Toast.makeText(this, "All categories visible", Toast.LENGTH_SHORT).show();
                             settingsDialog(); break;
-                        case 12:
+                        case 18:
                             store.setSettingBool("passthrough", !store.settingBool("passthrough", false));
                             settingsDialog(); break;
-                        case 13:
+                        case 19:
                             store.setSettingBool("afr", !store.settingBool("afr", true));
                             settingsDialog(); break;
-                        case 14:
+                        case 20:
                             store.setSettingBool("tunneling", !store.settingBool("tunneling", false));
                             settingsDialog(); break;
-                        case 15:
+                        case 21:
                             store.clearHistory();
                             Toast.makeText(this, "Watch history cleared", Toast.LENGTH_SHORT).show();
                             break;
-                        case 16:
+                        case 22:
                             store.clearFavs(); refreshItems();
                             Toast.makeText(this, "Favourites cleared", Toast.LENGTH_SHORT).show();
                             break;
@@ -1490,6 +1871,91 @@ public class MainActivity extends Activity {
                                     .setPositiveButton("OK", null).show();
                     }
         });
+    }
+
+    private void sortDialogFromSettings() {
+        new AlertDialog.Builder(this).setTitle("Sort")
+                .setItems(SORTS, (d, w) -> {
+                    store.setSetting("sort", SORTS[w]);
+                    settingsDialog();
+                }).show();
+    }
+
+    private void playersDialog() {
+        String[] opts = {
+            "Live player: " + store.setting("player_live", "Internal"),
+            "Movies player: " + store.setting("player_movie", "Internal"),
+            "Series player: " + store.setting("player_series", "Internal"),
+            "Custom external player: " + store.setting("ext_player_label", "not chosen"),
+        };
+        String[] keys = {"player_live", "player_movie", "player_series"};
+        new AlertDialog.Builder(this).setTitle("Players per content type")
+                .setItems(opts, (d, w) -> {
+                    if (w == 3) { pickCustomPlayer(this::settingsDialog); return; }
+                    new AlertDialog.Builder(this).setTitle(opts[w])
+                            .setItems(new String[]{"Internal", "VLC", "MX Player", "Custom"},
+                                    (d2, w2) -> {
+                                        String[] vals = {"Internal", "VLC", "MX Player", "Custom"};
+                                        store.setSetting(keys[w], vals[w2]);
+                                        if ("Custom".equals(vals[w2])
+                                                && store.setting("ext_player_pkg", "").isEmpty())
+                                            pickCustomPlayer(this::settingsDialog);
+                                        else settingsDialog();
+                                    }).show();
+                }).show();
+    }
+
+    private void homeLayoutDialog() {
+        String[] opts = {
+            "Dashboard home: " + (store.settingBool("dashboard", false) ? "On" : "Off"),
+            "Movies/Series layout: " + store.setting("layout", "List"),
+        };
+        new AlertDialog.Builder(this).setTitle("Home & layout")
+                .setItems(opts, (d, w) -> {
+                    if (w == 0) {
+                        store.setSettingBool("dashboard",
+                                !store.settingBool("dashboard", false));
+                        settingsDialog();
+                    } else {
+                        store.setSetting("layout",
+                                "Grid".equals(store.setting("layout", "List")) ? "List" : "Grid");
+                        settingsDialog();
+                    }
+                }).show();
+    }
+
+    private void backgroundDialog() {
+        String[] opts = {
+            "Daily background list update: "
+                    + (store.settingBool("daily_update", false) ? "On" : "Off"),
+            "Start app on boot: "
+                    + (store.settingBool("boot_autostart", false) ? "On" : "Off"),
+        };
+        new AlertDialog.Builder(this).setTitle("Background")
+                .setItems(opts, (d, w) -> {
+                    if (w == 0) {
+                        boolean on = !store.settingBool("daily_update", false);
+                        store.setSettingBool("daily_update", on);
+                        Receivers.schedule(this, on);
+                    } else {
+                        store.setSettingBool("boot_autostart",
+                                !store.settingBool("boot_autostart", false));
+                    }
+                    settingsDialog();
+                }).show();
+    }
+
+    private void speedTestDialog() {
+        if (acct == null) return;
+        Toast.makeText(this, "Testing server speed…", Toast.LENGTH_SHORT).show();
+        final Account a = acct;
+        new Thread(() -> {
+            String result = new Api(a).speedTest();
+            ui.post(() -> new AlertDialog.Builder(this)
+                    .setTitle("Speed test — " + a.name)
+                    .setMessage(result)
+                    .setPositiveButton("OK", (d, w) -> settingsDialog()).show());
+        }, "speed-test").start();
     }
 
     private void pickSetting(String title, String key, String[] options) {
@@ -1521,15 +1987,46 @@ public class MainActivity extends Activity {
     }
 
     private void externalPlay(Item it) {
-        String url = it.url != null && it.url.length() > 0 ? it.url
-                : new Api(accountFor(it)).streamUrl(it);
-        Intent i = new Intent(Intent.ACTION_VIEW);
-        i.setDataAndType(android.net.Uri.parse(url), "video/*");
-        try { startActivity(i); }
-        catch (Exception e) {
-            Toast.makeText(this, "No external player found (install VLC or MX Player)",
-                    Toast.LENGTH_LONG).show();
+        String choice = playerChoiceFor(it.kind);
+        if ("Internal".equals(choice)) choice =
+                store.setting("ext_player_pkg", "").isEmpty() ? "VLC" : "Custom";
+        if (!launchExternal(it, choice)) {
+            // Last resort: system chooser.
+            String url = it.url != null && it.url.length() > 0 ? it.url
+                    : new Api(accountFor(it)).streamUrl(it);
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(android.net.Uri.parse(url), "video/*");
+            i.putExtra("title", it.name);
+            try { startActivity(Intent.createChooser(i, "Play with")); }
+            catch (Exception e) {
+                Toast.makeText(this, "No external player found (install VLC or MX Player)",
+                        Toast.LENGTH_LONG).show();
+            }
         }
+    }
+
+    /** Pick any installed video app as the custom external player. */
+    private void pickCustomPlayer(Runnable after) {
+        Intent probe = new Intent(Intent.ACTION_VIEW);
+        probe.setDataAndType(android.net.Uri.parse("http://example.com/video.mp4"), "video/*");
+        java.util.List<android.content.pm.ResolveInfo> apps =
+                getPackageManager().queryIntentActivities(probe, 0);
+        if (apps.isEmpty()) {
+            Toast.makeText(this, "No video apps found on this device",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        String[] labels = new String[apps.size()];
+        for (int i = 0; i < apps.size(); i++)
+            labels[i] = apps.get(i).loadLabel(getPackageManager()).toString();
+        new AlertDialog.Builder(this).setTitle("Custom external player")
+                .setItems(labels, (d, w) -> {
+                    store.setSetting("ext_player_pkg", apps.get(w).activityInfo.packageName);
+                    store.setSetting("ext_player_label", labels[w]);
+                    Toast.makeText(this, "Custom player: " + labels[w],
+                            Toast.LENGTH_SHORT).show();
+                    if (after != null) after.run();
+                }).show();
     }
 
 

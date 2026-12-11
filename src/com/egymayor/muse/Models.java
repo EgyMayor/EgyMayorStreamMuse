@@ -9,7 +9,7 @@ final class Item {
 }
 
 final class Cat {
-    String id = "", name = "";
+    String id = "", name = "", parent = ""; // parent = raw parent category id (sub-categories)
     int count;
 }
 

@@ -1,8 +1,8 @@
 {
-  "versionCode": 22,
-  "versionName": "0.9.2",
-  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/EgyMayorStreamMuse-v0.9.2.apk",
-  "size": 5930318,
-  "sha256": "9848c5480e40a1ea52256ed527aeaeba4dd19d3f11d8ca5dea7019366f21e20e",
-  "notes": "Instant lists from database, background update when stale, fix empty list on account switch."
+  "versionCode": 23,
+  "versionName": "0.9.3",
+  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/EgyMayorStreamMuse-v0.9.3.apk",
+  "size": 5942606,
+  "sha256": "ae19ec243cf3223fa41806368fb593a9e8c217f694513fffed1d62db70332609",
+  "notes": "Smarters-inspired: search hints, sort menu, resume prompt, per-type players, decoder choice, dashboard, poster grid, sub-categories, speed test, daily update/boot options, account panel."
 }

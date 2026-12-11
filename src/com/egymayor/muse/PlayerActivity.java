@@ -189,7 +189,13 @@ public class PlayerActivity extends Activity {
                 return b.build();
             }
         };
-        renderers.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+        // Decoder choice: Software = FFmpeg audio preferred (fixes silent
+        // AC3/DTS channels); Hardware = platform decoder preferred,
+        // software only as fallback. Video is hardware either way.
+        boolean swAudio = !"Hardware".equals(store.setting("decoder", "Software (FFmpeg audio)"));
+        renderers.setExtensionRendererMode(swAudio
+                        ? DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+                        : DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
                 .setEnableDecoderFallback(true);
         DefaultTrackSelector tracks = new DefaultTrackSelector(this);
         tracks.setParameters(tracks.buildUponParameters()
@@ -461,6 +467,10 @@ public class PlayerActivity extends Activity {
                             .append("\n");
             }
         }
+        sb.append("Decoder: ").append("Hardware".equals(store.setting("decoder", "Software (FFmpeg audio)"))
+                ? "Hardware (platform audio, software fallback)"
+                : "Software audio (FFmpeg), hardware video").append("\n");
+        sb.append("Passthrough: ").append(store.settingBool("passthrough", false) ? "On" : "Off").append("\n");
         sb.append("Buffered: ").append(player.getBufferedPercentage()).append("%");
         new AlertDialog.Builder(this).setTitle("Stream info")
                 .setMessage(sb.toString()).setPositiveButton("OK", null).show();

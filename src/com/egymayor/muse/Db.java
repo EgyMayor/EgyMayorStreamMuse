@@ -36,7 +36,7 @@ final class Db extends SQLiteOpenHelper {
         db.execSQL("CREATE TABLE items(acctId TEXT,kind INT,id TEXT,name TEXT,"
                 + "img TEXT,cat TEXT,ext TEXT,url TEXT,archive INT,rating REAL,"
                 + "nameNorm TEXT,seq INT)");
-        db.execSQL("CREATE TABLE cats(acctId TEXT,kind INT,id TEXT,name TEXT,count INT,seq INT)");
+        db.execSQL("CREATE TABLE cats(acctId TEXT,kind INT,id TEXT,name TEXT,count INT,seq INT,parent TEXT)");
         db.execSQL("CREATE TABLE meta(acctId TEXT PRIMARY KEY,expiry TEXT,"
                 + "connections TEXT,updatedAt INT DEFAULT 0)");
         createIndexes(db);
@@ -79,6 +79,18 @@ final class Db extends SQLiteOpenHelper {
             db.execSQL("UPDATE meta SET updatedAt=?",
                     new String[]{String.valueOf(System.currentTimeMillis())});
         }
+        // Sub-categories migration: parent column on cats + staging.
+        for (String tbl : new String[]{"cats", "cats_stage"}) {
+            boolean hasParent = false;
+            try (Cursor c = db.rawQuery("PRAGMA table_info(" + tbl + ")", null)) {
+                while (c.moveToNext())
+                    if ("parent".equals(c.getString(1))) hasParent = true;
+            } catch (Exception ignored) { }
+            if (!hasParent) {
+                try { db.execSQL("ALTER TABLE " + tbl + " ADD COLUMN parent TEXT"); }
+                catch (Exception ignored) { }
+            }
+        }
         createStaging(db);
     }
 
@@ -87,7 +99,7 @@ final class Db extends SQLiteOpenHelper {
                 + "name TEXT,img TEXT,cat TEXT,ext TEXT,url TEXT,archive INT,"
                 + "rating REAL,nameNorm TEXT,seq INT)");
         db.execSQL("CREATE TABLE IF NOT EXISTS cats_stage(acctId TEXT,kind INT,id TEXT,"
-                + "name TEXT,count INT,seq INT)");
+                + "name TEXT,count INT,seq INT,parent TEXT)");
     }
 
     static String norm(String name) {
@@ -135,7 +147,7 @@ final class Db extends SQLiteOpenHelper {
             insItem = db.compileStatement(
                     "INSERT INTO items_stage VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
             insCat = db.compileStatement(
-                    "INSERT INTO cats_stage VALUES(?,?,?,?,?,?)");
+                    "INSERT INTO cats_stage VALUES(?,?,?,?,?,?,?)");
             sinceCommit = 0;
         }
 
@@ -157,6 +169,7 @@ final class Db extends SQLiteOpenHelper {
             insCat.bindString(1, acctId); insCat.bindLong(2, kind);
             insCat.bindString(3, c.id); insCat.bindString(4, c.name);
             insCat.bindLong(5, 0); insCat.bindLong(6, seq++);
+            insCat.bindString(7, c.parent == null ? "" : c.parent);
             insCat.executeInsert();
             if (++sinceCommit >= 5000) chunkCommit();
         }
@@ -308,7 +321,7 @@ final class Db extends SQLiteOpenHelper {
         List<String> args = new ArrayList<>(acctIds);
         args.add(String.valueOf(kind));
         try (Cursor c = getReadableDatabase().rawQuery(
-                "SELECT acctId,id,name,count FROM cats WHERE acctId IN (" + marks(acctIds.size())
+                "SELECT acctId,id,name,count,parent FROM cats WHERE acctId IN (" + marks(acctIds.size())
                         + ") AND kind=? ORDER BY acctId,seq", args.toArray(new String[0]))) {
             while (c.moveToNext()) {
                 Cat cat = new Cat();
@@ -316,6 +329,8 @@ final class Db extends SQLiteOpenHelper {
                 cat.name = (prefixNames ? names.getOrDefault(c.getString(0), "") + " · " : "")
                         + c.getString(2);
                 cat.count = c.getInt(3);
+                String p = c.getString(4);
+                cat.parent = (p == null || p.equals("0")) ? "" : c.getString(0) + "|" + p;
                 out.add(cat);
             }
         }

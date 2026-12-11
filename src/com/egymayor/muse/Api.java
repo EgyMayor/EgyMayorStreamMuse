@@ -130,6 +130,7 @@ final class Api {
                     String k = r.nextName();
                     if (k.equals("category_id")) cat.id = str(r);
                     else if (k.equals("category_name")) cat.name = str(r);
+                    else if (k.equals("parent_id")) cat.parent = str(r);
                     else r.skipValue();
                 }
                 r.endObject();
@@ -238,6 +239,40 @@ final class Api {
             if (titles.isEmpty()) return "";
             return "Now: " + titles.get(0) + (titles.size() > 1 ? "   Next: " + titles.get(1) : "");
         } catch (Exception e) { return ""; }
+    }
+
+    /** Light speed test: auth/API latency + capped download throughput. */
+    String speedTest() {
+        StringBuilder sb = new StringBuilder();
+        try {
+            String url = acct.isM3u() ? acct.m3u : apiUrl("get_live_categories");
+            long t0 = System.nanoTime();
+            HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+            c.setConnectTimeout(10000); c.setReadTimeout(15000);
+            c.setRequestProperty("User-Agent", UA);
+            c.setRequestProperty("Accept-Encoding", "gzip");
+            int code = c.getResponseCode();
+            long ttfb = (System.nanoTime() - t0) / 1_000_000;
+            InputStream in = c.getInputStream();
+            if ("gzip".equalsIgnoreCase(c.getContentEncoding())) in = new GZIPInputStream(in);
+            byte[] buf = new byte[16384]; long total = 0; int n;
+            long cap = 512 * 1024;
+            while (total < cap && (n = in.read(buf, 0, (int) Math.min(buf.length, cap - total))) > 0)
+                total += n;
+            in.close(); c.disconnect();
+            long ms = Math.max(1, (System.nanoTime() - t0) / 1_000_000);
+            double mbps = total * 8.0 / ms / 1000.0;
+            sb.append(acct.isM3u() ? "M3U playlist" : acct.base()).append("\n");
+            sb.append("Response: HTTP ").append(code).append(" in ").append(ttfb).append(" ms\n");
+            sb.append("Downloaded ").append(total / 1024).append(" KB in ").append(ms)
+              .append(" ms  (~").append(String.format(Locale.US, "%.1f", mbps)).append(" Mbps)\n");
+            sb.append(mbps >= 10 ? "Good for HD/4K streams."
+                    : mbps >= 4 ? "OK for HD; 4K may buffer."
+                    : "Slow: expect buffering on HD.");
+        } catch (Exception e) {
+            sb.append("Speed test failed: ").append(e.getMessage());
+        }
+        return sb.toString();
     }
 
     private void loadM3u(Sink sink) throws Exception {
