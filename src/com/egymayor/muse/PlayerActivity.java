@@ -116,19 +116,24 @@ public class PlayerActivity extends Activity {
 
         LinearLayout overlay = new LinearLayout(this);
         overlay.setOrientation(LinearLayout.VERTICAL);
-        title = Ui.text(this, "", 20, Ui.TXT, true);
-        msg = Ui.text(this, "", 15, Ui.ERR, false);
+        overlay.setBackground(Ui.scrim(true));
+        title = Ui.text(this, "", 22, Ui.TXT, true);
+        title.setSingleLine(true);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        msg = Ui.text(this, "", 14, Ui.ERR, false);
         overlay.addView(title); overlay.addView(msg);
-        Ui.pad(overlay, this, 20);
+        overlay.setPadding(Ui.dp(this, 28), Ui.dp(this, 22),
+                Ui.dp(this, 28), Ui.dp(this, 34));
         root.addView(overlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
 
         bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER);
-        addBtn("⏮ Prev", v -> zap(-1));
-        addBtn("⏯", v -> toggle());
-        addBtn("Next ⏭", v -> zap(1));
+        bar.setBackground(Ui.scrim(false));
+        addBtn("◀◀ Prev", v -> zap(-1));
+        addBtn("▶ ❚❚", v -> toggle());
+        addBtn("Next ▶▶", v -> zap(1));
         addBtn("★", v -> Toast.makeText(this,
                 store.toggleFav(keys.get(idx)) ? "★ Favourite" : "Removed favourite",
                 Toast.LENGTH_SHORT).show());
@@ -140,7 +145,8 @@ public class PlayerActivity extends Activity {
         addBtn("PiP", v -> pip());
         addBtn("Info", v -> diagnostics());
         addBtn("External", v -> external());
-        Ui.pad(bar, this, 14);
+        bar.setPadding(Ui.dp(this, 20), Ui.dp(this, 30),
+                Ui.dp(this, 20), Ui.dp(this, 20));
         root.addView(bar, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
         root.setOnClickListener(v -> showBar());

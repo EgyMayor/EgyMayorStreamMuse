@@ -21,6 +21,15 @@ final class SearchIndex {
         return out;
     }
 
+    static String normalize(String s) {
+        StringBuilder b = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = normalize(s.charAt(i));
+            if (c != 0) b.append(c);
+        }
+        return b.toString();
+    }
+
     private static char normalize(char c) {
         if (c >= '\u064B' && c <= '\u0652') return 0;      // Arabic diacritics
         if (c == '\u0640') return 0;                        // tatweel

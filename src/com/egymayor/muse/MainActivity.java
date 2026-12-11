@@ -38,6 +38,8 @@ public class MainActivity extends Activity {
     private Account acct;
     private boolean allMode;
     private Button acctBtn;
+    private final List<Button> tabBtns = new ArrayList<>();
+    private long catTotal;
     private Db db;
     private Db.Query query;
     private long totalShown;
@@ -52,6 +54,8 @@ public class MainActivity extends Activity {
     private int tab; // 0 live 1 movies 2 series 3 favourites
     private List<Item> shown = new ArrayList<>();
     private List<Cat> shownCats = new ArrayList<>();
+    private List<Cat> allCats = new ArrayList<>();
+    private EditText catSearch;
     private String selCat = null;
     private long searchGen;
 
@@ -68,15 +72,24 @@ public class MainActivity extends Activity {
     // ---------- Login ----------
     private void showLogin() {
         LinearLayout root = col();
-        root.setGravity(Gravity.CENTER_HORIZONTAL);
-        TextView title = Ui.text(this, "EgyMayorStreamMuse", 30, Ui.TXT, true);
+        root.setGravity(Gravity.CENTER);
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setBackground(Ui.round(this, Ui.SURF, Ui.LINE, 20));
+        Ui.pad(card, this, 36);
+        TextView title = Ui.text(this, "EgyMayor", 34, Ui.TXT, true);
+        title.setText(new android.text.SpannableStringBuilder()
+                .append("Egy", new android.text.style.ForegroundColorSpan(Ui.TXT), 0)
+                .append("Mayor", new android.text.style.ForegroundColorSpan(Ui.ACCENT), 0)
+                .append(" Stream", new android.text.style.ForegroundColorSpan(Ui.TXT), 0));
         TextView sub = Ui.text(this, "Your playlist. Your box. Nothing else.", 15, Ui.DIM, false);
         EditText server = Ui.field(this, "Server  e.g. host:8080", false);
         EditText user = Ui.field(this, "Username", false);
         EditText pass = Ui.field(this, "Password", true);
         EditText m3u = Ui.field(this, "…or M3U playlist URL", false);
         status = Ui.text(this, "", 15, Ui.ERR, false);
-        Button go = Ui.button(this, "Connect");
+        Button go = Ui.primaryButton(this, "Connect");
         go.setOnClickListener(v -> {
             Account a = new Account();
             a.server = server.getText().toString().trim();
@@ -97,14 +110,15 @@ public class MainActivity extends Activity {
         });
         Button imp = Ui.button(this, "Import accounts from file");
         imp.setOnClickListener(v -> importAccounts());
-        root.addView(title); root.addView(sub);
+        card.addView(title); card.addView(sub);
         for (View v : new View[]{server, user, pass, m3u, go, imp, status}) {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    Math.min(Ui.dp(this, 560), getResources().getDisplayMetrics().widthPixels - Ui.dp(this, 48)),
+                    Math.min(Ui.dp(this, 520), getResources().getDisplayMetrics().widthPixels - Ui.dp(this, 120)),
                     ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.topMargin = Ui.dp(this, 14);
-            root.addView(v, lp);
+            card.addView(v, lp);
         }
+        root.addView(card);
         setContentView(root);
         server.requestFocus();
     }
@@ -115,51 +129,122 @@ public class MainActivity extends Activity {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         String[] tabs = {"Live", "Movies", "Series", "★ Favourites", "↺ Continue"};
+        tabBtns.clear();
         for (int i = 0; i < tabs.length; i++) {
             final int t = i;
             Button btn = Ui.button(this, tabs[i]);
-            btn.setOnClickListener(v -> { tab = t; selCat = null; refreshCats(); refreshItems(); });
+            btn.setOnClickListener(v -> {
+                tab = t; selCat = null; paintTabs(); refreshCats(); refreshItems();
+            });
+            tabBtns.add(btn);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.rightMargin = Ui.dp(this, 10);
+            lp.rightMargin = Ui.dp(this, 8);
             bar.addView(btn, lp);
         }
-        search = Ui.field(this, "Search everything…", false);
-        bar.addView(search, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        paintTabs();
+        View spacer = new View(this);
+        bar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
         Button refresh = Ui.button(this, "⟳");
         refresh.setOnClickListener(v -> loadCatalogue());
         acctBtn = Ui.button(this, acctLabel());
         acctBtn.setOnClickListener(v -> accountSwitcher());
-        TextView ver = Ui.text(this, "v" + versionName(), 13, Ui.DIM, false);
-        bar.addView(ver);
+        TextView ver = Ui.text(this, "v" + versionName(), 12, Ui.FAINT, true);
+        ver.setBackground(Ui.round(this, Ui.SURF, Ui.LINE, 999));
+        ver.setPadding(Ui.dp(this, 10), Ui.dp(this, 6), Ui.dp(this, 10), Ui.dp(this, 6));
+        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        vlp.leftMargin = Ui.dp(this, 8); vlp.rightMargin = Ui.dp(this, 8);
+        vlp.gravity = Gravity.CENTER_VERTICAL;
+        bar.addView(ver, vlp);
         Button settings = Ui.button(this, "⚙ Settings");
         settings.setOnClickListener(v -> settingsDialog());
-        bar.addView(refresh); bar.addView(acctBtn); bar.addView(settings);
+        bar.addView(refresh);
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        alp.leftMargin = Ui.dp(this, 8); alp.rightMargin = Ui.dp(this, 8);
+        bar.addView(acctBtn, alp);
+        bar.addView(settings);
         root.addView(bar);
 
-        status = Ui.text(this, "Loading…", 14, Ui.DIM, false);
-        root.addView(status);
+        // Row 2: prominent global search + status. Always visible.
+        LinearLayout searchRow = new LinearLayout(this);
+        searchRow.setOrientation(LinearLayout.HORIZONTAL);
+        searchRow.setGravity(Gravity.CENTER_VERTICAL);
+        search = Ui.field(this, "🔍  Search all channels, movies, series…", false);
+        searchRow.addView(search, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button clearSearch = Ui.button(this, "✕");
+        clearSearch.setOnClickListener(v -> { search.setText(""); search.requestFocus(); });
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.leftMargin = Ui.dp(this, 8);
+        searchRow.addView(clearSearch, clp);
+        status = Ui.text(this, "Loading…", 13, Ui.DIM, false);
+        status.setSingleLine(true);
+        status.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f);
+        slp.leftMargin = Ui.dp(this, 16);
+        searchRow.addView(status, slp);
+        LinearLayout.LayoutParams srlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        srlp.topMargin = Ui.dp(this, 12); srlp.bottomMargin = Ui.dp(this, 12);
+        root.addView(searchRow, srlp);
 
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.HORIZONTAL);
         catList = new ListView(this);
         itemList = new ListView(this);
-        catList.setBackgroundColor(Ui.SURF);
+        catList.setBackgroundColor(Ui.BG);
         itemList.setBackgroundColor(Ui.BG);
-        body.addView(catList, new LinearLayout.LayoutParams(Ui.dp(this, 300),
+        for (ListView lv : new ListView[]{catList, itemList}) {
+            lv.setDivider(null); lv.setDividerHeight(0);
+            lv.setSelector(new android.graphics.drawable.ColorDrawable(0));
+            lv.setVerticalScrollBarEnabled(false);
+            lv.setClipToPadding(false);
+        }
+        catList.setPadding(0, 0, Ui.dp(this, 10), 0);
+        LinearLayout catCol = new LinearLayout(this);
+        catCol.setOrientation(LinearLayout.VERTICAL);
+        catSearch = Ui.field(this, "Filter categories…", false);
+        LinearLayout.LayoutParams cslp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cslp.rightMargin = Ui.dp(this, 10); cslp.bottomMargin = Ui.dp(this, 10);
+        catCol.addView(catSearch, cslp);
+        catCol.addView(catList, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        body.addView(catCol, new LinearLayout.LayoutParams(Ui.dp(this, 280),
                 ViewGroup.LayoutParams.MATCH_PARENT));
+        catSearch.addTextChangedListener(new TextWatcher() {
+            @Override public void afterTextChanged(Editable e) { applyCatFilter(); }
+            @Override public void beforeTextChanged(CharSequence a, int b, int c, int d) { }
+            @Override public void onTextChanged(CharSequence a, int b, int c, int d) { }
+        });
         body.addView(itemList, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         root.addView(body, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         setContentView(root);
 
+        for (ListView lv : new ListView[]{catList, itemList}) {
+            lv.setOnGenericMotionListener((v, e) -> {
+                if (e.getAction() == android.view.MotionEvent.ACTION_SCROLL) {
+                    float dy = e.getAxisValue(android.view.MotionEvent.AXIS_VSCROLL);
+                    if (dy != 0) {
+                        lv.smoothScrollBy((int) (-dy * Ui.dp(this, 120)), 120);
+                        return true;
+                    }
+                }
+                return false;
+            });
+        }
         catList.setOnItemClickListener((p, v, pos, id) -> {
-            if (pos == 0) { selCat = null; refreshItems(); return; }
+            if (pos == 0) { selCat = null; catList.invalidateViews(); refreshItems(); return; }
             Cat c = shownCats.get(pos - 1);
             if (store.settingBool("lock_" + c.id, false) && store.hasPin())
-                askPin(() -> { selCat = c.id; refreshItems(); });
-            else { selCat = c.id; refreshItems(); }
+                askPin(() -> { selCat = c.id; catList.invalidateViews(); refreshItems(); });
+            else { selCat = c.id; catList.invalidateViews(); refreshItems(); }
         });
         itemList.setOnScrollListener(new android.widget.AbsListView.OnScrollListener() {
             @Override public void onScrollStateChanged(android.widget.AbsListView v, int st) {
@@ -177,14 +262,7 @@ public class MainActivity extends Activity {
             return true;
         });
         catList.setOnItemLongClickListener((p, v, pos, id) -> {
-            if (pos > 0) {
-                Cat c = shownCats.get(pos - 1);
-                new AlertDialog.Builder(this).setTitle(c.name)
-                        .setItems(new String[]{"Hide this category", "Lock with PIN"}, (d, w) -> {
-                            if (w == 0) { store.setCatHidden(c.id, true); refreshCats(); refreshItems(); }
-                            else lockCat(c);
-                        }).show();
-            }
+            if (pos > 0) catMenu(shownCats.get(pos - 1));
             return true;
         });
         itemList.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
@@ -203,6 +281,19 @@ public class MainActivity extends Activity {
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) { }
         });
         if (load) loadCatalogue(); else { refreshCats(); refreshItems(); }
+    }
+
+    private void catMenu(Cat c) {
+        new AlertDialog.Builder(this).setTitle(c.name)
+                .setItems(new String[]{"Hide this category", "Lock with PIN"}, (d, w) -> {
+                    if (w == 0) { store.setCatHidden(c.id, true); refreshCats(); refreshItems(); }
+                    else lockCat(c);
+                }).show();
+    }
+
+    private void paintTabs() {
+        for (int i = 0; i < tabBtns.size(); i++)
+            tabBtns.get(i).setBackground(Ui.pillBg(this, i == tab));
     }
 
     private void accountDialog() {
@@ -441,17 +532,27 @@ public class MainActivity extends Activity {
             long total = t < 3 ? db.totals(ids)[t] : 0;
             ui.post(() -> {
                 if (gen != loadGen || t != tab) return;
-                shownCats = new ArrayList<>();
+                catTotal = total;
                 java.util.Set<String> hidden = store.hiddenCats();
-                List<String> labels = new ArrayList<>();
-                labels.add("All (" + total + ")");
-                for (Cat c : cats) if (!hidden.contains(c.id)) {
-                    shownCats.add(c);
-                    labels.add(c.name + " (" + c.count + ")");
-                }
-                catList.setAdapter(rowAdapter(labels));
+                allCats = new ArrayList<>();
+                for (Cat c : cats) if (!hidden.contains(c.id)) allCats.add(c);
+                applyCatFilter();
             });
         }, "cats").start();
+    }
+
+    /** Category filter: Arabic-normalised substring over loaded cats. */
+    private void applyCatFilter() {
+        String q = catSearch == null ? "" : catSearch.getText().toString().trim();
+        if (q.isEmpty()) {
+            shownCats = new ArrayList<>(allCats);
+        } else {
+            String nq = SearchIndex.normalize(q);
+            shownCats = new ArrayList<>();
+            for (Cat c : allCats)
+                if (SearchIndex.normalize(c.name).contains(nq)) shownCats.add(c);
+        }
+        if (catList != null) catList.setAdapter(catAdapter());
     }
 
     private java.util.Map<String, String> acctNameMap() {
@@ -624,6 +725,28 @@ public class MainActivity extends Activity {
         itemList.setAdapter(itemAdapter());
     }
 
+    private String metaFor(Item it) {
+        StringBuilder m = new StringBuilder();
+        if (it.rating > 0) m.append("★ ").append(String.format(java.util.Locale.US, "%.1f", it.rating));
+        if (it.archiveDays > 0) {
+            if (m.length() > 0) m.append("   ");
+            m.append("⟲ ").append(it.archiveDays).append("d catch-up");
+        }
+        if (tab >= 3 || !search.getText().toString().isEmpty()) {
+            if (m.length() > 0) m.append("   ");
+            m.append(it.kind == 0 ? "Live" : it.kind == 1 ? "Movie" : "Series");
+        }
+        if (allMode) {
+            if (m.length() > 0) m.append("   ·   ");
+            m.append(accountName(it.acctId));
+        }
+        if (store.watched.contains(it.key())) {
+            if (m.length() > 0) m.append("   ");
+            m.append("✓ watched");
+        }
+        return m.toString();
+    }
+
     private String labelFor(int pos, Item it) {
         String mark = (tab == 0 && search.getText().toString().isEmpty() ? (baseOffset + pos + 1) + "  " : "")
                 + (store.favs.contains(it.key()) ? "★ " : "");
@@ -636,54 +759,173 @@ public class MainActivity extends Activity {
                 + (allMode ? "  · " + accountName(it.acctId) : "");
     }
 
+
+    private ArrayAdapter<Cat> catAdapter() {
+        // Row 0 is synthetic "All"; shownCats follow.
+        List<Cat> rows = new ArrayList<>();
+        Cat all = new Cat(); all.id = null; all.name = "All"; all.count = (int) Math.min(catTotal, Integer.MAX_VALUE);
+        rows.add(all); rows.addAll(shownCats);
+        return new ArrayAdapter<Cat>(this, android.R.layout.simple_list_item_1, rows) {
+            @Override public View getView(int pos, View convert, ViewGroup parent) {
+                LinearLayout row; TextView name, count;
+                if (convert instanceof LinearLayout && ((LinearLayout) convert).getChildCount() == 2) {
+                    row = (LinearLayout) convert;
+                    name = (TextView) row.getChildAt(0);
+                    count = (TextView) row.getChildAt(1);
+                } else {
+                    row = new LinearLayout(getContext());
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    name = new TextView(getContext());
+                    name.setTextSize(15); name.setSingleLine(true);
+                    name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    row.addView(name, new LinearLayout.LayoutParams(0,
+                            ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                    count = new TextView(getContext());
+                    count.setTextSize(12); count.setTextColor(Ui.FAINT);
+                    row.addView(count);
+                    row.setPadding(Ui.dp(getContext(), 16), Ui.dp(getContext(), 11),
+                            Ui.dp(getContext(), 14), Ui.dp(getContext(), 11));
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    lp.bottomMargin = Ui.dp(getContext(), 4);
+                    row.setLayoutParams(lp);
+                }
+                Cat c = getItem(pos);
+                boolean selected = c.id == null ? selCat == null : c.id.equals(selCat);
+                name.setText(c.name);
+                name.setTextColor(selected ? Ui.TXT : Ui.DIM);
+                name.setTypeface(selected ? android.graphics.Typeface.DEFAULT_BOLD
+                        : android.graphics.Typeface.DEFAULT);
+                count.setText(String.valueOf(c.count));
+                row.setBackground(Ui.catBg(getContext(), selected));
+                row.setOnContextClickListener(v -> {
+                    if (c.id != null) catMenu(c);
+                    return true;
+                });
+                return row;
+            }
+        };
+    }
+
     private ArrayAdapter<String> rowAdapter(List<String> labels) {
         return new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, labels) {
             @Override public View getView(int pos, View convert, ViewGroup parent) {
                 TextView t = (TextView) super.getView(pos, convert, parent);
-                t.setTextColor(Ui.TXT); t.setTextSize(17);
-                t.setPadding(Ui.dp(getContext(), 16), Ui.dp(getContext(), 12),
-                        Ui.dp(getContext(), 16), Ui.dp(getContext(), 12));
+                t.setTextColor(Ui.TXT); t.setTextSize(15);
+                t.setSingleLine(true);
+                t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                t.setPadding(Ui.dp(getContext(), 16), Ui.dp(getContext(), 11),
+                        Ui.dp(getContext(), 16), Ui.dp(getContext(), 11));
                 t.setBackground(Ui.focusBg(getContext()));
                 return t;
             }
         };
     }
 
-    /** Item rows with poster/channel-logo thumbnail. */
+    /** Item rows: poster thumb, title + meta, favourite star. Compact. */
     private ArrayAdapter<Item> itemAdapter() {
         return new ArrayAdapter<Item>(this, android.R.layout.simple_list_item_1, shown) {
             @Override public View getView(int pos, View convert, ViewGroup parent) {
-                LinearLayout row;
+                LinearLayout row, texts;
+                android.widget.FrameLayout thumb;
                 android.widget.ImageView img;
-                TextView t;
-                if (convert instanceof LinearLayout) {
+                TextView initial, title, meta, star;
+                if (convert instanceof LinearLayout
+                        && ((LinearLayout) convert).getChildCount() == 4) {
                     row = (LinearLayout) convert;
-                    img = (android.widget.ImageView) row.getChildAt(0);
-                    t = (TextView) row.getChildAt(1);
+                    thumb = (android.widget.FrameLayout) row.getChildAt(0);
+                    initial = (TextView) thumb.getChildAt(0);
+                    img = (android.widget.ImageView) thumb.getChildAt(1);
+                    texts = (LinearLayout) row.getChildAt(1);
+                    title = (TextView) texts.getChildAt(0);
+                    meta = (TextView) texts.getChildAt(1);
+                    star = (TextView) row.getChildAt(2);
                 } else {
                     row = new LinearLayout(getContext());
                     row.setOrientation(LinearLayout.HORIZONTAL);
-                    row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setBackground(Ui.focusBg(getContext()));
+                    row.setPadding(Ui.dp(getContext(), 10), Ui.dp(getContext(), 6),
+                            Ui.dp(getContext(), 14), Ui.dp(getContext(), 6));
+                    LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(getContext(), 68));
+                    rlp.bottomMargin = Ui.dp(getContext(), 6);
+                    row.setLayoutParams(rlp);
+
+                    thumb = new android.widget.FrameLayout(getContext());
+                    thumb.setBackground(Ui.round(getContext(), Ui.SURF2, 0, 10));
+                    thumb.setClipToOutline(true);
+                    thumb.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                        @Override public void getOutline(View v, android.graphics.Outline o) {
+                            o.setRoundRect(0, 0, v.getWidth(), v.getHeight(),
+                                    Ui.dp(getContext(), 10));
+                        }
+                    });
+                    initial = new TextView(getContext());
+                    initial.setTextColor(Ui.ACCENT); initial.setTextSize(20);
+                    initial.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                    initial.setGravity(Gravity.CENTER);
+                    thumb.addView(initial, new android.widget.FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT));
                     img = new android.widget.ImageView(getContext());
                     img.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
-                    row.addView(img, new LinearLayout.LayoutParams(
-                            Ui.dp(getContext(), 54), Ui.dp(getContext(), 72)));
-                    t = new TextView(getContext());
-                    t.setTextColor(Ui.TXT); t.setTextSize(17);
-                    t.setPadding(Ui.dp(getContext(), 14), Ui.dp(getContext(), 10),
-                            Ui.dp(getContext(), 14), Ui.dp(getContext(), 10));
-                    row.addView(t, new LinearLayout.LayoutParams(0,
-                            ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                    row.setBackground(Ui.focusBg(getContext()));
+                    thumb.addView(img, new android.widget.FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT));
+                    row.addView(thumb, new LinearLayout.LayoutParams(
+                            Ui.dp(getContext(), 46), Ui.dp(getContext(), 56)));
+
+                    texts = new LinearLayout(getContext());
+                    texts.setOrientation(LinearLayout.VERTICAL);
+                    texts.setGravity(Gravity.CENTER_VERTICAL);
+                    title = new TextView(getContext());
+                    title.setTextColor(Ui.TXT); title.setTextSize(16);
+                    title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                    title.setSingleLine(true);
+                    title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    meta = new TextView(getContext());
+                    meta.setTextColor(Ui.DIM); meta.setTextSize(12);
+                    meta.setSingleLine(true);
+                    meta.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    texts.addView(title); texts.addView(meta);
+                    LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0,
+                            ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                    tlp.leftMargin = Ui.dp(getContext(), 14);
+                    row.addView(texts, tlp);
+
+                    star = new TextView(getContext());
+                    star.setTextColor(Ui.GOLD); star.setTextSize(18);
+                    row.addView(star);
+                    TextView menu = new TextView(getContext());
+                    menu.setText("⋮"); menu.setTextColor(Ui.DIM); menu.setTextSize(20);
+                    menu.setGravity(Gravity.CENTER);
+                    menu.setPadding(Ui.dp(getContext(), 10), Ui.dp(getContext(), 10),
+                            Ui.dp(getContext(), 2), Ui.dp(getContext(), 10));
+                    menu.setBackground(Ui.pillBg(getContext(), false));
+                    menu.setFocusable(false);
+                    row.addView(menu);
                 }
                 Item it = getItem(pos);
-                t.setText(labelFor(pos, it));
+                String num = tab == 0 && search.getText().toString().isEmpty()
+                        ? (baseOffset + pos + 1) + "  " : "";
+                title.setText(num + it.name);
+                String m = metaFor(it);
+                meta.setText(m);
+                meta.setVisibility(m.isEmpty() ? View.GONE : View.VISIBLE);
+                star.setText(store.favs.contains(it.key()) ? "★" : "");
+                String name = it.name == null ? "" : it.name.trim();
+                initial.setText(name.isEmpty() ? "▶"
+                        : name.substring(0, 1).toUpperCase(java.util.Locale.US));
                 Posters.load(img, it.img);
+                // Mouse right-click + ⋮ affordance = long-press menu.
+                row.setOnContextClickListener(v -> { itemMenu(it); return true; });
+                row.getChildAt(3).setOnClickListener(v -> itemMenu(it));
                 return row;
             }
         };
     }
-
 
     private void open(Item it, int pos) {
         if (it.kind == 2) { openSeries(it); return; }
@@ -1046,21 +1288,66 @@ public class MainActivity extends Activity {
         Button back = Ui.button(this, "← Back");
         back.setOnClickListener(v -> showHome(false));
         bar.addView(back);
-        bar.addView(Ui.text(this, "  Settings  ·  v" + versionName(), 20, Ui.TXT, true));
-        root.addView(bar);
+        TextView head = Ui.text(this, "Settings", 22, Ui.TXT, true);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hlp.leftMargin = Ui.dp(this, 16); hlp.gravity = Gravity.CENTER_VERTICAL;
+        bar.addView(head, hlp);
+        TextView sver = Ui.text(this, "v" + versionName(), 12, Ui.FAINT, true);
+        LinearLayout.LayoutParams svlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        svlp.leftMargin = Ui.dp(this, 10); svlp.gravity = Gravity.CENTER_VERTICAL;
+        bar.addView(sver, svlp);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.bottomMargin = Ui.dp(this, 16);
+        root.addView(bar, blp);
         // Two-column grid: every setting visible on one screen, no scroll.
         android.widget.GridView list = new android.widget.GridView(this);
         list.setNumColumns(2);
         list.setBackgroundColor(Ui.BG);
+        list.setHorizontalSpacing(Ui.dp(this, 12));
+        list.setVerticalSpacing(Ui.dp(this, 10));
+        list.setSelector(new android.graphics.drawable.ColorDrawable(0));
+        list.setVerticalScrollBarEnabled(false);
         list.setAdapter(new ArrayAdapter<String>(this,
                 android.R.layout.simple_list_item_1, labels) {
             @Override public View getView(int pos, View convert, ViewGroup parent) {
-                TextView t = (TextView) super.getView(pos, convert, parent);
-                t.setTextColor(Ui.TXT); t.setTextSize(15);
-                t.setPadding(Ui.dp(getContext(), 14), Ui.dp(getContext(), 10),
-                        Ui.dp(getContext(), 14), Ui.dp(getContext(), 10));
-                t.setBackground(Ui.focusBg(getContext()));
-                return t;
+                LinearLayout card; TextView title, value;
+                if (convert instanceof LinearLayout
+                        && ((LinearLayout) convert).getChildCount() == 2) {
+                    card = (LinearLayout) convert;
+                    title = (TextView) card.getChildAt(0);
+                    value = (TextView) card.getChildAt(1);
+                } else {
+                    card = new LinearLayout(getContext());
+                    card.setOrientation(LinearLayout.VERTICAL);
+                    card.setGravity(Gravity.CENTER_VERTICAL);
+                    card.setBackground(Ui.focusBg(getContext()));
+                    card.setPadding(Ui.dp(getContext(), 18), Ui.dp(getContext(), 9),
+                            Ui.dp(getContext(), 18), Ui.dp(getContext(), 9));
+                    title = new TextView(getContext());
+                    title.setTextColor(Ui.TXT); title.setTextSize(15);
+                    title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                    title.setSingleLine(true);
+                    title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    value = new TextView(getContext());
+                    value.setTextColor(Ui.ACCENT); value.setTextSize(13);
+                    value.setSingleLine(true);
+                    value.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    card.addView(title); card.addView(value);
+                }
+                String label = getItem(pos);
+                int colon = label.indexOf(": ");
+                if (colon > 0) {
+                    title.setText(label.substring(0, colon));
+                    value.setText(label.substring(colon + 2));
+                    value.setVisibility(View.VISIBLE);
+                } else {
+                    title.setText(label);
+                    value.setVisibility(View.GONE);
+                }
+                return card;
             }
         });
         root.addView(list, new LinearLayout.LayoutParams(

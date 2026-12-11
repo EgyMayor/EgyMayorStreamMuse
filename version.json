@@ -1,8 +1,8 @@
 {
-  "versionCode": 19,
-  "versionName": "0.8.2",
-  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/EgyMayorStreamMuse-v0.8.2.apk",
-  "size": 5922126,
-  "sha256": "59448f238e4eb5eee7f6c4ce7ff41cdab1cb59f9058e0d09481ce9637c4cfe8b",
-  "notes": "Progressive loading: live channels show first, movies/series refresh in background with progress."
+  "versionCode": 20,
+  "versionName": "0.9.0",
+  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/EgyMayorStreamMuse-v0.9.0.apk",
+  "size": 5930318,
+  "sha256": "c017abbe7b3362f3e8a812207e4f049fe7467fe3015096f6795ef6411a31c409",
+  "notes": "New look and feel everywhere, visible search + category filter, mouse/remote/touch, new icon."
 }

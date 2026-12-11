@@ -1,4 +1,4 @@
-# EgyMayorStreamMuse v0.8.0
+# EgyMayorStreamMuse v0.9.0
 
 Clean-room IPTV player built 2026-12-11 from studying EgyMayor Stream
 (v1.1.25 / v1.1.26 / v1.1.34) and Shamel TV, applying the enhancement +
@@ -33,6 +33,14 @@ bring your own Xtream Codes login or M3U playlist.
   locked/hidden categories
 - Deliberately **no EPG, no recording, no multiview** — lean, fast,
   focused on playback. See COMPETITORS.md for the market analysis.
+- Look & feel (v0.9.0): near-black neutral surfaces with EgyMayor
+  red brand accent, pill tabs with red selected state, poster rows
+  with title/meta/favourite star and initial-letter placeholders,
+  settings as two-column cards on one screen, centred login card,
+  player scrims. Two-row header keeps global search always visible,
+  plus a category filter field (Arabic-normalised). Input: D-pad,
+  mouse (hover highlight, wheel scroll, right-click menus, ⋮ row
+  affordance) and touch (ripple, fling) all supported.
 - Settings: search for updates, automatic update check on/off,
   buffer size, live format (HLS/TS first), preferred audio/subtitle
   language, default speed, default aspect, User-Agent, clear

@@ -9,15 +9,23 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.TextView;
 
-/** Brand palette: red accent carried from the icon into the UI. */
+/**
+ * EgyMayor brand: near-black neutral surfaces, red accent from the icon.
+ * No blue tint anywhere; focus is unmistakable from across the room.
+ */
 final class Ui {
-    static final int BG = Color.rgb(15, 17, 21);
-    static final int SURF = Color.rgb(27, 31, 39);
-    static final int SURF2 = Color.rgb(40, 45, 56);
-    static final int TXT = Color.rgb(236, 238, 242);
-    static final int DIM = Color.rgb(160, 166, 178);
-    static final int ACCENT = Color.rgb(233, 58, 75);
-    static final int ERR = Color.rgb(255, 191, 94);
+    static final int BG     = Color.rgb(11, 13, 18);    // #0B0D12
+    static final int SURF   = Color.rgb(22, 24, 30);    // card / row
+    static final int SURF2  = Color.rgb(34, 37, 45);    // focused / raised
+    static final int SURF3  = Color.rgb(45, 49, 59);    // pressed
+    static final int TXT    = Color.rgb(245, 246, 248);
+    static final int DIM    = Color.rgb(154, 158, 168);
+    static final int FAINT  = Color.rgb(105, 110, 122);
+    static final int ACCENT = Color.rgb(233, 58, 75);   // #E93A4B brand red
+    static final int ACCENT_D = Color.rgb(176, 32, 48);
+    static final int GOLD   = Color.rgb(245, 197, 66);
+    static final int ERR    = Color.rgb(255, 191, 94);
+    static final int LINE   = Color.rgb(38, 41, 50);
 
     static int dp(Context c, int v) {
         return (int) (v * c.getResources().getDisplayMetrics().density + 0.5f);
@@ -30,40 +38,107 @@ final class Ui {
         return t;
     }
 
-    static GradientDrawable round(Context c, int fill, int stroke) {
+    static GradientDrawable round(Context c, int fill, int stroke, int radiusDp) {
         GradientDrawable g = new GradientDrawable();
-        g.setColor(fill); g.setCornerRadius(dp(c, 10));
+        g.setColor(fill); g.setCornerRadius(dp(c, radiusDp));
         if (stroke != 0) g.setStroke(dp(c, 2), stroke);
         return g;
     }
 
-    /** Focus-visible background: accent ring + lighter surface when focused. */
-    static StateListDrawable focusBg(Context c) {
+    static GradientDrawable round(Context c, int fill, int stroke) {
+        return round(c, fill, stroke, 12);
+    }
+
+    /** Row/card background: red ring + raised surface on focus/hover,
+     *  ripple on touch/mouse press. */
+    static android.graphics.drawable.Drawable focusBg(Context c) {
         StateListDrawable s = new StateListDrawable();
-        s.addState(new int[]{android.R.attr.state_focused}, round(c, SURF2, ACCENT));
-        s.addState(new int[]{android.R.attr.state_pressed}, round(c, SURF2, ACCENT));
-        s.addState(new int[]{}, round(c, SURF, 0));
-        return s;
+        s.addState(new int[]{android.R.attr.state_focused}, round(c, SURF2, ACCENT, 14));
+        s.addState(new int[]{android.R.attr.state_hovered}, round(c, SURF2, ACCENT, 14));
+        s.addState(new int[]{android.R.attr.state_pressed}, round(c, SURF3, ACCENT, 14));
+        s.addState(new int[]{}, round(c, SURF, LINE, 14));
+        return ripple(c, s, 14);
+    }
+
+    static android.graphics.drawable.Drawable ripple(
+            Context c, android.graphics.drawable.Drawable content, int radiusDp) {
+        android.content.res.ColorStateList tint =
+                android.content.res.ColorStateList.valueOf(Color.argb(70, 233, 58, 75));
+        return new android.graphics.drawable.RippleDrawable(
+                tint, content, round(c, Color.WHITE, 0, radiusDp));
+    }
+
+    /** Pill button background (tabs, top bar, player controls). */
+    static android.graphics.drawable.Drawable pillBg(Context c, boolean selected) {
+        StateListDrawable s = new StateListDrawable();
+        if (selected) {
+            s.addState(new int[]{android.R.attr.state_focused}, round(c, ACCENT, TXT, 999));
+            s.addState(new int[]{android.R.attr.state_hovered}, round(c, ACCENT, TXT, 999));
+            s.addState(new int[]{android.R.attr.state_pressed}, round(c, ACCENT_D, TXT, 999));
+            s.addState(new int[]{}, round(c, ACCENT, 0, 999));
+        } else {
+            s.addState(new int[]{android.R.attr.state_focused}, round(c, SURF2, ACCENT, 999));
+            s.addState(new int[]{android.R.attr.state_hovered}, round(c, SURF2, ACCENT, 999));
+            s.addState(new int[]{android.R.attr.state_pressed}, round(c, SURF3, ACCENT, 999));
+            s.addState(new int[]{}, round(c, SURF, LINE, 999));
+        }
+        return ripple(c, s, 999);
+    }
+
+    /** Selected category: persistent red-tinted surface, focus adds ring. */
+    static android.graphics.drawable.Drawable catBg(Context c, boolean selected) {
+        int selFill = Color.rgb(58, 26, 32);
+        StateListDrawable s = new StateListDrawable();
+        s.addState(new int[]{android.R.attr.state_focused},
+                round(c, selected ? selFill : SURF2, ACCENT, 12));
+        s.addState(new int[]{android.R.attr.state_hovered},
+                round(c, selected ? selFill : SURF2, ACCENT, 12));
+        s.addState(new int[]{android.R.attr.state_pressed}, round(c, SURF3, ACCENT, 12));
+        s.addState(new int[]{}, selected ? round(c, selFill, ACCENT_D, 12)
+                : round(c, Color.TRANSPARENT, 0, 12));
+        return ripple(c, s, 12);
     }
 
     static Button button(Context c, String label) {
         Button b = new Button(c);
-        b.setText(label); b.setTextColor(TXT); b.setTextSize(16);
-        b.setBackground(focusBg(c));
-        b.setPadding(dp(c, 18), dp(c, 10), dp(c, 18), dp(c, 10));
+        b.setText(label); b.setTextColor(TXT); b.setTextSize(15);
+        b.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        b.setBackground(pillBg(c, false));
+        b.setPadding(dp(c, 18), dp(c, 9), dp(c, 18), dp(c, 9));
         b.setAllCaps(false);
+        b.setMinHeight(0); b.setMinimumHeight(0);
+        return b;
+    }
+
+    static Button primaryButton(Context c, String label) {
+        Button b = button(c, label);
+        b.setBackground(pillBg(c, true));
+        b.setTextSize(17);
         return b;
     }
 
     static EditText field(Context c, String hint, boolean password) {
         EditText e = new EditText(c);
-        e.setHint(hint); e.setHintTextColor(DIM); e.setTextColor(TXT); e.setTextSize(17);
-        e.setBackground(focusBg(c));
-        e.setPadding(dp(c, 16), dp(c, 12), dp(c, 16), dp(c, 12));
+        e.setHint(hint); e.setHintTextColor(FAINT); e.setTextColor(TXT); e.setTextSize(16);
+        StateListDrawable s = new StateListDrawable();
+        s.addState(new int[]{android.R.attr.state_focused}, round(c, SURF2, ACCENT, 999));
+        s.addState(new int[]{android.R.attr.state_hovered}, round(c, SURF2, ACCENT, 999));
+        s.addState(new int[]{}, round(c, SURF, LINE, 999));
+        e.setBackground(s);
+        e.setPadding(dp(c, 20), dp(c, 11), dp(c, 20), dp(c, 11));
         e.setSingleLine(true);
         if (password) e.setInputType(android.text.InputType.TYPE_CLASS_TEXT
                 | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         return e;
+    }
+
+    /** Vertical scrim gradient for player overlays. */
+    static GradientDrawable scrim(boolean top) {
+        GradientDrawable g = new GradientDrawable(
+                top ? GradientDrawable.Orientation.TOP_BOTTOM
+                    : GradientDrawable.Orientation.BOTTOM_TOP,
+                new int[]{Color.argb(200, 0, 0, 0), Color.TRANSPARENT});
+        return g;
     }
 
     static void pad(View v, Context c, int dp) {
