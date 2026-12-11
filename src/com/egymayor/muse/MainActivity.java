@@ -36,6 +36,8 @@ import java.util.List;
 public class MainActivity extends Activity {
     private Store store;
     private Account acct;
+    private boolean allMode;
+    private Button acctBtn;
     private Catalogue cat;
     private SearchIndex index;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -53,8 +55,9 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         store = new Store(this);
         acct = store.account();
+        allMode = "all".equals(store.activeId()) && store.accounts().size() > 1;
         if (acct == null) showLogin(); else showHome(true);
-        new Updater(this).autoCheck();
+        if (store.settingBool("auto_update", true)) new Updater(this).autoCheck();
     }
 
     // ---------- Login ----------
@@ -82,8 +85,9 @@ public class MainActivity extends Activity {
             if (a.base().startsWith("http://") && !a.isM3u())
                 Toast.makeText(this, "Note: this server uses plain HTTP; your login travels unencrypted.",
                         Toast.LENGTH_LONG).show();
-            acct = a;
-            store.saveAccount(a);
+            acct = store.upsertAccount(a);
+            allMode = false;
+            store.setActiveId(acct.id);
             showHome(true);
         });
         Button imp = Ui.button(this, "Import accounts from file");
@@ -119,9 +123,11 @@ public class MainActivity extends Activity {
         bar.addView(search, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         Button refresh = Ui.button(this, "⟳");
         refresh.setOnClickListener(v -> loadCatalogue());
-        Button account = Ui.button(this, "Account");
-        account.setOnClickListener(v -> accountDialog());
-        bar.addView(refresh); bar.addView(account);
+        acctBtn = Ui.button(this, acctLabel());
+        acctBtn.setOnClickListener(v -> accountSwitcher());
+        Button settings = Ui.button(this, "⚙ Settings");
+        settings.setOnClickListener(v -> settingsDialog());
+        bar.addView(refresh); bar.addView(acctBtn); bar.addView(settings);
         root.addView(bar);
 
         status = Ui.text(this, "Loading…", 14, Ui.DIM, false);
@@ -192,29 +198,135 @@ public class MainActivity extends Activity {
                 .setNegativeButton("Keep", null).show();
     }
 
+    private String acctLabel() {
+        if (allMode) return "All accounts (" + store.accounts().size() + ") ▾";
+        return (acct == null ? "Account" : acct.name) + " ▾";
+    }
+
+    private Account accountFor(Item it) {
+        for (Account a : store.accounts()) if (a.id.equals(it.acctId)) return a;
+        return acct;
+    }
+
+    private void accountSwitcher() {
+        java.util.List<Account> list = store.accounts();
+        String[] labels = new String[list.size() + 4];
+        labels[0] = (allMode ? "● " : "") + "All accounts combined (" + list.size() + ")";
+        for (int i = 0; i < list.size(); i++) {
+            Account a = list.get(i);
+            labels[i + 1] = (!allMode && acct != null && a.id.equals(acct.id) ? "● " : "")
+                    + a.name + "  ·  " + (a.isM3u() ? "M3U" : a.server);
+        }
+        labels[list.size() + 1] = "＋ Add account";
+        labels[list.size() + 2] = "Import / export / updates…";
+        labels[list.size() + 3] = "Remove an account…";
+        new AlertDialog.Builder(this).setTitle("Switch account")
+                .setItems(labels, (d, w) -> {
+                    if (w == 0) {
+                        allMode = true; store.setActiveId("all");
+                        acctBtn.setText(acctLabel()); loadCatalogue();
+                    } else if (w <= list.size()) {
+                        allMode = false; acct = list.get(w - 1);
+                        store.setActiveId(acct.id);
+                        acctBtn.setText(acctLabel()); loadCatalogue();
+                    } else if (w == list.size() + 1) {
+                        showLogin();
+                    } else if (w == list.size() + 2) {
+                        accountDialog();
+                    } else {
+                        removeAccountDialog(list);
+                    }
+                }).show();
+    }
+
+    private void removeAccountDialog(java.util.List<Account> list) {
+        String[] labels = new String[list.size()];
+        for (int i = 0; i < list.size(); i++) labels[i] = list.get(i).name;
+        new AlertDialog.Builder(this).setTitle("Remove which account?")
+                .setItems(labels, (d, w) -> {
+                    store.removeAccount(list.get(w).id);
+                    acct = store.account();
+                    allMode = "all".equals(store.activeId()) && store.accounts().size() > 1;
+                    if (acct == null) showLogin();
+                    else { acctBtn.setText(acctLabel()); loadCatalogue(); }
+                }).show();
+    }
+
     private void loadCatalogue() {
-        status.setText("Loading catalogue…");
+        status.setText(allMode ? "Loading all accounts…" : "Loading catalogue…");
         final long t0 = System.nanoTime();
+        final java.util.List<Account> targets = allMode
+                ? store.accounts()
+                : java.util.Collections.singletonList(acct);
         new Thread(() -> {
             try {
-                Catalogue c = new Api(acct).load();
-                List<Item> all = new ArrayList<>(c.live.size() + c.vod.size() + c.series.size());
-                all.addAll(c.live); all.addAll(c.vod); all.addAll(c.series);
+                Catalogue merged = new Catalogue();
+                java.util.List<String> errors = new ArrayList<>();
+                java.util.concurrent.ExecutorService pool =
+                        java.util.concurrent.Executors.newFixedThreadPool(
+                                Math.min(4, Math.max(1, targets.size())));
+                java.util.List<java.util.concurrent.Future<?>> jobs = new ArrayList<>();
+                for (Account a : targets) {
+                    jobs.add(pool.submit(() -> {
+                        try {
+                            Catalogue c = new Api(a).load();
+                            synchronized (merged) { mergeInto(merged, c, a); }
+                        } catch (Exception e) {
+                            synchronized (errors) { errors.add(a.name + ": " + friendly(e)); }
+                        }
+                        return null;
+                    }));
+                }
+                for (java.util.concurrent.Future<?> j : jobs) j.get();
+                pool.shutdown();
+                if (merged.live.isEmpty() && merged.vod.isEmpty() && merged.series.isEmpty()
+                        && !errors.isEmpty())
+                    throw new Exception(String.join("; ", errors));
+                List<Item> all = new ArrayList<>(merged.live.size() + merged.vod.size() + merged.series.size());
+                all.addAll(merged.live); all.addAll(merged.vod); all.addAll(merged.series);
                 SearchIndex idx = new SearchIndex(all);
                 long ms = (System.nanoTime() - t0) / 1_000_000;
                 ui.post(() -> {
-                    cat = c; index = idx;
-                    status.setText(c.live.size() + " live · " + c.vod.size() + " movies · "
-                            + c.series.size() + " series · loaded in " + ms + " ms"
-                            + (c.expiry.isEmpty() ? "" : " · expires " + c.expiry));
+                    cat = merged; index = idx;
+                    status.setText(merged.live.size() + " live · " + merged.vod.size() + " movies · "
+                            + merged.series.size() + " series · loaded in " + ms + " ms"
+                            + (allMode ? " · " + targets.size() + " accounts" : "")
+                            + (merged.expiry.isEmpty() ? "" : " · expires " + merged.expiry)
+                            + (errors.isEmpty() ? "" : " · failed: " + String.join("; ", errors)));
                     refreshCats(); refreshItems();
                     itemList.requestFocus();
                 });
             } catch (Exception e) {
                 ui.post(() -> status.setText("Could not load: " + friendly(e)
-                        + "  Press ⟳ to retry, or Account to change login."));
+                        + "  Press ⟳ to retry, or switch account."));
             }
         }, "catalogue").start();
+    }
+
+    private void mergeInto(Catalogue merged, Catalogue c, Account a) {
+        Api api = new Api(a);
+        mergeKind(merged.liveCats, merged.live, c.liveCats, c.live, a, api);
+        mergeKind(merged.vodCats, merged.vod, c.vodCats, c.vod, a, api);
+        mergeKind(merged.serCats, merged.series, c.serCats, c.series, a, api);
+        if (!c.expiry.isEmpty() && merged.expiry.isEmpty()) merged.expiry = c.expiry;
+        if (!c.connections.isEmpty() && merged.connections.isEmpty()) merged.connections = c.connections;
+    }
+
+    private void mergeKind(List<Cat> mCats, List<Item> mItems,
+                           List<Cat> cats, List<Item> items, Account a, Api api) {
+        for (Cat cat : cats) {
+            Cat mc = new Cat();
+            mc.id = a.id + "|" + cat.id;
+            mc.name = allMode ? a.name + " · " + cat.name : cat.name;
+            mc.count = cat.count;
+            mCats.add(mc);
+        }
+        for (Item it : items) {
+            it.acctId = a.id; it.acctName = a.name;
+            it.cat = a.id + "|" + it.cat;
+            it.url = api.streamUrl(it);
+            mItems.add(it);
+        }
     }
 
     private static String friendly(Exception e) {
@@ -269,7 +381,8 @@ public class MainActivity extends Activity {
             String done = store.watched.contains(it.key()) ? " ✓" : "";
             String kind = tab == 3 || !search.getText().toString().isEmpty()
                     ? (it.kind == 0 ? "  · live" : it.kind == 1 ? "  · movie" : "  · series") : "";
-            labels.add(mark + it.name + done + kind);
+            labels.add(mark + it.name + done + kind
+                    + (allMode && it.acctName.length() > 0 ? "  · " + it.acctName : ""));
         }
         itemList.setAdapter(rowAdapter(labels));
     }
@@ -288,9 +401,10 @@ public class MainActivity extends Activity {
     }
 
     private void maybeEpg(Item it) {
-        if (it.kind != 0 || acct.isM3u()) return;
+        Account a = accountFor(it);
+        if (it.kind != 0 || a == null || a.isM3u()) return;
         new Thread(() -> {
-            String epg = new Api(acct).shortEpg(it.id);
+            String epg = new Api(a).shortEpg(it.id);
             if (!epg.isEmpty()) ui.post(() -> status.setText(it.name + " — " + epg));
         }, "epg").start();
     }
@@ -304,7 +418,12 @@ public class MainActivity extends Activity {
         status.setText("Loading episodes…");
         new Thread(() -> {
             try {
-                List<Item> eps = new Api(acct).episodes(series.id);
+                Account a = accountFor(series);
+                List<Item> eps = new Api(a).episodes(series.id);
+                for (Item ep : eps) {
+                    ep.acctId = a.id; ep.acctName = a.name;
+                    ep.url = new Api(a).streamUrl(ep);
+                }
                 ui.post(() -> {
                     if (eps.isEmpty()) { status.setText("No episodes returned for " + series.name); return; }
                     String[] labels = new String[eps.size()];
@@ -321,13 +440,12 @@ public class MainActivity extends Activity {
 
     private void play(Item it, List<Item> siblings) {
         store.addHistory(it.key(), it.name, it.kind);
-        Api api = new Api(acct);
         ArrayList<String> urls = new ArrayList<>(), names = new ArrayList<>(), keys = new ArrayList<>();
         int start = 0;
         for (Item s : siblings) {
             if (s.kind == 2) continue;
             if (s == it) start = urls.size();
-            urls.add(api.streamUrl(s)); names.add(s.name); keys.add(s.key());
+            urls.add(s.url != null && s.url.length() > 0 ? s.url : new Api(accountFor(s)).streamUrl(s)); names.add(s.name); keys.add(s.key());
         }
         Intent i = new Intent(this, PlayerActivity.class);
         i.putStringArrayListExtra("urls", urls);
@@ -375,14 +493,17 @@ public class MainActivity extends Activity {
                 try {
                     JSONObject root = new JSONObject();
                     JSONArray arr = new JSONArray();
-                    JSONObject o = new JSONObject();
-                    o.put("name", acct.name); o.put("server", acct.server);
-                    o.put("user", acct.user); o.put("pass", acct.pass); o.put("m3u", acct.m3u);
-                    arr.put(o); root.put("accounts", arr);
+                    for (Account a : store.accounts()) {
+                        JSONObject o = new JSONObject();
+                        o.put("name", a.name); o.put("server", a.server);
+                        o.put("user", a.user); o.put("pass", a.pass); o.put("m3u", a.m3u);
+                        arr.put(o);
+                    }
+                    root.put("accounts", arr);
                     try (OutputStream os = getContentResolver().openOutputStream(uri)) {
                         os.write(root.toString(2).getBytes(StandardCharsets.UTF_8));
                     }
-                    ui.post(() -> Toast.makeText(this, "Exported 1 account. "
+                    ui.post(() -> Toast.makeText(this, "Exported " + store.accounts().size() + " account(s). "
                             + "It contains plain-text passwords — keep it private.",
                             Toast.LENGTH_LONG).show());
                 } catch (Exception e) {
@@ -475,17 +596,31 @@ public class MainActivity extends Activity {
     }
 
     private void pickImported(java.util.List<Account> list) {
-        if (list.size() == 1) { useImported(list.get(0)); return; }
-        String[] labels = new String[list.size()];
-        for (int i = 0; i < list.size(); i++)
-            labels[i] = list.get(i).name + "  ·  " + (list.get(i).isM3u() ? "M3U" : list.get(i).server);
-        new AlertDialog.Builder(this).setTitle("Import which account?")
-                .setItems(labels, (d, w) -> useImported(list.get(w))).show();
+        java.util.List<Account> saved = new ArrayList<>();
+        for (Account a : list) saved.add(store.upsertAccount(a));
+        if (saved.size() == 1) { useImported(saved.get(0)); return; }
+        String[] labels = new String[saved.size() + 1];
+        labels[0] = "All accounts combined (" + saved.size() + " imported)";
+        for (int i = 0; i < saved.size(); i++)
+            labels[i + 1] = saved.get(i).name + "  ·  "
+                    + (saved.get(i).isM3u() ? "M3U" : saved.get(i).server);
+        new AlertDialog.Builder(this)
+                .setTitle("Imported " + saved.size() + " accounts — open which?")
+                .setItems(labels, (d, w) -> {
+                    if (w == 0) {
+                        allMode = true; store.setActiveId("all");
+                        acct = store.account();
+                        Toast.makeText(this, "Imported " + saved.size() + " accounts",
+                                Toast.LENGTH_SHORT).show();
+                        showHome(true);
+                    } else useImported(saved.get(w - 1));
+                }).show();
     }
 
     private void useImported(Account a) {
+        allMode = false;
         acct = a;
-        store.saveAccount(a);
+        store.setActiveId(a.id);
         Toast.makeText(this, "Imported account: " + a.name, Toast.LENGTH_SHORT).show();
         showHome(true);
     }
@@ -595,6 +730,75 @@ public class MainActivity extends Activity {
         return "Imported " + favAdded + " favourite(s) and " + histAdded
                 + " history entr" + (histAdded == 1 ? "y" : "ies")
                 + ". Nothing already on this box was removed." + extra;
+    }
+
+
+    // ---------- Settings ----------
+    private void settingsDialog() {
+        String[] labels = {
+            "Search for updates",
+            "Automatic update check: " + (store.settingBool("auto_update", true) ? "On" : "Off"),
+            "Buffer size: " + store.setting("buffer", "Auto"),
+            "Live stream format: " + store.setting("live_format", "HLS first"),
+            "Preferred audio language: " + store.setting("audio_lang", "ar"),
+            "Preferred subtitle language: " + store.setting("text_lang", "ar"),
+            "Default playback speed: " + store.setting("speed", "1.0") + "x",
+            "Default aspect: " + store.setting("aspect", "Fit"),
+            "Player name (User-Agent): " + store.setting("ua", "EgyMayorStreamMuse"),
+            "Clear watch history",
+            "Clear favourites",
+            "About EgyMayorStreamMuse",
+        };
+        new AlertDialog.Builder(this).setTitle("Settings")
+                .setItems(labels, (d, w) -> {
+                    switch (w) {
+                        case 0: new Updater(this).check(true); break;
+                        case 1:
+                            store.setSettingBool("auto_update",
+                                    !store.settingBool("auto_update", true));
+                            settingsDialog(); break;
+                        case 2: pickSetting("Buffer size", "buffer",
+                                new String[]{"Small (fast start)", "Auto", "Large (stable)"}); break;
+                        case 3: pickSetting("Live stream format", "live_format",
+                                new String[]{"HLS first", "TS first"}); break;
+                        case 4: pickSetting("Preferred audio language", "audio_lang",
+                                new String[]{"ar", "en", "fr", "tr", "hi", "ur"}); break;
+                        case 5: pickSetting("Preferred subtitle language", "text_lang",
+                                new String[]{"ar", "en", "fr", "tr", "hi", "ur", "off"}); break;
+                        case 6: pickSetting("Default playback speed", "speed",
+                                new String[]{"0.75", "1.0", "1.25", "1.5", "2.0"}); break;
+                        case 7: pickSetting("Default aspect", "aspect",
+                                new String[]{"Fit", "Fill"}); break;
+                        case 8: pickSetting("Player name (User-Agent)", "ua",
+                                new String[]{"EgyMayorStreamMuse", "ExoPlayer", "VLC", "Browser"}); break;
+                        case 9:
+                            store.clearHistory();
+                            Toast.makeText(this, "Watch history cleared", Toast.LENGTH_SHORT).show();
+                            break;
+                        case 10:
+                            store.clearFavs(); refreshItems();
+                            Toast.makeText(this, "Favourites cleared", Toast.LENGTH_SHORT).show();
+                            break;
+                        default:
+                            new AlertDialog.Builder(this).setTitle("EgyMayorStreamMuse")
+                                    .setMessage("Performance-first IPTV player.\n"
+                                            + "Bring your own Xtream Codes or M3U playlist.\n"
+                                            + "Accounts: " + store.accounts().size()
+                                            + (cat == null ? "" : "\nCatalogue: " + cat.live.size()
+                                                    + " live, " + cat.vod.size() + " movies, "
+                                                    + cat.series.size() + " series"))
+                                    .setPositiveButton("OK", null).show();
+                    }
+                })
+                .setNegativeButton("Close", null).show();
+    }
+
+    private void pickSetting(String title, String key, String[] options) {
+        new AlertDialog.Builder(this).setTitle(title)
+                .setItems(options, (d, w) -> {
+                    store.setSetting(key, options[w]);
+                    settingsDialog();
+                }).show();
     }
 
     private LinearLayout col() {

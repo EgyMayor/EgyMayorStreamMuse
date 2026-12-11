@@ -66,29 +66,97 @@ final class Store {
         e.apply();
     }
 
-    void saveAccount(Account a) {
+    // ---- Multiple accounts, encrypted as one JSON array ----
+    java.util.List<Account> accounts() {
+        java.util.List<Account> out = new java.util.ArrayList<>();
+        String enc = sp.getString("accts", null);
+        if (enc != null) {
+            try {
+                JSONArray arr = new JSONArray(decrypt(enc));
+                for (int i = 0; i < arr.length(); i++) out.add(fromJson(arr.getJSONObject(i)));
+                return out;
+            } catch (Exception ignored) { }
+        }
+        Account single = accountLegacy();
+        if (single != null) { out.add(single); saveAccounts(out); }
+        return out;
+    }
+
+    void saveAccounts(java.util.List<Account> list) {
         try {
-            JSONObject o = new JSONObject();
-            o.put("name", a.name); o.put("server", a.server);
-            o.put("user", a.user); o.put("pass", a.pass); o.put("m3u", a.m3u);
-            sp.edit().putString("acct", encrypt(o.toString())).apply();
+            JSONArray arr = new JSONArray();
+            for (Account a : list) arr.put(toJson(a));
+            sp.edit().putString("accts", encrypt(arr.toString())).apply();
         } catch (Exception ignored) { }
     }
 
-    Account account() {
-        String enc = sp.getString("acct", null);
-        if (enc == null) return null;
-        try {
-            JSONObject o = new JSONObject(decrypt(enc));
-            Account a = new Account();
-            a.name = o.optString("name", "My account");
-            a.server = o.optString("server"); a.user = o.optString("user");
-            a.pass = o.optString("pass"); a.m3u = o.optString("m3u");
-            return a;
-        } catch (Exception e) { return null; }
+    private static JSONObject toJson(Account a) throws Exception {
+        JSONObject o = new JSONObject();
+        o.put("id", a.id); o.put("name", a.name); o.put("server", a.server);
+        o.put("user", a.user); o.put("pass", a.pass); o.put("m3u", a.m3u);
+        return o;
     }
 
-    void clearAccount() { sp.edit().remove("acct").apply(); }
+    private static Account fromJson(JSONObject o) {
+        Account a = new Account();
+        a.id = o.optString("id");
+        if (a.id.length() == 0) a.id = newId();
+        a.name = o.optString("name", "My account");
+        a.server = o.optString("server"); a.user = o.optString("user");
+        a.pass = o.optString("pass"); a.m3u = o.optString("m3u");
+        return a;
+    }
+
+    static String newId() {
+        return Long.toString(System.nanoTime(), 36)
+                + Integer.toString((int) (Math.random() * 1_000_000), 36);
+    }
+
+    /** Add or replace (same server+user, or same m3u) an account. Returns it. */
+    Account upsertAccount(Account a) {
+        java.util.List<Account> list = accounts();
+        for (Account e : list) {
+            boolean same = a.isM3u() ? a.m3u.equals(e.m3u)
+                    : a.server.equals(e.server) && a.user.equals(e.user);
+            if (same) { a.id = e.id; list.set(list.indexOf(e), a); saveAccounts(list); return a; }
+        }
+        if (a.id.length() == 0) a.id = newId();
+        list.add(a); saveAccounts(list);
+        return a;
+    }
+
+    void removeAccount(String id) {
+        java.util.List<Account> list = accounts();
+        list.removeIf(a -> a.id.equals(id));
+        saveAccounts(list);
+        if (id.equals(activeId())) setActiveId(list.isEmpty() ? "" : list.get(0).id);
+    }
+
+    String activeId() { return sp.getString("active", ""); }
+    void setActiveId(String id) { sp.edit().putString("active", id).apply(); }
+
+    Account account() {
+        java.util.List<Account> list = accounts();
+        String id = activeId();
+        for (Account a : list) if (a.id.equals(id)) return a;
+        return list.isEmpty() ? null : list.get(0);
+    }
+
+    void saveAccount(Account a) { upsertAccount(a); setActiveId(a.id); }
+
+    void clearAccount() {
+        Account a = account();
+        if (a != null) removeAccount(a.id);
+        sp.edit().remove("acct").apply();
+    }
+
+    private Account accountLegacy() {
+        String enc = sp.getString("acct", null);
+        if (enc == null) return null;
+        try { return fromJson(new JSONObject(decrypt(enc))); }
+        catch (Exception e) { return null; }
+    }
+
 
     // Watch history: newest first, capped at 200 entries.
     static final class Hist {
@@ -138,6 +206,15 @@ final class Store {
         favs.addAll(f); watched.addAll(w);
         saveSet("favs", favs); saveSet("watched", watched);
     }
+
+    void clearHistory() { sp.edit().remove("hist").apply(); }
+    void clearFavs() { favs.clear(); saveSet("favs", favs); }
+
+    // ---- Settings ----
+    String setting(String k, String def) { return sp.getString("set_" + k, def); }
+    void setSetting(String k, String v) { sp.edit().putString("set_" + k, v).apply(); }
+    boolean settingBool(String k, boolean def) { return sp.getBoolean("set_" + k, def); }
+    void setSettingBool(String k, boolean v) { sp.edit().putBoolean("set_" + k, v).apply(); }
 
     // --- Keystore AES-GCM ---
     private SecretKey key() throws Exception {

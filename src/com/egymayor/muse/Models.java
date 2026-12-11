@@ -5,9 +5,9 @@ import java.util.List;
 
 /** Plain data holders. No framework, no allocation-heavy patterns. */
 final class Item {
-    String id = "", name = "", img = "", cat = "", ext = "", url = "";
+    String id = "", name = "", img = "", cat = "", ext = "", url = "", acctId = "", acctName = "";
     int kind; // 0 live, 1 movie, 2 series, 3 episode
-    String key() { return kind + ":" + id; }
+    String key() { return (acctId.length() > 0 ? acctId + ":" : "") + kind + ":" + id; }
 }
 
 final class Cat {
@@ -16,7 +16,7 @@ final class Cat {
 }
 
 final class Account {
-    String name = "My account", server = "", user = "", pass = "", m3u = "";
+    String id = "", name = "My account", server = "", user = "", pass = "", m3u = "";
     boolean isM3u() { return m3u != null && m3u.length() > 0; }
     String base() {
         String s = server.trim();

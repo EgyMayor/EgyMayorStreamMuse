@@ -87,6 +87,13 @@ public class PlayerActivity extends Activity {
         super.onCreate(b);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         store = new Store(this);
+        try { speed = Float.parseFloat(store.setting("speed", "1.0")); }
+        catch (Exception ignored) { }
+        fill = "Fill".equals(store.setting("aspect", "Fit"));
+        String uaName = store.setting("ua", "EgyMayorStreamMuse");
+        for (int i = 0; i < UAS.length; i++)
+            if (UAS[i].toLowerCase(java.util.Locale.US).contains(
+                    uaName.toLowerCase(java.util.Locale.US).split(" ")[0])) uaIdx = i;
         urls = getIntent().getStringArrayListExtra("urls");
         names = getIntent().getStringArrayListExtra("names");
         keys = getIntent().getStringArrayListExtra("keys");
@@ -157,13 +164,16 @@ public class PlayerActivity extends Activity {
                 .setEnableDecoderFallback(true);
         DefaultTrackSelector tracks = new DefaultTrackSelector(this);
         tracks.setParameters(tracks.buildUponParameters()
-                .setPreferredAudioLanguage("ar")
-                .setPreferredTextLanguage("ar")
+                .setPreferredAudioLanguage(store.setting("audio_lang", "ar"))
+                .setPreferredTextLanguage(store.setting("text_lang", "ar"))
                 .setMaxVideoSizeSd()); // cap decode cost on weak boxes; raised below if display is big
         if (getResources().getDisplayMetrics().widthPixels > 1280)
             tracks.setParameters(tracks.buildUponParameters().clearVideoSizeConstraints());
+        String buf = store.setting("buffer", "Auto");
+        int minBuf = buf.startsWith("Small") ? 8000 : buf.startsWith("Large") ? 30000 : 15000;
+        int maxBuf = buf.startsWith("Small") ? 30000 : buf.startsWith("Large") ? 90000 : 50000;
         DefaultLoadControl load = new DefaultLoadControl.Builder()
-                .setBufferDurationsMs(15000, 50000, 1200, 3000)
+                .setBufferDurationsMs(minBuf, maxBuf, 1200, 3000)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build();
         player = new ExoPlayer.Builder(this, renderers)
@@ -222,10 +232,14 @@ public class PlayerActivity extends Activity {
 
     /** Live format variants: HLS, then TS, then bare. VOD: as given. */
     private String variant(String url, int fmt) {
-        if (!live || fmt == 0) return url;
-        if (fmt == 1 && url.endsWith(".m3u8")) return url.substring(0, url.length() - 5) + ".ts";
-        if (fmt == 2 && url.endsWith(".m3u8")) return url.substring(0, url.length() - 5);
-        return url;
+        if (!live) return url;
+        boolean tsFirst = "TS first".equals(store.setting("live_format", "HLS first"));
+        String hls = url, ts = url.endsWith(".m3u8")
+                ? url.substring(0, url.length() - 5) + ".ts" : url;
+        String bare = url.endsWith(".m3u8") ? url.substring(0, url.length() - 5) : url;
+        if (fmt == 0) return tsFirst ? ts : hls;
+        if (fmt == 1) return tsFirst ? hls : ts;
+        return bare;
     }
 
     private void start(int i, boolean fresh) {
