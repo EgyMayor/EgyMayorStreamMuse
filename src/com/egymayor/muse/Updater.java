@@ -49,9 +49,7 @@ final class Updater {
     }
 
     void autoCheck() {
-        long last = sp.getLong("upd_last", 0);
-        if (System.currentTimeMillis() - last < THROTTLE_MS) return;
-        check(false);
+        check(false); // every launch: forced updates must not wait
     }
 
     void check(boolean manual) {
@@ -68,10 +66,7 @@ final class Updater {
                     if (code > cur && !manual) {
                         // Silent background download + verify; only the final
                         // Android install confirmation needs the user.
-                        Toast.makeText(act, "Update " + name
-                                        + " available — downloading…",
-                                Toast.LENGTH_LONG).show();
-                        download(apkUrl, sha);
+                        offer(name, apkUrl, sha);
                     } else if (code > cur) offer(name, apkUrl, sha);
                     else if (manual) Toast.makeText(act,
                             "You have the latest version (" + currentName() + ")",
@@ -97,15 +92,21 @@ final class Updater {
         } catch (Exception e) { return "?"; }
     }
 
+    /** Forced update: old versions cannot be used. Blocking dialog,
+     *  no dismiss, no "Later" — update or close the app. */
     private void offer(String name, String apkUrl, String sha) {
-        new AlertDialog.Builder(act)
-                .setTitle("Update available")
-                .setMessage("Version " + name + " is available (installed: " + currentName() + ").\n\n"
+        AlertDialog d = new AlertDialog.Builder(act)
+                .setTitle("Update required")
+                .setMessage("Version " + name + " is required (installed: " + currentName() + ").\n\n"
+                        + "This old version can no longer be used. "
                         + "Android will ask you to confirm the install. "
                         + "Your accounts and history stay.")
-                .setPositiveButton("Update now", (d, w) -> download(apkUrl, sha))
-                .setNegativeButton("Later", null)
-                .show();
+                .setCancelable(false)
+                .setPositiveButton("Update now", (dlg, w) -> download(apkUrl, sha))
+                .setNegativeButton("Close app", (dlg, w) -> act.finishAffinity())
+                .create();
+        d.setCanceledOnTouchOutside(false);
+        d.show();
     }
 
     private JSONObject fetchInfo() throws Exception {

@@ -57,7 +57,7 @@ public class MainActivity extends Activity {
         acct = store.account();
         allMode = "all".equals(store.activeId()) && store.accounts().size() > 1;
         if (acct == null) showLogin(); else showHome(true);
-        if (store.settingBool("auto_update", true)) new Updater(this).autoCheck();
+        new Updater(this).autoCheck(); // forced update check every launch
     }
 
     // ---------- Login ----------

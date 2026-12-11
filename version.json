@@ -1,8 +1,8 @@
 {
-  "versionCode": 12,
-  "versionName": "0.6.6",
-  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/EgyMayorStreamMuse-v0.6.6.apk",
+  "versionCode": 13,
+  "versionName": "0.6.7",
+  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/EgyMayorStreamMuse-v0.6.7.apk",
   "size": 5918030,
-  "sha256": "106b092a109e245653821e07d5c636feae698769adc7880fe428169a7580953a",
-  "notes": "Hourly update check with visible update notification."
+  "sha256": "4dd50aa03e164966529bf7a770fb44afbfd99989e2ac3e8c03a73de6da1b39a1",
+  "notes": "Forced update: old versions are blocked until updated."
 }
