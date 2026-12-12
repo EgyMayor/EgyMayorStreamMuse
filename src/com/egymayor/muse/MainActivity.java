@@ -16,6 +16,7 @@ import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
@@ -771,6 +772,49 @@ public class MainActivity extends Activity {
         server.requestFocus();
     }
 
+    /** Search field with a small ✕ INSIDE its end (Ahmed's request:
+     *  no separate big Clear button; approved sample shows the ✕
+     *  inside the field at all times). Mouse/touch clickable and
+     *  D-pad focusable with explicit exits (left = field,
+     *  right/down = caller's targets) so it never traps remote
+     *  navigation. */
+    private FrameLayout searchFieldBox(final EditText field,
+                                       int nextRightId, int nextDownId) {
+        FrameLayout box = new FrameLayout(this);
+        field.setPadding(Ui.dp(this, 14), Ui.dp(this, 7),
+                Ui.dp(this, 38), Ui.dp(this, 7)); // room for the ✕
+        box.addView(field, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 38)));
+        final Button x = new Button(this);
+        x.setId(View.generateViewId());
+        x.setText("✕");
+        x.setTextSize(13);
+        x.setTextColor(Ui.DIM);
+        x.setAllCaps(false);
+        x.setSingleLine(true);
+        x.setPadding(0, 0, 0, 0);
+        x.setMinWidth(0); x.setMinimumWidth(0);
+        x.setMinHeight(0); x.setMinimumHeight(0);
+        x.setBackground(Ui.pillBg(this, false));
+        x.setContentDescription("Clear search");
+        x.setFocusable(true);
+        x.setNextFocusLeftId(field.getId());
+        if (nextRightId != View.NO_ID) x.setNextFocusRightId(nextRightId);
+        x.setNextFocusDownId(nextDownId);
+        x.setOnClickListener(v -> { field.setText(""); field.requestFocus(); });
+        FrameLayout.LayoutParams xlp = new FrameLayout.LayoutParams(
+                Ui.dp(this, 30), Ui.dp(this, 30),
+                Gravity.END | Gravity.CENTER_VERTICAL);
+        xlp.rightMargin = Ui.dp(this, 4);
+        box.addView(x, xlp);
+        // D-pad right from the field reaches the ✕ (always shown,
+        // per approved sample); right from the ✕ reaches the next
+        // control via nextRightId set above.
+        x.setVisibility(View.VISIBLE);
+        field.setNextFocusRightId(x.getId());
+        return box;
+    }
+
     // ---------- Home ----------
     private void showHome(boolean load) {
         screen = SCR_HOME;
@@ -790,6 +834,7 @@ public class MainActivity extends Activity {
         final int idCatList = View.generateViewId();
         final int idItemList = View.generateViewId();
         final int idItemGrid = View.generateViewId();
+        final int idSort = View.generateViewId();
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
@@ -865,35 +910,16 @@ public class MainActivity extends Activity {
         // Row 2: category search + list search on the SAME line.
         // Category search sits over the 280dp category column, list
         // search over the items area; both always visible, each with
-        // its own clear button, sort kept at the end of the row.
+        // a small ✕ INSIDE the field (Ahmed: no separate big Clear
+        // buttons — frees width for search and text controls).
         LinearLayout searchRow = new LinearLayout(this);
         searchRow.setOrientation(LinearLayout.HORIZONTAL);
         searchRow.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout catSearchBox = new LinearLayout(this);
-        catSearchBox.setOrientation(LinearLayout.HORIZONTAL);
-        catSearchBox.setGravity(Gravity.CENTER_VERTICAL);
         catSearch = Ui.field(this, "Search categories", false);
         catSearch.setId(idCatSearch);
         catSearch.setNextFocusDownId(idCatList);
         if (restore) catSearch.setText(savedCatSearch);
-        catSearchBox.addView(catSearch, new LinearLayout.LayoutParams(0,
-                Ui.dp(this, 38), 1f));
-        Button clearCat = Ui.button(this, "Clear");
-        clearCat.setId(View.generateViewId());
-        clearCat.setPadding(Ui.dp(this, 10), Ui.dp(this, 6),
-                Ui.dp(this, 10), Ui.dp(this, 6));
-        catSearch.setPadding(Ui.dp(this, 14), Ui.dp(this, 7),
-                Ui.dp(this, 8), Ui.dp(this, 7));
-        clearCat.setNextFocusDownId(idCatList);
-        clearCat.setNextFocusRightId(idSearch);
-        clearCat.setOnClickListener(v -> {
-            catSearch.setText(""); catSearch.requestFocus();
-        });
-        LinearLayout.LayoutParams cclp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38));
-        cclp.leftMargin = Ui.dp(this, 6);
-        catSearchBox.addView(clearCat, cclp);
-        catSearch.setNextFocusRightId(clearCat.getId());
+        FrameLayout catSearchBox = searchFieldBox(catSearch, idSearch, idCatList);
         LinearLayout.LayoutParams csblp = new LinearLayout.LayoutParams(
                 Ui.dp(this, 270), Ui.dp(this, 38));
         csblp.rightMargin = Ui.dp(this, 10); // 270+10 = category column
@@ -903,17 +929,13 @@ public class MainActivity extends Activity {
         search.setNextFocusLeftId(idCatSearch);
         search.setNextFocusDownId(idItemList);
         if (restore) search.setText(savedSearch);
-        searchRow.addView(search, new LinearLayout.LayoutParams(0,
+        // ✕ inside list search; D-pad right from it reaches Sort
+        // (sortBtn id is assigned below via its own focus chain).
+        FrameLayout searchBox = searchFieldBox(search, idSort, idItemList);
+        searchRow.addView(searchBox, new LinearLayout.LayoutParams(0,
                 Ui.dp(this, 38), 1f));
-        Button clearSearch = Ui.button(this, "Clear");
-        clearSearch.setNextFocusLeftId(idSearch);
-        clearSearch.setNextFocusDownId(idItemList);
-        clearSearch.setOnClickListener(v -> { search.setText(""); search.requestFocus(); });
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38));
-        clp.leftMargin = Ui.dp(this, 8);
-        searchRow.addView(clearSearch, clp);
         sortBtn = Ui.button(this, sortLabel());
+        sortBtn.setId(idSort);
         sortBtn.setContentDescription(sortLabel());
         sortBtn.setNextFocusLeftId(idSearch);
         sortBtn.setNextFocusDownId(idItemList);
