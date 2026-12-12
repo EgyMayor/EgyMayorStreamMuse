@@ -1011,9 +1011,14 @@ final class Db extends SQLiteOpenHelper {
         List<Cat> out = new ArrayList<>();
         List<String> args = codesFor(acctIds);
         args.add(String.valueOf(kind));
+        // Categories follow the user's server order (acctIds is in
+        // that order), then provider seq inside each server.
+        if (acctIds.size() > 1) args.addAll(codesFor(acctIds));
         try (Cursor c = getReadableDatabase().rawQuery(
                 "SELECT acctId,id,name,count,parent FROM cats WHERE acctId IN (" + marks(acctIds.size())
-                        + ") AND kind=? ORDER BY acctId,seq", args.toArray(new String[0]))) {
+                        + ") AND kind=? ORDER BY "
+                        + ScrollLogic.acctOrderCase(acctIds.size())
+                        + ",seq", args.toArray(new String[0]))) {
             while (c.moveToNext()) {
                 Cat cat = new Cat();
                 String real = acctFor(c.getString(0));
@@ -1031,7 +1036,11 @@ final class Db extends SQLiteOpenHelper {
 
     /** A paged query: where-clause + args + order, executed per page. */
     static final class Query {
-        String where; List<String> args; String order = "acctId,seq";
+        String where; List<String> args;
+        /** "@ACCT@" = user's server order (see acctOrder). */
+        String order = "@ACCT@,seq";
+        /** Real account ids in user server order. */
+        List<String> acctOrder = new ArrayList<>();
     }
 
     long count(Query q) {
@@ -1048,10 +1057,17 @@ final class Db extends SQLiteOpenHelper {
     List<Item> page(Query q, int offset, int limit) {
         List<Item> out = new ArrayList<>();
         List<String> args = translateArgs(q.args);
+        String order = q.order;
+        if (order.contains("@ACCT@")) {
+            int n = q.acctOrder == null ? 0 : q.acctOrder.size();
+            order = order.replace("@ACCT@",
+                    ScrollLogic.acctOrderCase(n));
+            if (n > 1) args.addAll(codesFor(q.acctOrder));
+        }
         args.add(String.valueOf(limit)); args.add(String.valueOf(offset));
         try (Cursor c = getReadableDatabase().rawQuery(
                 "SELECT acctId,kind,id,name,img,cat,ext,url,archive,rating FROM items WHERE "
-                        + q.where + " ORDER BY " + q.order + " LIMIT ? OFFSET ?",
+                        + q.where + " ORDER BY " + order + " LIMIT ? OFFSET ?",
                 args.toArray(new String[0]))) {
             while (c.moveToNext()) out.add(read(c));
         }

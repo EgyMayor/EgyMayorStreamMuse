@@ -739,6 +739,21 @@ public final class LogicTest {
                 && ScrollLogic.accountMoveTarget(1, 1, 3) == 2
                 && ScrollLogic.accountMoveTarget(0, -1, 3) == -1
                 && ScrollLogic.accountMoveTarget(2, 1, 3) == -1);
+        check("server click menu open/edit/order/delete",
+                java.util.Arrays.equals(ScrollLogic.serverMenuItems(),
+                        new String[]{"Open", "Edit", "\u2191 Move up",
+                                "\u2193 Move down", "Delete"})
+                && ScrollLogic.serverPositionLabel(4, 7).equals("5 of 7")
+                && ScrollLogic.serverPositionLabel(0, 7).equals("1 of 7")
+                && ScrollLogic.serverPositionLabel(6, 7).equals("7 of 7")
+                && ScrollLogic.serverPositionLabel(9, 7).equals("7 of 7")
+                && ScrollLogic.serverPositionLabel(0, 0).isEmpty());
+        check("server order drives category/item SQL order",
+                ScrollLogic.acctOrderCase(1).equals("acctId")
+                && ScrollLogic.acctOrderCase(0).equals("acctId")
+                && ScrollLogic.acctOrderCase(3).equals(
+                        "CASE acctId WHEN ? THEN 0 WHEN ? THEN 1"
+                        + " WHEN ? THEN 2 ELSE 3 END"));
         check("focus outline only, transparent fill everywhere",
                 ThemeLogic.focusFillAlpha() == 0);
 

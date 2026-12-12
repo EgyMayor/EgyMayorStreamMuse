@@ -2432,14 +2432,14 @@ public class MainActivity extends Activity {
     private void accountSwitcher() {
         java.util.List<Account> list = store.accounts();
         new Thread(() -> {
-            String[] labels = new String[list.size() + 4];
+            String[] labels = new String[list.size() + 3];
             labels[0] = (allMode ? "● " : "") + "All accounts combined (" + list.size() + ")";
             for (int i = 0; i < list.size(); i++) {
                 Account a = list.get(i);
                 long upd = db.lastRefresh(a.id);
                 String[] meta = db.meta(a.id);
                 labels[i + 1] = (!allMode && acct != null && a.id.equals(acct.id) ? "● " : "")
-                        + a.name
+                        + (i + 1) + ". " + a.name
                         + (upd > 0 ? "  ·  updated " + ageText(upd) : "  ·  never updated")
                         + (!meta[0].isEmpty() ? "  ·  expires " + meta[0] : "")
                         + (!Api.expiryWarning(meta[0]).isEmpty()
@@ -2453,152 +2453,120 @@ public class MainActivity extends Activity {
     private void showAccountSwitcher(java.util.List<Account> list, String[] labels) {
         labels[list.size() + 1] = "＋ Add account";
         labels[list.size() + 2] = "Import / export / updates…";
-        labels[list.size() + 3] = "Manage accounts (edit / reorder / remove)…";
         Ui.showCyclic(Ui.dialog(this).setTitle("Switch account")
                 .setItems(labels, (d, w) -> {
                     if (w == 0) {
                         allMode = true; store.setActiveId("all");
                         onAccountSwitched();
                     } else if (w <= list.size()) {
-                        allMode = false; acct = list.get(w - 1);
-                        store.setActiveId(acct.id);
-                        onAccountSwitched();
+                        // Click a server -> its menu (Open / Edit /
+                        // Move up / Move down / Delete), resolved
+                        // by id so a reorder can never act stale.
+                        serverMenu(list.get(w - 1).id, false, null);
                     } else if (w == list.size() + 1) {
                         showLogin();
-                    } else if (w == list.size() + 2) {
-                        accountDialog();
                     } else {
-                        manageAccountsDialog();
+                        accountDialog();
                     }
                 }));
     }
 
 
-    /** Account manager: select / edit / move up / move down /
-     *  remove per account. Buttons = mouse, remote, touch.
-     *  Order persists in the encrypted accounts JSON. */
-    private void manageAccountsDialog() {
-        android.widget.ScrollView scroll =
-                new android.widget.ScrollView(this);
-        scroll.setFillViewport(true);
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(Ui.dp(this, 16), Ui.dp(this, 10),
-                Ui.dp(this, 16), Ui.dp(this, 10));
-        scroll.addView(box);
-        final android.app.AlertDialog[] ref =
-                new android.app.AlertDialog[1];
-        final Runnable[] rebuild = new Runnable[1];
-        rebuild[0] = () -> {
-            box.removeAllViews();
-            java.util.List<Account> list = store.accounts();
-            if (list.isEmpty())
-                box.addView(Ui.text(this, "No accounts yet.", 15,
-                        Ui.DIM, false));
-            for (int i = 0; i < list.size(); i++) {
-                Account a = list.get(i);
-                final int pos = i;
-                LinearLayout row = new LinearLayout(this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setBackground(Ui.focusBg(this));
-                row.setPadding(Ui.dp(this, 12), Ui.dp(this, 6),
-                        Ui.dp(this, 8), Ui.dp(this, 6));
-                boolean active = !allMode && acct != null
-                        && a.id.equals(acct.id);
-                TextView name = Ui.text(this,
-                        (active ? "● " : "") + (pos + 1) + ". "
-                                + a.name, 14, Ui.TXT, true);
-                name.setSingleLine(true);
-                name.setEllipsize(
-                        android.text.TextUtils.TruncateAt.END);
-                row.addView(name, new LinearLayout.LayoutParams(0,
-                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                String[][] acts = {{"Select"}, {"Edit"},
-                        {"↑ Up"}, {"↓ Down"}, {"Remove"}};
-                for (int k = 0; k < acts.length; k++) {
-                    final int act = k;
-                    Button b = headerBtn(acts[k][0]);
-                    b.setTextSize(11.5f);
-                    if ((act == 2 && pos == 0)
-                            || (act == 3 && pos == list.size() - 1))
-                        b.setEnabled(false);
-                    b.setOnClickListener(v -> {
-                        if (act == 0) {
-                            allMode = false; acct = a;
-                            store.setActiveId(a.id);
-                            if (ref[0] != null) ref[0].dismiss();
-                            if (screen == SCR_HOME)
-                                onAccountSwitched();
-                            else Toast.makeText(this,
-                                    "Selected " + a.name,
-                                    Toast.LENGTH_SHORT).show();
-                        } else if (act == 1) {
-                            if (ref[0] != null) ref[0].dismiss();
-                            showLogin(a);
-                        } else if (act == 2 || act == 3) {
-                            if (store.moveAccount(a.id,
-                                    act == 2 ? -1 : 1)) {
-                                acctNames.clear();
-                                rebuild[0].run();
-                                // Keep focus on the moved row's
-                                // same button (remote continuity).
-                                int np = ScrollLogic.accountMoveTarget(
-                                        pos, act == 2 ? -1 : 1,
-                                        list.size());
-                                if (np >= 0 && np < box.getChildCount()) {
-                                    View r = box.getChildAt(np);
-                                    if (r instanceof ViewGroup
-                                            && ((ViewGroup) r)
-                                                    .getChildCount()
-                                                    > act + 1)
-                                        ((ViewGroup) r).getChildAt(
-                                                act + 1).requestFocus();
-                                }
-                                if (acctBtn != null)
-                                    acctBtn.setText(acctLabel());
-                            }
-                        } else {
-                            Ui.dialog(this)
-                                    .setTitle("Remove " + a.name + "?")
-                                    .setMessage("Its saved lists are "
-                                            + "deleted. Favourites/"
-                                            + "history keys are kept.")
-                                    .setPositiveButton("Remove",
-                                            (d2, w2) -> {
-                                                if (ref[0] != null)
-                                                    ref[0].dismiss();
-                                                removeAccount(a);
-                                            })
-                                    .setNegativeButton("Cancel", null)
-                                    .show();
-                        }
-                    });
-                    LinearLayout.LayoutParams blp =
-                            new LinearLayout.LayoutParams(
-                                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                                    Ui.dp(this, 34));
-                    blp.leftMargin = Ui.dp(this, 6);
-                    row.addView(b, blp);
-                }
-                LinearLayout.LayoutParams rlp =
-                        new LinearLayout.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.WRAP_CONTENT);
-                rlp.bottomMargin = Ui.dp(this, 6);
-                box.addView(row, rlp);
+    /** Server menu (Ahmed 2026-12-12): clicking a server in
+     *  Switch account opens Open / Edit / \u2191 Move up /
+     *  \u2193 Move down / Delete. Order persists in the encrypted
+     *  accounts JSON and drives All-accounts order. Move reopens
+     *  the menu so several steps are one flow; Back returns to
+     *  the switcher in the new order; system Back just closes.
+     *  Mouse, remote and touch all use the same dialog list. */
+    private void serverMenu(String id, boolean fromQuran,
+            Button quranBtn) {
+        java.util.List<Account> list = store.accounts();
+        Account found = null; int pos = -1;
+        for (int i = 0; i < list.size(); i++)
+            if (list.get(i).id.equals(id)) {
+                found = list.get(i); pos = i; break;
             }
-            Button add = Ui.button(this, "＋ Add account");
-            add.setOnClickListener(v -> {
-                if (ref[0] != null) ref[0].dismiss();
-                showLogin();
-            });
-            box.addView(add);
-        };
-        rebuild[0].run();
-        ref[0] = Ui.dialog(this).setTitle("Manage accounts")
-                .setView(scroll)
-                .setNegativeButton("Close", null).show();
+        if (found == null) {
+            Toast.makeText(this, "That server is gone.",
+                    Toast.LENGTH_SHORT).show();
+            if (fromQuran && quranBtn != null)
+                quranAccountSwitcher(quranBtn);
+            else accountSwitcher();
+            return;
+        }
+        final Account a = found; final int at = pos;
+        final int count = list.size();
+        Ui.showCyclic(Ui.dialog(this)
+                .setTitle(a.name + "  \u00b7  "
+                        + ScrollLogic.serverPositionLabel(at, count))
+                .setItems(ScrollLogic.serverMenuItems(), (d, w) -> {
+                    if (w == 0) { // Open
+                        allMode = false; acct = a;
+                        store.setActiveId(a.id);
+                        if (fromQuran) {
+                            if (quranBtn != null)
+                                quranBtn.setText(acctLabel());
+                            Toast.makeText(this, "Selected " + a.name
+                                    + " \u2014 Quran keeps working.",
+                                    Toast.LENGTH_SHORT).show();
+                        } else onAccountSwitched();
+                    } else if (w == 1) { // Edit (id + order stay)
+                        showLogin(a);
+                    } else if (w == 2 || w == 3) { // order up/down
+                        int dir = w == 2 ? -1 : 1;
+                        int target = ScrollLogic.accountMoveTarget(
+                                at, dir, count);
+                        if (target < 0) {
+                            Toast.makeText(this, dir < 0
+                                    ? "Already first." : "Already last.",
+                                    Toast.LENGTH_SHORT).show();
+                        } else if (store.moveAccount(a.id, dir)) {
+                            acctNames.clear();
+                            // Server order = category/item order
+                            // everywhere: drop cached category
+                            // lists and re-query in the new order
+                            // behind the menu, keeping the window.
+                            catsCache.clear();
+                            catsTotalCache.clear();
+                            if (screen == SCR_HOME) {
+                                preserveNextBind = true;
+                                restoreOffset = baseOffset;
+                                refreshCats();
+                                refreshItems();
+                            }
+                            if (acctBtn != null)
+                                acctBtn.setText(acctLabel());
+                            if (quranBtn != null)
+                                quranBtn.setText(acctLabel());
+                            Toast.makeText(this, a.name + " \u00b7 "
+                                    + ScrollLogic.serverPositionLabel(
+                                            target, count),
+                                    Toast.LENGTH_SHORT).show();
+                        }
+                        serverMenu(a.id, fromQuran, quranBtn);
+                    } else { // Delete, confirmed
+                        Ui.dialog(this)
+                                .setTitle("Delete " + a.name + "?")
+                                .setMessage("Its saved lists are "
+                                        + "deleted. Favourites/"
+                                        + "history keys are kept.")
+                                .setPositiveButton("Delete", (d2, w2) -> {
+                                    removeAccount(a);
+                                    if (fromQuran && quranBtn != null)
+                                        quranBtn.setText(acctLabel());
+                                })
+                                .setNegativeButton("Cancel", (d2, w2) ->
+                                        serverMenu(a.id, fromQuran,
+                                                quranBtn))
+                                .show();
+                    }
+                })
+                .setNegativeButton("Back", (d, w) -> {
+                    if (fromQuran && quranBtn != null)
+                        quranAccountSwitcher(quranBtn);
+                    else accountSwitcher();
+                }));
     }
 
     private void removeAccountDialog(java.util.List<Account> list) {
@@ -2629,7 +2597,9 @@ public class MainActivity extends Activity {
         selCat = null; selSpecial = 0; catStateSeq++;
         clearSavedHomeState();
         if (acct == null) showQuran();
-        else if (screen == SCR_HOME) {
+        else if (screen == SCR_QURAN) {
+            // Stay on Quran; caller relabels its account button.
+        } else if (screen == SCR_HOME) {
             if (acctBtn != null) acctBtn.setText(acctLabel());
             invalidateCats();
             refreshCats(); refreshItems();
@@ -3629,12 +3599,15 @@ public class MainActivity extends Activity {
             args.addAll(dupArgs);
         }
         q.where = w.toString(); q.args = args;
+        // @ACCT@ = user's server order: All-accounts lists group
+        // by server in that order (categories too, Db.cats).
+        q.acctOrder = new ArrayList<>(ids);
         switch (store.setting("sort", "Provider order")) {
-            case "A–Z": q.order = "coalesce(nullif(nameNorm,''),lower(name)),acctId,seq"; break;
-            case "Z–A": q.order = "coalesce(nullif(nameNorm,''),lower(name)) DESC,acctId,seq"; break;
-            case "Channel number": q.order = "acctId,seq"; break; // provider seq = channel no.
-            case "Newest added": q.order = "seq DESC,acctId"; break;
-            default: q.order = "acctId,seq";
+            case "A–Z": q.order = "coalesce(nullif(nameNorm,''),lower(name)),@ACCT@,seq"; break;
+            case "Z–A": q.order = "coalesce(nullif(nameNorm,''),lower(name)) DESC,@ACCT@,seq"; break;
+            case "Channel number": q.order = "@ACCT@,seq"; break; // provider seq = channel no.
+            case "Newest added": q.order = "seq DESC,@ACCT@"; break;
+            default: q.order = "@ACCT@,seq";
         }
         return q;
     }
@@ -7389,34 +7362,28 @@ public class MainActivity extends Activity {
     /** Account switch from MP3Quran: relabel only, tab unaffected. */
     private void quranAccountSwitcher(Button btn) {
         java.util.List<Account> list = store.accounts();
-        String[] labels = new String[list.size() + 3];
+        String[] labels = new String[list.size() + 2];
         labels[0] = (allMode ? "● " : "") + "All accounts combined ("
                 + list.size() + ")";
         for (int i = 0; i < list.size(); i++)
             labels[i + 1] = (!allMode && acct != null
                     && list.get(i).id.equals(acct.id) ? "● " : "")
-                    + list.get(i).name;
+                    + (i + 1) + ". " + list.get(i).name;
         labels[list.size() + 1] = "＋ Add account";
-        labels[list.size() + 2] = "Manage accounts (edit / reorder / remove)…";
         Ui.showCyclic(Ui.dialog(this).setTitle("Switch account")
                 .setItems(labels, (d, w) -> {
                     if (w == 0) {
                         allMode = true; store.setActiveId("all");
+                        btn.setText(acctLabel());
+                        Toast.makeText(this,
+                                "MP3Quran does not need an account \u2014 "
+                                + "it keeps working as-is.",
+                                Toast.LENGTH_SHORT).show();
                     } else if (w <= list.size()) {
-                        allMode = false; acct = list.get(w - 1);
-                        store.setActiveId(acct.id);
-                    } else if (w == list.size() + 2) {
-                        manageAccountsDialog();
-                        return;
+                        serverMenu(list.get(w - 1).id, true, btn);
                     } else {
                         showLogin();
-                        return;
                     }
-                    btn.setText(acctLabel());
-                    Toast.makeText(this,
-                            "MP3Quran does not need an account — "
-                            + "it keeps working as-is.",
-                            Toast.LENGTH_SHORT).show();
                 }));
     }
 

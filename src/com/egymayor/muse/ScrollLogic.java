@@ -243,6 +243,34 @@ public final class ScrollLogic {
         int j = pos + (dir < 0 ? -1 : 1);
         return pos >= 0 && j >= 0 && j < count ? j : -1;
     }
+    /** Clicking a server in Switch account opens this menu
+     *  (Ahmed 2026-12-12): open / edit / order / delete in one
+     *  place, no separate Manage screen to hunt for. */
+    public static String[] serverMenuItems() {
+        return new String[]{"Open", "Edit", "\u2191 Move up",
+                "\u2193 Move down", "Delete"};
+    }
+    /** SQL order key honouring the USER's server order (Ahmed
+     *  2026-12-12: server order affects category order
+     *  everywhere). acctId holds short internal codes whose
+     *  alphabetical order is NOT the user's order, so ORDER BY
+     *  acctId grouped categories/items by code. Caller binds one
+     *  code per WHEN, in server order. Single server: plain
+     *  acctId, no sort cost. */
+    public static String acctOrderCase(int count) {
+        if (count <= 1) return "acctId";
+        StringBuilder sb = new StringBuilder("CASE acctId");
+        for (int i = 0; i < count; i++)
+            sb.append(" WHEN ? THEN ").append(i);
+        return sb.append(" ELSE ").append(count).append(" END")
+                .toString();
+    }
+    /** "5 of 7" position label for the server menu title. */
+    public static String serverPositionLabel(int pos, int count) {
+        if (count <= 0) return "";
+        int p = Math.max(0, Math.min(pos, count - 1));
+        return (p + 1) + " of " + count;
+    }
     /** Guaranteed press decision on ACTION_UP, by identity
      *  captured at ACTION_DOWN: 0 none (scroll/cancel),
      *  1 click, 2 long-press. Android's own click delivery was
