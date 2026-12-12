@@ -49,15 +49,30 @@ final class Ui {
         return round(c, fill, stroke, 12);
     }
 
+    // Drawable templates are built ONCE and cloned via ConstantState:
+    // building StateList+Ripple+Gradient drawables per row bind (the
+    // category adapter did it for every visible row, every scroll
+    // frame) is allocation + invalidation churn = visible flicker.
+    private static android.graphics.drawable.Drawable.ConstantState
+            focusTpl, catSelTpl, catTpl, pillSelTpl, pillTpl;
+
+    private static android.graphics.drawable.Drawable clone(
+            android.graphics.drawable.Drawable.ConstantState cs) {
+        return cs == null ? null : cs.newDrawable();
+    }
+
     /** Row/card background: red ring + raised surface on focus/hover,
      *  ripple on touch/mouse press. */
     static android.graphics.drawable.Drawable focusBg(Context c) {
+        if (focusTpl != null) return clone(focusTpl);
         StateListDrawable s = new StateListDrawable();
         s.addState(new int[]{android.R.attr.state_focused}, round(c, SURF2, ACCENT, 14));
         s.addState(new int[]{android.R.attr.state_hovered}, round(c, SURF2, ACCENT, 14));
         s.addState(new int[]{android.R.attr.state_pressed}, round(c, SURF3, ACCENT, 14));
         s.addState(new int[]{}, round(c, SURF, LINE, 14));
-        return ripple(c, s, 14);
+        android.graphics.drawable.Drawable d = ripple(c, s, 14);
+        focusTpl = d.getConstantState();
+        return d;
     }
 
     static android.graphics.drawable.Drawable ripple(
@@ -70,6 +85,8 @@ final class Ui {
 
     /** Pill button background (tabs, top bar, player controls). */
     static android.graphics.drawable.Drawable pillBg(Context c, boolean selected) {
+        if (selected && pillSelTpl != null) return clone(pillSelTpl);
+        if (!selected && pillTpl != null) return clone(pillTpl);
         StateListDrawable s = new StateListDrawable();
         if (selected) {
             s.addState(new int[]{android.R.attr.state_focused}, round(c, ACCENT, TXT, 999));
@@ -82,11 +99,16 @@ final class Ui {
             s.addState(new int[]{android.R.attr.state_pressed}, round(c, SURF3, ACCENT, 999));
             s.addState(new int[]{}, round(c, SURF, LINE, 999));
         }
-        return ripple(c, s, 999);
+        android.graphics.drawable.Drawable d = ripple(c, s, 999);
+        if (selected) pillSelTpl = d.getConstantState();
+        else pillTpl = d.getConstantState();
+        return d;
     }
 
     /** Selected category: persistent red-tinted surface, focus adds ring. */
     static android.graphics.drawable.Drawable catBg(Context c, boolean selected) {
+        if (selected && catSelTpl != null) return clone(catSelTpl);
+        if (!selected && catTpl != null) return clone(catTpl);
         int selFill = Color.rgb(58, 26, 32);
         StateListDrawable s = new StateListDrawable();
         s.addState(new int[]{android.R.attr.state_focused},
@@ -96,7 +118,10 @@ final class Ui {
         s.addState(new int[]{android.R.attr.state_pressed}, round(c, SURF3, ACCENT, 12));
         s.addState(new int[]{}, selected ? round(c, selFill, ACCENT_D, 12)
                 : round(c, Color.TRANSPARENT, 0, 12));
-        return ripple(c, s, 12);
+        android.graphics.drawable.Drawable d = ripple(c, s, 12);
+        if (selected) catSelTpl = d.getConstantState();
+        else catTpl = d.getConstantState();
+        return d;
     }
 
     static Button button(Context c, String label) {
@@ -104,9 +129,9 @@ final class Ui {
         b.setText(label); b.setTextColor(TXT); b.setTextSize(15);
         b.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         b.setBackground(pillBg(c, false));
-        b.setPadding(dp(c, 18), dp(c, 9), dp(c, 18), dp(c, 9));
+        b.setPadding(dp(c, 16), dp(c, 9), dp(c, 16), dp(c, 9));
         b.setAllCaps(false);
-        b.setMinHeight(0); b.setMinimumHeight(0);
+        b.setMinHeight(dp(c, 44)); b.setMinimumHeight(dp(c, 44));
         return b;
     }
 

@@ -176,6 +176,10 @@ final class Db extends SQLiteOpenHelper {
         private final int kind;
         private final List<Object[]> catBatch = new ArrayList<>();
         private final List<Object[]> itemBatch = new ArrayList<>();
+        // Category item counts tallied during import, so commit does
+        // not run a correlated COUNT(*) per category over items.
+        private final java.util.Map<String, Integer> catCounts =
+                new java.util.HashMap<>();
         private int seq;
         private boolean closed;
         String expiry = "", connections = "";
@@ -210,6 +214,9 @@ final class Db extends SQLiteOpenHelper {
 
         @Override public synchronized void item(Item it) {
             if (closed) return;
+            String ck = it.kind + "|" + (it.cat == null ? "" : it.cat);
+            Integer n = catCounts.get(ck);
+            catCounts.put(ck, n == null ? 1 : n + 1);
             itemBatch.add(new Object[]{it, seq++});
             if (catBatch.size() + itemBatch.size() >= 1000) flush();
         }
@@ -304,16 +311,22 @@ final class Db extends SQLiteOpenHelper {
                                 + " WHERE acctId=? AND kind=?", new String[]{acctId, k});
                     }
                     deleteStagingLocked();
-                    if (kind < 0) {
-                        db.execSQL("UPDATE cats SET count=(SELECT COUNT(*) FROM items"
-                                + " WHERE items.acctId=cats.acctId AND items.kind=cats.kind"
-                                + " AND items.cat=cats.id) WHERE acctId=?",
-                                new String[]{acctId});
-                    } else {
-                        db.execSQL("UPDATE cats SET count=(SELECT COUNT(*) FROM items"
-                                + " WHERE items.acctId=cats.acctId AND items.kind=cats.kind"
-                                + " AND items.cat=cats.id) WHERE acctId=? AND kind=?",
-                                new String[]{acctId, String.valueOf(kind)});
+                    // Counts from the import tally (stored in cats at
+                    // import; the cats query itself is a small indexed
+                    // read). Batched updates, no COUNT joins.
+                    SQLiteStatement upd = db.compileStatement(
+                            "UPDATE cats SET count=? WHERE acctId=?"
+                            + " AND kind=? AND id=?");
+                    for (java.util.Map.Entry<String, Integer> e
+                            : catCounts.entrySet()) {
+                        int bar = e.getKey().indexOf('|');
+                        upd.clearBindings();
+                        upd.bindLong(1, e.getValue());
+                        upd.bindString(2, acctId);
+                        upd.bindLong(3, Long.parseLong(
+                                e.getKey().substring(0, bar)));
+                        upd.bindString(4, e.getKey().substring(bar + 1));
+                        upd.executeUpdateDelete();
                     }
                     // Never wipe known expiry/connections with an
                     // empty auth result (auth may fail while streams
@@ -334,6 +347,7 @@ final class Db extends SQLiteOpenHelper {
                     db.endTransaction();
                 }
             }
+            invalidateTotals();
         }
 
         synchronized void rollback() {
@@ -346,6 +360,7 @@ final class Db extends SQLiteOpenHelper {
     }
 
     void deleteAccount(String acctId) {
+        invalidateTotals();
         synchronized (WRITE_LOCK) {
             SQLiteDatabase db = getWritableDatabase();
             db.delete("items", "acctId=?", new String[]{acctId});
@@ -458,13 +473,57 @@ final class Db extends SQLiteOpenHelper {
         }
     }
 
+    // Totals cache: COUNT(*) GROUP BY over 100k+ rows ran on EVERY
+    // publish AND every refreshCats (several times a second during a
+    // parallel refresh), contending with the writers. Cache per
+    // account-set; invalidated by any catalogue write below.
+    private final java.util.Map<String, long[]> totalsCache =
+            new java.util.HashMap<>();
+
+    void invalidateTotals() {
+        synchronized (totalsCache) { totalsCache.clear(); }
+        synchronized (perAcctCache) { perAcctCache.clear(); }
+    }
+
+    private final java.util.Map<String, java.util.Map<String, Long>>
+            perAcctCache = new java.util.HashMap<>();
+
+    /** Per-account item count for one kind (status row), cached. */
+    java.util.Map<String, Long> countsByAccount(
+            java.util.List<String> acctIds, int kind) {
+        String key = kind + "|" + String.join(",", acctIds);
+        synchronized (perAcctCache) {
+            java.util.Map<String, Long> hit = perAcctCache.get(key);
+            if (hit != null) return new java.util.HashMap<>(hit);
+        }
+        java.util.Map<String, Long> out = new java.util.HashMap<>();
+        java.util.List<String> args = new java.util.ArrayList<>(acctIds);
+        args.add(String.valueOf(kind));
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT acctId,COUNT(*) FROM items WHERE acctId IN ("
+                + marks(acctIds.size()) + ") AND kind=? GROUP BY acctId",
+                args.toArray(new String[0]))) {
+            while (c.moveToNext()) out.put(c.getString(0), c.getLong(1));
+        } catch (Exception ignored) { }
+        synchronized (perAcctCache) {
+            perAcctCache.put(key, new java.util.HashMap<>(out));
+        }
+        return out;
+    }
+
     long[] totals(List<String> acctIds) {
+        String key = String.join(",", acctIds);
+        synchronized (totalsCache) {
+            long[] hit = totalsCache.get(key);
+            if (hit != null) return hit.clone();
+        }
         long[] out = new long[3];
         try (Cursor c = getReadableDatabase().rawQuery(
                 "SELECT kind,COUNT(*) FROM items WHERE acctId IN (" + marks(acctIds.size())
                         + ") GROUP BY kind", acctIds.toArray(new String[0]))) {
             while (c.moveToNext()) if (c.getInt(0) < 3) out[c.getInt(0)] = c.getLong(1);
         }
+        synchronized (totalsCache) { totalsCache.put(key, out.clone()); }
         return out;
     }
 

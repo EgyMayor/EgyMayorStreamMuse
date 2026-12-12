@@ -176,17 +176,30 @@ final class Learn {
         return key == null ? "" : key.replace(",", "_");
     }
 
-    static List<String> deadKeys(Store st) {
-        List<String> out = new ArrayList<>();
+    // Parsed dead set, cached: isDead() runs on EVERY live row bind,
+    // and re-splitting the preference string per bind was scroll jank.
+    private static String deadRawCache;
+    private static java.util.Set<String> deadSetCache;
+
+    private static synchronized java.util.Set<String> deadSet(Store st) {
         String raw = st.setting("learn_dead", "");
-        if (raw.length() == 0) return out;
-        for (String k : raw.split(",")) if (k.length() > 0) out.add(k);
-        return out;
+        if (deadSetCache == null || !raw.equals(deadRawCache)) {
+            deadRawCache = raw;
+            deadSetCache = new java.util.HashSet<>();
+            if (raw.length() > 0)
+                for (String k : raw.split(","))
+                    if (k.length() > 0) deadSetCache.add(k);
+        }
+        return deadSetCache;
+    }
+
+    static List<String> deadKeys(Store st) {
+        return new ArrayList<>(deadSet(st));
     }
 
     static boolean isDead(Store st, String key) {
         if (key == null || key.length() == 0) return false;
-        return deadKeys(st).contains(deadKey(key));
+        return deadSet(st).contains(deadKey(key));
     }
 
     static int deadCount(Store st) { return deadKeys(st).size(); }
@@ -194,7 +207,10 @@ final class Learn {
     static void markDead(Store st, String key) {
         String k = deadKey(key);
         if (k.length() == 0) return;
-        List<String> list = deadKeys(st);
+        List<String> list = new ArrayList<>();
+        String raw = st.setting("learn_dead", "");
+        if (raw.length() > 0)
+            for (String x : raw.split(",")) if (x.length() > 0) list.add(x);
         list.remove(k);
         list.add(k);
         while (list.size() > DEAD_CAP) list.remove(0);
@@ -202,7 +218,11 @@ final class Learn {
     }
 
     static void clearDead(Store st, String key) {
-        List<String> list = deadKeys(st);
+        if (!isDead(st, key)) return;
+        List<String> list = new ArrayList<>();
+        String raw = st.setting("learn_dead", "");
+        if (raw.length() > 0)
+            for (String x : raw.split(",")) if (x.length() > 0) list.add(x);
         if (list.remove(deadKey(key))) st.setSetting("learn_dead", join(list));
     }
 

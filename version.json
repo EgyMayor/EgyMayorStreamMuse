@@ -1,8 +1,8 @@
 {
-  "versionCode": 27,
-  "versionName": "0.9.7",
-  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/EgyMayorStreamMuse-v0.9.7.apk",
-  "size": 6012238,
-  "sha256": "41e9821ad93768b7c5d791d7fff72059e8aa5b09f270c030b101db93fbd67d8d",
-  "notes": "Playback survival engines/learning, posters fix, preview right column, grid size, silent update check, category reliability, parallel server refresh, full audit fixes."
+  "versionCode": 28,
+  "versionName": "0.9.8",
+  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/EgyMayorStreamMuse-v0.9.8.apk",
+  "size": 6016334,
+  "sha256": "2aebf3b13b9653309d328047fb0859b3cd7bc829b99f5ada06a5722288104c32",
+  "notes": "Scroll flicker fix, faster categories, reliable play press, header/status redesign, look and feel polish."
 }
