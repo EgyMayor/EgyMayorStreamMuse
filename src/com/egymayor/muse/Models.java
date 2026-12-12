@@ -5,7 +5,21 @@ final class Item {
     String id = "", name = "", img = "", cat = "", ext = "", url = "", acctId = "", acctName = "";
     int kind; // 0 live, 1 movie, 2 series, 3 episode
     int archiveDays; double rating; String year = "";
-    String key() { return (acctId.length() > 0 ? acctId + ":" : "") + kind + ":" + id; }
+    private String keyCache, keyAcct, keyId;
+    private int keyKind = -1;
+    /** Cached: key() is called several times per row bind
+     *  (favs/watched/dead/resume) and concat allocated each time.
+     *  Validated against the identity fields, so a mutated item
+     *  can never return a stale key. */
+    String key() {
+        if (keyCache != null && keyKind == kind
+                && keyAcct.equals(acctId) && keyId.equals(id))
+            return keyCache;
+        keyAcct = acctId; keyId = id; keyKind = kind;
+        keyCache = (acctId.length() > 0 ? acctId + ":" : "")
+                + kind + ":" + id;
+        return keyCache;
+    }
 }
 
 final class Cat {

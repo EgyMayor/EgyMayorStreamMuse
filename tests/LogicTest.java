@@ -18,6 +18,7 @@ import java.util.Random;
  *     src/com/egymayor/muse/ScrollLogic.java \
  *     src/com/egymayor/muse/HighlightLogic.java \
      src/com/egymayor/muse/AspectLogic.java \
+     src/com/egymayor/muse/StorageLogic.java \
  *     tests/LogicTest.java
  *   java -cp /tmp/muse-test com.egymayor.muse.LogicTest
  * Exits non-zero if any check fails.
@@ -870,6 +871,133 @@ public final class LogicTest {
                 StartLogic.formatHeadroom(20000000, 8000000).equals("2.5x")
                 && StartLogic.formatHeadroom(0, 8000000).equals("\u2014")
                 && StartLogic.formatHeadroom(20000000, 0).equals("\u2014"));
+
+        System.out.println("Bigger Live preview, list usable (unbuilt, Ahmed)");
+        // 960dp TV box: was ~187dp wide, now 248dp (+33%),
+        // list still 374dp (>= 360dp minimum).
+        check("960dp preview bigger, list >= 360dp",
+                ScrollLogic.previewWidthDp(960) == 248
+                && ScrollLogic.previewWidthDp(960)
+                        > (960 - 338) * 3 / 10
+                && ScrollLogic.previewListWidthDp(960) >= 360);
+        check("1280/1920dp preview is 40%, list usable",
+                ScrollLogic.previewWidthDp(1280) == 376
+                && ScrollLogic.previewListWidthDp(1280) == 566
+                && ScrollLogic.previewWidthDp(1920) == 632
+                && ScrollLogic.previewListWidthDp(1920) == 950);
+        // 900dp: preview grows vs old 30% but list holds 360dp.
+        check("900dp preview grows, list exactly 360dp",
+                ScrollLogic.previewWidthDp(900) == 202
+                && ScrollLogic.previewWidthDp(900)
+                        > (900 - 338) * 3 / 10
+                && ScrollLogic.previewListWidthDp(900) == 360);
+        // Narrow 800dp: old split kept, list not crushed.
+        check("800dp narrow keeps list usable",
+                ScrollLogic.previewWidthDp(800) == 138
+                && ScrollLogic.previewListWidthDp(800) >= 320);
+        check("preview height 16:9, taller than old cap allows",
+                ScrollLogic.previewHeightDp(248, 540) == 139
+                && ScrollLogic.previewHeightDp(632, 1080) == 355
+                && ScrollLogic.previewHeightDp(632, 1080) > 340
+                && ScrollLogic.previewHeightDp(2000, 1080) == 440
+                && ScrollLogic.previewHeightDp(632, 360) == 216
+                && ScrollLogic.previewHeightDp(100, 540) == 110);
+
+        System.out.println("Quran Media3-only, no Built-in -38/0 loop");
+        check("quran ignores manual Built-in setting",
+                StartLogic.engineFor(true, "Built-in", "")
+                        .equals("Media3")
+                && StartLogic.engineFor(true, "Auto", "Built-in")
+                        .equals("Media3")
+                && StartLogic.engineFor(true, null, null)
+                        .equals("Media3"));
+        check("non-quran manual > learned > Media3 first",
+                StartLogic.engineFor(false, "Built-in", "Media3")
+                        .equals("Built-in")
+                && StartLogic.engineFor(false, "Auto", "Built-in")
+                        .equals("Built-in")
+                && StartLogic.engineFor(false, "Auto", "")
+                        .equals("Media3"));
+        check("quran never auto-switches engine, others once",
+                !StartLogic.shouldSwitchEngine(true, false)
+                && !StartLogic.shouldSwitchEngine(true, true)
+                && StartLogic.shouldSwitchEngine(false, false)
+                && !StartLogic.shouldSwitchEngine(false, true));
+        check("quran radio timeouts patient, live IPTV stays fast",
+                StartLogic.startTimeoutMs(true, 1, true) == 12000
+                && StartLogic.startTimeoutMs(true, 2, true) == 8000
+                && StartLogic.startTimeoutMs(false, 1, true) == 20000
+                && StartLogic.startTimeoutMs(true, 1, false) == 5000
+                && StartLogic.connectTimeoutMs(true, true) == 8000
+                && StartLogic.readTimeoutMs(true, true) == 15000
+                && StartLogic.connectTimeoutMs(true, false) == 3500);
+
+        System.out.println("Storage slimming (206 MB catalogue)");
+        String tmdb = "https://image.tmdb.org/t/p/w500/abc123.jpg";
+        String tmdb780 = "https://image.tmdb.org/t/p/w780/abc123.jpg";
+        String https = "https://logo.example.com/ch/1.png";
+        String http = "http://host:8080/live/u/p/123.ts";
+        check("url prefixes compact + roundtrip exactly",
+                StorageLogic.compactUrl(tmdb).length() == tmdb.length() - 35
+                && StorageLogic.expandUrl(StorageLogic.compactUrl(tmdb)).equals(tmdb)
+                && StorageLogic.expandUrl(StorageLogic.compactUrl(tmdb780)).equals(tmdb780)
+                && StorageLogic.expandUrl(StorageLogic.compactUrl(https)).equals(https)
+                && StorageLogic.expandUrl(StorageLogic.compactUrl(http)).equals(http));
+        check("non-prefix + empty + null urls unchanged",
+                StorageLogic.compactUrl("ftp://x/y").equals("ftp://x/y")
+                && StorageLogic.expandUrl("ftp://x/y").equals("ftp://x/y")
+                && StorageLogic.compactUrl("").equals("")
+                && StorageLogic.compactUrl(null).equals("")
+                && StorageLogic.expandUrl(null).equals(""));
+        check("huge inline data poster dropped, small kept",
+                StorageLogic.compactUrl("data:image/png;base64,"
+                        + "A".repeat(2000)).equals("")
+                && StorageLogic.compactUrl("data:image/png;base64,AAAA")
+                        .startsWith("data:"));
+        check("poster cap 8 MB trim 6 MB, sizes human",
+                StorageLogic.POSTER_CAP_BYTES == 8L * 1024 * 1024
+                && StorageLogic.POSTER_TRIM_TO_BYTES == 6L * 1024 * 1024
+                && StorageLogic.POSTER_TRIM_TO_BYTES < StorageLogic.POSTER_CAP_BYTES
+                && StorageLogic.formatBytes(206L * 1024 * 1024).equals("206 MB")
+                && StorageLogic.formatBytes(-1).equals("?"));
+
+        System.out.println("Storage v2 (target total <=56 MB)");
+        check("sparse norm only Arabic/apostrophe",
+                StorageLogic.sparseNorm("Dark Knight", "dark knight").equals("")
+                && StorageLogic.sparseNorm("Ocean's Eleven", "oceans eleven")
+                        .equals("oceans eleven")
+                && StorageLogic.sparseNorm("\u0627\u0644\u0645\u0646\u0634\u0627\u0648\u064a", "x").equals("x")
+                && !StorageLogic.needsNorm(null));
+        check("ext codes + rating tenths roundtrip",
+                StorageLogic.expandExt(StorageLogic.compactExt("MKV")).equals("mkv")
+                && StorageLogic.expandExt(StorageLogic.compactExt("mp4")).equals("mp4")
+                && StorageLogic.expandExt("xyz").equals("xyz")
+                && StorageLogic.compactExt(null).equals("")
+                && StorageLogic.ratingTenths(6.5) == 65
+                && StorageLogic.ratingFromTenths(65) == 6.5
+                && StorageLogic.ratingFromTenths(6.5) == 6.5
+                && StorageLogic.ratingFromTenths(0) == 0);
+        check("tmdb jpg stripped + roundtrip, png kept",
+                StorageLogic.compactUrl(tmdb).length() == tmdb.length() - 35
+                && StorageLogic.expandUrl(StorageLogic.compactUrl(tmdb)).equals(tmdb)
+                && StorageLogic.expandUrl(StorageLogic.compactUrl(
+                        "https://image.tmdb.org/t/p/w500/logo.png"))
+                        .equals("https://image.tmdb.org/t/p/w500/logo.png"));
+
+        System.out.println("Perf formatters + accent/confirm UX");
+        check("rating/clock/grouped formatters exact",
+                ScrollLogic.formatRating(6.04).equals("6.0")
+                && ScrollLogic.formatRating(7.25).equals("7.3")
+                && ScrollLogic.formatRating(10).equals("10.0")
+                && ScrollLogic.formatClockMs(0).equals("0:00")
+                && ScrollLogic.formatClockMs(65_000).equals("1:05")
+                && ScrollLogic.formatClockMs(3_725_000).equals("1:02:05")
+                && ScrollLogic.formatClockMs(-5).equals("0:00")
+                && ScrollLogic.formatGrouped(402097).equals("402,097")
+                && ScrollLogic.formatGrouped(999).equals("999")
+                && ScrollLogic.formatGrouped(1000).equals("1,000")
+                && ScrollLogic.formatGrouped(12345678).equals("12,345,678")
+                && ScrollLogic.formatGrouped(-1234).equals("-1,234"));
 
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");

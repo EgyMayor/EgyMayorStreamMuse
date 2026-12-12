@@ -62,6 +62,10 @@ final class Learn {
     // ---- engine ------------------------------------------------------
     /** Learned engine for an item, then its host; "" when unknown. */
     static String learnedEngine(Store st, String key, String host) {
+        // Quran is Media3-only; a Built-in "win" learned before
+        // that rule (or for an mp3quran host) must not reopen it
+        // on the engine that fails with error -38/0.
+        if (QuranLogic.isQuranKey(key)) return "";
         String e = st.setting("learn_engine_" + san(key), "");
         if (isEngine(e)) return e;
         e = st.setting("learn_engine_host_" + san(host), "");
@@ -86,7 +90,7 @@ final class Learn {
     }
 
     static void rememberEngine(Store st, String key, String host, String engine) {
-        if (!isEngine(engine)) return;
+        if (!isEngine(engine) || QuranLogic.isQuranKey(key)) return;
         st.setSetting("learn_engine_" + san(key), engine);
         if (host != null && host.length() > 0)
             st.setSetting("learn_engine_host_" + san(host), engine);

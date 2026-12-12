@@ -155,6 +155,7 @@ public class PlayerActivity extends Activity {
     // ExoPlayer build fingerprint: rebuild only when one of these changes.
     private int builtUa = -1;
     private boolean builtSw, builtNoRange, probeInstalled;
+    private boolean builtLive, builtQuran;
 
     // Silent-audio probe (Media3 only; see class doc).
     private volatile long probeBytes;
@@ -276,6 +277,7 @@ public class PlayerActivity extends Activity {
         probeInstalled = false; // Main built it without our PCM tap
         builtUa = uaIdx; builtSw = swAudio;
         builtNoRange = Learn.noRange(store, host);
+        builtLive = live; builtQuran = quran;
         applyCushion(false); // retune adopted preview cushion in place
         player.addListener(exoListener);
         player.addAnalyticsListener(analytics);
@@ -709,16 +711,14 @@ public class PlayerActivity extends Activity {
     }
 
     private String chooseEngine() {
-        String mode = store.setting("engine", Learn.ENGINE_AUTO);
-        if (Learn.isEngine(mode)) return mode; // manual choice wins
-        if (quran) return Learn.ENGINE_MEDIA3; // audio-only path
-        String learned = Learn.learnedEngine(store, keys.get(idx), host);
-        if (learned.length() > 0) return learned;
-        // Media3 first for live too: it is the preview engine (picture
-        // already proven there) and Built-in showed black on many
-        // channels while reporting "started". Built-in stays as the
-        // one automatic switch + manual picker choice.
-        return Learn.ENGINE_MEDIA3;
+        // Quran audio is Media3 first and only (Ahmed: Built-in
+        // error -38/0): manual Built-in setting and any learned
+        // Built-in win are ignored for Quran, never a fallback.
+        // Non-Quran: manual > learned > Media3 first (preview
+        // engine, picture proven; Built-in is the one rescue).
+        return StartLogic.engineFor(quran,
+                store.setting("engine", Learn.ENGINE_AUTO),
+                Learn.learnedEngine(store, keys.get(idx), host));
     }
 
     private void startFresh(int i) {
@@ -739,6 +739,7 @@ public class PlayerActivity extends Activity {
 
     /** (Re)start the current item on the current engine/form/UA. */
     private void startEngine() {
+        if (quran) engine = Learn.ENGINE_MEDIA3; // never Built-in
         attemptGen++;
         attemptsThisItem++;
         readyOnce = false;
@@ -960,13 +961,19 @@ public class PlayerActivity extends Activity {
         boolean noRange = Learn.noRange(store, host);
         // Buffer is NOT in the fingerprint: the mutable load control
         // retunes in place, so zapping never rebuilds for buffering.
+        // Live/Quran are part of the fingerprint: timeouts and the
+        // load-control back buffer are baked in at build, so Quran
+        // must not inherit a live IPTV player's tight timeouts
+        // (and vice versa) just because UA/decoder match.
         if (player != null && builtUa == uaIdx && builtSw == swAudio
-                && builtNoRange == noRange)
+                && builtNoRange == noRange && builtLive == live
+                && builtQuran == quran)
             return;
         if (player != null) player.release();
         buildPlayer(noRange);
         builtUa = uaIdx; builtSw = swAudio;
         builtNoRange = noRange;
+        builtLive = live; builtQuran = quran;
         adopted = false;
     }
 
@@ -976,8 +983,8 @@ public class PlayerActivity extends Activity {
         DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
                 .setUserAgent(UAS[uaIdx])
                 .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(StartLogic.connectTimeoutMs(live))
-                .setReadTimeoutMs(StartLogic.readTimeoutMs(live))
+                .setConnectTimeoutMs(StartLogic.connectTimeoutMs(live, quran))
+                .setReadTimeoutMs(StartLogic.readTimeoutMs(live, quran))
                 .setTransferListener(bandwidthMeter.getTransferListener());
         // PCM tap for silent-audio detection: count decoded bytes + peak.
         // Encoded passthrough buffers carry no peak; those are bytes-only.
@@ -1152,7 +1159,18 @@ public class PlayerActivity extends Activity {
             }
         }
         if (hasAudio && !supported && !gaveUp) {
-            if (!autoSwitched) {
+            if (quran && !silentFlipDone) {
+                // Quran never falls back to Built-in (-38/0): flip
+                // the Media3 audio decoder once instead.
+                silentFlipDone = true;
+                swAudio = !swAudio;
+                if (!live) pendingSeekMs = curPosMs();
+                msg.setText("Trying the " + (swAudio
+                        ? "software (FFmpeg)" : "hardware")
+                        + " audio decoder…");
+                startEngine();
+            } else if (StartLogic.shouldSwitchEngine(quran,
+                    autoSwitched)) {
                 msg.setText("This channel's audio codec is not supported here — trying the other engine…");
                 switchEngine("unsupported audio codec");
             } else {
@@ -1207,8 +1225,18 @@ public class PlayerActivity extends Activity {
             return true;
         });
         mp.setOnErrorListener((p, what, extra) -> {
-            if (Learn.ENGINE_BUILTIN.equals(engine) && !gaveUp)
-                ladder("Built-in player error " + what + "/" + extra, KIND_ERROR);
+            if (!Learn.ENGINE_BUILTIN.equals(engine) || gaveUp)
+                return true;
+            if (quran) {
+                // Unreachable by construction; if it ever happens,
+                // go one-way back to Media3 instead of laddering
+                // Built-in error -38/0 in a loop.
+                engine = Learn.ENGINE_MEDIA3;
+                autoSwitched = true;
+                msg.setText("Quran plays on Media3 — retrying…");
+                startEngine();
+            } else ladder("Built-in player error " + what + "/"
+                    + extra, KIND_ERROR);
             return true;
         });
         mp.setOnCompletionListener(p -> {
@@ -1362,15 +1390,22 @@ public class PlayerActivity extends Activity {
                 startEngine();
                 return;
             }
-            if (!autoSwitched) { switchEngine("silent audio"); return; }
+            if (StartLogic.shouldSwitchEngine(quran, autoSwitched)) {
+                switchEngine("silent audio"); return;
+            }
             gaveUp = true;
-            msg.setText("This stream plays without sound on both engines. "
-                    + "Try MENU → Retry, External (VLC/MX) or another channel.");
+            msg.setText(quran
+                    ? "This Quran audio plays without sound on Media3. "
+                        + "Try MENU → Retry or another reciter."
+                    : "This stream plays without sound on both engines. "
+                        + "Try MENU → Retry, External (VLC/MX) or another channel.");
             showBar();
             return;
         }
-        if (kind == KIND_NOPICTURE && !autoSwitched) {
-            switchEngine("no picture");
+        if (kind == KIND_NOPICTURE) {
+            if (StartLogic.shouldSwitchEngine(quran, autoSwitched)) {
+                switchEngine("no picture");
+            } else reconnect("no picture"); // Quran: Media3 retry
             return;
         }
         if (kind == KIND_STALL) {
@@ -1380,7 +1415,10 @@ public class PlayerActivity extends Activity {
             cushionMs = StartLogic.growCushionOnStall(cushionMs);
             applyCushion(true);
             cleanSinceMs = System.currentTimeMillis();
-            if (stallCount >= 2 && !autoSwitched) { switchEngine("repeated stalls"); return; }
+            if (stallCount >= 2 && StartLogic.shouldSwitchEngine(
+                    quran, autoSwitched)) {
+                switchEngine("repeated stalls"); return;
+            } // Quran stalls reconnect on Media3 (cushion grown)
             msg.setText("Stream stalled — reconnecting (buffer auto-grown to "
                     + StartLogic.formatSeconds(cushionMs) + ")…");
             reconnect("stall");
@@ -1402,7 +1440,9 @@ public class PlayerActivity extends Activity {
             startEngine();
             return;
         }
-        if (!autoSwitched) { switchEngine(shortWhy(cleanWhy)); return; }
+        if (StartLogic.shouldSwitchEngine(quran, autoSwitched)) {
+            switchEngine(shortWhy(cleanWhy)); return;
+        } // Quran errors: UA rotation, then bounded reconnect
         if (uaRotations < 2) {
             uaRotations++;
             uaIdx = (uaIdx + 1) % UAS.length;
@@ -1443,6 +1483,20 @@ public class PlayerActivity extends Activity {
     }
 
     private void switchEngine(String why) {
+        if (quran) {
+            // Never toggle Quran into Built-in (error -38/0 loop).
+            // One-way back to Media3 if somehow on Built-in.
+            autoSwitched = true;
+            if (!Learn.ENGINE_MEDIA3.equals(engine)) {
+                engine = Learn.ENGINE_MEDIA3;
+                if (!live && pendingSeekMs == 0)
+                    pendingSeekMs = curPosMs();
+                msg.setText("Quran plays on Media3 — retrying…");
+                updateEngineBtn();
+                startEngine();
+            }
+            return;
+        }
         autoSwitched = true;
         // The other engine gets the preferred form first, not whichever
         // form happened to fail last on this one. Still bounded: the
@@ -1574,7 +1628,8 @@ public class PlayerActivity extends Activity {
         }
         // Never became ready.
         if (!readyOnce && now - startAt
-                > StartLogic.startTimeoutMs(live, attemptsThisItem)) {
+                > StartLogic.startTimeoutMs(live, attemptsThisItem,
+                        quran)) {
             ladder("timed out waiting for the stream", KIND_ERROR);
             return;
         }
@@ -1582,9 +1637,9 @@ public class PlayerActivity extends Activity {
         // Checked BEFORE the playing gate: Built-in reports
         // not-playing while buffering a black picture, and that
         // exempted exactly the black channels from failover.
-        if (StartLogic.shouldFailNoPicture(readyOnce, renderedFrame,
-                hasVideoTrack(), userPaused, playing, buffering,
-                advancingMs > 0, now - readyAt, live)) {
+        if (!quran && StartLogic.shouldFailNoPicture(readyOnce,
+                renderedFrame, hasVideoTrack(), userPaused, playing,
+                buffering, advancingMs > 0, now - readyAt, live)) {
             msg.setText("Black screen — trying the other engine…");
             ladder("no picture", KIND_NOPICTURE);
             return;
@@ -1871,12 +1926,20 @@ public class PlayerActivity extends Activity {
     }
 
     private void pickEngine() {
-        String[] opts = {Learn.ENGINE_AUTO, Learn.ENGINE_MEDIA3, Learn.ENGINE_BUILTIN};
+        // Quran audio is Media3-only (Built-in error -38/0): do
+        // not even offer Built-in here, and a stored Built-in
+        // setting shows as Auto for Quran.
+        String[] opts = quran
+                ? new String[]{Learn.ENGINE_AUTO, Learn.ENGINE_MEDIA3}
+                : new String[]{Learn.ENGINE_AUTO, Learn.ENGINE_MEDIA3,
+                        Learn.ENGINE_BUILTIN};
         String cur = store.setting("engine", Learn.ENGINE_AUTO);
         int sel = 0;
         for (int i = 0; i < opts.length; i++) if (opts[i].equals(cur)) sel = i;
         Ui.showCyclic(Ui.dialog(this).setTitle("Playback engine")
-                .setSingleChoiceItems(new String[]{
+                .setSingleChoiceItems(quran ? new String[]{
+                        "Auto (Media3 for Quran audio)", "Media3"}
+                        : new String[]{
                         "Auto (Media3 first, Built-in rescue, learned per channel)",
                         "Media3", "Built-in (platform player)"}, sel, (d, w) -> {
                     d.dismiss();

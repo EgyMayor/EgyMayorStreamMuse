@@ -327,6 +327,10 @@ final class Updater {
                 postShow();
                 return;
             }
+            // Up to date: the cached update APK/.part (6.5 MB)
+            // must not sit in cache forever (storage slimming).
+            deleteCached();
+            try { partFile().delete(); } catch (Exception ignored) { }
             recordCheck("up to date");
             clearKnown();
             synchronized (Updater.class) { phase = Phase.IDLE; }

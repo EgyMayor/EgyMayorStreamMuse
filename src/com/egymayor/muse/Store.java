@@ -84,13 +84,23 @@ final class Store {
     }
 
     // ---- Multiple accounts, encrypted as one JSON array ----
+    // Blob-keyed cache (other app lesson): accounts() was
+    // decrypting AES-GCM + re-opening KeyStore + JSON-parsing on
+    // EVERY call (~40 sites, incl. twice per status refresh).
+    private String acctsCacheBlob;
+    private java.util.List<Account> acctsCache;
     java.util.List<Account> accounts() {
         java.util.List<Account> out = new java.util.ArrayList<>();
         String enc = sp.getString("accts", null);
+        if (enc != null && enc.equals(acctsCacheBlob)
+                && acctsCache != null)
+            return new java.util.ArrayList<>(acctsCache);
         if (enc != null) {
             try {
                 JSONArray arr = new JSONArray(decrypt(enc));
                 for (int i = 0; i < arr.length(); i++) out.add(fromJson(arr.getJSONObject(i)));
+                acctsCacheBlob = enc;
+                acctsCache = new java.util.ArrayList<>(out);
                 return out;
             } catch (Exception ignored) { }
         }
@@ -113,7 +123,10 @@ final class Store {
             }
             JSONArray arr = new JSONArray();
             for (Account a : list) arr.put(toJson(a));
-            sp.edit().putString("accts", encrypt(arr.toString())).apply();
+            String blob = encrypt(arr.toString());
+            sp.edit().putString("accts", blob).apply();
+            acctsCacheBlob = blob;
+            acctsCache = new java.util.ArrayList<>(list);
         } catch (Exception ignored) { }
     }
 
@@ -244,10 +257,15 @@ final class Store {
         String key = "", name = ""; int kind; long at;
     }
 
+    private String histCacheBlob;
+    private java.util.List<Hist> histCache;
     java.util.List<Hist> history() {
+        String blob = sp.getString("hist", "[]");
+        if (blob.equals(histCacheBlob) && histCache != null)
+            return new java.util.ArrayList<>(histCache);
         java.util.List<Hist> out = new java.util.ArrayList<>();
         try {
-            JSONArray a = new JSONArray(sp.getString("hist", "[]"));
+            JSONArray a = new JSONArray(blob);
             for (int i = 0; i < a.length(); i++) {
                 JSONObject o = a.optJSONObject(i);
                 if (o == null) continue;
@@ -257,6 +275,8 @@ final class Store {
                 out.add(h);
             }
         } catch (Exception ignored) { }
+        histCacheBlob = blob;
+        histCache = new java.util.ArrayList<>(out);
         return out;
     }
 
@@ -280,7 +300,11 @@ final class Store {
             } catch (Exception ignored) { }
             a.put(o);
         }
-        sp.edit().putString("hist", a.toString()).apply();
+        String blob = a.toString();
+        sp.edit().putString("hist", blob).apply();
+        histCacheBlob = blob;
+        histCache = new java.util.ArrayList<>(
+                list.subList(0, Math.min(list.size(), 200)));
     }
 
     void mergeFavsWatched(java.util.Set<String> f, java.util.Set<String> w) {

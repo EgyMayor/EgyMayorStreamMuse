@@ -336,9 +336,43 @@ final class StartLogic {
 
     /** HTTP connect timeout: fail over to next form/engine sooner. */
     static int connectTimeoutMs(boolean live) { return live ? 3500 : 10000; }
+    /** Quran audio hosts (mp3quran servers/CDN) are slower to answer
+     *  than IPTV panels and there is no Built-in rescue for Quran
+     *  (error -38/0), so give Media3 a real chance instead of
+     *  timing out into a dead fallback. */
+    static int connectTimeoutMs(boolean live, boolean quran) {
+        return quran ? 8000 : connectTimeoutMs(live);
+    }
 
     /** HTTP read timeout: a silent segment should not hang 30 s. */
     static int readTimeoutMs(boolean live) { return live ? 6000 : 20000; }
+    static int readTimeoutMs(boolean live, boolean quran) {
+        return quran ? 15000 : readTimeoutMs(live);
+    }
+
+    // ---- engine choice: Quran audio is Media3, always -------------
+    /** Quran (surah MP3 + radio) plays on Media3 first and only:
+     *  the platform Built-in player fails it with error -38/0 on
+     *  Ahmed's box, so a manual Built-in setting, a learned
+     *  Built-in win, or an automatic rescue switch must never put
+     *  Quran on Built-in. Non-Quran keeps manual > learned >
+     *  Media3-first (Built-in is its one rescue switch). */
+    static String engineFor(boolean quran, String manual, String learned) {
+        if (quran) return "Media3";
+        if ("Media3".equals(manual) || "Built-in".equals(manual))
+            return manual;
+        if ("Media3".equals(learned) || "Built-in".equals(learned))
+            return learned;
+        return "Media3";
+    }
+
+    /** Automatic engine switch is armed once, and never for Quran:
+     *  Quran failures retry on Media3 (decoder flip / UA / bounded
+     *  reconnect), never toggle into the Built-in -38/0 loop. */
+    static boolean shouldSwitchEngine(boolean quran,
+            boolean autoSwitched) {
+        return !quran && !autoSwitched;
+    }
 
     /**
      * How long an attempt may take to become ready before the ladder
@@ -354,6 +388,15 @@ final class StartLogic {
         // The ladder + reconnect still bound the total wait.
         if (live) return attempt <= 1 ? 5000 : 3500;
         return attempt <= 1 ? 20000 : 15000;
+    }
+
+    /** Quran radio is "live" but is an MP3/HLS audio stream from a
+     *  slower host, with no Built-in rescue: 5.0s/3.5s killed it
+     *  into the -38/0 fallback. Surahs keep the VOD patience. */
+    static long startTimeoutMs(boolean live, int attempt,
+            boolean quran) {
+        if (quran && live) return attempt <= 1 ? 12000 : 8000;
+        return startTimeoutMs(live, attempt);
     }
 
     /** Media3 load-error retries before surfacing to the ladder.

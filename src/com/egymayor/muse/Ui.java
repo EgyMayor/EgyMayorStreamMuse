@@ -69,6 +69,14 @@ final class Ui {
         return g;
     }
 
+    /** Kill platform default focus highlight (cyan ring): it is a
+     *  SECOND highlight beside our one arbitrated accent outline
+     *  (other app U.noGlow). API 26+; older boxes have no ring. */
+    static void noGlow(View v) {
+        if (v != null && android.os.Build.VERSION.SDK_INT >= 26)
+            v.setDefaultFocusHighlightEnabled(false);
+    }
+
     static GradientDrawable round(Context c, int fill, int stroke) {
         return round(c, fill, stroke, 12);
     }
@@ -101,14 +109,14 @@ final class Ui {
         private final android.graphics.Paint paint =
                 new android.graphics.Paint(
                         android.graphics.Paint.ANTI_ALIAS_FLAG);
-        private boolean focused, checked, drawnOnce;
+        private boolean focused, checked, drawnOnce, pressed;
         private long claimSeq;
         private int alpha = 255;
 
         HighlightDrawable(Context c, int kind, boolean selected) {
             this.kind = kind;
             this.selected = selected;
-            radiusPx = dp(c, 10);
+            radiusPx = dp(c, kind == CAT || kind == ROW ? 6 : 10);
             strokePx = Math.max(2f, dp(c, 2));
             synchronized (LIVE) { LIVE.add(this); }
         }
@@ -173,13 +181,15 @@ final class Ui {
 
         @Override protected boolean onStateChange(int[] state) {
             boolean f = false, active = false;
-            checked = false;
+            checked = false; pressed = false;
             for (int st : state) {
                 if (st == android.R.attr.state_focused) {
                     f = true; active = true;
                 } else if (st == android.R.attr.state_hovered
                         || st == android.R.attr.state_pressed) {
                     active = true;
+                    if (st == android.R.attr.state_pressed)
+                        pressed = true;
                 } else if (st == android.R.attr.state_checked) {
                     checked = true;
                 }
@@ -241,6 +251,11 @@ final class Ui {
             } else {
                 fill = SURF; stroke = LINE;
             }
+            // Pressed feedback distinct from hover/focus outline
+            // (SURF3 fill, never selected fill/ripple): a press must
+            // visibly answer (other app pressed state).
+            if (pressed && mine && !(kind == PILL && sel))
+                fill = SURF3;
             android.graphics.Rect b = getBounds();
             float inset = stroke == 0 ? 0 : strokePx / 2f;
             android.graphics.RectF r = new android.graphics.RectF(
@@ -251,6 +266,19 @@ final class Ui {
                 paint.setColor(fill);
                 paint.setAlpha(alpha);
                 canvas.drawRoundRect(r, radiusPx, radiusPx, paint);
+            }
+            if (stroke != 0 && mine) {
+                // Dark inner edge: accent outline stays readable
+                // over white logos / bright posters (other app).
+                float in2 = inset + strokePx;
+                android.graphics.RectF r2 = new android.graphics.RectF(
+                        b.left + in2, b.top + in2,
+                        b.right - in2, b.bottom - in2);
+                paint.setStyle(android.graphics.Paint.Style.STROKE);
+                paint.setStrokeWidth(Math.max(1f, strokePx / 2f));
+                paint.setColor(Color.argb(160, 0, 0, 0));
+                paint.setAlpha(alpha);
+                canvas.drawRoundRect(r2, radiusPx, radiusPx, paint);
             }
             if (stroke != 0) {
                 paint.setStyle(android.graphics.Paint.Style.STROKE);
@@ -310,6 +338,7 @@ final class Ui {
         b.setEllipsize(android.text.TextUtils.TruncateAt.END);
         b.setMinHeight(dp(c, 38)); b.setMinimumHeight(dp(c, 38));
         b.setMinWidth(0); b.setMinimumWidth(0);
+        noGlow(b);
         return b;
     }
 
@@ -329,6 +358,7 @@ final class Ui {
         e.setPadding(dp(c, 16), dp(c, 7), dp(c, 16), dp(c, 7));
         e.setMinHeight(dp(c, 38)); e.setMinimumHeight(dp(c, 38));
         e.setSingleLine(true);
+        noGlow(e);
         if (password) e.setInputType(android.text.InputType.TYPE_CLASS_TEXT
                 | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         return e;
@@ -419,6 +449,7 @@ final class Ui {
         lv.setFastScrollEnabled(false);
         lv.setFadingEdgeLength(0);
         lv.setOverScrollMode(android.view.View.OVER_SCROLL_NEVER);
+        noGlow(lv);
         lv.setScrollingCacheEnabled(false);
         lv.setAnimationCacheEnabled(false);
         lv.setOnGenericMotionListener((v, e) -> {
@@ -575,6 +606,7 @@ final class Ui {
             b.setMinHeight(dp(c, 44));
             b.setMinimumHeight(dp(c, 44));
             b.setPadding(dp(c, 18), dp(c, 6), dp(c, 18), dp(c, 6));
+            noGlow(b);
         } else if (v instanceof android.widget.SeekBar) {
             tintBar((android.widget.SeekBar) v);
         } else if (v instanceof android.widget.ProgressBar) {
@@ -585,6 +617,21 @@ final class Ui {
             for (int i = 0; i < g.getChildCount(); i++)
                 styleDialogTree(c, g.getChildAt(i), dialogList);
         }
+    }
+
+    /** Destructive confirm with Cancel focused by default, so a
+     *  stray OK press never deletes (other app confirm). */
+    static void confirm(Context c, String title, String msg,
+            String action, Runnable onYes) {
+        android.app.AlertDialog d = dialog(c)
+                .setTitle(title).setMessage(msg)
+                .setPositiveButton(action, (x, w) -> onYes.run())
+                .setNegativeButton("Cancel", null)
+                .create();
+        d.show();
+        android.widget.Button cancel = d.getButton(
+                android.app.AlertDialog.BUTTON_NEGATIVE);
+        if (cancel != null) cancel.requestFocus();
     }
 
     /**

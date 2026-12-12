@@ -39,6 +39,48 @@ public final class ScrollLogic {
         return accountName.trim();
     }
 
+    // ---- Bigger Live preview (Ahmed: "Increase preview in
+    // live"), list kept usable. Was 30% of the space right of
+    // the 280dp categories (list 7 : preview 3), height capped
+    // 340dp — on a 960dp-wide TV box that is only ~187x110dp.
+    // Now 40% (list 6 : preview 4, +33% wide/tall, ~+78% area),
+    // but never so wide that the channel list drops below
+    // 360dp where that is achievable: long channel names plus
+    // the server badge and favourite star must stay readable.
+    // On narrow screens where 360dp list + a decent preview
+    // cannot both fit, fall back to the old 30% split instead
+    // of crushing the list. ----
+    public static final int PREVIEW_MIN_LIST_DP = 360;
+    /** Width right of categories: screen - 280 categories
+     *  - 48 root padding - 10 preview gap. */
+    public static int previewRemainingDp(int widthDp) {
+        return widthDp - 280 - 48 - 10;
+    }
+    public static int previewWidthDp(int widthDp) {
+        int rem = previewRemainingDp(widthDp);
+        if (rem <= 0) return 160;
+        int desired = rem * 2 / 5;               // 40%
+        int capByList = rem - PREVIEW_MIN_LIST_DP;
+        if (capByList >= desired) return desired;
+        if (capByList >= 180) return capByList;  // list = 360dp
+        return Math.max(120, rem * 3 / 10);      // narrow: old split
+    }
+    /** Channel-list width left beside the preview. */
+    public static int previewListWidthDp(int widthDp) {
+        return Math.max(0, previewRemainingDp(widthDp)
+                - previewWidthDp(widthDp));
+    }
+    /** 16:9 preview height; cap raised 340 -> 440dp so wide
+     *  screens actually get the taller picture, and never more
+     *  than 60% of screen height (header/list stay usable). */
+    public static int previewHeightDp(int previewWidthDp,
+            int heightDp) {
+        int cap = 440;
+        if (heightDp > 0) cap = Math.min(cap, heightDp * 3 / 5);
+        return Math.max(110, Math.min(cap,
+                Math.max(0, previewWidthDp) * 9 / 16));
+    }
+
     /** Selection outside the visible window while scrolled deep:
      *  a notify would sync-layout from the stale selection. */
     public static boolean needsRestore(int first, int last,
@@ -237,6 +279,36 @@ public final class ScrollLogic {
     public static boolean quranRowSlim(boolean grid) {
         return quranRowDp(grid) <= (grid ? 76 : 56)
                 && quranTitleDp() + quranSubDp() <= quranRowDp(false);
+    }
+
+    /** Rating 1 decimal without String.format (bind hot path). */
+    public static String formatRating(double r) {
+        long t = Math.round(r * 10);
+        return (t / 10) + "." + Math.abs(t % 10);
+    }
+    /** Resume clock m:ss / h:mm:ss without String.format. */
+    public static String formatClockMs(long ms) {
+        long sec = Math.max(0, ms / 1000);
+        long m = sec / 60, ss = sec % 60;
+        String s2 = ss < 10 ? "0" + ss : "" + ss;
+        if (m < 60) return m + ":" + s2;
+        long mm = m % 60;
+        return (m / 60) + ":" + (mm < 10 ? "0" + mm : "" + mm)
+                + ":" + s2;
+    }
+    /** Grouped count 402,097 without String.format. */
+    public static String formatGrouped(long n) {
+        if (n < 1000 && n > -1000) return "" + n;
+        String digits = "" + Math.abs(n);
+        StringBuilder sb = new StringBuilder();
+        if (n < 0) sb.append('-');
+        int first = digits.length() % 3;
+        if (first > 0) sb.append(digits, 0, first);
+        for (int i = first; i < digits.length(); i += 3) {
+            if (sb.length() > (n < 0 ? 1 : 0)) sb.append(',');
+            sb.append(digits, i, i + 3);
+        }
+        return sb.toString();
     }
 
     /** Paging should load the next page before the user reaches

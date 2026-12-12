@@ -112,6 +112,14 @@ title normalisation), runnable on any JVM:
 javac -encoding UTF-8 -d /tmp/muse-test \
   src/com/egymayor/muse/BackupCrypto.java \
   src/com/egymayor/muse/SearchIndex.java \
+  src/com/egymayor/muse/QuranLogic.java \
+  src/com/egymayor/muse/UpdateLogic.java \
+  src/com/egymayor/muse/StartLogic.java \
+  src/com/egymayor/muse/ThemeLogic.java \
+  src/com/egymayor/muse/ScrollLogic.java \
+  src/com/egymayor/muse/HighlightLogic.java \
+  src/com/egymayor/muse/AspectLogic.java \
+  src/com/egymayor/muse/StorageLogic.java \
   tests/LogicTest.java
 java -cp /tmp/muse-test com.egymayor.muse.LogicTest
 ```

@@ -8,6 +8,21 @@ export PATH="$JAVA_HOME/bin:$PATH"
 SDK="${ANDROID_SDK:-$HOME/workspace/toolchain/sdk}"
 BT="$SDK/build-tools/android-14"
 AJAR="$SDK/platforms/android-34/android.jar"
+# Test gate: pure-logic proofs must pass before any APK is built.
+rm -rf /tmp/muse-test && mkdir -p /tmp/muse-test
+javac -encoding UTF-8 -d /tmp/muse-test \
+  src/com/egymayor/muse/BackupCrypto.java \
+  src/com/egymayor/muse/SearchIndex.java \
+  src/com/egymayor/muse/QuranLogic.java \
+  src/com/egymayor/muse/UpdateLogic.java \
+  src/com/egymayor/muse/StartLogic.java \
+  src/com/egymayor/muse/ThemeLogic.java \
+  src/com/egymayor/muse/ScrollLogic.java \
+  src/com/egymayor/muse/HighlightLogic.java \
+  src/com/egymayor/muse/AspectLogic.java \
+  src/com/egymayor/muse/StorageLogic.java \
+  tests/LogicTest.java
+java -cp /tmp/muse-test com.egymayor.muse.LogicTest
 rm -rf build && mkdir -p build/classes build/dex build/gen
 # Extract AARs
 mkdir -p libs/extracted
@@ -52,7 +67,7 @@ if [ ! -f muse-debug.keystore ]; then
     -storepass android -keypass android -dname "CN=EgyMayorStreamMuse"
 fi
 "$BT/apksigner" sign --ks muse-debug.keystore --ks-pass pass:android \
-  --out EgyMayorStreamMuse-v0.9.35.apk build/aligned.apk
-"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.35.apk | head -n 2
-ls -lh EgyMayorStreamMuse-v0.9.35.apk
-sha256sum EgyMayorStreamMuse-v0.9.35.apk
+  --out EgyMayorStreamMuse-v0.9.36.apk build/aligned.apk
+"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.36.apk | head -n 2
+ls -lh EgyMayorStreamMuse-v0.9.36.apk
+sha256sum EgyMayorStreamMuse-v0.9.36.apk

@@ -651,12 +651,33 @@ public class MainActivity extends Activity {
         refreshItems(); // re-select also refreshes
     }
 
-    /** Show/hide the loading badge over the items area. */
+    private int itemsLoadingGen;
+    /** Show/hide the loading badge over the items area. Cached
+     *  rows already on screen: delay the badge 350 ms so a fast
+     *  category/search bind never flashes it over the first rows
+     *  (other app: spinner only when nothing to draw). Press
+     *  feedback ("Opening…") and empty lists show instantly —
+     *  every press must answer visibly. */
     private void setItemsLoading(boolean on, String label) {
         if (itemsLoading == null) return;
-        if (on && label != null && itemsLoadingText != null)
+        int gen = ++itemsLoadingGen;
+        if (!on) {
+            itemsLoading.setVisibility(View.GONE);
+            return;
+        }
+        if (label != null && itemsLoadingText != null)
             itemsLoadingText.setText(label);
-        itemsLoading.setVisibility(on ? View.VISIBLE : View.GONE);
+        boolean instant = shown.isEmpty() || label == null
+                || label.startsWith("Opening")
+                || label.startsWith("Searching all");
+        if (instant) {
+            itemsLoading.setVisibility(View.VISIBLE);
+        } else {
+            ui.postDelayed(() -> {
+                if (gen == itemsLoadingGen && itemsLoading != null)
+                    itemsLoading.setVisibility(View.VISIBLE);
+            }, 350);
+        }
     }
 
     // ---------- Live channel preview ----------
@@ -1584,10 +1605,14 @@ public class MainActivity extends Activity {
         itemGrid.setVisibility(View.GONE);
         rightCol.addView(itemGrid, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        // Centre list takes 7 parts, reserved preview column 3 parts
-        // (~30% of the space right of categories) on Live. The column
-        // is present before any preview starts, so starting/stopping
-        // a preview never reflows the list or disturbs paging/scroll.
+        // Bigger Live preview (Ahmed): ~40% of the space right of
+        // categories (was 30%), list kept >= 360dp where possible
+        // (ScrollLogic.previewWidthDp). Explicit preview width +
+        // weighted list, so the 16:9 height matches the real
+        // column and Movies/Series (preview gone) get full width.
+        // The column is present before any preview starts, so
+        // starting/stopping a preview never reflows the list or
+        // disturbs paging/scroll.
         android.widget.FrameLayout itemsFrame =
                 new android.widget.FrameLayout(this);
         itemsFrame.addView(rightCol, new android.widget.FrameLayout.LayoutParams(
@@ -1620,14 +1645,16 @@ public class MainActivity extends Activity {
         ilp.topMargin = Ui.dp(this, 10);
         itemsFrame.addView(itemsLoading, ilp);
         body.addView(itemsFrame, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.MATCH_PARENT, 7f));
+                ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         previewCol = new LinearLayout(this);
         previewCol.setOrientation(LinearLayout.VERTICAL);
         float density = getResources().getDisplayMetrics().density;
         int widthDp = (int) (getResources().getDisplayMetrics().widthPixels
                 / density);
-        int previewWdp = Math.max(160, (widthDp - 280 - 48 - 10) * 3 / 10);
-        int previewHdp = Math.max(110, Math.min(340, previewWdp * 9 / 16));
+        int heightDp = (int) (getResources().getDisplayMetrics().heightPixels
+                / density);
+        int previewWdp = ScrollLogic.previewWidthDp(widthDp);
+        int previewHdp = ScrollLogic.previewHeightDp(previewWdp, heightDp);
         previewCol.addView(previewBox, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, previewHdp)));
         TextView previewHint = Ui.text(this,
@@ -1637,8 +1664,9 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         phlp.topMargin = Ui.dp(this, 8);
         previewCol.addView(previewHint, phlp);
-        LinearLayout.LayoutParams pclp = new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.MATCH_PARENT, 3f);
+        LinearLayout.LayoutParams pclp = new LinearLayout.LayoutParams(
+                Ui.dp(this, previewWdp),
+                ViewGroup.LayoutParams.MATCH_PARENT);
         pclp.leftMargin = Ui.dp(this, 10);
         body.addView(previewCol, pclp);
         int idPreview = View.generateViewId();
@@ -3107,9 +3135,9 @@ public class MainActivity extends Activity {
         if (total <= 0) return "";
         if ((selCat != null || selSpecial != 0 || searchActive)
                 && totalShown > 0 && totalShown != total)
-            sb.append(String.format(java.util.Locale.US, "%,d", totalShown))
+            sb.append(ScrollLogic.formatGrouped(totalShown))
               .append(" of ");
-        sb.append(String.format(java.util.Locale.US, "%,d", total))
+        sb.append(ScrollLogic.formatGrouped(total))
           .append(' ').append(names[Math.min(tab, 2)]);
         if (progress != null && !progress.isEmpty())
             sb.append("  ·  ").append(progress);
@@ -3130,7 +3158,7 @@ public class MainActivity extends Activity {
                 if (n != null) {
                     if (sb.length() > 0) sb.append("  ·  ");
                     sb.append(a.name).append(' ')
-                      .append(String.format(java.util.Locale.US, "%,d", n));
+                      .append(ScrollLogic.formatGrouped(n));
                 }
             }
         } else if (!allMode && acct != null) {
@@ -3499,7 +3527,10 @@ public class MainActivity extends Activity {
         w.append(" AND kind=?"); args.add(String.valueOf(tab));
         if (searching) {
             for (String tok : SearchIndex.tokenize(searchQ)) {
-                w.append(" AND nameNorm LIKE ?");
+                // Sparse norm: Arabic/apostrophe names carry
+                // nameNorm, plain ASCII names match lower(name).
+                w.append(" AND (nameNorm LIKE ? OR lower(name) LIKE ?)");
+                args.add("%" + tok + "%");
                 args.add("%" + tok + "%");
             }
             excludeHiddenLocked(w, args, null);
@@ -3533,18 +3564,22 @@ public class MainActivity extends Activity {
             // where. Empty names never collapse into each other.
             String base = w.toString();
             List<String> dupArgs = new ArrayList<>(args);
+            // items is WITHOUT ROWID (storage slimming): identity
+            // is the PK (acctId,kind,seq,id), keep the first per title.
             w = new StringBuilder("(").append(base)
-                    .append(") AND rowid IN (SELECT MIN(rowid) FROM items"
+                    .append(") AND (acctId,kind,seq,id) IN"
+                            + " (SELECT acctId,kind,MIN(seq),id FROM items"
                             + " WHERE (").append(base).append(")"
-                            + " GROUP BY CASE WHEN nameNorm IS NULL"
-                            + " OR nameNorm='' THEN 'row:' || rowid"
-                            + " ELSE nameNorm END)");
+                            + " GROUP BY CASE WHEN name IS NULL"
+                            + " OR name='' THEN 'row:' || acctId || kind"
+                            + " || seq || id ELSE coalesce("
+                            + "nullif(nameNorm,''),lower(name)) END)");
             args.addAll(dupArgs);
         }
         q.where = w.toString(); q.args = args;
         switch (store.setting("sort", "Provider order")) {
-            case "A–Z": q.order = "nameNorm,acctId,seq"; break;
-            case "Z–A": q.order = "nameNorm DESC,acctId,seq"; break;
+            case "A–Z": q.order = "coalesce(nullif(nameNorm,''),lower(name)),acctId,seq"; break;
+            case "Z–A": q.order = "coalesce(nullif(nameNorm,''),lower(name)) DESC,acctId,seq"; break;
             case "Channel number": q.order = "acctId,seq"; break; // provider seq = channel no.
             case "Newest added": q.order = "seq DESC,acctId"; break;
             default: q.order = "acctId,seq";
@@ -4088,7 +4123,7 @@ public class MainActivity extends Activity {
                         }
                     });
                     h.initial = new TextView(getContext());
-                    h.initial.setTextColor(Ui.ACCENT);
+                    h.initial.setTextColor(Ui.DIM); // accent reserved for the one highlight
                     h.initial.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
                     h.initial.setGravity(Gravity.CENTER);
                     h.frame.addView(h.initial, new android.widget.FrameLayout.LayoutParams(
@@ -4224,7 +4259,7 @@ public class MainActivity extends Activity {
     /** Small server-name pill; never ellipsized into meta. */
     private TextView serverBadgeView() {
         TextView b = new TextView(this);
-        b.setTextColor(Ui.TXT);
+        b.setTextColor(Ui.DIM);
         b.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         b.setSingleLine(true);
         b.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -4233,7 +4268,7 @@ public class MainActivity extends Activity {
                 Ui.dp(this, 6), Ui.dp(this, 2));
         b.setBackground(Ui.round(this,
                 android.graphics.Color.argb(215, 10, 11, 14),
-                Ui.ACCENT, 8));
+                Ui.LINE, 8)); // neutral: accent = highlight only
         b.setClickable(false); b.setFocusable(false);
         b.setVisibility(View.GONE);
         return b;
@@ -4247,8 +4282,7 @@ public class MainActivity extends Activity {
             m.append("✕ dead");
         if (it.rating > 0) {
             if (m.length() > 0) m.append("   ");
-            m.append("★ ").append(String.format(java.util.Locale.US,
-                    "%.1f", it.rating));
+            m.append("★ ").append(ScrollLogic.formatRating(it.rating));
         }
         if (it.year != null && !it.year.isEmpty()) {
             if (m.length() > 0) m.append("   ·   ");
@@ -4285,8 +4319,7 @@ public class MainActivity extends Activity {
             long resume = store.resume(key);
             if (resume > 0) {
                 if (m.length() > 0) m.append("   ·   ");
-                m.append("▶ ").append(String.format(java.util.Locale.US,
-                        "%d:%02d", resume / 60000, (resume / 1000) % 60));
+                m.append("▶ ").append(ScrollLogic.formatClockMs(resume));
             }
         }
         return m.toString();
@@ -4299,7 +4332,7 @@ public class MainActivity extends Activity {
         String kind = selSpecial != 0 || !search.getText().toString().isEmpty()
                 ? (it.kind == 0 ? "  · live" : it.kind == 1 ? "  · movie" : "  · series") : "";
         String extra = (it.archiveDays > 0 ? "  ⟲" + it.archiveDays + "d" : "")
-                + (it.rating > 0 ? "  ★" + String.format(java.util.Locale.US, "%.1f", it.rating) : "");
+                + (it.rating > 0 ? "  ★" + ScrollLogic.formatRating(it.rating) : "");
         return mark + it.name + done + extra + kind
                 + (allMode || searchAllAccounts
                         ? "  · " + accountName(it.acctId) : "")
@@ -4487,7 +4520,7 @@ public class MainActivity extends Activity {
                         }
                     });
                     h.initial = new TextView(getContext());
-                    h.initial.setTextColor(Ui.ACCENT);
+                    h.initial.setTextColor(Ui.DIM); // accent reserved for the one highlight
                     h.initial.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
                     h.initial.setGravity(Gravity.CENTER);
                     h.thumb.addView(h.initial, new android.widget.FrameLayout.LayoutParams(
@@ -4969,10 +5002,8 @@ public class MainActivity extends Activity {
                         + (store.watched.contains(ep.key())
                                 ? "✓ " : "")
                         + ep.name
-                        + (resume > 0 ? "  ·  ▶ " + String.format(
-                                java.util.Locale.US, "%d:%02d",
-                                resume / 60000,
-                                (resume / 1000) % 60) : "")
+                        + (resume > 0 ? "  ·  ▶ "
+                                + ScrollLogic.formatClockMs(resume) : "")
                         + (playing ? "  ·  continue" : ""));
                 row.setChecked(playing);
                 final int epos = pos;
@@ -5127,8 +5158,7 @@ public class MainActivity extends Activity {
         long resume = (it.kind == 1 || it.kind == 3) ? store.resume(it.key()) : 0;
         if (resume > 0 && store.settingBool("resume_prompt", true)) {
             setItemsLoading(false, null);
-            String at = String.format(java.util.Locale.US, "%d:%02d",
-                    resume / 60000, (resume / 1000) % 60);
+            String at = ScrollLogic.formatClockMs(resume);
             Ui.dialog(this).setTitle(it.name)
                     .setItems(new String[]{"▶ Continue from " + at, "↺ Start over"},
                             (d, w) -> {
@@ -5966,7 +5996,8 @@ public class MainActivity extends Activity {
             "Clear watch history",
             "Clear favourites",
             "About EgyMayorStreamMuse",
-            "Engine: " + store.setting("engine", "Auto"),
+            "Engine: " + store.setting("engine", "Auto")
+                    + " (Quran: Media3)",
             "UI size: " + uiSize(),
             "Hide duplicate titles: "
                     + (store.settingBool("dedupe_titles", false) ? "On" : "Off"),
@@ -6047,7 +6078,7 @@ public class MainActivity extends Activity {
                     title.setSingleLine(true);
                     title.setEllipsize(android.text.TextUtils.TruncateAt.END);
                     value = new TextView(getContext());
-                    value.setTextColor(Ui.ACCENT);
+                    value.setTextColor(Ui.DIM); // accent reserved for highlight
                     value.setTextSize(titleSp - 1);
                     value.setSingleLine(true);
                     value.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -6164,12 +6195,29 @@ public class MainActivity extends Activity {
                             store.setSettingBool("tunneling", !store.settingBool("tunneling", false));
                             settingsDialog(); break;
                         case 21:
-                            store.clearHistory();
-                            Toast.makeText(this, "Watch history cleared", Toast.LENGTH_SHORT).show();
+                            Ui.confirm(this, "Clear watch history?",
+                                    "Continue positions and watched marks "
+                                    + "will be removed. This cannot be undone.",
+                                    "Clear", () -> {
+                                        store.clearHistory();
+                                        Toast.makeText(this,
+                                                "Watch history cleared",
+                                                Toast.LENGTH_SHORT).show();
+                                        settingsDialog();
+                                    });
                             break;
                         case 22:
-                            store.clearFavs();
-                            Toast.makeText(this, "Favourites cleared", Toast.LENGTH_SHORT).show();
+                            Ui.confirm(this, "Clear favourites?",
+                                    "All favourite channels, movies, series "
+                                    + "and reciters will be removed. "
+                                    + "This cannot be undone.",
+                                    "Clear", () -> {
+                                        store.clearFavs();
+                                        Toast.makeText(this,
+                                                "Favourites cleared",
+                                                Toast.LENGTH_SHORT).show();
+                                        settingsDialog();
+                                    });
                             break;
                         case 24: pickSetting("Engine", "engine",
                                 new String[]{"Auto", "Media3", "Built-in"});
@@ -6248,6 +6296,13 @@ public class MainActivity extends Activity {
                     + "\nHidden categories: " + store.hiddenCats().size()
                     + " · Locked (known): " + lockedCatIds.size()
                     + " · Dead channels: " + Learn.deadCount(store)
+                    + "\nStorage: catalogue "
+                    + StorageLogic.formatBytes(db.storageBytes())
+                    + " · posters "
+                    + StorageLogic.formatBytes(Posters.diskCacheBytes())
+                    + " (cap "
+                    + StorageLogic.formatBytes(StorageLogic.POSTER_CAP_BYTES)
+                    + ")"
                     + "\nLive preview: "
                     + (store.settingBool("live_preview", true)
                             ? "On" : "Off")
@@ -7923,12 +7978,7 @@ public class MainActivity extends Activity {
     }
 
     private static String fmtClock(long ms) {
-        long s = ms / 1000;
-        return s >= 3600
-                ? String.format(java.util.Locale.US, "%d:%02d:%02d",
-                        s / 3600, (s / 60) % 60, s % 60)
-                : String.format(java.util.Locale.US, "%d:%02d",
-                        s / 60, s % 60);
+        return ScrollLogic.formatClockMs(ms);
     }
 
     private void quranBindRows(boolean resetScroll) {

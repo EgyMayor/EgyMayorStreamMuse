@@ -34,8 +34,9 @@ import java.util.zip.GZIPInputStream;
  * Poster/logo loader: memory LRU + on-disk LRU + downsampled decode.
  *
  * Disk cache: cacheDir/posters, one downsampled image per URL
- * (file name = SHA-256 of the URL), capped at ~100 MB, trimmed
- * oldest-mtime-first down to ~90 MB. A disk hit is served even
+ * (file name = SHA-256 of the URL), capped at 8 MB, trimmed
+ * oldest-mtime-first down to 6 MB (was 100, then 24: storage
+ * slimming; ~800 posters still fit, many browsing screens). A disk hit is served even
  * while scrolling / in Off mode: it costs no network and keeps
  * rows from blanking on rebind. Transparent logos are stored as
  * PNG (JPEG would bake them onto black); posters as JPEG. The
@@ -80,10 +81,10 @@ final class Posters {
     private static final ExecutorService PREFETCH = Executors.newSingleThreadExecutor();
     private static final Handler UI = new Handler(Looper.getMainLooper());
 
-    private static final long DISK_CAP_BYTES = 100L * 1024 * 1024;
-    private static final long DISK_TRIM_TO_BYTES = 90L * 1024 * 1024;
+    private static final long DISK_CAP_BYTES = StorageLogic.POSTER_CAP_BYTES;
+    private static final long DISK_TRIM_TO_BYTES = StorageLogic.POSTER_TRIM_TO_BYTES;
     private static final int MAX_DOWNLOAD_BYTES = 8 * 1024 * 1024;
-    private static final int MAX_PREFETCH = 60;
+    private static final int MAX_PREFETCH = 30;
     private static final long FAIL_RETRY_MS = 2L * 60 * 1000;      // transient
     private static final long FAIL_RETRY_404_MS = 30L * 60 * 1000; // gone
     /** Paused longer than this = scroll-end event was lost; resume anyway. */
@@ -448,9 +449,11 @@ final class Posters {
             ByteArrayOutputStream bos = new ByteArrayOutputStream(32 * 1024);
             // Alpha (channel logos) must survive the disk round-trip:
             // JPEG would composite transparency onto black.
+            // WEBP keeps alpha at a fraction of PNG size (logos);
+            // JPEG 72 is indistinguishable at grid-cell size.
             boolean ok = bmp.hasAlpha()
-                    ? bmp.compress(Bitmap.CompressFormat.PNG, 100, bos)
-                    : bmp.compress(Bitmap.CompressFormat.JPEG, 80, bos);
+                    ? bmp.compress(Bitmap.CompressFormat.WEBP, 80, bos)
+                    : bmp.compress(Bitmap.CompressFormat.JPEG, 72, bos);
             if (!ok || bos.size() == 0) return;
             byte[] data = bos.toByteArray();
             long old = f.isFile() ? f.length() : 0;
@@ -626,9 +629,9 @@ final class Posters {
         BitmapFactory.decodeByteArray(data, 0, data.length, o);
         if (o.outWidth <= 0 || o.outHeight <= 0) return null;
         int sample = 1;
-        while ((o.outWidth / (sample * 2) >= 240
-                    && o.outHeight / (sample * 2) >= 240)
-                || Math.max(o.outWidth, o.outHeight) / (sample * 2) >= 640)
+        while ((o.outWidth / (sample * 2) >= 200
+                    && o.outHeight / (sample * 2) >= 200)
+                || Math.max(o.outWidth, o.outHeight) / (sample * 2) >= 512)
             sample *= 2;
         o.inJustDecodeBounds = false;
         o.inSampleSize = sample;

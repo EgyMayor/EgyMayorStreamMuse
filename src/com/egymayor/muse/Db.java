@@ -21,7 +21,123 @@ final class Db extends SQLiteOpenHelper {
             "acctId,kind,id,name,img,cat,ext,url,archive,rating,nameNorm,seq";
     private static final String CAT_COLS = "acctId,kind,id,name,count,seq,parent";
 
-    Db(Context ctx) { super(ctx, "catalogue.db", null, 1); }
+    private final Context appCtx;
+    Db(Context ctx) {
+        super(ctx, "catalogue.db", null, 1);
+        appCtx = ctx.getApplicationContext();
+    }
+
+    // ---- Account codes -------------------------------------------------
+    // acctId (11+ chars) is repeated on every one of ~400k rows AND in
+    // every index entry: ~16 MB for a value with 7 distinct contents.
+    // Rows store a 1-2 char code instead; the mapping lives in kv
+    // (acct_code_<realId>=code) and translation happens only inside
+    // this class, so Item.key()/history/favourites keep the real id.
+    private final java.util.Map<String, String> codeByAcct = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Map<String, String> acctByCode = new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile boolean codesLoaded;
+
+    private synchronized void loadCodes(SQLiteDatabase db) {
+        if (codesLoaded) return;
+        codesLoaded = true;
+        try (Cursor c = db.rawQuery(
+                "SELECT k,v FROM kv WHERE k LIKE 'acct_code_%'", null)) {
+            while (c.moveToNext()) {
+                String real = c.getString(0).substring("acct_code_".length());
+                String code = c.getString(1);
+                codeByAcct.put(real, code);
+                acctByCode.put(code, real);
+            }
+        } catch (Exception ignored) { }
+    }
+
+    /** Code for a real account id, assigning+persisting one if new. */
+    String codeFor(String acctId) {
+        if (acctId == null || acctId.length() == 0) return "";
+        // Fast path: no sync, no DB open on cache hit (called
+        // per query; acctFor per row).
+        if (codesLoaded) {
+            String hit = codeByAcct.get(acctId);
+            if (hit != null) return hit;
+        }
+        return assignCode(getWritableDatabase(), acctId);
+    }
+
+    private synchronized String assignCode(SQLiteDatabase db, String acctId) {
+        loadCodes(db);
+        String code = codeByAcct.get(acctId);
+        if (code != null) return code;
+        int n = codeByAcct.size() + 1;
+        do { code = Integer.toString(n++, 36); }
+        while (acctByCode.containsKey(code));
+        codeByAcct.put(acctId, code);
+        acctByCode.put(code, acctId);
+        try {
+            db.execSQL("CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY,v TEXT)");
+            db.execSQL("INSERT OR REPLACE INTO kv(k,v) VALUES(?,?)",
+                    new String[]{"acct_code_" + acctId, code});
+        } catch (Exception ignored) { }
+        return code;
+    }
+
+    /** Real id for a stored code (unknown code passes through: a row
+     *  written before codes existed, mid-migration). */
+    String acctFor(String code) {
+        if (code == null) return "";
+        if (!codesLoaded) loadCodes(getReadableDatabase());
+        String real = acctByCode.get(code);
+        return real == null ? code : real;
+    }
+
+    private java.util.List<String> codesFor(java.util.List<String> acctIds) {
+        java.util.List<String> out = new ArrayList<>(acctIds.size());
+        for (String id : acctIds) out.add(codeFor(id));
+        return out;
+    }
+
+    /** Translate any query arg that is exactly a known account id.
+     *  Query args are built by MainActivity with real ids; search
+     *  tokens/category ids never equal an 11-char account id. */
+    private java.util.List<String> translateArgs(java.util.List<String> args) {
+        loadCodes(getReadableDatabase());
+        java.util.List<String> out = new ArrayList<>(args.size());
+        synchronized (this) {
+            for (String a : args) {
+                String code = codeByAcct.get(a);
+                out.add(code == null ? a : code);
+            }
+        }
+        return out;
+    }
+
+    /** Catalogue DB + WAL size on disk, for Diagnostics. */
+    long storageBytes() {
+        try {
+            java.io.File f = appCtx.getDatabasePath("catalogue.db");
+            long n = f.isFile() ? f.length() : 0;
+            java.io.File wal = new java.io.File(f.getPath() + "-wal");
+            if (wal.isFile()) n += wal.length();
+            return n;
+        } catch (Exception e) { return -1; }
+    }
+
+    /** Return freed pages to the OS. Staging + delete-old on every
+     *  refresh frees a whole stage each time; without this the file
+     *  only ever grew (the 206 MB: ~66 MB of it was freelist). */
+    private static void reclaim(SQLiteDatabase db) {
+        try {
+            // Only when enough pages are actually free: this ran
+            // on every launch and after every stage commit (up to
+            // 21x per refresh), stalling writers/readers.
+            long free = 0;
+            try (Cursor c = db.rawQuery(
+                    "PRAGMA freelist_count", null)) {
+                if (c.moveToFirst()) free = c.getLong(0);
+            }
+            if (free > 512) pragma(db, "PRAGMA incremental_vacuum");
+            pragma(db, "PRAGMA wal_checkpoint(PASSIVE)");
+        } catch (Exception ignored) { }
+    }
 
     @Override public void onConfigure(SQLiteDatabase db) {
         db.enableWriteAheadLogging();
@@ -31,6 +147,12 @@ final class Db extends SQLiteOpenHelper {
         pragma(db, "PRAGMA cache_size=-8000"); // ~8 MB page cache
         pragma(db, "PRAGMA mmap_size=67108864");
         pragma(db, "PRAGMA busy_timeout=30000");
+        // Freed pages must be returnable (see reclaim()); on an
+        // existing DB this only takes effect after the one-time
+        // VACUUM in the storage migration below.
+        pragma(db, "PRAGMA auto_vacuum=INCREMENTAL");
+        pragma(db, "PRAGMA journal_size_limit=4194304");
+        pragma(db, "PRAGMA wal_autocheckpoint=512");
     }
 
     private static void pragma(SQLiteDatabase db, String sql) {
@@ -39,9 +161,15 @@ final class Db extends SQLiteOpenHelper {
     }
 
     @Override public void onCreate(SQLiteDatabase db) {
-        db.execSQL("CREATE TABLE items(acctId TEXT,kind INT,id TEXT,name TEXT,"
-                + "img TEXT,cat TEXT,ext TEXT,url TEXT,archive INT,rating REAL,"
-                + "nameNorm TEXT,seq INT)");
+        // WITHOUT ROWID with the provider-order key as PRIMARY KEY:
+        // the table B-tree IS the (acct,kind,seq) index, so no
+        // separate index duplicates it (other app's CatDb lesson:
+        // one key, no duplicate indexes). seq is unique per
+        // account+kind (one counter per stage; episodes add id).
+        db.execSQL("CREATE TABLE items(acctId TEXT NOT NULL,kind INT NOT NULL,"
+                + "id TEXT,name TEXT,img TEXT,cat TEXT,ext TEXT,url TEXT,"
+                + "archive INT,rating INT,nameNorm TEXT,seq INT NOT NULL,"
+                + "PRIMARY KEY(acctId,kind,seq,id)) WITHOUT ROWID");
         db.execSQL("CREATE TABLE cats(acctId TEXT,kind INT,id TEXT,name TEXT,count INT,seq INT,parent TEXT)");
         db.execSQL("CREATE TABLE meta(acctId TEXT PRIMARY KEY,expiry TEXT,"
                 + "connections TEXT,updatedAt INT DEFAULT 0)");
@@ -52,19 +180,22 @@ final class Db extends SQLiteOpenHelper {
     @Override public void onUpgrade(SQLiteDatabase db, int o, int n) { }
 
     private static void createIndexes(SQLiteDatabase db) {
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_items_kind_cat ON items(kind,cat)");
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_items_acct ON items(acctId)");
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_items_norm ON items(nameNorm)");
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_items_key ON items(acctId,kind,id)");
-        // Composite indexes for the hot UI queries: page/count by
-        // account+kind(+cat) in provider order, totals by account+kind.
-        // Without these every page query sorted/scanned 10k-100k rows.
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_items_acct_kind_seq"
-                + " ON items(acctId,kind,seq)");
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_items_acct_kind_cat_seq"
-                + " ON items(acctId,kind,cat,seq)");
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_items_acct_seq"
-                + " ON items(acctId,seq)");
+        // Only two secondary indexes survive. Dropped (each was
+        // ~10-18 MB at 400k rows): kind_cat and acct (prefixes of
+        // the survivors), acct_seq (PK covers acct,kind,seq order),
+        // acct_kind_seq (the PK itself), norm (search is
+        // LIKE '%token%' — a leading wildcard can never use it;
+        // A-Z sort sorts the already kind-filtered set).
+        for (String dead : new String[]{"idx_items_acct_kind_cat_seq", "idx_items_kind_cat", "idx_items_acct",
+                "idx_items_norm", "idx_items_acct_kind_seq", "idx_items_acct_seq"})
+            db.execSQL("DROP INDEX IF EXISTS " + dead);
+        // Category index dropped in storage v2 (~7 MB at 400k):
+        // category page/count scans the (acct,kind,seq) PK range
+        // filtering cat — one account+kind partition, background
+        // thread, LIMIT early-exit for pages. byKey stays indexed:
+        // favourites/continue resolve many keys per bind.
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_items_key"
+                + " ON items(acctId,kind,id)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_cats ON cats(acctId,kind,seq)");
     }
 
@@ -142,6 +273,195 @@ final class Db extends SQLiteOpenHelper {
                 catch (Exception ignored) { }
             }
         }
+        storageMigration(db);
+        storageMigration2(db);
+    }
+
+    /**
+     * One-time storage slimming (206 MB on Ahmed's box at ~400k
+     * rows: ~138 MB live table+7 indexes, ~66 MB freelist that was
+     * never returned). Simulated at his catalogue size this takes
+     * the file to roughly a third: short account codes, compact
+     * img/url prefixes, WITHOUT ROWID table (PK = provider-order
+     * index), 2 secondary indexes instead of 7, then VACUUM with
+     * incremental auto-vacuum so it can never bloat back.
+     * Runs once on the first DB touch (background thread); lists
+     * show from the slimmed DB right after. Any failure leaves the
+     * old DB usable and retries next launch (flag set last).
+     */
+    private void storageMigration(SQLiteDatabase db) {
+        try {
+            db.execSQL("CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY,v TEXT)");
+            loadCodes(db);
+            boolean done = false;
+            try (Cursor c = db.rawQuery(
+                    "SELECT v FROM kv WHERE k='storage_slim_036'", null)) {
+                done = c.moveToFirst();
+            }
+            if (done) { reclaim(db); return; }
+            // 1) Short account codes everywhere acctId is stored.
+            java.util.Set<String> reals = new java.util.HashSet<>();
+            for (String tbl : new String[]{"items", "cats", "meta",
+                    "items_stage", "cats_stage"}) {
+                try (Cursor c = db.rawQuery(
+                        "SELECT DISTINCT acctId FROM " + tbl, null)) {
+                    while (c.moveToNext()) {
+                        String a = c.getString(0);
+                        if (a != null && a.length() > 2
+                                && !acctByCode.containsKey(a))
+                            reals.add(a);
+                    }
+                } catch (Exception ignored) { }
+            }
+            for (String real : reals) {
+                String code = assignCode(db, real);
+                for (String tbl : new String[]{"items", "cats", "meta",
+                        "items_stage", "cats_stage"}) {
+                    try {
+                        db.execSQL("UPDATE " + tbl + " SET acctId=?"
+                                + " WHERE acctId=?",
+                                new String[]{code, real});
+                    } catch (Exception ignored) { }
+                }
+            }
+            // 2) Compact img/url prefixes (longest first), drop
+            //    inline data: posters that bloat single rows.
+            String[][] subs = {
+                {"https://image.tmdb.org/t/p/w500/", "1", "33"},
+                {"https://image.tmdb.org/t/p/w780/", "2", "33"},
+                {"https://image.tmdb.org/t/p/original/", "3", "37"},
+                {"https://", "4", "9"},
+                {"http://", "5", "8"},
+            };
+            for (String tbl : new String[]{"items", "items_stage"}) {
+                for (String col : new String[]{"img", "url"}) {
+                    for (String[] sub : subs) {
+                        try {
+                            db.execSQL("UPDATE " + tbl + " SET " + col
+                                    + "=char(" + sub[1] + ")||substr(" + col
+                                    + "," + sub[2] + ") WHERE " + col
+                                    + " LIKE ?",
+                                    new String[]{sub[0] + "%"});
+                        } catch (Exception ignored) { }
+                    }
+                }
+                try {
+                    db.execSQL("UPDATE " + tbl + " SET img=''"
+                            + " WHERE img LIKE 'data:%' AND length(img)>"
+                            + StorageLogic.MAX_INLINE_IMG_CHARS);
+                } catch (Exception ignored) { }
+            }
+            // 3) Rebuild items WITHOUT ROWID (PK replaces an index).
+            boolean withoutRowid = false;
+            try (Cursor c = db.rawQuery("SELECT sql FROM sqlite_master"
+                    + " WHERE type='table' AND name='items'", null)) {
+                if (c.moveToFirst() && c.getString(0) != null)
+                    withoutRowid = c.getString(0)
+                            .toUpperCase(java.util.Locale.US)
+                            .contains("WITHOUT ROWID");
+            }
+            if (!withoutRowid) {
+                db.execSQL("DROP TABLE IF EXISTS items_new");
+                db.execSQL("CREATE TABLE items_new(acctId TEXT NOT NULL,"
+                        + "kind INT NOT NULL,id TEXT,name TEXT,img TEXT,"
+                        + "cat TEXT,ext TEXT,url TEXT,archive INT,"
+                        + "rating REAL,nameNorm TEXT,seq INT NOT NULL,"
+                        + "PRIMARY KEY(acctId,kind,seq,id)) WITHOUT ROWID");
+                db.execSQL("INSERT OR IGNORE INTO items_new(" + ITEM_COLS
+                        + ") SELECT " + ITEM_COLS + " FROM items");
+                db.execSQL("DROP TABLE items");
+                db.execSQL("ALTER TABLE items_new RENAME TO items");
+            }
+            createIndexes(db);
+            // 4) Convert to incremental auto-vacuum + shrink file.
+            pragma(db, "PRAGMA auto_vacuum=INCREMENTAL");
+            db.execSQL("VACUUM");
+            pragma(db, "PRAGMA wal_checkpoint(TRUNCATE)");
+            db.execSQL("INSERT OR REPLACE INTO kv(k,v)"
+                    + " VALUES('storage_slim_036','1')");
+        } catch (Exception ignored) {
+            // Old DB stays usable; retry on next launch.
+        }
+    }
+
+    /**
+     * Storage v2 (Ahmed: 70 MB still big, target other app ~56 MB
+     * total or less, data small). Simulated 399k rows: 57.8 MB DB
+     * -> ~41 MB. Sparse nameNorm (ASCII names search lower(name)),
+     * rating tenths INT, ext dictionary codes, TMDB .jpg stripped,
+     * category index dropped. Poster cache cap 24->8 MB and the
+     * cached update APK is deleted once up to date (Updater), so
+     * total = APK 6.5 + DB ~41 + posters <=8 + Quran ~1 <= 56 MB.
+     * One-time, background first DB touch, flag last, retry-safe.
+     */
+    private void storageMigration2(SQLiteDatabase db) {
+        try {
+            db.execSQL("CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY,v TEXT)");
+            boolean done = false;
+            try (Cursor c = db.rawQuery(
+                    "SELECT v FROM kv WHERE k='storage_slim2_036'", null)) {
+                done = c.moveToFirst();
+            }
+            if (done) return;
+            for (String tbl : new String[]{"items", "items_stage"}) {
+                // Sparse norm: clear ASCII, apostrophe-free names.
+                try {
+                    db.execSQL("UPDATE " + tbl + " SET nameNorm=''"
+                            + " WHERE name NOT GLOB '*[^ -~]*'"
+                            + " AND name NOT LIKE '%''%'");
+                } catch (Exception ignored) { }
+                // TMDB .jpg strip -> codes 6/7/8 (char(1/2/3) rows).
+                for (int i = 1; i <= 3; i++) {
+                    try {
+                        db.execSQL("UPDATE " + tbl + " SET img=char("
+                                + (i + 5) + ")||substr(img,2,length(img)-5)"
+                                + " WHERE substr(img,1,1)=char(" + i + ")"
+                                + " AND img LIKE '%.jpg'");
+                    } catch (Exception ignored) { }
+                }
+                // Ext dictionary codes (control chars 11..20).
+                String[] exts = {"mkv","mp4","ts","avi","mov","m4v",
+                        "webm","flv","mp3","m3u8"};
+                for (int i = 0; i < exts.length; i++) {
+                    try {
+                        db.execSQL("UPDATE " + tbl + " SET ext=char("
+                                + (11 + i) + ") WHERE lower(ext)=?",
+                                new String[]{exts[i]});
+                    } catch (Exception ignored) { }
+                }
+                // Rating REAL 6.5 -> tenths 65 (only values <=10
+                // are pre-migration; 0 stays 0).
+                try {
+                    db.execSQL("UPDATE " + tbl
+                            + " SET rating=CAST(round(rating*10) AS INT)"
+                            + " WHERE rating>0 AND rating<=10");
+                } catch (Exception ignored) { }
+            }
+            // Rebuild with rating INT: REAL affinity would store
+            // tenths back as 8-byte reals. Also finalises the
+            // WITHOUT ROWID shape for any vintage DB.
+            db.execSQL("DROP TABLE IF EXISTS items_new");
+            db.execSQL("CREATE TABLE items_new(acctId TEXT NOT NULL,"
+                    + "kind INT NOT NULL,id TEXT,name TEXT,img TEXT,"
+                    + "cat TEXT,ext TEXT,url TEXT,archive INT,"
+                    + "rating INT,nameNorm TEXT,seq INT NOT NULL,"
+                    + "PRIMARY KEY(acctId,kind,seq,id)) WITHOUT ROWID");
+            db.execSQL("INSERT OR IGNORE INTO items_new(" + ITEM_COLS
+                    + ") SELECT " + ITEM_COLS + " FROM items");
+            db.execSQL("DROP TABLE items");
+            db.execSQL("ALTER TABLE items_new RENAME TO items");
+            db.execSQL("DROP TABLE IF EXISTS items_stage");
+            createStaging(db);
+            createIndexes(db); // drops category index, keeps byKey
+            pragma(db, "PRAGMA auto_vacuum=INCREMENTAL");
+            db.execSQL("VACUUM");
+            pragma(db, "PRAGMA wal_checkpoint(TRUNCATE)");
+            db.execSQL("INSERT OR REPLACE INTO kv(k,v)"
+                    + " VALUES('storage_slim2_036','1')");
+        } catch (Exception ignored) {
+            // Old DB stays usable; retry next launch. Readers
+            // tolerate both forms (rating/ext/img/norm).
+        }
     }
 
     private static void createStaging(SQLiteDatabase db) {
@@ -185,7 +505,7 @@ final class Db extends SQLiteOpenHelper {
         String expiry = "", connections = "";
 
         Writer(String acctId, int kind) {
-            this.acctId = acctId;
+            this.acctId = codeFor(acctId); // stored short, see codes
             this.kind = kind;
             synchronized (WRITE_LOCK) {
                 createStaging(db);
@@ -261,13 +581,13 @@ final class Db extends SQLiteOpenHelper {
                         insItem.bindString(4, it.name == null ? "" : it.name);
                         // bindString(null) throws: a null img must
                         // never abort the whole catalogue import.
-                        insItem.bindString(5, it.img == null ? "" : it.img.trim());
+                        insItem.bindString(5, StorageLogic.compactUrl(it.img));
                         insItem.bindString(6, it.cat == null ? "" : it.cat);
-                        insItem.bindString(7, it.ext == null ? "" : it.ext);
-                        insItem.bindString(8, it.url == null ? "" : it.url);
+                        insItem.bindString(7, StorageLogic.compactExt(it.ext));
+                        insItem.bindString(8, StorageLogic.compactUrl(it.url));
                         insItem.bindLong(9, it.archiveDays);
-                        insItem.bindDouble(10, it.rating);
-                        insItem.bindString(11, norm(it.name == null ? "" : it.name));
+                        insItem.bindLong(10, StorageLogic.ratingTenths(it.rating));
+                        insItem.bindString(11, StorageLogic.sparseNorm(it.name, norm(it.name == null ? "" : it.name)));
                         insItem.bindLong(12, (Integer) r[1]);
                         insItem.executeInsert();
                     }
@@ -348,6 +668,7 @@ final class Db extends SQLiteOpenHelper {
                 }
             }
             invalidateTotals();
+            reclaim(db); // staging + old rows freed a whole stage
         }
 
         synchronized void rollback() {
@@ -355,12 +676,14 @@ final class Db extends SQLiteOpenHelper {
             catBatch.clear(); itemBatch.clear();
             try {
                 synchronized (WRITE_LOCK) { deleteStagingLocked(); }
+                reclaim(db);
             } catch (Exception ignored) { }
         }
     }
 
-    void deleteAccount(String acctId) {
+    void deleteAccount(String realAcctId) {
         invalidateTotals();
+        String acctId = codeFor(realAcctId);
         synchronized (WRITE_LOCK) {
             SQLiteDatabase db = getWritableDatabase();
             db.delete("items", "acctId=?", new String[]{acctId});
@@ -372,8 +695,9 @@ final class Db extends SQLiteOpenHelper {
                 db.execSQL("CREATE TABLE IF NOT EXISTS kv"
                         + "(k TEXT PRIMARY KEY,v TEXT)");
                 db.delete("kv", "k LIKE ?",
-                        new String[]{"stage_" + acctId + "_%"});
+                        new String[]{"stage_" + realAcctId + "_%"});
             } catch (Exception ignored) { }
+            reclaim(db);
         }
     }
 
@@ -403,8 +727,9 @@ final class Db extends SQLiteOpenHelper {
 
     /** Persist episodes (kind 3) so Continue/Favourites keys for
      *  episodes resolve via byKey like every other item. */
-    void saveEpisodes(String acctId, String rawCat, List<Item> eps) {
+    void saveEpisodes(String realAcctId, String rawCat, List<Item> eps) {
         if (eps == null || eps.isEmpty()) return;
+        String acctId = codeFor(realAcctId);
         synchronized (WRITE_LOCK) {
             SQLiteDatabase db = getWritableDatabase();
             db.beginTransaction();
@@ -421,13 +746,13 @@ final class Db extends SQLiteOpenHelper {
                     ins.bindLong(2, 3);
                     ins.bindString(3, it.id == null ? "" : it.id);
                     ins.bindString(4, it.name == null ? "" : it.name);
-                    ins.bindString(5, it.img == null ? "" : it.img.trim());
+                    ins.bindString(5, StorageLogic.compactUrl(it.img));
                     ins.bindString(6, rawCat == null ? "" : rawCat);
-                    ins.bindString(7, it.ext == null ? "" : it.ext);
-                    ins.bindString(8, it.url == null ? "" : it.url);
+                    ins.bindString(7, StorageLogic.compactExt(it.ext));
+                    ins.bindString(8, StorageLogic.compactUrl(it.url));
                     ins.bindLong(9, 0);
-                    ins.bindDouble(10, it.rating);
-                    ins.bindString(11, norm(it.name == null ? "" : it.name));
+                    ins.bindLong(10, StorageLogic.ratingTenths(it.rating));
+                    ins.bindString(11, StorageLogic.sparseNorm(it.name, norm(it.name == null ? "" : it.name)));
                     ins.bindLong(12, seq++);
                     ins.executeInsert();
                 }
@@ -442,14 +767,15 @@ final class Db extends SQLiteOpenHelper {
         if (acctIds.isEmpty()) return false;
         try (Cursor c = getReadableDatabase().rawQuery(
                 "SELECT 1 FROM items WHERE acctId IN (" + marks(acctIds.size())
-                        + ") LIMIT 1", acctIds.toArray(new String[0]))) {
+                        + ") LIMIT 1", codesFor(acctIds).toArray(new String[0]))) {
             return c.moveToFirst();
         }
     }
 
     boolean hasData(String acctId) {
         try (Cursor c = getReadableDatabase().rawQuery(
-                "SELECT 1 FROM items WHERE acctId=? LIMIT 1", new String[]{acctId})) {
+                "SELECT 1 FROM items WHERE acctId=? LIMIT 1",
+                new String[]{codeFor(acctId)})) {
             return c.moveToFirst();
         }
     }
@@ -457,13 +783,15 @@ final class Db extends SQLiteOpenHelper {
     /** Last successful full refresh for an account, epoch ms (0 = never). */
     long lastRefresh(String acctId) {
         try (Cursor c = getReadableDatabase().rawQuery(
-                "SELECT updatedAt FROM meta WHERE acctId=?", new String[]{acctId})) {
+                "SELECT updatedAt FROM meta WHERE acctId=?",
+                new String[]{codeFor(acctId)})) {
             return c.moveToFirst() ? c.getLong(0) : 0;
         } catch (Exception e) { return 0; }
     }
 
     /** Stamp ONLY this account, after its full refresh succeeded. */
-    void markRefreshed(String acctId) {
+    void markRefreshed(String realAcctId) {
+        String acctId = codeFor(realAcctId);
         synchronized (WRITE_LOCK) {
             SQLiteDatabase db = getWritableDatabase();
             db.execSQL("INSERT OR IGNORE INTO meta(acctId,expiry,connections,updatedAt)"
@@ -497,13 +825,13 @@ final class Db extends SQLiteOpenHelper {
             if (hit != null) return new java.util.HashMap<>(hit);
         }
         java.util.Map<String, Long> out = new java.util.HashMap<>();
-        java.util.List<String> args = new java.util.ArrayList<>(acctIds);
+        java.util.List<String> args = codesFor(acctIds);
         args.add(String.valueOf(kind));
         try (Cursor c = getReadableDatabase().rawQuery(
                 "SELECT acctId,COUNT(*) FROM items WHERE acctId IN ("
                 + marks(acctIds.size()) + ") AND kind=? GROUP BY acctId",
                 args.toArray(new String[0]))) {
-            while (c.moveToNext()) out.put(c.getString(0), c.getLong(1));
+            while (c.moveToNext()) out.put(acctFor(c.getString(0)), c.getLong(1));
         } catch (Exception ignored) { }
         synchronized (perAcctCache) {
             perAcctCache.put(key, new java.util.HashMap<>(out));
@@ -520,7 +848,7 @@ final class Db extends SQLiteOpenHelper {
         long[] out = new long[3];
         try (Cursor c = getReadableDatabase().rawQuery(
                 "SELECT kind,COUNT(*) FROM items WHERE acctId IN (" + marks(acctIds.size())
-                        + ") GROUP BY kind", acctIds.toArray(new String[0]))) {
+                        + ") GROUP BY kind", codesFor(acctIds).toArray(new String[0]))) {
             while (c.moveToNext()) if (c.getInt(0) < 3) out[c.getInt(0)] = c.getLong(1);
         }
         synchronized (totalsCache) { totalsCache.put(key, out.clone()); }
@@ -529,7 +857,8 @@ final class Db extends SQLiteOpenHelper {
 
     String[] meta(String acctId) {
         try (Cursor c = getReadableDatabase().rawQuery(
-                "SELECT expiry,connections FROM meta WHERE acctId=?", new String[]{acctId})) {
+                "SELECT expiry,connections FROM meta WHERE acctId=?",
+                new String[]{codeFor(acctId)})) {
             if (c.moveToFirst()) return new String[]{c.getString(0), c.getString(1)};
         }
         return new String[]{"", ""};
@@ -538,19 +867,20 @@ final class Db extends SQLiteOpenHelper {
     List<Cat> cats(List<String> acctIds, int kind, boolean prefixNames,
                    java.util.Map<String, String> names) {
         List<Cat> out = new ArrayList<>();
-        List<String> args = new ArrayList<>(acctIds);
+        List<String> args = codesFor(acctIds);
         args.add(String.valueOf(kind));
         try (Cursor c = getReadableDatabase().rawQuery(
                 "SELECT acctId,id,name,count,parent FROM cats WHERE acctId IN (" + marks(acctIds.size())
                         + ") AND kind=? ORDER BY acctId,seq", args.toArray(new String[0]))) {
             while (c.moveToNext()) {
                 Cat cat = new Cat();
-                cat.id = c.getString(0) + "|" + c.getString(1);
-                cat.name = (prefixNames ? names.getOrDefault(c.getString(0), "") + " · " : "")
+                String real = acctFor(c.getString(0));
+                cat.id = real + "|" + c.getString(1);
+                cat.name = (prefixNames ? names.getOrDefault(real, "") + " · " : "")
                         + c.getString(2);
                 cat.count = c.getInt(3);
                 String p = c.getString(4);
-                cat.parent = (p == null || p.equals("0")) ? "" : c.getString(0) + "|" + p;
+                cat.parent = (p == null || p.equals("0")) ? "" : real + "|" + p;
                 out.add(cat);
             }
         }
@@ -563,7 +893,8 @@ final class Db extends SQLiteOpenHelper {
     }
 
     long count(Query q) {
-        return count("SELECT COUNT(*) FROM items WHERE " + q.where, q.args);
+        return count("SELECT COUNT(*) FROM items WHERE " + q.where,
+                translateArgs(q.args));
     }
 
     private long count(String sql, List<String> args) {
@@ -574,7 +905,7 @@ final class Db extends SQLiteOpenHelper {
 
     List<Item> page(Query q, int offset, int limit) {
         List<Item> out = new ArrayList<>();
-        List<String> args = new ArrayList<>(q.args);
+        List<String> args = translateArgs(q.args);
         args.add(String.valueOf(limit)); args.add(String.valueOf(offset));
         try (Cursor c = getReadableDatabase().rawQuery(
                 "SELECT acctId,kind,id,name,img,cat,ext,url,archive,rating FROM items WHERE "
@@ -589,7 +920,7 @@ final class Db extends SQLiteOpenHelper {
         try (Cursor c = getReadableDatabase().rawQuery(
                 "SELECT acctId,kind,id,name,img,cat,ext,url,archive,rating FROM items"
                         + " WHERE acctId=? AND kind=? AND id=? LIMIT 1",
-                new String[]{acctId, String.valueOf(kind), id})) {
+                new String[]{codeFor(acctId), String.valueOf(kind), id})) {
             return c.moveToFirst() ? read(c) : null;
         }
     }
@@ -599,15 +930,17 @@ final class Db extends SQLiteOpenHelper {
         return it == null ? "" : it.name;
     }
 
-    private static Item read(Cursor c) {
+    private Item read(Cursor c) {
         Item it = new Item();
-        it.acctId = nz(c.getString(0)); it.kind = c.getInt(1);
+        it.acctId = acctFor(nz(c.getString(0))); it.kind = c.getInt(1);
         it.id = nz(c.getString(2));
         it.name = nz(c.getString(3));
-        it.img = nz(c.getString(4)).trim(); // column 4 = img (see page())
+        it.img = StorageLogic.expandUrl(nz(c.getString(4))); // col 4 = img
         it.cat = it.acctId + "|" + nz(c.getString(5));
-        it.ext = nz(c.getString(6)); it.url = nz(c.getString(7));
-        it.archiveDays = c.getInt(8); it.rating = c.getDouble(9);
+        it.ext = StorageLogic.expandExt(nz(c.getString(6)));
+        it.url = StorageLogic.expandUrl(nz(c.getString(7)));
+        it.archiveDays = c.getInt(8);
+        it.rating = StorageLogic.ratingFromTenths(c.getDouble(9));
         return it;
     }
 
