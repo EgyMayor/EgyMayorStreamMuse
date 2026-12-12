@@ -106,6 +106,24 @@ final class UpdateLogic {
         return "You have v" + have + "  ·  Required v" + required;
     }
 
+    /**
+     * Fallback installer choice: pin ACTION_VIEW to ONE package so
+     * Android never shows the "Open with / Just once / Always"
+     * chooser. Prefer the platform/Google package installer; else
+     * the first handler; null when there is none. The primary route
+     * is the PackageInstaller session API, which has no chooser at
+     * all — this is only for boxes with a broken session API.
+     */
+    static String preferredInstaller(java.util.List<String> pkgs) {
+        if (pkgs == null || pkgs.isEmpty()) return null;
+        String[] known = {"com.android.packageinstaller",
+                "com.google.android.packageinstaller",
+                "com.android.packageinstaller2"};
+        for (String k : known) if (pkgs.contains(k)) return k;
+        for (String p : pkgs) if (p != null && p.contains("packageinstaller")) return p;
+        return pkgs.get(0);
+    }
+
     /** Pick the newer of two fetched version codes (dual-path fetch). */
     static int newerCode(int a, int b) {
         return Math.max(a, b);

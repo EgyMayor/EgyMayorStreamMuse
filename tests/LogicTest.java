@@ -191,6 +191,21 @@ public final class LogicTest {
                 && UpdateLogic.isNewer(0, "0.9.15", 34, "0.9.14"));
 
         System.out.println("UpdateLogic version / cache / throttle");
+        check("installer pinned, no chooser: platform preferred",
+                "com.android.packageinstaller".equals(UpdateLogic.preferredInstaller(
+                        Arrays.asList("com.example.files", "com.android.packageinstaller"))));
+        check("installer pinned: google preferred over other",
+                "com.google.android.packageinstaller".equals(UpdateLogic.preferredInstaller(
+                        Arrays.asList("com.example.files", "com.google.android.packageinstaller"))));
+        check("installer pinned: any packageinstaller handler",
+                "com.oem.packageinstaller".equals(UpdateLogic.preferredInstaller(
+                        Arrays.asList("com.example.files", "com.oem.packageinstaller"))));
+        check("installer pinned: first handler fallback",
+                "com.example.files".equals(UpdateLogic.preferredInstaller(
+                        Arrays.asList("com.example.files"))));
+        check("installer none -> null",
+                UpdateLogic.preferredInstaller(Arrays.asList()) == null
+                        && UpdateLogic.preferredInstaller(null) == null);
         check("code newer wins", UpdateLogic.isNewer(31, "0.9.11", 30, "0.9.10"));
         check("same code not newer", !UpdateLogic.isNewer(31, "0.9.11", 31, "0.9.11"));
         check("downgrade never offered",

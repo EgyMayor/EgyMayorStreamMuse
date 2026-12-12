@@ -2,10 +2,14 @@ package com.egymayor.muse;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.PendingIntent;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.content.pm.Signature;
 import android.net.Uri;
 import android.os.Build;
@@ -28,6 +32,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
@@ -81,6 +86,8 @@ final class Updater {
     private static long lastCheckMs = 0;
     private static boolean installerLaunched = false;
     private static boolean permissionLaunched = false;
+    private static boolean sessionInstallFailed = false;
+    static final String INSTALL_ACTION = "com.egymayor.muse.INSTALL_STATUS";
     private static long lastUiMs = 0;
     private static int lastPct = -1;
 
@@ -539,6 +546,9 @@ final class Updater {
 
     private static void installCached() {
         if (act == null) return;
+        synchronized (Updater.class) {
+            if (phase == Phase.INSTALLING) { showDialog(); refreshUi(true); return; }
+        }
         File apk = new File(act.getCacheDir(), "update.apk");
         if (!apk.exists()) { // vanished (cache cleared): back to download
             phase = Phase.AVAILABLE;
@@ -555,11 +565,77 @@ final class Updater {
             openInstallSettings(); // no extra click; Retry only if still off
             return;
         }
+        phase = Phase.INSTALLING;
+        installerLaunched = false;
+        error = "";
+        showDialog(); refreshUi(true);
+        if (sessionInstallFailed) { installExplicit(apk); return; }
+        // PackageInstaller session: NO implicit ACTION_VIEW, so Android
+        // never shows the "Open with Package installer / Just once /
+        // Always" resolver chooser (Ahmed v0.9.24). The system goes
+        // straight to its Install confirmation. Writing the APK into
+        // the session is disk IO, so off the UI thread.
+        final Activity a = act;
+        new Thread(() -> {
+            int sessionId = -1;
+            try {
+                PackageInstaller pi = a.getPackageManager().getPackageInstaller();
+                PackageInstaller.SessionParams params =
+                        new PackageInstaller.SessionParams(
+                                PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+                params.setAppPackageName(a.getPackageName());
+                params.setSize(apk.length());
+                sessionId = pi.createSession(params);
+                try (PackageInstaller.Session session = pi.openSession(sessionId);
+                     InputStream in = new FileInputStream(apk);
+                     OutputStream out = session.openWrite("update.apk", 0, apk.length())) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    session.fsync(out);
+                    Intent status = new Intent(a, InstallReceiver.class)
+                            .setAction(INSTALL_ACTION);
+                    PendingIntent pi2 = PendingIntent.getBroadcast(a, sessionId, status,
+                            PendingIntent.FLAG_UPDATE_CURRENT
+                                    | (Build.VERSION.SDK_INT >= 31
+                                            ? PendingIntent.FLAG_MUTABLE : 0));
+                    session.commit(pi2.getIntentSender());
+                }
+            } catch (Exception e) {
+                if (sessionId >= 0) {
+                    try { a.getPackageManager().getPackageInstaller()
+                            .abandonSession(sessionId); } catch (Exception ignored) { }
+                }
+                // Broken session API on this box: fall back once to an
+                // explicit installer package (still no chooser).
+                sessionInstallFailed = true;
+                a.runOnUiThread(() -> {
+                    if (phase == Phase.INSTALLING) {
+                        phase = Phase.READY; // installExplicit re-enters INSTALLING
+                        installExplicit(apk);
+                    }
+                });
+            }
+        }, "update-install-session").start();
+    }
+
+    /** Fallback: ACTION_VIEW pinned to one installer package via
+     *  setPackage(), so no resolver chooser can appear. */
+    private static void installExplicit(File apk) {
+        if (act == null) return;
         try {
             Uri uri = FileProvider.getUriForFile(act, act.getPackageName() + ".files", apk);
             Intent i = new Intent(Intent.ACTION_VIEW);
             i.setDataAndType(uri, "application/vnd.android.package-archive");
-            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            java.util.List<String> pkgs = new java.util.ArrayList<>();
+            for (ResolveInfo ri : act.getPackageManager()
+                    .queryIntentActivities(i, PackageManager.MATCH_DEFAULT_ONLY))
+                if (ri.activityInfo != null) pkgs.add(ri.activityInfo.packageName);
+            String pick = UpdateLogic.preferredInstaller(pkgs);
+            if (pick == null) throw new Exception("no package installer found");
+            i.setPackage(pick);
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_ACTIVITY_NEW_TASK);
             phase = Phase.INSTALLING;
             installerLaunched = true;
             error = "";
@@ -568,9 +644,52 @@ final class Updater {
         } catch (Exception e) {
             phase = Phase.READY;
             installerLaunched = false;
-            error = "Could not open the installer: " + friendly(e);
+            error = "Could not open the installer: " + friendly(e)
+                    + ". Tap Install to try again.";
             showDialog(); refreshUi(true);
         }
+    }
+
+    /** PackageInstaller session status (InstallReceiver). */
+    static void onInstallStatus(Context ctx, Intent intent) {
+        int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS,
+                PackageInstaller.STATUS_FAILURE);
+        String msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
+        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+            if (confirm != null) {
+                confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                installerLaunched = true;
+                phase = Phase.INSTALLING;
+                error = "";
+                try { ctx.startActivity(confirm); return; }
+                catch (Exception e) { msg = friendly(e); }
+            }
+            status = PackageInstaller.STATUS_FAILURE;
+        }
+        if (status == PackageInstaller.STATUS_SUCCESS) {
+            phase = Phase.IDLE;
+            installerLaunched = false;
+            post(() -> dismissDialog());
+            return;
+        }
+        boolean aborted = status == PackageInstaller.STATUS_FAILURE_ABORTED;
+        installerLaunched = false;
+        if (!aborted && !sessionInstallFailed) {
+            // Session route failed on this box (not a user cancel):
+            // retry automatically via explicit installer, no click.
+            sessionInstallFailed = true;
+            phase = Phase.READY;
+            error = "";
+            post(() -> installCached());
+            return;
+        }
+        phase = Phase.READY;
+        error = aborted
+                ? "Install was not completed. Tap Install to try again."
+                : "Install failed" + (msg == null || msg.isEmpty() ? "" : ": " + msg)
+                        + ". Tap Install to try again.";
+        post(() -> { showDialog(); refreshUi(true); });
     }
 
     private static void openInstallSettings() {
@@ -781,7 +900,7 @@ final class Updater {
         synchronized (Updater.class) { phase = ph; error = err == null ? "" : err; }
     }
 
-    private void post(Runnable r) { if (act != null) act.runOnUiThread(r); }
+    private static void post(Runnable r) { if (act != null) act.runOnUiThread(r); }
     private void postShow() { post(() -> { showDialog(); refreshUi(true); }); }
 
     /** Verified: go straight to the system Install prompt. */
