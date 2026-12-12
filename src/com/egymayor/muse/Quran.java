@@ -1,0 +1,551 @@
+package com.egymayor.muse;
+
+import android.content.Context;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * MP3Quran catalogue (mp3quran.net): reciters, recitations, surahs,
+ * radios. Independent of IPTV accounts — no account is ever required.
+ *
+ * Source: official v4 API (api.mp3quran.net/v4, read-only, no key):
+ *   /reciters?all=true  /recitations?all=true  /surahs?all=true
+ *   /radios?all=true
+ * Verified live 2026-12-12: 245 reciters, 300 recitations, 114
+ * surahs, 188 radios. If v4 fails entirely, the older v3 API
+ * (www.mp3quran.net/api/v3/reciters|radios|suwar?language=ar) is the
+ * fallback so the tab is never dead.
+ *
+ * The parsed catalogue is cached as one small JSON file in the app's
+ * files dir with a timestamp; the UI shows it instantly (offline
+ * included) and refreshes in the background at most daily, or on
+ * manual Refresh. ETags are kept per endpoint and sent back as
+ * If-None-Match; a 304 keeps the cached body.
+ */
+final class Quran {
+    static final class Reciter {
+        String code = "", name = "", latin = "";
+        int recitations;
+    }
+
+    static final class Recitation {
+        String code = "";          // mahmoud-husary/r1
+        String reciterCode = "", reciterName = "";
+        String riwayah = "", riwayahCode = "", style = "";
+        String base = "", pattern = "{surah:03d}.mp3";
+        final boolean[] surahs = new boolean[115]; // 1..114
+        int surahCount;
+
+        String label() {
+            StringBuilder sb = new StringBuilder();
+            if (!riwayah.isEmpty()) sb.append(riwayah);
+            String st = QuranLogic.styleLabel(style);
+            if (!st.isEmpty()) {
+                if (sb.length() > 0) sb.append(" · ");
+                sb.append(st);
+            }
+            if (sb.length() == 0) sb.append(code);
+            return sb.toString();
+        }
+    }
+
+    static final class Radio {
+        String id = "", name = "", url = "", category = "";
+    }
+
+    static final class Surah {
+        int number, ayahs;
+        String name = "", code = "";
+    }
+
+    static final class Catalogue {
+        final List<Reciter> reciters = new ArrayList<>();
+        final List<Recitation> recitations = new ArrayList<>();
+        final List<Radio> radios = new ArrayList<>();
+        final List<Surah> surahs = new ArrayList<>(); // mushaf order
+        final Map<String, Reciter> reciterByCode = new LinkedHashMap<>();
+        final Map<String, Recitation> recitationByCode =
+                new LinkedHashMap<>();
+        final Map<String, List<Recitation>> byReciter =
+                new LinkedHashMap<>();
+        long updatedAt;
+        String source = ""; // "v4" or "v3"
+
+        void index() {
+            reciterByCode.clear(); recitationByCode.clear();
+            byReciter.clear();
+            for (Reciter r : reciters) reciterByCode.put(r.code, r);
+            for (Recitation rc : recitations) {
+                recitationByCode.put(rc.code, rc);
+                byReciter.computeIfAbsent(rc.reciterCode,
+                        k -> new ArrayList<>()).add(rc);
+            }
+            for (Reciter r : reciters) {
+                List<Recitation> l = byReciter.get(r.code);
+                r.recitations = l == null ? 0 : l.size();
+            }
+        }
+
+        Surah surah(int n) {
+            for (Surah s : surahs) if (s.number == n) return s;
+            return null;
+        }
+    }
+
+    private static final String V4 = "https://api.mp3quran.net/v4";
+    private static final String V3 = "https://www.mp3quran.net/api/v3";
+    private static final String[] V4_PATHS = {
+            "/reciters?all=true", "/recitations?all=true",
+            "/surahs?all=true", "/radios?all=true"};
+
+    // ---------------- cache file ----------------
+    private static File cacheFile(Context c) {
+        return new File(c.getFilesDir(), "quran_catalogue.json");
+    }
+
+    /** Load the cached catalogue, or null. Fast: one ~300 KB file. */
+    static Catalogue loadCache(Context c) {
+        try {
+            File f = cacheFile(c);
+            if (!f.isFile() || f.length() == 0) return null;
+            byte[] buf = new byte[(int) f.length()];
+            try (FileInputStream in = new FileInputStream(f)) {
+                int off = 0, n;
+                while ((n = in.read(buf, off, buf.length - off)) > 0)
+                    off += n;
+            }
+            Catalogue cat = fromCacheJson(
+                    new JSONObject(new String(buf, StandardCharsets.UTF_8)));
+            return cat.reciters.isEmpty() ? null : cat;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static void saveCache(Context c, Catalogue cat) {
+        try {
+            File tmp = new File(c.getFilesDir(), "quran_catalogue.tmp");
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(toCacheJson(cat).toString()
+                        .getBytes(StandardCharsets.UTF_8));
+            }
+            if (!tmp.renameTo(cacheFile(c))) tmp.delete();
+        } catch (Exception ignored) { }
+    }
+
+    private static JSONObject toCacheJson(Catalogue cat) throws Exception {
+        JSONObject root = new JSONObject();
+        root.put("updatedAt", cat.updatedAt);
+        root.put("source", cat.source);
+        JSONArray rs = new JSONArray();
+        for (Reciter r : cat.reciters) {
+            JSONObject o = new JSONObject();
+            o.put("code", r.code); o.put("name", r.name);
+            o.put("latin", r.latin);
+            rs.put(o);
+        }
+        root.put("reciters", rs);
+        JSONArray rcs = new JSONArray();
+        for (Recitation rc : cat.recitations) {
+            JSONObject o = new JSONObject();
+            o.put("code", rc.code); o.put("reciter", rc.reciterCode);
+            o.put("reciterName", rc.reciterName);
+            o.put("riwayah", rc.riwayah);
+            o.put("riwayahCode", rc.riwayahCode);
+            o.put("style", rc.style);
+            o.put("base", rc.base); o.put("pattern", rc.pattern);
+            StringBuilder sb = new StringBuilder();
+            for (int i = 1; i <= 114; i++)
+                if (rc.surahs[i]) {
+                    if (sb.length() > 0) sb.append(',');
+                    sb.append(i);
+                }
+            o.put("surahs", sb.toString());
+            rcs.put(o);
+        }
+        root.put("recitations", rcs);
+        JSONArray radios = new JSONArray();
+        for (Radio r : cat.radios) {
+            JSONObject o = new JSONObject();
+            o.put("id", r.id); o.put("name", r.name);
+            o.put("url", r.url); o.put("cat", r.category);
+            radios.put(o);
+        }
+        root.put("radios", radios);
+        JSONArray surahs = new JSONArray();
+        for (Surah s : cat.surahs) {
+            JSONObject o = new JSONObject();
+            o.put("n", s.number); o.put("name", s.name);
+            o.put("code", s.code); o.put("ayahs", s.ayahs);
+            surahs.put(o);
+        }
+        root.put("surahs", surahs);
+        return root;
+    }
+
+    private static Catalogue fromCacheJson(JSONObject root) {
+        Catalogue cat = new Catalogue();
+        cat.updatedAt = root.optLong("updatedAt");
+        cat.source = root.optString("source");
+        JSONArray rs = root.optJSONArray("reciters");
+        if (rs != null) for (int i = 0; i < rs.length(); i++) {
+            JSONObject o = rs.optJSONObject(i);
+            if (o == null) continue;
+            Reciter r = new Reciter();
+            r.code = o.optString("code"); r.name = o.optString("name");
+            r.latin = o.optString("latin");
+            if (!r.code.isEmpty()) cat.reciters.add(r);
+        }
+        JSONArray rcs = root.optJSONArray("recitations");
+        if (rcs != null) for (int i = 0; i < rcs.length(); i++) {
+            JSONObject o = rcs.optJSONObject(i);
+            if (o == null) continue;
+            Recitation rc = new Recitation();
+            rc.code = o.optString("code");
+            rc.reciterCode = o.optString("reciter");
+            rc.reciterName = o.optString("reciterName");
+            rc.riwayah = o.optString("riwayah");
+            rc.riwayahCode = o.optString("riwayahCode");
+            rc.style = o.optString("style");
+            rc.base = o.optString("base");
+            rc.pattern = o.optString("pattern", "{surah:03d}.mp3");
+            fillSurahs(rc, o.optString("surahs"));
+            if (!rc.code.isEmpty()) cat.recitations.add(rc);
+        }
+        JSONArray radios = root.optJSONArray("radios");
+        if (radios != null) for (int i = 0; i < radios.length(); i++) {
+            JSONObject o = radios.optJSONObject(i);
+            if (o == null) continue;
+            Radio r = new Radio();
+            r.id = o.optString("id"); r.name = o.optString("name");
+            r.url = o.optString("url"); r.category = o.optString("cat");
+            if (!r.url.isEmpty()) cat.radios.add(r);
+        }
+        JSONArray surahs = root.optJSONArray("surahs");
+        if (surahs != null) for (int i = 0; i < surahs.length(); i++) {
+            JSONObject o = surahs.optJSONObject(i);
+            if (o == null) continue;
+            Surah s = new Surah();
+            s.number = o.optInt("n"); s.name = o.optString("name");
+            s.code = o.optString("code"); s.ayahs = o.optInt("ayahs");
+            if (s.number >= 1 && s.number <= 114) cat.surahs.add(s);
+        }
+        cat.index();
+        return cat;
+    }
+
+    private static void fillSurahs(Recitation rc, String csv) {
+        rc.surahCount = 0;
+        if (csv == null) return;
+        for (String p : csv.split(",")) {
+            try {
+                int n = Integer.parseInt(p.trim());
+                if (n >= 1 && n <= 114 && !rc.surahs[n]) {
+                    rc.surahs[n] = true;
+                    rc.surahCount++;
+                }
+            } catch (Exception ignored) { }
+        }
+    }
+
+    // ---------------- network ----------------
+    private static final class Resp {
+        int code; String body = "", etag = "";
+    }
+
+    private static Resp get(String url, String etag) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url)
+                .openConnection();
+        c.setConnectTimeout(10000);
+        c.setReadTimeout(20000);
+        c.setRequestProperty("User-Agent", "EgyMayorStreamMuse");
+        c.setRequestProperty("Accept", "application/json");
+        if (etag != null && !etag.isEmpty())
+            c.setRequestProperty("If-None-Match", etag);
+        Resp r = new Resp();
+        r.code = c.getResponseCode();
+        r.etag = c.getHeaderField("ETag");
+        if (r.etag == null) r.etag = "";
+        if (r.code == 200) {
+            java.io.InputStream in = c.getInputStream();
+            java.io.ByteArrayOutputStream bos =
+                    new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                bos.write(buf, 0, n);
+                if (bos.size() > 8 * 1024 * 1024)
+                    throw new Exception("response too large");
+            }
+            in.close();
+            r.body = new String(bos.toByteArray(), StandardCharsets.UTF_8);
+        }
+        c.disconnect();
+        return r;
+    }
+
+    /**
+     * Fetch a fresh catalogue (v4, v3 fallback), save it to cache and
+     * return it. Throws with a user-readable message if both fail.
+     * Runs on the caller's (background) thread. ETags from the last
+     * v4 fetch are kept in settings; a 304 on every endpoint means
+     * "unchanged" and the cached catalogue is re-stamped.
+     */
+    static Catalogue fetch(Context ctx, Store store,
+            Catalogue cached) throws Exception {
+        try {
+            return fetchV4(ctx, store, cached);
+        } catch (Exception v4err) {
+            try {
+                Catalogue cat = fetchV3();
+                cat.updatedAt = System.currentTimeMillis();
+                saveCache(ctx, cat);
+                return cat;
+            } catch (Exception v3err) {
+                if (isTlsError(v4err) || isTlsError(v3err))
+                    throw new Exception("Secure connection to "
+                            + "mp3quran.net failed (certificate). "
+                            + "Check the device date & time in "
+                            + "Android Settings, then press Refresh.");
+                throw new Exception("Connection to mp3quran.net "
+                        + "failed (" + shortMsg(v4err) + "). Check "
+                        + "internet and press Refresh.");
+            }
+        }
+    }
+
+    private static boolean isTlsError(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            String n = t.getClass().getName();
+            String m = t.getMessage() == null ? "" : t.getMessage();
+            if (n.contains("SSL") || n.contains("Certificate")
+                    || m.contains("certificate")
+                    || m.contains("CertPath")
+                    || m.contains("Trust anchor")) return true;
+        }
+        return false;
+    }
+
+    private static String shortMsg(Exception e) {
+        String m = e.getMessage();
+        if (m == null || m.isEmpty()) m = e.getClass().getSimpleName();
+        return m.length() > 70 ? m.substring(0, 70) + "…" : m;
+    }
+
+    private static Catalogue fetchV4(Context ctx, Store store,
+            Catalogue cached) throws Exception {
+        String[] bodies = new String[V4_PATHS.length];
+        boolean allUnchanged = cached != null;
+        for (int i = 0; i < V4_PATHS.length; i++) {
+            String etagKey = "quran_etag_" + i;
+            Resp r = get(V4 + V4_PATHS[i],
+                    cached == null ? "" : store.setting(etagKey, ""));
+            if (r.code == 304 && cached != null) {
+                bodies[i] = null; // unchanged
+                continue;
+            }
+            if (r.code != 200 || r.body.isEmpty())
+                throw new Exception("HTTP " + r.code + " on "
+                        + V4_PATHS[i]);
+            bodies[i] = r.body;
+            allUnchanged = false;
+            if (!r.etag.isEmpty()) store.setSetting(etagKey, r.etag);
+        }
+        if (allUnchanged) {
+            cached.updatedAt = System.currentTimeMillis();
+            saveCache(ctx, cached);
+            return cached;
+        }
+        // Some endpoints changed, some 304: we cannot merge raw bodies
+        // we did not keep, so refetch the 304 ones without ETag.
+        for (int i = 0; i < V4_PATHS.length; i++) {
+            if (bodies[i] != null) continue;
+            Resp r = get(V4 + V4_PATHS[i], "");
+            if (r.code != 200 || r.body.isEmpty())
+                throw new Exception("HTTP " + r.code + " on "
+                        + V4_PATHS[i]);
+            bodies[i] = r.body;
+            if (!r.etag.isEmpty())
+                store.setSetting("quran_etag_" + i, r.etag);
+        }
+        Catalogue cat = parseV4(bodies[0], bodies[1], bodies[2],
+                bodies[3]);
+        if (cat.reciters.isEmpty() || cat.recitations.isEmpty())
+            throw new Exception("empty catalogue");
+        cat.source = "v4";
+        cat.updatedAt = System.currentTimeMillis();
+        saveCache(ctx, cat);
+        return cat;
+    }
+
+    private static JSONArray data(String body) throws Exception {
+        JSONArray a = new JSONObject(body).optJSONArray("data");
+        if (a == null) throw new Exception("unexpected API shape");
+        return a;
+    }
+
+    private static Catalogue parseV4(String reciters, String recitations,
+            String surahs, String radios) throws Exception {
+        Catalogue cat = new Catalogue();
+        JSONArray rs = data(reciters);
+        for (int i = 0; i < rs.length(); i++) {
+            JSONObject o = rs.optJSONObject(i);
+            if (o == null) continue;
+            Reciter r = new Reciter();
+            r.code = o.optString("code");
+            r.name = o.optString("name");
+            r.latin = o.optString("name_latin");
+            if (!r.code.isEmpty()) cat.reciters.add(r);
+        }
+        JSONArray rcs = data(recitations);
+        for (int i = 0; i < rcs.length(); i++) {
+            JSONObject o = rcs.optJSONObject(i);
+            if (o == null) continue;
+            Recitation rc = new Recitation();
+            rc.code = o.optString("code");
+            JSONObject rec = o.optJSONObject("reciter");
+            if (rec != null) {
+                rc.reciterCode = rec.optString("code");
+                rc.reciterName = rec.optString("name");
+            }
+            JSONArray riw = o.optJSONArray("riwayahs");
+            if (riw != null && riw.length() > 0) {
+                StringBuilder names = new StringBuilder();
+                StringBuilder codes = new StringBuilder();
+                for (int j = 0; j < riw.length(); j++) {
+                    JSONObject w = riw.optJSONObject(j);
+                    if (w == null) continue;
+                    if (names.length() > 0) names.append(" + ");
+                    names.append(w.optString("name"));
+                    if (codes.length() > 0) codes.append('+');
+                    codes.append(w.optString("code"));
+                }
+                rc.riwayah = names.toString();
+                rc.riwayahCode = codes.toString();
+            }
+            rc.style = o.optString("style");
+            JSONObject cov = o.optJSONObject("coverage");
+            if (cov != null) {
+                JSONArray ss = cov.optJSONArray("surahs");
+                if (ss != null) for (int j = 0; j < ss.length(); j++) {
+                    int n = ss.optInt(j);
+                    if (n >= 1 && n <= 114 && !rc.surahs[n]) {
+                        rc.surahs[n] = true;
+                        rc.surahCount++;
+                    }
+                }
+            }
+            JSONObject audio = o.optJSONObject("audio");
+            if (audio != null) {
+                rc.base = audio.optString("base");
+                JSONObject files = audio.optJSONObject("files");
+                if (files != null)
+                    rc.pattern = files.optString("original",
+                            "{surah:03d}.mp3");
+            }
+            if (!rc.code.isEmpty() && !rc.base.isEmpty())
+                cat.recitations.add(rc);
+        }
+        JSONArray ss = data(surahs);
+        for (int i = 0; i < ss.length(); i++) {
+            JSONObject o = ss.optJSONObject(i);
+            if (o == null) continue;
+            Surah s = new Surah();
+            s.number = o.optInt("number");
+            s.name = o.optString("name");
+            s.code = o.optString("code");
+            s.ayahs = o.optInt("ayah_count");
+            if (s.number >= 1 && s.number <= 114) cat.surahs.add(s);
+        }
+        JSONArray radiosArr = data(radios);
+        for (int i = 0; i < radiosArr.length(); i++) {
+            JSONObject o = radiosArr.optJSONObject(i);
+            if (o == null) continue;
+            Radio r = new Radio();
+            r.id = String.valueOf(o.optInt("id"));
+            r.name = o.optString("name");
+            r.url = o.optString("stream_url");
+            JSONObject c = o.optJSONObject("category");
+            if (c != null) r.category = c.optString("name");
+            if (!r.url.isEmpty()) cat.radios.add(r);
+        }
+        cat.surahs.sort((a, b) -> Integer.compare(a.number, b.number));
+        cat.index();
+        return cat;
+    }
+
+    /** v3 fallback: reciters carry moshaf[] (server + surah_list). */
+    private static Catalogue fetchV3() throws Exception {
+        Catalogue cat = new Catalogue();
+        Resp rr = get(V3 + "/reciters?language=ar", "");
+        if (rr.code != 200) throw new Exception("v3 HTTP " + rr.code);
+        JSONArray rs = new JSONObject(rr.body).optJSONArray("reciters");
+        if (rs == null) throw new Exception("v3 shape");
+        for (int i = 0; i < rs.length(); i++) {
+            JSONObject o = rs.optJSONObject(i);
+            if (o == null) continue;
+            Reciter r = new Reciter();
+            r.code = "v3/" + o.optInt("id");
+            r.name = o.optString("name");
+            cat.reciters.add(r);
+            JSONArray moshaf = o.optJSONArray("moshaf");
+            if (moshaf == null) continue;
+            for (int j = 0; j < moshaf.length(); j++) {
+                JSONObject m = moshaf.optJSONObject(j);
+                if (m == null) continue;
+                Recitation rc = new Recitation();
+                rc.code = "v3/" + o.optInt("id") + "/" + m.optInt("id");
+                rc.reciterCode = r.code;
+                rc.reciterName = r.name;
+                rc.riwayah = m.optString("name");
+                rc.base = m.optString("server");
+                fillSurahs(rc, m.optString("surah_list"));
+                if (!rc.base.isEmpty()) cat.recitations.add(rc);
+            }
+        }
+        Resp sr = get(V3 + "/suwar?language=ar", "");
+        if (sr.code == 200) {
+            JSONArray ss = new JSONObject(sr.body).optJSONArray("suwar");
+            if (ss != null) for (int i = 0; i < ss.length(); i++) {
+                JSONObject o = ss.optJSONObject(i);
+                if (o == null) continue;
+                Surah s = new Surah();
+                s.number = o.optInt("id");
+                s.name = o.optString("name");
+                if (s.number >= 1 && s.number <= 114) cat.surahs.add(s);
+            }
+        }
+        Resp rad = get(V3 + "/radios?language=ar", "");
+        if (rad.code == 200) {
+            JSONArray arr = new JSONObject(rad.body)
+                    .optJSONArray("radios");
+            if (arr != null) for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                Radio r = new Radio();
+                r.id = String.valueOf(o.optInt("id"));
+                r.name = o.optString("name");
+                r.url = o.optString("url");
+                if (!r.url.isEmpty()) cat.radios.add(r);
+            }
+        }
+        cat.surahs.sort((a, b) -> Integer.compare(a.number, b.number));
+        cat.source = "v3";
+        cat.index();
+        if (cat.reciters.isEmpty() || cat.recitations.isEmpty())
+            throw new Exception("v3 empty");
+        return cat;
+    }
+}

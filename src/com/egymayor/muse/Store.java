@@ -65,7 +65,10 @@ final class Store {
 
     void setResume(String key, long pos, long dur) {
         SharedPreferences.Editor e = sp.edit();
-        if (pos > 120_000 && (dur <= 0 || pos < dur - 60_000)) e.putLong("pos_" + key, pos);
+        // Surahs are shorter than movies: resume from 10 s.
+        long minPos = key != null && key.startsWith("quran:")
+                ? 10_000 : 120_000;
+        if (pos > minPos && (dur <= 0 || pos < dur - 60_000)) e.putLong("pos_" + key, pos);
         else e.remove("pos_" + key);
         if (dur > 0 && pos > dur * 0.9) { watched.add(key); saveSet("watched", watched); }
         e.apply();

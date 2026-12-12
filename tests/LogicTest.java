@@ -11,6 +11,7 @@ import java.util.Random;
  *   javac -encoding UTF-8 -d /tmp/muse-test \
  *     src/com/egymayor/muse/BackupCrypto.java \
  *     src/com/egymayor/muse/SearchIndex.java \
+ *     src/com/egymayor/muse/QuranLogic.java \
  *     tests/LogicTest.java
  *   java -cp /tmp/muse-test com.egymayor.muse.LogicTest
  * Exits non-zero if any check fails.
@@ -126,6 +127,51 @@ public final class LogicTest {
                 SearchIndex.normalize("BeIN Sports").equals("bein sports"));
         List<String> toks = SearchIndex.tokenize("BeIN Sports 1 HD");
         check("tokenize", toks.equals(Arrays.asList("bein", "sports", "1", "hd")));
+
+        System.out.println("QuranLogic keys / URLs / search");
+        String sk = QuranLogic.surahKey("mahmoud-husary/r1", 2);
+        check("surah key roundtrip", QuranLogic.isQuranKey(sk)
+                && QuranLogic.keyKind(sk) == 4
+                && "mahmoud-husary/r1".equals(QuranLogic.recitationOf(sk))
+                && QuranLogic.surahOf(sk) == 2);
+        check("radio/reciter keys", QuranLogic.keyKind(
+                QuranLogic.radioKey("74")) == 5
+                && "74".equals(QuranLogic.idOf(QuranLogic.radioKey("74")))
+                && QuranLogic.keyKind(QuranLogic.reciterKey("afs")) == 6
+                && "afs".equals(QuranLogic.idOf(
+                        QuranLogic.reciterKey("afs"))));
+        check("non-quran key rejected", !QuranLogic.isQuranKey("acct:0:1")
+                && QuranLogic.keyKind("acct:0:1") == -1
+                && QuranLogic.surahOf("quran:4:x/999") == -1);
+        check("original URL base+pattern", QuranLogic.audioUrl(
+                "https://server13.mp3quran.net/husr", "{surah:03d}.mp3",
+                "mahmoud-husary/r1", 2, "Original").equals(
+                "https://server13.mp3quran.net/husr/002.mp3"));
+        check("64k URL via CDN code path", QuranLogic.audioUrl(
+                "https://server13.mp3quran.net/husr/", "{surah:03d}.mp3",
+                "mahmoud-husary/r1", 114, "64k").equals(
+                "https://cdn.mp3quran.net/audio/mahmoud-husary/r1/114-64k.mp3"));
+        check("64k v3 fallback stays original", QuranLogic.audioUrl(
+                "https://server8.mp3quran.net/afs/", "{surah:03d}.mp3",
+                "v3/12/3", 1, "64k").equals(
+                "https://server8.mp3quran.net/afs/001.mp3"));
+        check("pad3", QuranLogic.pad3(1).equals("001")
+                && QuranLogic.pad3(42).equals("042")
+                && QuranLogic.pad3(114).equals("114"));
+        check("style labels", QuranLogic.styleLabel("murattal")
+                .equals("مرتل")
+                && QuranLogic.styleLabel("mujawwad").equals("مجود")
+                && QuranLogic.styleLabel("").equals(""));
+        check("arabic search normalised", QuranLogic.matches("حصري",
+                "محمود خليل الحصري", "Mahmoud Khalil Al-Hussary")
+                && QuranLogic.matches("hussary", "محمود خليل الحصري",
+                        "Mahmoud Khalil Al-Hussary")
+                && !QuranLogic.matches("عفاسي", "محمود خليل الحصري"));
+        check("surah number search", QuranLogic.matches("2", "البقرة",
+                "baqarah", "2") && QuranLogic.matches("", "x"));
+        check("stale after 24h", QuranLogic.stale(0, 1000)
+                && QuranLogic.stale(1000, 1000 + 25L * 3600 * 1000)
+                && !QuranLogic.stale(1000, 1000 + 3600 * 1000));
 
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");

@@ -112,6 +112,8 @@ public class PlayerActivity extends Activity {
     private ArrayList<String> urls, names, keys;
     private int idx, prevIdx = -1, uaIdx, defaultUaIdx, fmtIdx;
     private boolean live, fill, readyOnce, renderedFrame, userPaused, gaveUp;
+    private boolean quran, repeatOne;
+    private Button repeatBtn;
     private float speed = 1f;
     private int videoW, videoH;
     private long zapAt, readyAt, startAt, lastPos, lastAdvanceAt, lastLadderAt;
@@ -177,6 +179,7 @@ public class PlayerActivity extends Activity {
         keys = getIntent().getStringArrayListExtra("keys");
         idx = getIntent().getIntExtra("start", 0);
         live = getIntent().getBooleanExtra("live", false);
+        quran = getIntent().getBooleanExtra("quran", false);
         if (urls == null || urls.isEmpty() || names == null || keys == null
                 || idx < 0 || idx >= urls.size()) {
             Learn.releaseCarry();
@@ -328,6 +331,14 @@ public class PlayerActivity extends Activity {
         addBtn(btnRow, "Favourite", v -> Toast.makeText(this,
                 store.toggleFav(keys.get(idx)) ? "★ Favourite" : "Removed favourite",
                 Toast.LENGTH_SHORT).show());
+        repeatBtn = addBtn(btnRow, "Repeat: Off", v -> {
+            repeatOne = !repeatOne;
+            repeatBtn.setText(repeatOne ? "Repeat: One" : "Repeat: Off");
+            Toast.makeText(this, repeatOne
+                    ? "Repeat this " + (quran && !live ? "surah" : "item")
+                    : "Repeat off", Toast.LENGTH_SHORT).show();
+            showBar();
+        });
         engineBtn = addBtn(btnRow, "Engine: Auto", v -> pickEngine());
         addBtn(btnRow, "Audio", v -> pickTrack(C.TRACK_TYPE_AUDIO, "Audio track"));
         addBtn(btnRow, "Subtitles", v -> pickTrack(C.TRACK_TYPE_TEXT, "Subtitles"));
@@ -408,6 +419,7 @@ public class PlayerActivity extends Activity {
     private String chooseEngine() {
         String mode = store.setting("engine", Learn.ENGINE_AUTO);
         if (Learn.isEngine(mode)) return mode; // manual choice wins
+        if (quran) return Learn.ENGINE_MEDIA3; // audio-only path
         String learned = Learn.learnedEngine(store, keys.get(idx), host);
         if (learned.length() > 0) return learned;
         return live ? Learn.ENGINE_BUILTIN : Learn.ENGINE_MEDIA3;
@@ -493,6 +505,11 @@ public class PlayerActivity extends Activity {
                 applyLearnedAmode();
             }
             if (state == Player.STATE_ENDED && !gaveUp) {
+                if (repeatOne && !live) {
+                    player.seekTo(0);
+                    player.play();
+                    return;
+                }
                 savePos();
                 if (!live && idx + 1 < urls.size()) zap(1);
                 else if (live) ladder("stream ended", KIND_ENDED);
@@ -803,6 +820,10 @@ public class PlayerActivity extends Activity {
         });
         mp.setOnCompletionListener(p -> {
             if (!Learn.ENGINE_BUILTIN.equals(engine) || gaveUp) return;
+            if (repeatOne && !live) {
+                try { p.seekTo(0); p.start(); } catch (Exception ignored) { }
+                return;
+            }
             savePos();
             if (!live && idx + 1 < urls.size()) zap(1);
             else if (live) ladder("stream ended", KIND_ENDED);
@@ -881,6 +902,7 @@ public class PlayerActivity extends Activity {
      * 1 = alternate container↔.m3u8 transcode form.
      */
     private String variant(String url, int fmt) {
+        if (quran) return url; // mp3quran audio/radio: as given
         // Preserve any query string (panel tokens) across form swaps.
         String base = url, query = "";
         int q = url.indexOf('?');
@@ -1059,7 +1081,7 @@ public class PlayerActivity extends Activity {
         if (player != null) player.stop();
         stopBuiltIn();
         String dead = "";
-        if (live) {
+        if (live && !quran) {
             Learn.markDead(store, keys.get(idx));
             dead = " Marked dead — zapping will skip it (reset in Settings).";
         }
@@ -1218,7 +1240,7 @@ public class PlayerActivity extends Activity {
             n += dir;
             if (n < 0) n = urls.size() - 1;
             if (n >= urls.size()) n = 0;
-            if (!live || !Learn.isDead(store, keys.get(n))) break;
+            if (!live || quran || !Learn.isDead(store, keys.get(n))) break;
             // Dead channel: keep stepping; if all are dead we land on
             // the wrapped neighbour anyway rather than trapping the user.
         }

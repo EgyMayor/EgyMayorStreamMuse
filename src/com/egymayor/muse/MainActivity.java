@@ -79,7 +79,7 @@ public class MainActivity extends Activity {
     // Scroll state for publish/notify deferral: background updates
     // must never rebind rows mid-scroll (that is the flicker).
     private int itemScrollState, catScrollState;
-    private boolean itemTouchDown, pendingNotify, publishDeferred;
+    private boolean itemTouchDown, catTouchDown, pendingNotify, publishDeferred;
     private long deferredPublishT0; private String deferredPublishNote;
     private boolean searchActive;
     // Last known counts for the status row (updated off-thread in
@@ -164,7 +164,7 @@ public class MainActivity extends Activity {
     // Screen tracking for proper Back navigation (content views are
     // swapped manually, so the framework back stack knows nothing).
     private static final int SCR_HOME = 0, SCR_DASH = 1,
-            SCR_SETTINGS = 2, SCR_LOGIN = 3;
+            SCR_SETTINGS = 2, SCR_LOGIN = 3, SCR_QURAN = 4;
     private int screen = SCR_HOME;
     private int settingsReturn = SCR_HOME; // screen Settings was opened from
     private int loginReturn = SCR_HOME;
@@ -205,7 +205,10 @@ public class MainActivity extends Activity {
         posterMode = store.setting("poster_mode", "Idle");
         acct = store.account();
         allMode = "all".equals(store.activeId()) && store.accounts().size() > 1;
-        if (acct == null) showLogin();
+        // No IPTV account is never a gate (Ahmed): the app opens
+        // straight into MP3Quran, fully usable; Live/Movies/Series
+        // show a friendly "Add account" empty state.
+        if (acct == null) showQuran();
         else if (store.settingBool("dashboard", false)) showDashboard(false);
         else showHome(true);
         if (recover) showRecoveryDialog();
@@ -290,7 +293,9 @@ public class MainActivity extends Activity {
     }
 
     private void leaveSettings() {
-        if (settingsReturn == SCR_DASH
+        if (settingsReturn == SCR_QURAN) {
+            showQuran();
+        } else if (settingsReturn == SCR_DASH
                 && store.settingBool("dashboard", false)) {
             showDashboard(dashFromHome);
         } else {
@@ -348,14 +353,19 @@ public class MainActivity extends Activity {
                     showHome(false);
                 } else exitDoublePress();
                 return;
+            case SCR_QURAN:
+                handleQuranBack();
+                return;
             case SCR_LOGIN:
-                if (!store.accounts().isEmpty()) {
-                    lastBackAt = 0;
-                    if (loginReturn == SCR_DASH
-                            && store.settingBool("dashboard", false))
-                        showDashboard(dashFromHome);
-                    else { restoreHomeState = true; showHome(false); }
-                } else exitDoublePress();
+                lastBackAt = 0;
+                if (loginReturn == SCR_QURAN) showQuran();
+                else if (loginReturn == SCR_DASH
+                        && store.settingBool("dashboard", false)
+                        && !store.accounts().isEmpty())
+                    showDashboard(dashFromHome);
+                else if (!store.accounts().isEmpty()) {
+                    restoreHomeState = true; showHome(false);
+                } else showQuran();
                 return;
             default: // lists
                 if (search != null && search.getText().length() > 0) {
@@ -435,6 +445,12 @@ public class MainActivity extends Activity {
             return;
         }
         if (pos == 2) { applyCategory(null, "All", pos, 0); return; }
+        if (pos == 3 && shownCats.isEmpty()
+                && catSearch != null
+                && catSearch.getText().toString().trim().length() > 0) {
+            catSearch.setText("");
+            return;
+        }
         if (pos - 3 >= shownCats.size() || pos < 0) {
             // List shrank under the finger/remote: say so, resync.
             if (status != null) status.setText(
@@ -443,6 +459,10 @@ public class MainActivity extends Activity {
             return;
         }
         Cat c = shownCats.get(pos - 3);
+        if ("__nomatch".equals(c.id)) {
+            if (catSearch != null) catSearch.setText("");
+            return;
+        }
         if (isLockedCat(c.id)) {
             if (fromFocus) {
                 if (status != null) status.setText(
@@ -754,11 +774,9 @@ public class MainActivity extends Activity {
         card.addView(title); card.addView(sub);
         java.util.List<View> loginViews = new ArrayList<>(
                 java.util.Arrays.asList(server, user, pass, m3u, go, imp));
-        if (!store.accounts().isEmpty()) {
-            Button backBtn = Ui.button(this, "← Back");
-            backBtn.setOnClickListener(v -> handleBack());
-            loginViews.add(backBtn);
-        }
+        Button backBtn = Ui.button(this, "← Back");
+        backBtn.setOnClickListener(v -> handleBack());
+        loginViews.add(backBtn);
         loginViews.add(status);
         for (View v : loginViews) {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -865,7 +883,7 @@ public class MainActivity extends Activity {
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         String[] tabs = {"Live", "Movies", "Series"};
-        float[] tabWeights = {1.0f, 1.25f, 1.15f};
+        float[] tabWeights = {0.95f, 1.2f, 1.1f};
         tabBtns.clear();
         for (int i = 0; i < tabs.length; i++) {
             final int t = i;
@@ -873,6 +891,11 @@ public class MainActivity extends Activity {
             btn.setNextFocusDownId(idCatSearch);
             btn.setOnClickListener(v -> {
                 tab = t; selCat = null; selSpecial = 0;
+                // Stale category filter must not hide the new
+                // section's categories ("xx" left only All).
+                if (catSearch != null
+                        && catSearch.getText().length() > 0)
+                    catSearch.setText("");
                 catStateSeq++;
                 restoreOffset = 0; preserveNextBind = false;
                 restoreItemsPending = false;
@@ -895,6 +918,18 @@ public class MainActivity extends Activity {
             bar.addView(btn, barLp(tabWeights[i], i == 0 ? 0 : 6));
         }
         paintTabs();
+        // MP3Quran tab, right after Series (Ahmed). Its own screen
+        // mirroring this header; works with no IPTV account at all.
+        Button quranTab = headerBtn("Quran");
+        quranTab.setNextFocusDownId(idCatSearch);
+        quranTab.setOnClickListener(v -> {
+            if (catSearch != null && catSearch.getText().length() > 0)
+                catSearch.setText("");
+            saveHomeState();
+            stopPreview(false);
+            showQuran();
+        });
+        bar.addView(quranTab, barLp(1.5f, 6));
         // Breathing gap between section tabs and the controls,
         // as in the sample (fixed, so weights absorb the rest).
         View gap = new View(this);
@@ -909,8 +944,11 @@ public class MainActivity extends Activity {
         }
         acctBtn = headerBtn(acctLabel());
         acctBtn.setNextFocusDownId(idSearch);
-        acctBtn.setOnClickListener(v -> accountSwitcher());
-        bar.addView(acctBtn, barLp(2.3f, 6));
+        acctBtn.setOnClickListener(v -> {
+            if (store.accounts().isEmpty()) showLogin();
+            else accountSwitcher();
+        });
+        bar.addView(acctBtn, barLp(2.0f, 6));
         Button refresh = headerBtn("Refresh");
         refresh.setNextFocusDownId(idSearch);
         refresh.setOnClickListener(v -> loadCatalogue(true));
@@ -1259,6 +1297,18 @@ public class MainActivity extends Activity {
         });
         catList.setOnTouchListener((v, e) -> {
             catUserInputAt = System.currentTimeMillis();
+            // A press in progress on categories must defer background
+            // publish rebinds exactly like item presses: without this,
+            // a publish during the mouse press notified the adapter,
+            // reset selection to "All" and cancelled the click —
+            // "choosing a category does nothing" while updating.
+            int a = e.getActionMasked();
+            if (a == MotionEvent.ACTION_DOWN) catTouchDown = true;
+            else if (a == MotionEvent.ACTION_UP
+                    || a == MotionEvent.ACTION_CANCEL) {
+                catTouchDown = false;
+                ui.postDelayed(this::flushDeferredUi, 60);
+            }
             return false;
         });
         catList.setOnKeyListener((v, code, e) -> {
@@ -1644,7 +1694,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         sublp.topMargin = Ui.dp(this, 8); sublp.bottomMargin = Ui.dp(this, 24);
         root.addView(sub, sublp);
-        String[] tiles = {"Live TV", "Movies", "Series",
+        String[] tiles = {"Live TV", "Movies", "Series", "Quran",
                 "Favourites", "Continue", "Settings"};
         android.widget.GridView grid = new android.widget.GridView(this);
         grid.setNumColumns(3);
@@ -1672,7 +1722,8 @@ public class MainActivity extends Activity {
             }
         });
         grid.setOnItemClickListener((p, v, pos, id) -> {
-            if (pos == 5) { settingsDialog(); return; }
+            if (pos == 6) { settingsDialog(); return; }
+            if (pos == 3) { showQuran(); return; }
             boolean changed;
             if (pos <= 2) {
                 changed = pos != tab || selSpecial != 0;
@@ -1681,9 +1732,9 @@ public class MainActivity extends Activity {
             } else {
                 // Dashboard Favourites/Continue = Live section's
                 // (per-section lists live inside each section).
-                changed = tab != 0 || selSpecial != pos - 2;
+                changed = tab != 0 || selSpecial != pos - 3;
                 tab = 0;
-                selCat = null; selSpecial = pos - 2;
+                selCat = null; selSpecial = pos - 3;
             }
             if (changed) clearSavedHomeState();
             restoreHomeState = dashFromHome && !changed;
@@ -1765,6 +1816,7 @@ public class MainActivity extends Activity {
     }
 
     private String acctLabel() {
+        if (store.accounts().isEmpty()) return "Add account";
         if (allMode) return "Account: All (" + store.accounts().size() + ")";
         return "Account: " + (acct == null ? "—" : acct.name);
     }
@@ -1857,7 +1909,7 @@ public class MainActivity extends Activity {
                 && store.accounts().size() > 1;
         selCat = null; selSpecial = 0; catStateSeq++;
         clearSavedHomeState();
-        if (acct == null) showLogin();
+        if (acct == null) showQuran();
         else if (screen == SCR_HOME) {
             if (acctBtn != null) acctBtn.setText(acctLabel());
             invalidateCats();
@@ -2228,7 +2280,7 @@ public class MainActivity extends Activity {
                         .OnScrollListener.SCROLL_STATE_IDLE
                 || catScrollState != android.widget.AbsListView
                         .OnScrollListener.SCROLL_STATE_IDLE
-                || itemTouchDown;
+                || itemTouchDown || catTouchDown;
     }
 
     /** Apply UI work deferred while scrolling/pressing. */
@@ -2473,6 +2525,15 @@ public class MainActivity extends Activity {
 
     private void refreshCats() {
         if (screen != SCR_HOME) return; // return path re-refreshes
+        if (targetIds().isEmpty()) {
+            // No IPTV account: Favourites/Continue/All rows only.
+            allCats = new ArrayList<>();
+            catTotal = 0;
+            cachedFavCount = favCountFor(tab);
+            cachedContCount = continueCountFor(tab);
+            applyCatFilter();
+            return;
+        }
         final long token = ++catsToken;
         final int t = tab;
         final List<String> ids = targetIds();
@@ -2731,6 +2792,17 @@ public class MainActivity extends Activity {
      */
     private void refreshItems() {
         if (screen != SCR_HOME || search == null) return;
+        if (targetIds().isEmpty() && selSpecial == 0) {
+            shown.clear();
+            totalShown = 0;
+            baseOffset = 0;
+            bindItems(true, false);
+            if (status != null) setTextIfChanged(status,
+                    "No IPTV account yet — press Add account at the top, "
+                    + "or use the MP3Quran tab (no account needed).");
+            if (countLabel != null) setTextIfChanged(countLabel, "");
+            return;
+        }
         String q = search.getText().toString().trim();
         searchActive = !q.isEmpty();
         if (selSpecial != 0 && q.isEmpty()) {
@@ -3086,17 +3158,17 @@ public class MainActivity extends Activity {
         LinearLayout row, texts; android.widget.FrameLayout thumb;
         android.widget.ImageView img;
         TextView initial, title, meta, star, menu;
-        Item current; float appliedScale = -1; int appliedLogo = -1;
+        Item current; float appliedScale = -1; int appliedLogo = -1; int pos;
     }
     private static final class GridHolder {
         LinearLayout cell; android.widget.FrameLayout frame;
         android.widget.ImageView img;
         TextView initial, title, meta;
-        Item current; int appliedW = -1, appliedH = -1, appliedLogo = -1;
+        Item current; int appliedW = -1, appliedH = -1, appliedLogo = -1; int pos;
         float appliedScale = -1;
     }
     private static final class CatHolder {
-        LinearLayout row; TextView name, count;
+        LinearLayout row; TextView name, count; int pos;
         Cat current; int appliedSelected = -1; float appliedScale = -1;
     }
 
@@ -3205,7 +3277,9 @@ public class MainActivity extends Activity {
                     h.title = new TextView(getContext());
                     h.title.setTextColor(Ui.TXT);
                     h.title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-                    h.title.setSingleLine(true);
+                    // Two lines: provider prefixes ("4K-AR: …")
+                    // ate the whole single line.
+                    h.title.setMaxLines(2);
                     h.title.setEllipsize(android.text.TextUtils.TruncateAt.END);
                     h.cell.addView(h.title);
                     h.meta = new TextView(getContext());
@@ -3214,6 +3288,12 @@ public class MainActivity extends Activity {
                     h.meta.setEllipsize(android.text.TextUtils.TruncateAt.END);
                     h.cell.addView(h.meta);
                     h.cell.setTag(h);
+                    // Direct click on the cell itself: never rely
+                    // solely on AdapterView item-click delivery
+                    // (clickable descendants / OEM mouse handling
+                    // can swallow it — "press does nothing").
+                    // onItemClicked debounces the double-fire.
+                    h.cell.setOnClickListener(v -> onItemClicked(h.pos));
                     h.cell.setOnContextClickListener(v -> {
                         if (h.current != null) itemMenu(h.current);
                         return true;
@@ -3221,6 +3301,7 @@ public class MainActivity extends Activity {
                 }
                 Item it = getItem(pos);
                 h.current = it;
+                h.pos = pos;
                 float sc = uiScale();
                 int cols = gridCols();
                 int parentW = parent.getWidth();
@@ -3239,7 +3320,7 @@ public class MainActivity extends Activity {
                     h.appliedW = posterW; h.appliedH = posterH;
                     h.cell.setLayoutParams(new android.widget.AbsListView.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
-                            posterH + scaledDp(48)));
+                            posterH + scaledDp(64)));
                     LinearLayout.LayoutParams frlp =
                             new LinearLayout.LayoutParams(posterW, posterH);
                     frlp.gravity = Gravity.CENTER_HORIZONTAL;
@@ -3360,6 +3441,16 @@ public class MainActivity extends Activity {
         Cat all = new Cat(); all.id = null; all.name = "All"; all.count = (int) Math.min(catTotal, Integer.MAX_VALUE);
         catRows.add(fav); catRows.add(cont); catRows.add(all);
         catRows.addAll(shownCats);
+        String catQ = catSearch == null ? ""
+                : catSearch.getText().toString().trim();
+        if (!catQ.isEmpty() && shownCats.isEmpty()) {
+            Cat none = new Cat();
+            none.id = "__nomatch";
+            none.name = "No categories match \u201c" + catQ
+                    + "\u201d — press \u2715 to clear";
+            none.count = 0;
+            catRows.add(none);
+        }
         if (catAdapterInst != null) {
             catAdapterInst.notifyDataSetChanged();
             return catAdapterInst;
@@ -3386,10 +3477,16 @@ public class MainActivity extends Activity {
                             Ui.dp(getContext(), 12), Ui.dp(getContext(), 6));
                     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
-                            scaledDp(40));
-                    lp.bottomMargin = Ui.dp(getContext(), 3);
+                            scaledDp(29));
+                    lp.bottomMargin = Ui.dp(getContext(), 2);
                     h.row.setLayoutParams(lp);
                     h.row.setTag(h);
+                    // Direct click on the row: mouse/touch activation
+                    // must not depend only on AdapterView delivery.
+                    h.row.setOnClickListener(v -> {
+                        catUserInputAt = System.currentTimeMillis();
+                        selectCategory(h.pos, false);
+                    });
                     h.row.setOnContextClickListener(v -> {
                         Cat c = h.current;
                         if (c != null && c.id != null
@@ -3399,14 +3496,15 @@ public class MainActivity extends Activity {
                 }
                 Cat c = getItem(pos);
                 h.current = c;
+                h.pos = pos;
                 float sc = uiScale();
                 if (h.appliedScale != sc) {
                     h.appliedScale = sc;
-                    h.name.setTextSize(14 * sc);
-                    h.count.setTextSize(11 * sc);
+                    h.name.setTextSize(11.5f * sc);
+                    h.count.setTextSize(10 * sc);
                     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT, scaledDp(40));
-                    lp.bottomMargin = Ui.dp(getContext(), 3);
+                            ViewGroup.LayoutParams.MATCH_PARENT, scaledDp(29));
+                    lp.bottomMargin = Ui.dp(getContext(), 2);
                     h.row.setLayoutParams(lp);
                 }
                 boolean selected = "__fav".equals(c.id) ? selSpecial == 1
@@ -3490,7 +3588,9 @@ public class MainActivity extends Activity {
                             ViewGroup.LayoutParams.MATCH_PARENT));
                     h.row.addView(h.thumb);
                     h.texts = new LinearLayout(getContext());
-                    h.texts.setOrientation(LinearLayout.VERTICAL);
+                    // Meta inline after the title, not a second line
+                    // wasting row height (Ahmed: font/list too big).
+                    h.texts.setOrientation(LinearLayout.HORIZONTAL);
                     h.texts.setGravity(Gravity.CENTER_VERTICAL);
                     h.title = new TextView(getContext());
                     h.title.setTextColor(Ui.TXT);
@@ -3504,7 +3604,12 @@ public class MainActivity extends Activity {
                     h.meta.setTextColor(Ui.DIM);
                     h.meta.setSingleLine(true);
                     h.meta.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                    h.texts.addView(h.title); h.texts.addView(h.meta);
+                    h.texts.addView(h.title,
+                            new LinearLayout.LayoutParams(0,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                    1f));
+                    h.meta.setPadding(Ui.dp(getContext(), 10), 0, 0, 0);
+                    h.texts.addView(h.meta);
                     LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0,
                             ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
                     tlp.leftMargin = Ui.dp(getContext(), 14);
@@ -3530,6 +3635,7 @@ public class MainActivity extends Activity {
                             schedulePreview(h.current);
                         return false;
                     });
+                    h.row.setOnClickListener(v -> onItemClicked(h.pos));
                     h.row.setOnContextClickListener(v -> {
                         if (h.current != null) itemMenu(h.current);
                         return true;
@@ -3540,20 +3646,23 @@ public class MainActivity extends Activity {
                 }
                 Item it = getItem(pos);
                 h.current = it;
+                h.pos = pos;
                 float sc = uiScale();
                 if (h.appliedScale != sc) {
                     h.appliedScale = sc;
-                    // Compact rows (v0.9.9): 52dp at M vs 68 before —
-                    // ~8 channels per screen instead of ~4-5.
+                    // Compact rows (v0.9.11 density pass): 34dp at
+                    // M (S~28, L~41) + 2dp gap => ~10-12 channels
+                    // at Size L on 1080p, more at M/S. Title
+                    // 12.5sp at M (L~15sp), still couch-readable.
                     LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT, scaledDp(52));
-                    rlp.bottomMargin = Ui.dp(getContext(), 4);
+                            ViewGroup.LayoutParams.MATCH_PARENT, scaledDp(34));
+                    rlp.bottomMargin = Ui.dp(getContext(), 2);
                     h.row.setLayoutParams(rlp);
                     h.thumb.setLayoutParams(new LinearLayout.LayoutParams(
-                            scaledDp(40), scaledDp(40)));
-                    h.title.setTextSize(15 * sc);
-                    h.meta.setTextSize(11 * sc);
-                    h.initial.setTextSize(18 * sc);
+                            scaledDp(26), scaledDp(26)));
+                    h.title.setTextSize(12.5f * sc);
+                    h.meta.setTextSize(10 * sc);
+                    h.initial.setTextSize(13 * sc);
                 }
                 String num = tab == 0 && !searchActive
                         ? (baseOffset + pos + 1) + "  " : "";
@@ -3583,7 +3692,11 @@ public class MainActivity extends Activity {
 
     /** Click/tap/OK on an item. Live + preview on: first tap/click
      *  previews, second tap/click (or remote OK) goes fullscreen. */
+    private long lastPressAt;
+    private String lastPressKey = "";
+
     private void onItemClicked(int pos) {
+      try {
         if (pos < 0 || pos >= shown.size()) {
             // Never a silent no-op press.
             if (status != null)
@@ -3593,6 +3706,14 @@ public class MainActivity extends Activity {
             return;
         }
         Item it = shown.get(pos);
+        // Row click + AdapterView click for ONE press arrive within
+        // milliseconds: drop the synthetic duplicate (a human second
+        // click, e.g. live preview -> fullscreen, is slower).
+        long pressNow = System.currentTimeMillis();
+        if (pressNow - lastPressAt < 200
+                && it.key().equals(lastPressKey)) return;
+        lastPressAt = pressNow;
+        lastPressKey = it.key();
         if (tab == 0 && it.kind == 0 && previewEnabled()) {
             boolean okKey = System.currentTimeMillis() - lastOkKeyAt < 1500;
             boolean alreadyPreviewing = it.key().equals(previewKey)
@@ -3624,12 +3745,22 @@ public class MainActivity extends Activity {
             }
             return;
         }
+        // Instant feedback before anything else can stall/fail.
+        if (status != null)
+            setTextIfChanged(status, "Opening " + it.name + "…");
+        setItemsLoading(true, "Opening " + it.name + "…");
         if (!it.key().equals(previewKey)) stopPreview(true);
         open(it, baseOffset + pos);
+      } catch (Exception e) {
+        playError("Could not open this item", e);
+      }
     }
 
     private void open(Item it, int pos) {
+        if (status != null)
+            setTextIfChanged(status, "Opening " + it.name + "…");
         if (itemLocked(it)) { // defence in depth: never play locked
+            setItemsLoading(false, null);
             askPin(it.cat, () -> open(it, pos));
             return;
         }
@@ -3683,7 +3814,7 @@ public class MainActivity extends Activity {
             showSeasons(series, cached);
             return;
         }
-        setItemsLoading(true, "Loading episodes…");
+        setItemsLoading(true, "Loading episodes for " + series.name + "…");
         new Thread(() -> {
             try {
                 Account a = accountFor(series);
@@ -3704,8 +3835,10 @@ public class MainActivity extends Activity {
                 ui.post(() -> {
                     setItemsLoading(false, null);
                     if (eps.isEmpty()) {
-                        status.setText("No episodes returned for "
-                                + series.name);
+                        playError("No episodes returned for "
+                                + series.name
+                                + " — the server may be busy; "
+                                + "try again", null);
                         return;
                     }
                     episodeCache.put(cacheKey, eps);
@@ -3736,6 +3869,13 @@ public class MainActivity extends Activity {
 
     /** Two-step seasons -> episodes, auto-targeting in-progress ep. */
     private void showSeasons(Item series, List<Item> eps) {
+      try { showSeasonsInner(series, eps); }
+      catch (Exception e) {
+        playError("Could not open " + series.name, e);
+      }
+    }
+
+    private void showSeasonsInner(Item series, List<Item> eps) {
         java.util.TreeMap<Integer, List<Item>> bySeason =
                 new java.util.TreeMap<>();
         for (Item ep : eps)
@@ -4333,6 +4473,7 @@ public class MainActivity extends Activity {
 
     /** acctId:kind:id -> fingerprint:kind:id for export. */
     private String fingerprintKey(String key) {
+        if (QuranLogic.isQuranKey(key)) return key; // account-free
         String[] parts = key.split(":", 3);
         if (parts.length == 3) {
             for (Account a : store.accounts())
@@ -4504,6 +4645,7 @@ public class MainActivity extends Activity {
             java.util.Map<String, String> fpToId,
             java.util.Set<String> localIds,
             java.util.Map<String, String> override) {
+        if (QuranLogic.isQuranKey(key)) return key; // account-free
         String[] parts = key.split(":", 3);
         if (parts.length == 2) { // old bare kind:id -> active account
             return acct == null ? key : acct.id + ":" + key;
@@ -4629,6 +4771,7 @@ public class MainActivity extends Activity {
             "Crash report",
             "Reset dead channels (" + Learn.deadCount(store) + ")",
             "Grid columns: " + gridColsSummary(),
+            "Quran quality: " + ("64k".equals(store.setting("quran_quality", "Original")) ? "64k (less data)" : "Original"),
         };
         // Full-screen scrollable settings (dialog lists don't scroll
         // reliably with a TV remote).
@@ -4806,6 +4949,8 @@ public class MainActivity extends Activity {
                         case 28: diagnosticsDialog(); break;
                         case 29: crashReportDialog(); break;
                         case 31: gridColsDialog(); break;
+                        case 32: pickSetting("Quran quality", "quran_quality",
+                                new String[]{"Original", "64k"}); break;
                         case 30:
                             Learn.resetDead(store);
                             Toast.makeText(this, "Dead channel marks cleared",
@@ -4816,7 +4961,8 @@ public class MainActivity extends Activity {
                                     .setMessage("Performance-first IPTV player.\n"
                                             + "Bring your own Xtream Codes or M3U playlist.\n"
                                             + "Accounts: " + store.accounts().size()
-                                            + "\nCatalogue is stored in SQLite and paged (never fully in RAM).")
+                                            + "\nCatalogue is stored in SQLite and paged (never fully in RAM)."
+                                            + "\nMP3Quran tab: recitations & radios from mp3quran.net.")
                                     .setPositiveButton("OK", null).show();
                     }
         });
@@ -5046,6 +5192,7 @@ public class MainActivity extends Activity {
     // ---------- Item menu: favourite / catch-up ----------
     private void itemMenu(Item it) {
         java.util.List<String> opts = new ArrayList<>();
+        opts.add(it.kind == 2 ? "▶ Open series" : "▶ Play");
         opts.add(store.favs.contains(it.key()) ? "Remove from favourites" : "★ Add to favourites");
         if (it.kind == 0)
             opts.add(Learn.isDead(store, it.key())
@@ -5055,7 +5202,10 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle(it.name)
                 .setItems(opts.toArray(new String[0]), (d, w) -> {
                     String o = opts.get(w);
-                    if (o.contains("favourites")) {
+                    if (o.startsWith("▶")) {
+                        int idx = shown.indexOf(it);
+                        open(it, baseOffset + Math.max(0, idx));
+                    } else if (o.contains("favourites")) {
                         boolean now = store.toggleFav(it.key());
                         Toast.makeText(this, (now ? "★ Added: " : "Removed: ") + it.name,
                                 Toast.LENGTH_SHORT).show();
@@ -5237,6 +5387,1376 @@ public class MainActivity extends Activity {
 
 
 
+
+    // ================= MP3Quran tab (v0.9.11) =================
+    // Own screen mirroring the home header (one row buttons, one row
+    // search, Settings last, version pill) so the IPTV paging /
+    // publish / preview machinery is untouched. Fully independent of
+    // IPTV accounts: works with zero accounts and any account selected.
+    private Quran.Catalogue quranCat;
+    private boolean quranLoading, quranFetchFailed;
+    private String quranError = "";
+    // Left categories: fav / continue / reciters / radios / filters.
+    private static final int QCAT_FAV = 0, QCAT_CONT = 1,
+            QCAT_RECITERS = 2, QCAT_RADIOS = 3, QCAT_RIWAYAH = 4,
+            QCAT_STYLE = 5;
+    private int quranCatKind = QCAT_RECITERS;
+    private String quranCatValue = ""; // riwayah/style code for filters
+    private String quranCatLabel = "Reciters";
+    // Drill levels.
+    private static final int QLV_LIST = 0, QLV_RECITATIONS = 1,
+            QLV_SURAHS = 2;
+    private int quranLevel = QLV_LIST;
+    private Quran.Reciter quranReciter;
+    private Quran.Recitation quranRecitation;
+    private boolean quranFromRecitations; // surahs back-target
+    private int quranListSel, quranRecSel, quranSurahSel;
+
+    private static final class QRow {
+        String title = "", sub = "", key = "";
+        int action; // 0 reciter 1 recitation 2 surah 3 radio 4 retry
+        Object ref;
+        int surah;
+        boolean dim;
+    }
+
+    private final List<QRow> quranRows = new ArrayList<>();
+    private final List<String[]> quranCats = new ArrayList<>();
+    // each: {label, kind, value}
+    private ListView quranCatList, quranItemList;
+    private android.widget.GridView quranGrid;
+    private EditText quranCatSearch, quranSearch;
+    private TextView quranStatus, quranCount;
+    private Button quranViewBtn, quranColsBtn, quranSortBtn;
+    private ArrayAdapter<QRow> quranAdapter, quranGridAdapter;
+    private ArrayAdapter<String[]> quranCatAdapter;
+    private int quranSuppressPos = -1;
+    private long quranSuppressAt, quranCatInputAt;
+
+    private void showQuran() {
+        screen = SCR_QURAN;
+        stopPreview(true);
+        LinearLayout root = col();
+        root.setOnContextClickListener(v -> { handleBack(); return true; });
+        final int idCatSearch = View.generateViewId();
+        final int idSearch = View.generateViewId();
+        final int idCatList = View.generateViewId();
+        final int idItemList = View.generateViewId();
+        final int idSort = View.generateViewId();
+        // Row 1: buttons only, Settings last far right (same as home).
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        String[] tabs = {"Live", "Movies", "Series", "Quran"};
+        float[] weights = {0.95f, 1.2f, 1.1f, 1.5f};
+        for (int i = 0; i < tabs.length; i++) {
+            final int t = i;
+            Button btn = headerBtn(tabs[i]);
+            btn.setNextFocusDownId(idCatSearch);
+            btn.setBackground(Ui.pillBg(this, t == 3));
+            btn.setTextColor(t == 3 ? Ui.TXT : Ui.DIM);
+            btn.setTypeface(t == 3
+                    ? android.graphics.Typeface.DEFAULT_BOLD
+                    : android.graphics.Typeface.DEFAULT);
+            if (t < 3) btn.setOnClickListener(v -> {
+                tab = t; selCat = null; selSpecial = 0;
+                catStateSeq++;
+                clearSavedHomeState();
+                showHome(true);
+            });
+            bar.addView(btn, barLp(weights[i], i == 0 ? 0 : 6));
+        }
+        View gap = new View(this);
+        bar.addView(gap, new LinearLayout.LayoutParams(Ui.dp(this, 18), 1));
+        Button acctB = headerBtn(acctLabel());
+        acctB.setNextFocusDownId(idSearch);
+        // Account is never required here; the button stays for
+        // switching/adding without leaving the tab's flow.
+        acctB.setOnClickListener(v -> {
+            if (store.accounts().isEmpty()) showLogin();
+            else quranAccountSwitcher(acctB);
+        });
+        bar.addView(acctB, barLp(2.0f, 6));
+        Button refresh = headerBtn("Refresh");
+        refresh.setNextFocusDownId(idSearch);
+        refresh.setOnClickListener(v -> quranFetch(true));
+        bar.addView(refresh, barLp(1.35f, 6));
+        quranViewBtn = headerBtn(quranViewLabel());
+        quranViewBtn.setNextFocusDownId(idItemList);
+        quranViewBtn.setOnClickListener(v -> {
+            store.setSetting("quran_view",
+                    quranIsGrid() ? "List" : "Grid");
+            quranViewBtn.setText(quranViewLabel());
+            quranBindRows(false);
+        });
+        bar.addView(quranViewBtn, barLp(1.55f, 6));
+        quranColsBtn = headerBtn(quranColsLabel());
+        quranColsBtn.setNextFocusDownId(idItemList);
+        quranColsBtn.setOnClickListener(v -> {
+            if (!quranIsGrid()) {
+                store.setSetting("quran_view", "Grid");
+                quranViewBtn.setText(quranViewLabel());
+            } else {
+                int cur = quranColsSetting();
+                int next = cur == 0 ? 3 : cur >= 8 ? 0 : cur + 1;
+                store.setSetting("quran_cols", String.valueOf(next));
+            }
+            quranColsBtn.setText(quranColsLabel());
+            quranBindRows(false);
+        });
+        bar.addView(quranColsBtn, barLp(1.6f, 6));
+        Button sizeB = headerBtn("Size: " + uiSize());
+        sizeB.setNextFocusDownId(idItemList);
+        sizeB.setOnClickListener(v -> {
+            String next = "S".equals(uiSize()) ? "M"
+                    : "M".equals(uiSize()) ? "L" : "S";
+            store.setSetting("ui_size", next); cachedUiSize = null;
+            sizeB.setText("Size: " + next);
+            if (quranAdapter != null) quranAdapter.notifyDataSetChanged();
+            if (quranGridAdapter != null)
+                quranGridAdapter.notifyDataSetChanged();
+            if (quranCatAdapter != null)
+                quranCatAdapter.notifyDataSetChanged();
+        });
+        bar.addView(sizeB, barLp(1.05f, 6));
+        quranSortBtn = headerBtn(quranSortLabel());
+        quranSortBtn.setId(idSort);
+        quranSortBtn.setNextFocusDownId(idItemList);
+        quranSortBtn.setOnClickListener(v -> quranSortDialog());
+        bar.addView(quranSortBtn, barLp(1.75f, 6));
+        Button settings = headerBtn("Settings");
+        settings.setNextFocusDownId(idSearch);
+        settings.setOnClickListener(v -> settingsDialog());
+        bar.addView(settings, barLp(1.35f, 6));
+        root.addView(bar);
+
+        // Row 2: search only, small ✕ inside, count + version pill.
+        LinearLayout searchRow = new LinearLayout(this);
+        searchRow.setOrientation(LinearLayout.HORIZONTAL);
+        searchRow.setGravity(Gravity.CENTER_VERTICAL);
+        quranCatSearch = Ui.field(this, "Search categories", false);
+        quranCatSearch.setId(idCatSearch);
+        quranCatSearch.setNextFocusDownId(idCatList);
+        FrameLayout catBox = searchFieldBox(quranCatSearch, idSearch,
+                idCatList);
+        LinearLayout.LayoutParams csblp = new LinearLayout.LayoutParams(
+                Ui.dp(this, 270), Ui.dp(this, 38));
+        csblp.rightMargin = Ui.dp(this, 10);
+        searchRow.addView(catBox, csblp);
+        quranSearch = Ui.field(this, "Search reciters", false);
+        quranSearch.setId(idSearch);
+        quranSearch.setNextFocusLeftId(idCatSearch);
+        quranSearch.setNextFocusDownId(idItemList);
+        FrameLayout searchBox = searchFieldBox(quranSearch, idSort,
+                idItemList);
+        searchRow.addView(searchBox, new LinearLayout.LayoutParams(0,
+                Ui.dp(this, 38), 1f));
+        quranCount = Ui.text(this, "", 13, Ui.DIM, false);
+        quranCount.setSingleLine(true);
+        quranCount.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        quranCount.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38));
+        clp.leftMargin = Ui.dp(this, 12);
+        searchRow.addView(quranCount, clp);
+        TextView verLabel = Ui.text(this, "v" + versionName(), 14,
+                Ui.TXT, true);
+        verLabel.setSingleLine(true);
+        verLabel.setGravity(Gravity.CENTER);
+        verLabel.setBackground(Ui.round(this, Ui.SURF, Ui.ACCENT, 10));
+        verLabel.setPadding(Ui.dp(this, 10), 0, Ui.dp(this, 10), 0);
+        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38));
+        vlp.leftMargin = Ui.dp(this, 10);
+        searchRow.addView(verLabel, vlp);
+        LinearLayout.LayoutParams srlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        srlp.topMargin = Ui.dp(this, 8);
+        root.addView(searchRow, srlp);
+        quranStatus = Ui.text(this, "Loading MP3Quran…", 12, Ui.DIM,
+                false);
+        quranStatus.setSingleLine(true);
+        quranStatus.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams stlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        stlp.leftMargin = Ui.dp(this, 280);
+        stlp.topMargin = Ui.dp(this, 3); stlp.bottomMargin = Ui.dp(this, 6);
+        root.addView(quranStatus, stlp);
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.HORIZONTAL);
+        quranCatList = new ListView(this);
+        quranCatList.setId(idCatList);
+        quranCatList.setNextFocusUpId(idCatSearch);
+        quranCatList.setNextFocusRightId(idItemList);
+        quranItemList = new ListView(this);
+        quranItemList.setId(idItemList);
+        quranItemList.setNextFocusUpId(idSearch);
+        quranItemList.setNextFocusLeftId(idCatList);
+        for (ListView lv : new ListView[]{quranCatList, quranItemList}) {
+            lv.setDivider(null); lv.setDividerHeight(0);
+            lv.setSelector(new android.graphics.drawable.ColorDrawable(0));
+            lv.setVerticalScrollBarEnabled(false);
+            lv.setClipToPadding(false);
+            lv.setCacheColorHint(Ui.BG);
+            lv.setScrollingCacheEnabled(false);
+            lv.setAnimationCacheEnabled(false);
+            lv.setBackgroundColor(0);
+        }
+        quranCatList.setPadding(0, 0, Ui.dp(this, 10), 0);
+        body.addView(quranCatList, new LinearLayout.LayoutParams(
+                Ui.dp(this, 280), ViewGroup.LayoutParams.MATCH_PARENT));
+        LinearLayout rightCol = new LinearLayout(this);
+        rightCol.setOrientation(LinearLayout.VERTICAL);
+        rightCol.addView(quranItemList, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        quranGrid = new android.widget.GridView(this);
+        quranGrid.setNextFocusUpId(idSearch);
+        quranGrid.setNextFocusLeftId(idCatList);
+        quranGrid.setNumColumns(4);
+        quranGrid.setBackgroundColor(0);
+        quranGrid.setCacheColorHint(Ui.BG);
+        quranGrid.setScrollingCacheEnabled(false);
+        quranGrid.setAnimationCacheEnabled(false);
+        quranGrid.setHorizontalSpacing(Ui.dp(this, 10));
+        quranGrid.setVerticalSpacing(Ui.dp(this, 10));
+        quranGrid.setSelector(new android.graphics.drawable.ColorDrawable(0));
+        quranGrid.setVerticalScrollBarEnabled(false);
+        quranGrid.setVisibility(View.GONE);
+        rightCol.addView(quranGrid, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        body.addView(rightCol, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        root.addView(body, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        setContentView(root);
+
+        for (android.widget.AbsListView lv :
+                new android.widget.AbsListView[]{quranCatList,
+                        quranItemList, quranGrid}) {
+            lv.setOnGenericMotionListener((v, e) -> {
+                if (e.getAction() == MotionEvent.ACTION_SCROLL) {
+                    float dy = e.getAxisValue(
+                            MotionEvent.AXIS_VSCROLL);
+                    if (dy != 0) {
+                        lv.smoothScrollBy(
+                                (int) (-dy * Ui.dp(this, 120)), 120);
+                        return true;
+                    }
+                }
+                return false;
+            });
+        }
+        quranCatSearch.addTextChangedListener(new TextWatcher() {
+            @Override public void afterTextChanged(Editable e) {
+                quranBindCats();
+            }
+            @Override public void beforeTextChanged(CharSequence a,
+                    int b, int c, int d) { }
+            @Override public void onTextChanged(CharSequence a, int b,
+                    int c, int d) { }
+        });
+        final long[] gen = {0};
+        quranSearch.addTextChangedListener(new TextWatcher() {
+            @Override public void afterTextChanged(Editable e) {
+                final long g = ++gen[0];
+                ui.postDelayed(() -> {
+                    if (g == gen[0] && screen == SCR_QURAN) {
+                        quranRebuildRows(true);
+                        quranApiSearch(quranQuery());
+                    }
+                }, 150);
+            }
+            @Override public void beforeTextChanged(CharSequence a,
+                    int b, int c, int d) { }
+            @Override public void onTextChanged(CharSequence a, int b,
+                    int c, int d) { }
+        });
+        quranCatList.setOnItemClickListener((p, v, pos, id) -> {
+            quranCatInputAt = System.currentTimeMillis();
+            quranSelectCat(pos);
+        });
+        quranCatList.setOnTouchListener((v, e) -> {
+            quranCatInputAt = System.currentTimeMillis();
+            return false;
+        });
+        quranCatList.setOnKeyListener((v, code, e) -> {
+            if (e.getAction() == KeyEvent.ACTION_DOWN
+                    && (code == KeyEvent.KEYCODE_DPAD_UP
+                            || code == KeyEvent.KEYCODE_DPAD_DOWN))
+                quranCatInputAt = System.currentTimeMillis();
+            return false;
+        });
+        quranCatList.setOnItemSelectedListener(
+                new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(
+                    android.widget.AdapterView<?> p, View v, int pos,
+                    long id) {
+                if (!quranCatList.hasFocus()) return;
+                if (pos == quranSuppressPos
+                        && quranCatInputAt <= quranSuppressAt
+                        && System.currentTimeMillis()
+                                - quranSuppressAt < 1000) return;
+                quranSelectCat(pos);
+            }
+            @Override public void onNothingSelected(
+                    android.widget.AdapterView<?> p) { }
+        });
+        quranItemList.setOnItemClickListener((p, v, pos, id) ->
+                quranRowClicked(pos));
+        quranGrid.setOnItemClickListener((p, v, pos, id) ->
+                quranRowClicked(pos));
+        android.widget.AdapterView.OnItemLongClickListener longClick =
+                (p, v, pos, id) -> {
+                    if (pos >= 0 && pos < quranRows.size())
+                        quranRowMenu(quranRows.get(pos));
+                    return true;
+                };
+        quranItemList.setOnItemLongClickListener(longClick);
+        quranGrid.setOnItemLongClickListener(longClick);
+
+        quranAdapter = null; quranGridAdapter = null;
+        quranCatAdapter = null;
+        quranBindCats();
+        quranRebuildRows(false);
+        quranEnsureCatalogue();
+        noteCleanExitOnce();
+        quranItemList.requestFocus();
+    }
+
+    /** Account switch from MP3Quran: relabel only, tab unaffected. */
+    private void quranAccountSwitcher(Button btn) {
+        java.util.List<Account> list = store.accounts();
+        String[] labels = new String[list.size() + 2];
+        labels[0] = (allMode ? "● " : "") + "All accounts combined ("
+                + list.size() + ")";
+        for (int i = 0; i < list.size(); i++)
+            labels[i + 1] = (!allMode && acct != null
+                    && list.get(i).id.equals(acct.id) ? "● " : "")
+                    + list.get(i).name;
+        labels[list.size() + 1] = "＋ Add account";
+        new AlertDialog.Builder(this).setTitle("Switch account")
+                .setItems(labels, (d, w) -> {
+                    if (w == 0) {
+                        allMode = true; store.setActiveId("all");
+                    } else if (w <= list.size()) {
+                        allMode = false; acct = list.get(w - 1);
+                        store.setActiveId(acct.id);
+                    } else {
+                        showLogin();
+                        return;
+                    }
+                    btn.setText(acctLabel());
+                    Toast.makeText(this,
+                            "MP3Quran does not need an account — "
+                            + "it keeps working as-is.",
+                            Toast.LENGTH_SHORT).show();
+                }).show();
+    }
+
+    private boolean quranIsGrid() {
+        return "Grid".equals(store.setting("quran_view", "List"));
+    }
+
+    private String quranViewLabel() {
+        return quranIsGrid() ? "View: Grid" : "View: List";
+    }
+
+    private int quranColsSetting() {
+        try {
+            int v = Integer.parseInt(store.setting("quran_cols", "0"));
+            return v >= 3 && v <= 8 ? v : 0;
+        } catch (Exception e) { return 0; }
+    }
+
+    private int quranCols() {
+        int v = quranColsSetting();
+        if (v >= 3) return v;
+        return "S".equals(uiSize()) ? 5 : "L".equals(uiSize()) ? 3 : 4;
+    }
+
+    private String quranColsLabel() {
+        int v = quranColsSetting();
+        return "Columns: " + (v == 0 ? "Auto" : String.valueOf(v));
+    }
+
+    private String quranSortLabel() {
+        switch (store.setting("quran_sort", "A–Z")) {
+            case "Z–A": return "Sort: Z to A";
+            case "Provider order": return "Sort: Provider";
+            case "Most recorded": return "Sort: Most recorded";
+            default: return "Sort: A to Z";
+        }
+    }
+
+    private void quranSortDialog() {
+        String[] opts = {"A–Z", "Z–A", "Most recorded", "Provider order"};
+        String cur = store.setting("quran_sort", "A–Z");
+        int checked = 0;
+        for (int i = 0; i < opts.length; i++)
+            if (opts[i].equals(cur)) checked = i;
+        new AlertDialog.Builder(this).setTitle("Sort — " + cur)
+                .setSingleChoiceItems(opts, checked, (d, w) -> {
+                    store.setSetting("quran_sort", opts[w]);
+                    if (quranSortBtn != null)
+                        quranSortBtn.setText(quranSortLabel());
+                    quranRebuildRows(true);
+                }).show();
+    }
+
+    // ---- catalogue load / refresh ----
+    private void quranEnsureCatalogue() {
+        if (quranCat != null) {
+            if (QuranLogic.stale(quranCat.updatedAt,
+                    System.currentTimeMillis()))
+                quranFetch(false);
+            return;
+        }
+        new Thread(() -> {
+            Quran.Catalogue cached = Quran.loadCache(this);
+            ui.post(() -> {
+                if (screen != SCR_QURAN) {
+                    if (cached != null && quranCat == null)
+                        quranCat = cached;
+                    return;
+                }
+                if (cached != null) {
+                    quranCat = cached;
+                    quranBindCats();
+                    quranRebuildRows(false);
+                    if (QuranLogic.stale(cached.updatedAt,
+                            System.currentTimeMillis()))
+                        quranFetch(false);
+                } else {
+                    quranFetch(false);
+                }
+            });
+        }, "quran-cache").start();
+    }
+
+    private void quranFetch(boolean manual) {
+        if (quranLoading) return;
+        quranLoading = true;
+        if (quranStatus != null)
+            quranStatus.setText(manual || quranCat == null
+                    ? "Updating from mp3quran.net…"
+                    : quranStatusText());
+        new Thread(() -> {
+            try {
+                Quran.Catalogue cat = Quran.fetch(this, store, quranCat);
+                ui.post(() -> {
+                    quranLoading = false;
+                    quranFetchFailed = false;
+                    quranCat = cat;
+                    if (screen == SCR_QURAN) {
+                        quranBindCats();
+                        quranRebuildRows(false);
+                        Toast.makeText(this, "MP3Quran updated: "
+                                + cat.reciters.size() + " reciters · "
+                                + cat.radios.size() + " radios",
+                                Toast.LENGTH_SHORT).show();
+                    }
+                });
+            } catch (Exception e) {
+                ui.post(() -> {
+                    quranLoading = false;
+                    quranFetchFailed = quranCat == null;
+                    quranError = e.getMessage() == null
+                            ? "Could not load MP3Quran" : e.getMessage();
+                    if (screen == SCR_QURAN) {
+                        quranRebuildRows(false);
+                        Toast.makeText(this, quranCat == null
+                                ? quranError
+                                : "MP3Quran update failed — showing "
+                                        + "saved list.",
+                                Toast.LENGTH_LONG).show();
+                    }
+                });
+            }
+        }, "quran-fetch").start();
+    }
+
+    private String quranStatusText() {
+        if (quranCat == null)
+            return quranFetchFailed ? quranError
+                    : "Loading MP3Quran from mp3quran.net…";
+        StringBuilder sb = new StringBuilder("Audio from mp3quran.net");
+        if (quranLevel == QLV_SURAHS && quranRecitation != null)
+            sb.append("  ·  ").append(quranRecitation.reciterName)
+              .append("  ·  ").append(quranRecitation.label());
+        else if (quranLevel == QLV_RECITATIONS && quranReciter != null)
+            sb.append("  ·  ").append(quranReciter.name);
+        else sb.append("  ·  ").append(quranCatLabel);
+        sb.append("  ·  updated ").append(ageText(quranCat.updatedAt));
+        if (quranLoading) sb.append("  ·  updating…");
+        return sb.toString();
+    }
+
+    // ---- left categories ----
+    private void quranBuildCats() {
+        quranCats.clear();
+        int fav = 0, cont = 0;
+        synchronized (store.favs) {
+            for (String k : store.favs)
+                if (QuranLogic.isQuranKey(k)) fav++;
+        }
+        for (Store.Hist h : store.history())
+            if (QuranLogic.isQuranKey(h.key)) cont++;
+        quranCats.add(new String[]{"★ Favourites", "0", "",
+                String.valueOf(fav)});
+        quranCats.add(new String[]{"↺ Continue", "1", "",
+                String.valueOf(cont)});
+        quranCats.add(new String[]{"Reciters", "2", "",
+                quranCat == null ? "" : String.valueOf(
+                        quranCat.reciters.size())});
+        quranCats.add(new String[]{"Radios", "3", "",
+                quranCat == null ? "" : String.valueOf(
+                        quranCat.radios.size())});
+        if (quranCat != null) {
+            // Riwayah + style filters from the data itself.
+            java.util.Map<String, Integer> riw =
+                    new java.util.LinkedHashMap<>();
+            java.util.Map<String, String> riwName =
+                    new java.util.HashMap<>();
+            java.util.Map<String, Integer> sty =
+                    new java.util.LinkedHashMap<>();
+            java.util.Set<String> seenR = new java.util.HashSet<>();
+            java.util.Set<String> seenS = new java.util.HashSet<>();
+            for (Quran.Recitation rc : quranCat.recitations) {
+                if (!rc.riwayahCode.isEmpty()
+                        && seenR.add(rc.reciterCode + "|"
+                                + rc.riwayahCode)) {
+                    riw.merge(rc.riwayahCode, 1, Integer::sum);
+                    riwName.put(rc.riwayahCode, rc.riwayah);
+                }
+                if (!rc.style.isEmpty()
+                        && seenS.add(rc.reciterCode + "|" + rc.style))
+                    sty.merge(rc.style, 1, Integer::sum);
+            }
+            List<java.util.Map.Entry<String, Integer>> riwList =
+                    new ArrayList<>(riw.entrySet());
+            riwList.sort((a, b) -> Integer.compare(b.getValue(),
+                    a.getValue()));
+            for (java.util.Map.Entry<String, Integer> e : riwList)
+                quranCats.add(new String[]{riwName.get(e.getKey()), "4",
+                        e.getKey(), String.valueOf(e.getValue())});
+            for (String st : new String[]{"murattal", "mujawwad",
+                    "muallim", "featured", "archival"}) {
+                Integer n = sty.get(st);
+                if (n != null && n > 0)
+                    quranCats.add(new String[]{
+                            QuranLogic.styleLabel(st), "5", st,
+                            String.valueOf(n)});
+            }
+        }
+    }
+
+    private List<String[]> quranShownCats() {
+        String q = quranCatSearch == null ? ""
+                : quranCatSearch.getText().toString().trim();
+        if (q.isEmpty()) return quranCats;
+        List<String[]> out = new ArrayList<>();
+        for (String[] c : quranCats)
+            if (QuranLogic.matches(q, c[0])) out.add(c);
+        return out;
+    }
+
+    private void quranBindCats() {
+        if (screen != SCR_QURAN || quranCatList == null) return;
+        quranBuildCats();
+        final List<String[]> shown = quranShownCats();
+        if (quranCatAdapter == null) {
+            // Own backing list: shown may alias quranCats itself.
+            quranCatAdapter = new ArrayAdapter<String[]>(this,
+                    android.R.layout.simple_list_item_1,
+                    new ArrayList<>(shown)) {
+                @Override public View getView(int pos, View convert,
+                        ViewGroup parent) {
+                    LinearLayout row;
+                    TextView name, count;
+                    if (convert instanceof LinearLayout
+                            && convert.getTag() instanceof TextView[]) {
+                        row = (LinearLayout) convert;
+                        TextView[] h = (TextView[]) convert.getTag();
+                        name = h[0]; count = h[1];
+                    } else {
+                        row = new LinearLayout(getContext());
+                        row.setOrientation(LinearLayout.HORIZONTAL);
+                        row.setGravity(Gravity.CENTER_VERTICAL);
+                        row.setPadding(Ui.dp(getContext(), 14), 0,
+                                Ui.dp(getContext(), 10), 0);
+                        name = new TextView(getContext());
+                        name.setSingleLine(true);
+                        name.setEllipsize(
+                                android.text.TextUtils.TruncateAt.END);
+                        count = new TextView(getContext());
+                        count.setTextColor(Ui.FAINT);
+                        count.setSingleLine(true);
+                        row.addView(name, new LinearLayout.LayoutParams(
+                                0, ViewGroup.LayoutParams.WRAP_CONTENT,
+                                1f));
+                        row.addView(count);
+                        row.setTag(new TextView[]{name, count});
+                    }
+                    String[] c = getItem(pos);
+                    final int rowPos = pos;
+                    row.setOnClickListener(v -> {
+                        quranCatInputAt = System.currentTimeMillis();
+                        quranSelectCat(rowPos);
+                    });
+                    boolean sel = quranLevel == QLV_LIST
+                            && Integer.parseInt(c[1]) == quranCatKind
+                            && c[2].equals(quranCatValue);
+                    row.setBackground(Ui.catBg(getContext(), sel));
+                    row.setLayoutParams(
+                            new android.widget.AbsListView.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    scaledDp(29)));
+                    name.setTypeface(Ui.quranFont(getContext(),
+                            sel));
+                    name.setTextSize(11.5f * uiScale());
+                    name.setTextColor(sel ? Ui.TXT : Ui.DIM);
+                    name.setTypeface(sel
+                            ? android.graphics.Typeface.DEFAULT_BOLD
+                            : android.graphics.Typeface.DEFAULT);
+                    setTextIfChanged(name, c[0]);
+                    count.setTextSize(12 * uiScale());
+                    setTextIfChanged(count, c[3]);
+                    return row;
+                }
+            };
+            quranCatList.setAdapter(quranCatAdapter);
+        } else {
+            quranCatAdapter.clear();
+            quranCatAdapter.addAll(shown);
+            quranCatAdapter.notifyDataSetChanged();
+        }
+        // Selection follows state; suppress its echo.
+        for (int i = 0; i < shown.size(); i++) {
+            String[] c = shown.get(i);
+            if (Integer.parseInt(c[1]) == quranCatKind
+                    && c[2].equals(quranCatValue)) {
+                if (quranCatList.getSelectedItemPosition() != i) {
+                    quranSuppressPos = i;
+                    quranSuppressAt = System.currentTimeMillis();
+                    quranCatList.setSelection(i);
+                }
+                break;
+            }
+        }
+    }
+
+    private void quranSelectCat(int pos) {
+        List<String[]> shown = quranShownCats();
+        if (pos < 0 || pos >= shown.size()) return;
+        String[] c = shown.get(pos);
+        int kind = Integer.parseInt(c[1]);
+        if (quranLevel == QLV_LIST && kind == quranCatKind
+                && c[2].equals(quranCatValue)) return;
+        quranCatKind = kind;
+        quranCatValue = c[2];
+        quranCatLabel = c[0];
+        quranLevel = QLV_LIST;
+        quranReciter = null;
+        quranRecitation = null;
+        quranListSel = 0;
+        if (quranSearch != null && quranSearch.getText().length() > 0)
+            quranSearch.setText("");
+        quranBindCats(); // instant red highlight move
+        quranRebuildRows(true);
+    }
+
+    // ---- rows ----
+    private String quranQuery() {
+        return quranSearch == null ? ""
+                : quranSearch.getText().toString().trim();
+    }
+
+    private void quranRebuildRows(boolean resetScroll) {
+        if (screen != SCR_QURAN) return;
+        quranRows.clear();
+        String q = quranQuery();
+        if (quranSearch != null) {
+            String hint = quranLevel == QLV_SURAHS ? "Search surahs"
+                    : quranLevel == QLV_RECITATIONS
+                            ? "Search recitations"
+                    : quranCatKind == QCAT_RADIOS ? "Search radios"
+                    : quranCatKind == QCAT_FAV ? "Search favourites"
+                    : quranCatKind == QCAT_CONT ? "Search continue"
+                    : "Search reciters";
+            if (!hint.equals(quranSearch.getHint()))
+                quranSearch.setHint(hint);
+        }
+        if (quranCat == null) {
+            QRow r = new QRow();
+            r.action = 4;
+            r.title = quranFetchFailed ? "Could not load MP3Quran"
+                    : "Loading MP3Quran…";
+            r.sub = quranFetchFailed
+                    ? quranError + "  ·  press OK to retry"
+                    : "Reciters, surahs and radios from mp3quran.net";
+            r.dim = !quranFetchFailed;
+            quranRows.add(r);
+        } else if (quranLevel == QLV_SURAHS && quranRecitation != null) {
+            for (Quran.Surah s : quranCat.surahs) {
+                if (!QuranLogic.matches(q, s.name, s.code,
+                        String.valueOf(s.number))) continue;
+                QRow r = new QRow();
+                r.action = 2;
+                r.surah = s.number;
+                r.ref = quranRecitation;
+                r.key = QuranLogic.surahKey(quranRecitation.code,
+                        s.number);
+                boolean avail = quranRecitation.surahs[s.number];
+                r.dim = !avail;
+                r.title = s.number + ".  سورة " + s.name;
+                long pos = store.resume(r.key);
+                r.sub = !avail ? "Not available in this recitation"
+                        : (s.ayahs > 0 ? s.ayahs + " ayahs" : "")
+                        + (pos > 0 ? "  ·  continue at "
+                                + fmtClock(pos) : "")
+                        + (store.favs.contains(r.key) ? "  ·  ★" : "");
+                quranRows.add(r);
+            }
+        } else if (quranLevel == QLV_RECITATIONS
+                && quranReciter != null) {
+            List<Quran.Recitation> list =
+                    quranCat.byReciter.get(quranReciter.code);
+            if (list != null) for (Quran.Recitation rc : list) {
+                if (!QuranLogic.matches(q, rc.riwayah,
+                        QuranLogic.styleLabel(rc.style))) continue;
+                QRow r = new QRow();
+                r.action = 1;
+                r.ref = rc;
+                r.title = rc.label();
+                r.sub = rc.surahCount + " surahs"
+                        + (rc.surahCount == 114 ? "  ·  complete" : "");
+                quranRows.add(r);
+            }
+        } else if (quranCatKind == QCAT_RADIOS) {
+            for (Quran.Radio radio : quranCat.radios) {
+                if (!QuranLogic.matches(q, radio.name,
+                        radio.category)) continue;
+                QRow r = new QRow();
+                r.action = 3;
+                r.ref = radio;
+                r.key = QuranLogic.radioKey(radio.id);
+                r.title = radio.name;
+                r.sub = radio.category
+                        + (store.favs.contains(r.key) ? "  ·  ★" : "");
+                quranRows.add(r);
+            }
+            quranSortRows();
+        } else if (quranCatKind == QCAT_FAV
+                || quranCatKind == QCAT_CONT) {
+            quranBuildKeyRows(q);
+        } else {
+            for (Quran.Reciter rec : quranCat.reciters) {
+                if (quranCatKind == QCAT_RIWAYAH
+                        || quranCatKind == QCAT_STYLE) {
+                    List<Quran.Recitation> list =
+                            quranCat.byReciter.get(rec.code);
+                    boolean has = false;
+                    if (list != null) for (Quran.Recitation rc : list) {
+                        if (quranCatKind == QCAT_RIWAYAH
+                                ? quranCatValue.equals(rc.riwayahCode)
+                                : quranCatValue.equals(rc.style)) {
+                            has = true;
+                            break;
+                        }
+                    }
+                    if (!has) continue;
+                }
+                if (!QuranLogic.matches(q, rec.name, rec.latin))
+                    continue;
+                QRow r = new QRow();
+                r.action = 0;
+                r.ref = rec;
+                r.key = QuranLogic.reciterKey(rec.code);
+                r.title = rec.name;
+                r.sub = rec.latin
+                        + (rec.recitations > 1
+                                ? "  ·  " + rec.recitations
+                                        + " recitations" : "")
+                        + (store.favs.contains(r.key) ? "  ·  ★" : "");
+                quranRows.add(r);
+            }
+            quranSortRows();
+        }
+        if (quranRows.isEmpty() && quranCat != null) {
+            QRow r = new QRow();
+            r.action = 4;
+            r.dim = true;
+            r.title = quranCatKind == QCAT_FAV
+                    && quranLevel == QLV_LIST
+                    ? "No MP3Quran favourites yet"
+                    : quranCatKind == QCAT_CONT
+                            && quranLevel == QLV_LIST
+                            ? "Nothing to continue yet"
+                            : "Nothing matches";
+            r.sub = "Long-press a reciter, surah or radio to favourite it.";
+            quranRows.add(r);
+        }
+        quranBindRows(resetScroll);
+        quranUpdateCount();
+        if (quranStatus != null)
+            setTextIfChanged(quranStatus, quranStatusText());
+    }
+
+    private void quranBuildKeyRows(String q) {
+        List<String> keys = new ArrayList<>();
+        java.util.Map<String, String> names =
+                new java.util.HashMap<>();
+        if (quranCatKind == QCAT_FAV) {
+            synchronized (store.favs) {
+                for (String k : store.favs)
+                    if (QuranLogic.isQuranKey(k)) keys.add(k);
+            }
+            for (Store.Hist h : store.history()) names.put(h.key, h.name);
+        } else {
+            for (Store.Hist h : store.history()) {
+                if (!QuranLogic.isQuranKey(h.key)) continue;
+                if (QuranLogic.keyKind(h.key)
+                        == QuranLogic.KIND_RECITER) continue;
+                keys.add(h.key);
+                names.put(h.key, h.name);
+            }
+        }
+        for (String key : keys) {
+            QRow r = quranRowForKey(key, names.get(key));
+            if (r == null) continue;
+            if (!QuranLogic.matches(q, r.title, r.sub)) continue;
+            quranRows.add(r);
+        }
+    }
+
+    /** Resolve a favourite/history key to a playable row, or null. */
+    private QRow quranRowForKey(String key, String histName) {
+        if (quranCat == null) return null;
+        int kind = QuranLogic.keyKind(key);
+        QRow r = new QRow();
+        r.key = key;
+        if (kind == QuranLogic.KIND_RECITER) {
+            Quran.Reciter rec = quranCat.reciterByCode.get(
+                    QuranLogic.idOf(key));
+            if (rec == null) return null;
+            r.action = 0;
+            r.ref = rec;
+            r.title = rec.name;
+            r.sub = rec.latin + "  ·  ★";
+            return r;
+        }
+        if (kind == QuranLogic.KIND_RADIO) {
+            for (Quran.Radio radio : quranCat.radios)
+                if (radio.id.equals(QuranLogic.idOf(key))) {
+                    r.action = 3;
+                    r.ref = radio;
+                    r.title = radio.name;
+                    r.sub = radio.category + "  ·  radio";
+                    return r;
+                }
+            return null;
+        }
+        if (kind == QuranLogic.KIND_SURAH) {
+            Quran.Recitation rc = quranCat.recitationByCode.get(
+                    QuranLogic.recitationOf(key));
+            int n = QuranLogic.surahOf(key);
+            if (rc == null || n < 1) return null;
+            Quran.Surah s = quranCat.surah(n);
+            r.action = 2;
+            r.ref = rc;
+            r.surah = n;
+            r.dim = !rc.surahs[n];
+            r.title = histName != null && !histName.isEmpty()
+                    ? histName
+                    : n + ".  سورة " + (s == null ? "" : s.name)
+                            + " — " + rc.reciterName;
+            long pos = store.resume(key);
+            r.sub = rc.label()
+                    + (pos > 0 ? "  ·  continue at " + fmtClock(pos)
+                            : "");
+            return r;
+        }
+        return null;
+    }
+
+    private void quranSortRows() {
+        String sort = store.setting("quran_sort", "A–Z");
+        if ("Provider order".equals(sort)) return;
+        if ("Most recorded".equals(sort)) {
+            // By amount recorded: recitations, then total surahs.
+            quranRows.sort((a, b) -> {
+                int d = Integer.compare(quranRecordedScore(b),
+                        quranRecordedScore(a));
+                return d != 0 ? d : SearchIndex.normalize(a.title)
+                        .compareTo(SearchIndex.normalize(b.title));
+            });
+            return;
+        }
+        java.util.Comparator<QRow> cmp = (a, b) ->
+                SearchIndex.normalize(a.title)
+                        .compareTo(SearchIndex.normalize(b.title));
+        if ("Z–A".equals(sort)) cmp = cmp.reversed();
+        quranRows.sort(cmp);
+    }
+
+    private int quranRecordedScore(QRow r) {
+        if (r.ref instanceof Quran.Reciter && quranCat != null) {
+            Quran.Reciter rec = (Quran.Reciter) r.ref;
+            int score = rec.recitations * 1000;
+            List<Quran.Recitation> list =
+                    quranCat.byReciter.get(rec.code);
+            if (list != null)
+                for (Quran.Recitation rc : list) score += rc.surahCount;
+            return score;
+        }
+        return 0;
+    }
+
+    /**
+     * API search as-you-type (fuzzy, e.g. "hussary"): local results
+     * already showed instantly; this appends any reciter the API
+     * matched that local filtering missed. Offline = local only.
+     */
+    private long quranSearchGen;
+    private void quranApiSearch(String q) {
+        if (quranCat == null || q.length() < 2
+                || quranLevel != QLV_LIST
+                || quranCatKind == QCAT_RADIOS
+                || quranCatKind == QCAT_FAV
+                || quranCatKind == QCAT_CONT) return;
+        final long gen = ++quranSearchGen;
+        new Thread(() -> {
+            try {
+                String url = "https://api.mp3quran.net/v4/search?q="
+                        + java.net.URLEncoder.encode(q, "UTF-8")
+                        + "&type=reciter";
+                java.net.HttpURLConnection c =
+                        (java.net.HttpURLConnection)
+                                new java.net.URL(url).openConnection();
+                c.setConnectTimeout(8000);
+                c.setReadTimeout(12000);
+                c.setRequestProperty("User-Agent",
+                        "EgyMayorStreamMuse");
+                if (c.getResponseCode() != 200) return;
+                java.io.InputStream in = c.getInputStream();
+                java.io.ByteArrayOutputStream bos =
+                        new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+                in.close();
+                JSONObject data = new JSONObject(new String(
+                        bos.toByteArray(),
+                        java.nio.charset.StandardCharsets.UTF_8))
+                        .optJSONObject("data");
+                JSONArray recs = data == null ? null
+                        : data.optJSONArray("reciters");
+                if (recs == null) return;
+                List<String> codes = new ArrayList<>();
+                for (int i = 0; i < recs.length(); i++) {
+                    JSONObject o = recs.optJSONObject(i);
+                    if (o != null) codes.add(o.optString("code"));
+                }
+                ui.post(() -> {
+                    if (gen != quranSearchGen || screen != SCR_QURAN
+                            || quranCat == null
+                            || !q.equals(quranQuery())) return;
+                    boolean added = false;
+                    for (String code : codes) {
+                        boolean present = false;
+                        for (QRow r : quranRows)
+                            if (r.ref instanceof Quran.Reciter
+                                    && ((Quran.Reciter) r.ref).code
+                                            .equals(code)) {
+                                present = true;
+                                break;
+                            }
+                        if (present) continue;
+                        Quran.Reciter rec =
+                                quranCat.reciterByCode.get(code);
+                        if (rec == null) continue;
+                        QRow r = new QRow();
+                        r.action = 0;
+                        r.ref = rec;
+                        r.key = QuranLogic.reciterKey(rec.code);
+                        r.title = rec.name;
+                        r.sub = rec.latin + "  ·  API match";
+                        quranRows.add(r);
+                        added = true;
+                    }
+                    if (added) {
+                        quranBindRows(false);
+                        quranUpdateCount();
+                    }
+                });
+            } catch (Exception ignored) { /* local results stand */ }
+        }, "quran-search").start();
+    }
+
+    private void quranUpdateCount() {
+        if (quranCount == null) return;
+        String text;
+        if (quranCat == null) text = "";
+        else if (quranLevel == QLV_SURAHS)
+            text = quranRecitation == null ? ""
+                    : quranRecitation.surahCount + " surahs";
+        else if (quranLevel == QLV_RECITATIONS)
+            text = quranRows.size() + " recitations";
+        else if (quranCatKind == QCAT_RADIOS)
+            text = quranRows.size() + " radios";
+        else if (quranCatKind == QCAT_FAV
+                || quranCatKind == QCAT_CONT)
+            text = quranRows.size() + " items";
+        else text = quranRows.size() + " reciters";
+        setTextIfChanged(quranCount, text);
+    }
+
+    private static String fmtClock(long ms) {
+        long s = ms / 1000;
+        return s >= 3600
+                ? String.format(java.util.Locale.US, "%d:%02d:%02d",
+                        s / 3600, (s / 60) % 60, s % 60)
+                : String.format(java.util.Locale.US, "%d:%02d",
+                        s / 60, s % 60);
+    }
+
+    private void quranBindRows(boolean resetScroll) {
+        if (screen != SCR_QURAN || quranItemList == null) return;
+        boolean grid = quranIsGrid() && quranLevel == QLV_LIST;
+        quranItemList.setVisibility(grid ? View.GONE : View.VISIBLE);
+        quranGrid.setVisibility(grid ? View.VISIBLE : View.GONE);
+        if (grid && quranGrid.getNumColumns() != quranCols())
+            quranGrid.setNumColumns(quranCols());
+        if (quranAdapter == null) {
+            quranAdapter = new ArrayAdapter<QRow>(this,
+                    android.R.layout.simple_list_item_1, quranRows) {
+                @Override public View getView(int pos, View convert,
+                        ViewGroup parent) {
+                    return quranRowView(getItem(pos), convert, false);
+                }
+            };
+            quranItemList.setAdapter(quranAdapter);
+        } else quranAdapter.notifyDataSetChanged();
+        if (quranGridAdapter == null) {
+            quranGridAdapter = new ArrayAdapter<QRow>(this,
+                    android.R.layout.simple_list_item_1, quranRows) {
+                @Override public View getView(int pos, View convert,
+                        ViewGroup parent) {
+                    return quranRowView(getItem(pos), convert, true);
+                }
+            };
+            quranGrid.setAdapter(quranGridAdapter);
+        } else quranGridAdapter.notifyDataSetChanged();
+        if (resetScroll && !quranRows.isEmpty()) {
+            quranItemList.setSelectionFromTop(0, 0);
+            quranGrid.setSelection(0);
+        }
+    }
+
+    private View quranRowView(QRow r, View convert, boolean grid) {
+        LinearLayout row;
+        TextView title, sub;
+        if (convert instanceof LinearLayout
+                && convert.getTag() instanceof TextView[]) {
+            row = (LinearLayout) convert;
+            TextView[] h = (TextView[]) convert.getTag();
+            title = h[0]; sub = h[1];
+        } else {
+            row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setBackground(Ui.focusBg(this));
+            row.setPadding(Ui.dp(this, 16), Ui.dp(this, 4),
+                    Ui.dp(this, 16), Ui.dp(this, 4));
+            title = new TextView(this);
+            title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            title.setSingleLine(true);
+            title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            sub = new TextView(this);
+            sub.setTextColor(Ui.DIM);
+            sub.setSingleLine(true);
+            sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            row.addView(title);
+            row.addView(sub);
+            row.setTag(new TextView[]{title, sub});
+        }
+        float sc = uiScale();
+        row.setOnClickListener(v -> quranRowClicked(
+                quranRows.indexOf(r)));
+        row.setLayoutParams(new android.widget.AbsListView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                scaledDp(grid ? 72 : 40)));
+        title.setTypeface(Ui.quranFont(this, true));
+        sub.setTypeface(Ui.quranFont(this, false));
+        title.setTextSize((grid ? 13 : 13.5f) * sc);
+        title.setTextColor(r.dim ? Ui.FAINT : Ui.TXT);
+        // Arabic names render RTL inside the row; numbers stay LTR
+        // via bidi. Alignment follows the text direction.
+        title.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
+        setTextIfChanged(title, r.title);
+        sub.setTextSize(10.5f * sc);
+        sub.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
+        setTextIfChanged(sub, r.sub);
+        sub.setVisibility(r.sub.isEmpty() ? View.GONE : View.VISIBLE);
+        return row;
+    }
+
+    // ---- actions ----
+    private void quranRowClicked(int pos) {
+        if (pos < 0 || pos >= quranRows.size()) return;
+        QRow r = quranRows.get(pos);
+        if (r.action == 4) {
+            if (quranCat == null && quranFetchFailed) quranFetch(true);
+            return;
+        }
+        if (r.dim) {
+            Toast.makeText(this, "This surah is not available in "
+                    + "this recitation.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (quranLevel == QLV_LIST) quranListSel = pos;
+        else if (quranLevel == QLV_RECITATIONS) quranRecSel = pos;
+        else quranSurahSel = pos;
+        switch (r.action) {
+            case 0: quranOpenReciter((Quran.Reciter) r.ref); break;
+            case 1: quranOpenRecitation((Quran.Recitation) r.ref, true);
+                break;
+            case 2: quranPlaySurah((Quran.Recitation) r.ref, r.surah);
+                break;
+            case 3: quranPlayRadio((Quran.Radio) r.ref); break;
+        }
+    }
+
+    private void quranOpenReciter(Quran.Reciter rec) {
+        if (rec == null || quranCat == null) return;
+        List<Quran.Recitation> list = quranCat.byReciter.get(rec.code);
+        if (list == null || list.isEmpty()) {
+            Toast.makeText(this, "No recitations for " + rec.name,
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        quranReciter = rec;
+        if (list.size() == 1) {
+            quranOpenRecitation(list.get(0), false);
+        } else {
+            quranLevel = QLV_RECITATIONS;
+            quranRecSel = 0;
+            if (quranSearch != null) quranSearch.setText("");
+            quranBindCats();
+            quranRebuildRows(true);
+            quranItemList.requestFocus();
+        }
+    }
+
+    private void quranOpenRecitation(Quran.Recitation rc,
+            boolean fromRecitations) {
+        if (rc == null) return;
+        quranRecitation = rc;
+        if (quranReciter == null && quranCat != null)
+            quranReciter = quranCat.reciterByCode.get(rc.reciterCode);
+        quranFromRecitations = fromRecitations;
+        quranLevel = QLV_SURAHS;
+        quranSurahSel = 0;
+        if (quranSearch != null) quranSearch.setText("");
+        quranBindCats();
+        quranRebuildRows(true);
+        quranItemList.requestFocus();
+    }
+
+    private String quranSurahName(Quran.Recitation rc, int n) {
+        Quran.Surah s = quranCat == null ? null : quranCat.surah(n);
+        return n + ".  سورة " + (s == null ? "" : s.name)
+                + " — " + rc.reciterName;
+    }
+
+    private void quranPlaySurah(Quran.Recitation rc, int surah) {
+        if (rc == null || quranCat == null) return;
+        String key = QuranLogic.surahKey(rc.code, surah);
+        long resume = store.resume(key);
+        if (resume > 0 && store.settingBool("resume_prompt", true)) {
+            new AlertDialog.Builder(this)
+                    .setTitle(quranSurahName(rc, surah))
+                    .setItems(new String[]{
+                            "▶ Continue from " + fmtClock(resume),
+                            "↺ Start over"}, (d, w) -> {
+                        if (w == 1) store.setResume(key, 0, 0);
+                        quranPlaySurahNow(rc, surah);
+                    }).show();
+            return;
+        }
+        quranPlaySurahNow(rc, surah);
+    }
+
+    private void quranPlaySurahNow(Quran.Recitation rc, int surah) {
+        String quality = store.setting("quran_quality", "Original");
+        ArrayList<String> urls = new ArrayList<>(),
+                names = new ArrayList<>(), keys = new ArrayList<>();
+        int start = -1;
+        for (int n = 1; n <= 114; n++) {
+            if (!rc.surahs[n]) continue;
+            if (n == surah) start = urls.size();
+            urls.add(QuranLogic.audioUrl(rc.base, rc.pattern, rc.code,
+                    n, quality));
+            names.add(quranSurahName(rc, n));
+            keys.add(QuranLogic.surahKey(rc.code, n));
+        }
+        if (start < 0) return;
+        store.addHistory(keys.get(start), names.get(start),
+                QuranLogic.KIND_SURAH);
+        if (quranStatus != null)
+            quranStatus.setText("Opening " + names.get(start) + "…");
+        Intent i = new Intent(this, PlayerActivity.class);
+        i.putStringArrayListExtra("urls", urls);
+        i.putStringArrayListExtra("names", names);
+        i.putStringArrayListExtra("keys", keys);
+        i.putExtra("start", start);
+        i.putExtra("live", false);
+        i.putExtra("kind", QuranLogic.KIND_SURAH);
+        i.putExtra("quran", true);
+        i.putExtra("acctId", "");
+        try { startActivity(i); }
+        catch (Exception e) {
+            Toast.makeText(this, "Could not open player",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void quranPlayRadio(Quran.Radio radio) {
+        if (radio == null || quranCat == null) return;
+        ArrayList<String> urls = new ArrayList<>(),
+                names = new ArrayList<>(), keys = new ArrayList<>();
+        int start = -1;
+        // Zap through the radios currently listed (search included).
+        for (QRow r : quranRows) {
+            if (r.action != 3 || !(r.ref instanceof Quran.Radio))
+                continue;
+            Quran.Radio rad = (Quran.Radio) r.ref;
+            if (rad.id.equals(radio.id)) start = urls.size();
+            urls.add(rad.url);
+            names.add(rad.name);
+            keys.add(QuranLogic.radioKey(rad.id));
+        }
+        if (start < 0) {
+            urls.add(radio.url);
+            names.add(radio.name);
+            keys.add(QuranLogic.radioKey(radio.id));
+            start = 0;
+        }
+        store.addHistory(keys.get(start), names.get(start),
+                QuranLogic.KIND_RADIO);
+        if (quranStatus != null)
+            quranStatus.setText("Opening " + names.get(start) + "…");
+        Intent i = new Intent(this, PlayerActivity.class);
+        i.putStringArrayListExtra("urls", urls);
+        i.putStringArrayListExtra("names", names);
+        i.putStringArrayListExtra("keys", keys);
+        i.putExtra("start", start);
+        i.putExtra("live", true);
+        i.putExtra("kind", QuranLogic.KIND_RADIO);
+        i.putExtra("quran", true);
+        i.putExtra("acctId", "");
+        try { startActivity(i); }
+        catch (Exception e) {
+            Toast.makeText(this, "Could not open player",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void quranRowMenu(QRow r) {
+        List<String> items = new ArrayList<>();
+        if (r.action == 0) items.add("Open reciter");
+        else if (r.action == 1) items.add("Open surahs");
+        else if (r.action == 2 && !r.dim) items.add("Play");
+        else if (r.action == 3) items.add("Play radio");
+        if (!r.key.isEmpty())
+            items.add(store.favs.contains(r.key)
+                    ? "★ Remove favourite" : "☆ Add favourite");
+        if (r.action == 2 && store.resume(r.key) > 0)
+            items.add("↺ Play from start");
+        if (items.isEmpty()) return;
+        new AlertDialog.Builder(this).setTitle(r.title)
+                .setItems(items.toArray(new String[0]), (d, w) -> {
+                    String it = items.get(w);
+                    if (it.contains("favourite")) {
+                        boolean now = store.toggleFav(r.key);
+                        Toast.makeText(this, now ? "★ Favourite"
+                                : "Removed favourite",
+                                Toast.LENGTH_SHORT).show();
+                        quranBindCats();
+                        quranRebuildRows(false);
+                    } else if (it.contains("from start")) {
+                        store.setResume(r.key, 0, 0);
+                        quranPlaySurahNow((Quran.Recitation) r.ref,
+                                r.surah);
+                    } else {
+                        quranRowClicked(quranRows.indexOf(r));
+                    }
+                }).show();
+    }
+
+    private void handleQuranBack() {
+        if (quranSearch != null && quranSearch.getText().length() > 0) {
+            lastBackAt = 0;
+            quranSearch.setText("");
+            quranSearch.requestFocus();
+            return;
+        }
+        if (quranCatSearch != null
+                && quranCatSearch.getText().length() > 0) {
+            lastBackAt = 0;
+            quranCatSearch.setText("");
+            quranCatSearch.requestFocus();
+            return;
+        }
+        lastBackAt = 0;
+        if (quranLevel == QLV_SURAHS) {
+            if (quranFromRecitations && quranReciter != null) {
+                quranLevel = QLV_RECITATIONS;
+                quranBindCats();
+                quranRebuildRows(false);
+                quranItemList.setSelection(
+                        Math.min(quranRecSel, quranRows.size() - 1));
+            } else {
+                quranLevel = QLV_LIST;
+                quranBindCats();
+                quranRebuildRows(false);
+                quranItemList.setSelection(
+                        Math.min(quranListSel, quranRows.size() - 1));
+            }
+            quranItemList.requestFocus();
+            return;
+        }
+        if (quranLevel == QLV_RECITATIONS) {
+            quranLevel = QLV_LIST;
+            quranBindCats();
+            quranRebuildRows(false);
+            quranItemList.setSelection(
+                    Math.min(quranListSel, quranRows.size() - 1));
+            quranItemList.requestFocus();
+            return;
+        }
+        if (quranCatKind != QCAT_RECITERS) {
+            quranCatKind = QCAT_RECITERS;
+            quranCatValue = "";
+            quranCatLabel = "Reciters";
+            quranBindCats();
+            quranRebuildRows(true);
+            if (quranCatList != null) quranCatList.requestFocus();
+            return;
+        }
+        // Root of MP3Quran: back to Live if there is an account,
+        // otherwise this is home — double-press to exit.
+        if (!store.accounts().isEmpty()) {
+            tab = 0; selCat = null; selSpecial = 0;
+            clearSavedHomeState();
+            showHome(true);
+        } else {
+            exitDoublePress();
+        }
+    }
 
     private String versionName() {
         try {

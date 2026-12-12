@@ -175,6 +175,49 @@ final class Ui {
         return g;
     }
 
+    // Bundled Arabic font (Noto Naskh Arabic, OFL, subset) for Quran
+    // rows: some TV boxes ship a font without Arabic glyphs and
+    // reciter/surah names would render as boxes. Loaded once from
+    // res/raw via a cache file (Typeface.createFromFile, API 24+).
+    private static android.graphics.Typeface quranRegular, quranBold;
+    private static boolean quranFontTried;
+
+    static android.graphics.Typeface quranFont(Context c, boolean bold) {
+        if (!quranFontTried) {
+            quranFontTried = true;
+            quranRegular = loadRawFont(c, "quran_arabic_regular");
+            quranBold = loadRawFont(c, "quran_arabic_bold");
+        }
+        android.graphics.Typeface t = bold ? quranBold : quranRegular;
+        if (t != null) return t;
+        return bold ? android.graphics.Typeface.DEFAULT_BOLD
+                : android.graphics.Typeface.DEFAULT;
+    }
+
+    private static android.graphics.Typeface loadRawFont(Context c,
+            String name) {
+        try {
+            int id = c.getResources().getIdentifier(name, "raw",
+                    c.getPackageName());
+            if (id == 0) return null;
+            java.io.File f = new java.io.File(c.getCacheDir(),
+                    name + ".ttf");
+            if (!f.isFile() || f.length() == 0) {
+                try (java.io.InputStream in =
+                        c.getResources().openRawResource(id);
+                     java.io.FileOutputStream out =
+                        new java.io.FileOutputStream(f)) {
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
+            }
+            return android.graphics.Typeface.createFromFile(f);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     static void pad(View v, Context c, int dp) {
         int p = dp(c, dp); v.setPadding(p, p, p, p);
     }
