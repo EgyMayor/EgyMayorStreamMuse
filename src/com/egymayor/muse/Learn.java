@@ -138,25 +138,40 @@ final class Learn {
             st.setSetting("learn_norange_" + san(host), "1");
     }
 
-    // ---- adaptive buffer per account --------------------------------
-    /** "Small" / "Auto" / "Large"; "" when nothing learned yet. */
+    // ---- automatic buffer cushion (learned, no manual setting) -------
+    /**
+     * Learned cushion ms for this channel, else its account, else the
+     * legacy Small/Auto/Large level as a one-time seed. The app manages
+     * this itself (grow on stall/rebuffer, shrink on clean playback);
+     * there is no user buffer setting any more.
+     */
+    static int learnedCushionMs(Store st, String key, String acct) {
+        int channel = StartLogic.parseCushionMs(
+                st.setting("learn_cushion_" + san(key), ""));
+        int account = StartLogic.parseCushionMs(
+                st.setting("learn_cushion_acct_" + san(acct), ""));
+        return StartLogic.initialCushionMs(channel, account,
+                learnedBuffer(st, acct));
+    }
+
+    /** Remember cushion for the exact channel; account value is an EMA
+     *  so other channels inherit a smoothed version. */
+    static void rememberCushionMs(Store st, String key, String acct, int ms) {
+        int v = StartLogic.clampCushionMs(ms);
+        if (key != null && key.length() > 0)
+            st.setSetting("learn_cushion_" + san(key), Integer.toString(v));
+        if (acct != null && acct.length() > 0) {
+            int old = StartLogic.parseCushionMs(
+                    st.setting("learn_cushion_acct_" + san(acct), ""));
+            st.setSetting("learn_cushion_acct_" + san(acct),
+                    Integer.toString(StartLogic.emaCushionMs(old, v)));
+        }
+    }
+
+    /** Legacy level, kept only as the automatic cushion's seed. */
     static String learnedBuffer(Store st, String acct) {
         String b = st.setting("learn_buf_" + san(acct), "");
         return "Small".equals(b) || "Auto".equals(b) || "Large".equals(b) ? b : "";
-    }
-
-    /**
-     * Step the learned buffer up one notch (Small→Auto→Large) after a
-     * stall. Returns the new level, or "" when already at Large.
-     * Applied on the next player build (the stall handler rebuilds).
-     */
-    static String stepBufferUp(Store st, String acct, String currentEffective) {
-        String cur = learnedBuffer(st, acct);
-        if (cur.length() == 0) cur = currentEffective;
-        String next = "Small".equals(cur) ? "Auto"
-                : "Auto".equals(cur) ? "Large" : "";
-        if (next.length() > 0) st.setSetting("learn_buf_" + san(acct), next);
-        return next;
     }
 
     // ---- track language + aspect per item ---------------------------
@@ -255,14 +270,28 @@ final class Learn {
     // when the intent's carryKey matches. Exactly one holder at a time;
     // handing over a new player releases any previous un-adopted one.
     private static ExoPlayer carryPlayer;
+    private static AdaptiveLoadControl carryLoad;
     private static String carryKey = "";
     private static String carryUrl = "";
 
     static synchronized void handOver(ExoPlayer player, String key, String url) {
+        handOver(player, null, key, url);
+    }
+
+    /** Carry the mutable load control too, so fullscreen can retune
+     *  the adopted preview player's cushion without rebuilding it. */
+    static synchronized void handOver(ExoPlayer player,
+            AdaptiveLoadControl load, String key, String url) {
         releaseCarryLocked();
         carryPlayer = player;
+        carryLoad = load;
         carryKey = key == null ? "" : key;
         carryUrl = url == null ? "" : url;
+    }
+
+    /** Load control of the carried player (call before adopt), or null. */
+    static synchronized AdaptiveLoadControl carryLoadControl() {
+        return carryLoad;
     }
 
     static synchronized boolean hasCarry(String key) {
@@ -276,6 +305,7 @@ final class Learn {
         if (!hasCarry(key)) return null;
         ExoPlayer p = carryPlayer;
         carryPlayer = null;
+        carryLoad = null;
         carryKey = "";
         carryUrl = "";
         return p;
@@ -288,6 +318,7 @@ final class Learn {
             try { carryPlayer.release(); } catch (Exception ignored) { }
         }
         carryPlayer = null;
+        carryLoad = null;
         carryKey = "";
         carryUrl = "";
     }

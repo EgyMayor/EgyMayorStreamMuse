@@ -3,12 +3,13 @@ package com.egymayor.muse;
 /**
  * Pure fast-start + cyclic-menu logic (no Android), unit-tested.
  *
- * Fast start: playback should begin on the smallest safe buffer and
- * grow from there, instead of waiting for a large cushion before the
- * first frame. Buffer level (Small/Auto/Large, learned per account
- * after stalls) still controls how much cushion is kept once playing
- * and how much is required to resume after a rebuffer — it no longer
- * makes the first frame wait for seconds of media.
+ * Fast start + fully automatic buffer (Ahmed: every channel under
+ * 1.0s, app manages the buffer, no manual setting): playback begins
+ * on a near-zero startup threshold (first frame as soon as a keyframe
+ * + audio can render), while a learned cushion grows/shrinks behind
+ * the picture per channel/account/network. The cushion NEVER delays
+ * the first frame and resume after a rebuffer is also fast; stability
+ * comes from how much is kept buffered ahead, not from waiting.
  */
 final class StartLogic {
     private StartLogic() { }
@@ -145,54 +146,199 @@ final class StartLogic {
         return pendingMs > 0 ? pendingMs : Math.max(0, posMs);
     }
 
-    // ---- buffer policy ----------------------------------------------
+    // ---- automatic buffer policy (no manual setting) -----------------
+    /** Live first frame after this much media, at ANY cushion size.
+     *  80 ms is below one video frame interval at 25/30 fps plus audio;
+     *  the renderer still needs a keyframe, so this is effectively
+     *  "start on the first decodable picture" instead of waiting for
+     *  a cushion. Server/segment/keyframe time is outside our control,
+     *  which is why preview pre-warming + carry-over matters too. */
+    static final int LIVE_STARTUP_MS = 80;
+    static final int PREVIEW_STARTUP_MS = 50;
+    static final int VOD_STARTUP_MS = 300;
+    static final int QURAN_STARTUP_MS = 200;
+    /** Learned cushion bounds: enough to ride panel hiccups, capped so
+     *  a weak box never holds minutes of 4K in RAM. */
+    static final int CUSHION_MIN_MS = 6000;
+    static final int CUSHION_DEFAULT_MS = 12000;
+    static final int CUSHION_MAX_MS = 45000;
+    static final int PREVIEW_CUSHION_MS = 8000;
+
+    static int clampCushionMs(int ms) {
+        return ms < CUSHION_MIN_MS ? CUSHION_MIN_MS
+                : ms > CUSHION_MAX_MS ? CUSHION_MAX_MS : ms;
+    }
+
+    /** Legacy Small/Auto/Large (old manual setting / old learned level)
+     *  only seeds the automatic cushion once; after that it is learned. */
+    static int cushionForLegacyLevel(String level) {
+        if ("Small".equals(level)) return 8000;
+        if ("Large".equals(level)) return 30000;
+        return CUSHION_DEFAULT_MS;
+    }
+
+    /** Initial cushion: exact channel wins, then account, then legacy. */
+    static int initialCushionMs(int channelMs, int accountMs, String legacy) {
+        if (channelMs > 0) return clampCushionMs(channelMs);
+        if (accountMs > 0) return clampCushionMs(accountMs);
+        return cushionForLegacyLevel(legacy);
+    }
+
+    /** Resume fast even with a huge cushion: threshold grows only
+     *  gently with cushion and is capped at 1.5s. */
+    static int rebufferMs(int cushionMs) {
+        int v = clampCushionMs(cushionMs) / 20;
+        return v < 350 ? 350 : v > 1500 ? 1500 : v;
+    }
+
     /**
      * LoadControl durations {minBufferMs, maxBufferMs,
-     * bufferForPlaybackMs, bufferForPlaybackAfterRebufferMs}.
-     * Startup is deliberately small (first frame fast); min/max keep
-     * growing the cushion while playing. Learned "Large" (stall-prone
-     * account) keeps a bigger cushion and rebuffer threshold, but its
-     * startup wait is still far below the old flat 1200 ms.
+     * bufferForPlaybackMs, bufferForPlaybackAfterRebufferMs} for a
+     * learned cushion. min == max: steady drip refill behind the
+     * picture, no fill-stop-refill burst loop.
      */
-    static int[] bufferDurationsMs(String level, boolean live, boolean quran) {
-        boolean small = "Small".equals(level);
-        boolean large = "Large".equals(level);
-        if (quran) return new int[]{4000, 30000, 400, 1000};
+    static int[] adaptiveDurationsMs(int cushionMs, boolean live, boolean quran) {
+        if (quran) return new int[]{4000, 30000, QURAN_STARTUP_MS, 600};
         if (live) {
-            // v0.9.32 (Ahmed: live buffering too long, channel must
-            // show fast): first frame after only 200-300 ms of media
-            // at EVERY level, even learned-Large. Stability is kept
-            // behind the picture: min == max (steady drip refill, no
-            // fill-stop-refill burst loop) with a 12/20/40 s cushion
-            // and a rebuffer threshold well above the startup one.
-            if (small) return new int[]{12000, 12000, 200, 900};
-            if (large) return new int[]{40000, 40000, 300, 2000};
-            return new int[]{20000, 20000, 250, 1200};
+            int c = clampCushionMs(cushionMs);
+            return new int[]{c, c, LIVE_STARTUP_MS, rebufferMs(c)};
         }
-        if (small) return new int[]{6000, 30000, 700, 1500};
-        if (large) return new int[]{25000, 90000, 1500, 3000};
-        return new int[]{12000, 50000, 1000, 2000};
+        int c = Math.max(12000, clampCushionMs(cushionMs));
+        return new int[]{c, Math.min(90000, c * 3), VOD_STARTUP_MS, 900};
     }
 
-    /** Preview pane: same fast first frame, smaller cushion (it is
-     *  muted and replaced on the next focus move). */
+    /** Back-compat wrapper: level only seeds the cushion (see above). */
+    static int[] bufferDurationsMs(String level, boolean live, boolean quran) {
+        return adaptiveDurationsMs(cushionForLegacyLevel(level), live, quran);
+    }
+
+    /** Preview pane: fastest first frame, modest cushion (muted and
+     *  replaced on the next focus move; carry-over keeps it playing). */
     static int[] previewBufferDurationsMs() {
-        return new int[]{8000, 8000, 200, 900};
+        return new int[]{PREVIEW_CUSHION_MS, PREVIEW_CUSHION_MS,
+                PREVIEW_STARTUP_MS, 500};
     }
 
-    /** Byte ceiling guard (not a target; time thresholds win). */
-    static int targetBufferBytes(String level, boolean live) {
-        if (!live) return 32 * 1024 * 1024;
-        if ("Small".equals(level)) return 12 * 1024 * 1024;
-        if ("Large".equals(level)) return 24 * 1024 * 1024;
-        return 16 * 1024 * 1024;
+    // ---- cushion adaptation (grow on trouble, shrink on clean) -------
+    /** A stall/rebuffer means the cushion was too small for this
+     *  channel/network right now: grow hard, applied in place (the
+     *  mutable load control needs no player rebuild/restart). */
+    static int growCushionOnStall(int cushionMs) {
+        return clampCushionMs((int) (clampCushionMs(cushionMs) * 1.7) + 3000);
     }
+
+    /** An ordinary rebuffer episode grows gentler than a hard stall. */
+    static int growCushionOnRebuffer(int cushionMs, long rebufferDurationMs) {
+        int c = clampCushionMs(cushionMs);
+        double f = rebufferDurationMs > 3000 ? 1.6 : 1.35;
+        return clampCushionMs((int) (c * f) + 1500);
+    }
+
+    /**
+     * Clean playback shrinks the cushion back toward the floor (less
+     * latency/memory, faster zap memory pressure), but only after a
+     * long clean stretch AND with plenty actually buffered ahead —
+     * never shrink a channel that is only just keeping up.
+     */
+    static int shrinkCushionOnClean(int cushionMs, long cleanMs,
+            long bufferedAheadMs) {
+        int c = clampCushionMs(cushionMs);
+        if (cleanMs < 90000 || bufferedAheadMs < c * 3L / 4) return c;
+        return clampCushionMs((int) (c * 0.85));
+    }
+
+    /**
+     * Network headroom: bandwidth estimate vs stream bitrate.
+     * Ratio < 1.2 = network barely feeds the stream -> bigger cushion.
+     * Ratio > 3 = plenty of headroom -> may shrink a little.
+     * Unknown bitrate/bandwidth (<=0) changes nothing.
+     */
+    static int adjustCushionForNetwork(int cushionMs, long bandwidthBps,
+            long streamBitrateBps) {
+        int c = clampCushionMs(cushionMs);
+        if (bandwidthBps <= 0 || streamBitrateBps <= 0) return c;
+        double ratio = (double) bandwidthBps / (double) streamBitrateBps;
+        if (ratio < 1.2) return clampCushionMs((int) (c * 1.4) + 2000);
+        if (ratio > 3.0) return clampCushionMs((int) (c * 0.9));
+        return c;
+    }
+
+    /** Slow first frame must not raise the startup threshold (that
+     *  would make the next zap slower); it only hints the network/
+     *  server is slow, so keep a somewhat larger cushion behind. */
+    static int cushionAfterStart(int cushionMs, long firstFrameMs) {
+        int c = clampCushionMs(cushionMs);
+        if (firstFrameMs > 1000) return clampCushionMs((int) (c * 1.2) + 1000);
+        return c;
+    }
+
+    /** Account-level learned value moves by EMA so one bad channel
+     *  does not instantly poison every other channel on the account. */
+    static int emaCushionMs(int oldMs, int newMs) {
+        if (oldMs <= 0) return clampCushionMs(newMs);
+        return clampCushionMs((oldMs * 3 + clampCushionMs(newMs)) / 4);
+    }
+
+    /** Parse a stored cushion; 0 = nothing learned. */
+    static int parseCushionMs(String raw) {
+        try {
+            int v = Integer.parseInt(raw == null ? "" : raw.trim());
+            return v > 0 ? clampCushionMs(v) : 0;
+        } catch (Exception e) { return 0; }
+    }
+
+    /**
+     * Byte ceiling guard (memory), derived from cushion x bitrate.
+     * Time thresholds win for starting; bytes only stop loading far
+     * ahead on very high bitrate. Unknown bitrate assumes 8 Mb/s live.
+     */
+    static int targetBufferBytesFor(int cushionMs, long streamBitrateBps,
+            boolean live) {
+        if (!live) return 32 * 1024 * 1024;
+        long bps = streamBitrateBps > 0 ? streamBitrateBps : 8_000_000L;
+        long bytes = clampCushionMs(cushionMs) / 1000L * bps / 8 * 5 / 4;
+        long min = 8L * 1024 * 1024, max = 48L * 1024 * 1024;
+        return (int) (bytes < min ? min : bytes > max ? max : bytes);
+    }
+
+    /** Back-compat byte guard by legacy level. */
+    static int targetBufferBytes(String level, boolean live) {
+        return targetBufferBytesFor(cushionForLegacyLevel(level), 0, live);
+    }
+
+    /**
+     * Mutable-load-control decisions (pure, tested). Start as soon as
+     * the tiny startup/rebuffer threshold is buffered; keep loading
+     * until the cushion is full unless the byte ceiling is hit — but
+     * always keep loading while below the amount needed to (re)start,
+     * so the byte guard can never deadlock playback.
+     */
+    static boolean shouldStartPlaybackMs(long bufferedMs, boolean rebuffering,
+            int startupMs, int rebufferThresholdMs) {
+        return bufferedMs >= (rebuffering ? rebufferThresholdMs : startupMs);
+    }
+
+    static boolean shouldContinueLoadingMs(long bufferedMs, int cushionMs,
+            long totalBytes, int byteCap, boolean rebuffering,
+            int startupMs, int rebufferThresholdMs) {
+        long need = rebuffering ? rebufferThresholdMs : startupMs;
+        if (bufferedMs < need) return true;
+        if (bufferedMs >= cushionMs) return false;
+        return totalBytes < byteCap;
+    }
+
+    /** HLS live edge: stay close (fast zap, low latency) but let
+     *  Media3 widen within min/max for long-segment panels; gentle
+     *  catch-up speed instead of rebuffering. {target,min,max} ms. */
+    static int[] liveOffsetMs() { return new int[]{2500, 1000, 20000}; }
+    static float liveMinSpeed() { return 0.97f; }
+    static float liveMaxSpeed() { return 1.03f; }
 
     /** HTTP connect timeout: fail over to next form/engine sooner. */
-    static int connectTimeoutMs(boolean live) { return live ? 5000 : 10000; }
+    static int connectTimeoutMs(boolean live) { return live ? 3500 : 10000; }
 
     /** HTTP read timeout: a silent segment should not hang 30 s. */
-    static int readTimeoutMs(boolean live) { return live ? 8000 : 20000; }
+    static int readTimeoutMs(boolean live) { return live ? 6000 : 20000; }
 
     /**
      * How long an attempt may take to become ready before the ladder
@@ -206,7 +352,7 @@ final class StartLogic {
         // in 7 s (5 s once warm) is hung, not slow — try the next
         // form/engine instead of making the user watch buffering.
         // The ladder + reconnect still bound the total wait.
-        if (live) return attempt <= 1 ? 7000 : 5000;
+        if (live) return attempt <= 1 ? 5000 : 3500;
         return attempt <= 1 ? 20000 : 15000;
     }
 
@@ -218,7 +364,7 @@ final class StartLogic {
     /** Preview debounce: warm the focused channel almost at once,
      *  still enough to skip channels flashed past while scrolling.
      *  A press never waits for this (it starts preview directly). */
-    static final int PREVIEW_DELAY_MS = 120;
+    static final int PREVIEW_DELAY_MS = 80;
 
     /** Preview hang watchdog: no ready state in this long means the
      *  preview form is hung; fall to the other form / reconnect
@@ -244,6 +390,32 @@ final class StartLogic {
     static String formatSeconds(long ms) {
         long v = Math.max(0, ms);
         return String.format(java.util.Locale.US, "%.1fs", v / 1000.0);
+    }
+
+    // ---- player Info (top bar button + info box) ---------------------
+    static final String INFO_LABEL = "Info";
+
+    /** 8000000 -> "8.0 Mb/s", 192000 -> "192 kb/s", <=0 -> "—". */
+    static String formatBitrate(long bps) {
+        if (bps <= 0) return "\u2014";
+        if (bps >= 1_000_000)
+            return String.format(java.util.Locale.US, "%.1f Mb/s", bps / 1e6);
+        return Math.round(bps / 1000.0) + " kb/s";
+    }
+
+    /** 25.0 -> "25 fps", 29.97 -> "29.97 fps", <=0 -> "—". */
+    static String formatFps(float fps) {
+        if (fps <= 0) return "\u2014";
+        if (Math.abs(fps - Math.round(fps)) < 0.01f)
+            return Math.round(fps) + " fps";
+        return String.format(java.util.Locale.US, "%.2f fps", fps);
+    }
+
+    /** Network headroom ratio label: "2.5x", unknown -> "—". */
+    static String formatHeadroom(long bandwidthBps, long streamBps) {
+        if (bandwidthBps <= 0 || streamBps <= 0) return "\u2014";
+        return String.format(java.util.Locale.US, "%.1fx",
+                (double) bandwidthBps / (double) streamBps);
     }
 
     // ---- black-screen / no-picture policy ---------------------------

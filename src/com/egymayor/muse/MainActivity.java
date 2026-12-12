@@ -669,6 +669,7 @@ public class MainActivity extends Activity {
     private String previewKey = "";
     private String previewUrl = ""; // actual URL the preview is playing
     private int previewPlayerGen;   // invalidates handed-over listener
+    private AdaptiveLoadControl previewLoadControl;
     private Item previewItem;
     private String previewClickKey = ""; // item whose preview a click started
     private String previewScheduledKey = ""; // hover/focus preview pending
@@ -740,14 +741,11 @@ public class MainActivity extends Activity {
                                 .setAllowCrossProtocolRedirects(true)
                                 .setConnectTimeoutMs(StartLogic.connectTimeoutMs(true))
                                 .setReadTimeoutMs(StartLogic.readTimeoutMs(true));
-                int[] pb = StartLogic.previewBufferDurationsMs();
-                androidx.media3.exoplayer.DefaultLoadControl load =
-                        new androidx.media3.exoplayer.DefaultLoadControl.Builder()
-                                .setBufferDurationsMs(pb[0], pb[1], pb[2], pb[3])
-                                .setTargetBufferBytes(8 * 1024 * 1024)
-                                .setPrioritizeTimeOverSizeThresholds(true)
-                                .setBackBuffer(0, false)
-                                .build();
+                // Automatic buffer, fastest first frame; mutable so
+                // fullscreen carry-over can retune it without rebuild.
+                previewLoadControl = new AdaptiveLoadControl(
+                        StartLogic.previewBufferDurationsMs(),
+                        8 * 1024 * 1024, true);
                 final int gen = ++previewPlayerGen;
                 previewPlayer = new androidx.media3.exoplayer.ExoPlayer.Builder(
                         this, renderers)
@@ -759,7 +757,7 @@ public class MainActivity extends Activity {
                                                 new androidx.media3.exoplayer.upstream
                                                         .DefaultLoadErrorHandlingPolicy(
                                                                 StartLogic.loadRetryCount(true))))
-                        .setLoadControl(load)
+                        .setLoadControl(previewLoadControl)
                         .build();
                 previewPlayer.addListener(
                         new androidx.media3.common.Player.Listener() {
@@ -796,9 +794,16 @@ public class MainActivity extends Activity {
             if (previewFmt == 1 && url.endsWith(".m3u8"))
                 url = url.substring(0, url.length() - 5) + ".ts";
             previewUrl = url;
+            int[] lo = StartLogic.liveOffsetMs();
             previewPlayer.setMediaItem(
-                    androidx.media3.common.MediaItem.fromUri(
-                            android.net.Uri.parse(url)));
+                    new androidx.media3.common.MediaItem.Builder()
+                            .setUri(android.net.Uri.parse(url))
+                            .setLiveTargetOffsetMs(lo[0])
+                            .setLiveMinOffsetMs(lo[1])
+                            .setLiveMaxOffsetMs(lo[2])
+                            .setLiveMinPlaybackSpeed(StartLogic.liveMinSpeed())
+                            .setLiveMaxPlaybackSpeed(StartLogic.liveMaxSpeed())
+                            .build());
             previewPlayer.prepare();
             previewPlayer.play();
             previewAttempt++;
@@ -888,7 +893,7 @@ public class MainActivity extends Activity {
                 previewPlayer.clearMediaItems();
                 if (release) {
                     previewPlayerGen++;
-                    previewPlayer.release(); previewPlayer = null;
+                    previewPlayer.release(); previewPlayer = null; previewLoadControl = null;
                 }
             } catch (Exception ignored) { }
         }
@@ -5198,7 +5203,7 @@ public class MainActivity extends Activity {
         String curLabel = currentSelectionLabel();
         String catFallback = curLabel == null || curLabel.isEmpty()
                 ? "All" : curLabel;
-        ArrayList<String> urls = new ArrayList<>(), names = new ArrayList<>(), keys = new ArrayList<>(), cats = new ArrayList<>();
+        ArrayList<String> urls = new ArrayList<>(), names = new ArrayList<>(), keys = new ArrayList<>(), cats = new ArrayList<>(), servers = new ArrayList<>();
         int start = -1;
         List<Item> all = siblings == null ? new ArrayList<>() : siblings;
         for (Item s : all) {
@@ -5211,6 +5216,7 @@ public class MainActivity extends Activity {
             if (s.key().equals(it.key())) start = urls.size();
             urls.add(url); names.add(s.name); keys.add(s.key());
             cats.add(catLabelFor(s, catLabels, catFallback));
+            servers.add(a == null ? "" : a.name);
         }
         if (start < 0) { // clicked item must always be playable
             Account a = byId.containsKey(it.acctId) ? byId.get(it.acctId) : acct;
@@ -5223,6 +5229,7 @@ public class MainActivity extends Activity {
             }
             urls.add(0, url); names.add(0, it.name); keys.add(0, it.key());
             cats.add(0, catLabelFor(it, catLabels, catFallback));
+            servers.add(0, a == null ? "" : a.name);
             start = 0;
         }
         Intent i = new Intent(this, PlayerActivity.class);
@@ -5230,6 +5237,7 @@ public class MainActivity extends Activity {
         i.putStringArrayListExtra("names", names);
         i.putStringArrayListExtra("keys", keys);
         i.putStringArrayListExtra("cats", cats);
+        i.putStringArrayListExtra("servers", servers);
         i.putExtra("start", start);
         i.putExtra("live", it.kind == 0);
         i.putExtra("kind", it.kind);
@@ -5241,10 +5249,10 @@ public class MainActivity extends Activity {
         // a black preview must not become a black fullscreen.
         if (previewPlayer != null && it.key().equals(previewKey)
                 && previewRendered) {
-            Learn.handOver(previewPlayer, it.key(), previewUrl);
+            Learn.handOver(previewPlayer, previewLoadControl, it.key(), previewUrl);
             i.putExtra("carryKey", it.key());
             previewPlayerGen++; // preview listener goes inert
-            previewPlayer = null;
+            previewPlayer = null; previewLoadControl = null;
             previewKey = "";
             previewUrl = "";
             ui.removeCallbacks(previewStart);
@@ -5932,7 +5940,7 @@ public class MainActivity extends Activity {
         String[] labels = {
             "Check for updates: " + Updater.lastCheckSummary(this),
             "Automatic update check: Always on",
-            "Buffer size: " + store.setting("buffer", "Auto"),
+            "Buffer: Automatic (app managed)",
             "Live stream format: " + store.setting("live_format", "HLS first"),
             "Preferred audio language: " + store.setting("audio_lang", "ar"),
             "Preferred subtitle language: " + store.setting("text_lang", "ar"),
@@ -6112,8 +6120,11 @@ public class MainActivity extends Activity {
                                     "Updates are forced and always checked",
                                     Toast.LENGTH_SHORT).show();
                             new Updater(this).check(true); break;
-                        case 2: pickSetting("Buffer size", "buffer",
-                                new String[]{"Small (fast start)", "Auto", "Large (stable)"}); break;
+                        case 2:
+                            Toast.makeText(this,
+                                    "Buffer is automatic: fast start, cushion adapts per channel",
+                                    Toast.LENGTH_SHORT).show();
+                            break;
                         case 3: pickSetting("Live stream format", "live_format",
                                 new String[]{"HLS first", "TS first"}); break;
                         case 4: pickSetting("Preferred audio language", "audio_lang",

@@ -343,36 +343,88 @@ public final class LogicTest {
         int[] liveLarge = StartLogic.bufferDurationsMs("Large", true, false);
         int[] preview = StartLogic.previewBufferDurationsMs();
         int[] vodAuto = StartLogic.bufferDurationsMs("Auto", false, false);
-        check("live first frame fast at every level (v0.9.32)",
-                liveSmall[2] == 200 && liveAuto[2] == 250
-                && liveLarge[2] == 300 && preview[2] == 200);
+        check("live first frame near-zero at any cushion (automatic)",
+                liveSmall[2] == 80 && liveAuto[2] == 80
+                && liveLarge[2] == 80 && preview[2] == 50
+                && StartLogic.adaptiveDurationsMs(45000, true, false)[2] == 80);
         check("live cushion steady min==max behind picture",
-                liveSmall[0] == liveSmall[1] && liveSmall[0] == 12000
-                && liveAuto[0] == liveAuto[1] && liveAuto[0] == 20000
-                && liveLarge[0] == liveLarge[1] && liveLarge[0] == 40000
+                liveSmall[0] == liveSmall[1] && liveSmall[0] == 8000
+                && liveAuto[0] == liveAuto[1] && liveAuto[0] == 12000
+                && liveLarge[0] == liveLarge[1] && liveLarge[0] == 30000
                 && preview[0] == preview[1]);
-        check("live rebuffer threshold above startup, grows with level",
-                liveSmall[3] > liveSmall[2] && liveAuto[3] > liveSmall[3]
-                && liveLarge[3] > liveAuto[3]
-                && liveLarge[3] <= 2000);
-        check("live byte ceiling is a guard by level",
-                StartLogic.targetBufferBytes("Small", true)
-                        < StartLogic.targetBufferBytes("Auto", true)
-                && StartLogic.targetBufferBytes("Auto", true)
-                        < StartLogic.targetBufferBytes("Large", true));
-        check("vod startup faster than old 1200ms",
-                vodAuto[2] < 1200 && vodAuto[1] >= 50000);
+        check("rebuffer resume fast, capped, grows gently with cushion",
+                liveSmall[3] == 400 && liveAuto[3] == 600
+                && liveLarge[3] == 1500
+                && StartLogic.rebufferMs(45000) == 1500
+                && StartLogic.rebufferMs(6000) == 350);
+        check("byte ceiling guard grows with cushion/bitrate, capped",
+                StartLogic.targetBufferBytesFor(6000, 8000000, true)
+                        < StartLogic.targetBufferBytesFor(30000, 8000000, true)
+                && StartLogic.targetBufferBytesFor(45000, 100000000, true)
+                        == 48 * 1024 * 1024
+                && StartLogic.targetBufferBytesFor(6000, 1000000, true)
+                        == 8 * 1024 * 1024);
+        check("vod startup fast, cushion behind picture",
+                vodAuto[2] == 300 && vodAuto[1] >= 36000);
+        check("cushion initial: channel > account > legacy seed, clamped",
+                StartLogic.initialCushionMs(20000, 9000, "Large") == 20000
+                && StartLogic.initialCushionMs(0, 9000, "Large") == 9000
+                && StartLogic.initialCushionMs(0, 0, "Large") == 30000
+                && StartLogic.initialCushionMs(999999, 0, "Auto") == 45000
+                && StartLogic.initialCushionMs(10, 0, "Auto") == 6000
+                && StartLogic.parseCushionMs("18000") == 18000
+                && StartLogic.parseCushionMs("junk") == 0
+                && StartLogic.parseCushionMs(null) == 0);
+        check("stall/rebuffer grow cushion, capped",
+                StartLogic.growCushionOnStall(12000) == 23400
+                && StartLogic.growCushionOnStall(45000) == 45000
+                && StartLogic.growCushionOnRebuffer(12000, 1000) == 17700
+                && StartLogic.growCushionOnRebuffer(12000, 5000) == 20700);
+        check("clean shrink only after long clean + plenty ahead",
+                StartLogic.shrinkCushionOnClean(20000, 90000, 16000) == 17000
+                && StartLogic.shrinkCushionOnClean(20000, 30000, 16000) == 20000
+                && StartLogic.shrinkCushionOnClean(20000, 90000, 5000) == 20000
+                && StartLogic.shrinkCushionOnClean(6000, 90000, 6000) == 6000);
+        check("network headroom adjusts cushion, unknown = no change",
+                StartLogic.adjustCushionForNetwork(12000, 10000000, 10000000) == 18800
+                && StartLogic.adjustCushionForNetwork(12000, 50000000, 10000000) == 10800
+                && StartLogic.adjustCushionForNetwork(12000, 20000000, 10000000) == 12000
+                && StartLogic.adjustCushionForNetwork(12000, 0, 10000000) == 12000
+                && StartLogic.adjustCushionForNetwork(12000, 50000000, 0) == 12000);
+        check("slow start grows cushion only, startup stays near-zero",
+                StartLogic.cushionAfterStart(12000, 1500) == 15400
+                && StartLogic.cushionAfterStart(12000, 500) == 12000
+                && StartLogic.adaptiveDurationsMs(
+                        StartLogic.cushionAfterStart(12000, 1500), true, false)[2] == 80);
+        check("account cushion EMA smooths one bad channel",
+                StartLogic.emaCushionMs(0, 20000) == 20000
+                && StartLogic.emaCushionMs(12000, 20000) == 14000);
+        check("load control start/continue decisions",
+                StartLogic.shouldStartPlaybackMs(80, false, 80, 600)
+                && !StartLogic.shouldStartPlaybackMs(79, false, 80, 600)
+                && StartLogic.shouldStartPlaybackMs(600, true, 80, 600)
+                && !StartLogic.shouldStartPlaybackMs(300, true, 80, 600)
+                && StartLogic.shouldContinueLoadingMs(100, 12000, 0, 1000, false, 80, 600)
+                && !StartLogic.shouldContinueLoadingMs(12000, 12000, 0, 1000, false, 80, 600)
+                && !StartLogic.shouldContinueLoadingMs(5000, 12000, 2000, 1000, false, 80, 600)
+                && StartLogic.shouldContinueLoadingMs(50, 12000, 999999, 1000, false, 80, 600));
+        check("live edge close with gentle catch-up",
+                StartLogic.liveOffsetMs()[0] == 2500
+                && StartLogic.liveOffsetMs()[1] < StartLogic.liveOffsetMs()[0]
+                && StartLogic.liveOffsetMs()[2] > StartLogic.liveOffsetMs()[0]
+                && StartLogic.liveMinSpeed() < 1f
+                && StartLogic.liveMaxSpeed() > 1f);
         check("live start timeout fast failover, later shorter",
-                StartLogic.startTimeoutMs(true, 1) == 7000
-                && StartLogic.startTimeoutMs(true, 2) == 5000
+                StartLogic.startTimeoutMs(true, 1) == 5000
+                && StartLogic.startTimeoutMs(true, 2) == 3500
                 && StartLogic.startTimeoutMs(false, 1) == 20000);
         check("preview/ladder waits short, no silent hang",
-                StartLogic.PREVIEW_DELAY_MS == 120
+                StartLogic.PREVIEW_DELAY_MS == 80
                 && StartLogic.PREVIEW_TIMEOUT_MS == 6000
                 && StartLogic.LADDER_THROTTLE_MS == 300);
         check("http timeouts short for live failover",
-                StartLogic.connectTimeoutMs(true) == 5000
-                && StartLogic.readTimeoutMs(true) == 8000
+                StartLogic.connectTimeoutMs(true) == 3500
+                && StartLogic.readTimeoutMs(true) == 6000
                 && StartLogic.loadRetryCount(true) == 1
                 && StartLogic.loadRetryCount(true)
                         < StartLogic.loadRetryCount(false));
@@ -802,6 +854,22 @@ public final class LogicTest {
                 StartLogic.SIDE_ARROW_W_DP < 108
                 && StartLogic.SIDE_ARROW_W_DP >= 44
                 && StartLogic.SIDE_ARROW_H_DP >= 40);
+
+        System.out.println("Player Info (top bar + info box)");
+        check("info button label is Info",
+                StartLogic.INFO_LABEL.equals("Info"));
+        check("bitrate format Mb/s, kb/s, unknown",
+                StartLogic.formatBitrate(8000000).equals("8.0 Mb/s")
+                && StartLogic.formatBitrate(192000).equals("192 kb/s")
+                && StartLogic.formatBitrate(0).equals("\u2014"));
+        check("fps format whole, fractional, unknown",
+                StartLogic.formatFps(25f).equals("25 fps")
+                && StartLogic.formatFps(29.97f).equals("29.97 fps")
+                && StartLogic.formatFps(0).equals("\u2014"));
+        check("headroom format + unknown",
+                StartLogic.formatHeadroom(20000000, 8000000).equals("2.5x")
+                && StartLogic.formatHeadroom(0, 8000000).equals("\u2014")
+                && StartLogic.formatHeadroom(20000000, 0).equals("\u2014"));
 
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");
