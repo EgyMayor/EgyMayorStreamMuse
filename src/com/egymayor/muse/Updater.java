@@ -476,7 +476,7 @@ final class Updater {
 
             LinearLayout root = new LinearLayout(act);
             root.setOrientation(LinearLayout.VERTICAL);
-            root.setBackground(Ui.round(act, Ui.SURF, Ui.LINE, 20));
+            root.setBackground(Ui.round(act, Ui.SURF, Ui.LINE, 12));
             int p = Ui.dp(act, 28);
             root.setPadding(p, p, p, p);
 

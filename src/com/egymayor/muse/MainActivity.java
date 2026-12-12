@@ -95,8 +95,36 @@ public class MainActivity extends Activity {
             new java.util.HashMap<>();
     private final java.util.Map<String, Long> catsTotalCache =
             new java.util.HashMap<>();
-    private final java.util.concurrent.ExecutorService uiQueries =
-            java.util.concurrent.Executors.newFixedThreadPool(2);
+    // User queries (category/tab/search/sort clicks) must never queue
+    // behind background-refresh work (v0.9.9 category/live-press fix):
+    // items run on a priority pool (user=0 jumps background=1, stale
+    // tokens skip DB work entirely), categories on their own thread so
+    // a category refresh can never block a category click's items.
+    private static final class PriorityTask implements Runnable,
+            Comparable<PriorityTask> {
+        final int prio; final long seq; final Runnable body;
+        PriorityTask(int prio, long seq, Runnable body) {
+            this.prio = prio; this.seq = seq; this.body = body;
+        }
+        @Override public void run() { body.run(); }
+        @Override public int compareTo(PriorityTask o) {
+            return prio != o.prio ? Integer.compare(prio, o.prio)
+                    : Long.compare(seq, o.seq);
+        }
+    }
+    private final java.util.concurrent.atomic.AtomicLong taskSeq =
+            new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.ThreadPoolExecutor itemsQueries =
+            new java.util.concurrent.ThreadPoolExecutor(2, 2, 0L,
+                    java.util.concurrent.TimeUnit.MILLISECONDS,
+                    new java.util.concurrent.PriorityBlockingQueue<>());
+    private final java.util.concurrent.ExecutorService catsQueries =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+    private volatile long pendingUserItemsToken; // user query in flight
+    private void submitItems(int prio, Runnable r) {
+        itemsQueries.execute(new PriorityTask(prio,
+                taskSeq.incrementAndGet(), r));
+    }
     private List<Cat> shownCats = new ArrayList<>();
     private List<Cat> allCats = new ArrayList<>();
     private EditText catSearch;
@@ -476,8 +504,13 @@ public class MainActivity extends Activity {
             if (catList.getSelectedItemPosition() != pos)
                 programmaticCatSelection(pos, false, 0);
         }
+        // Instant feedback (v0.9.9): repaint category rows NOW so the
+        // red highlight moves on the click itself. Before, nothing
+        // notified the adapter, so "All" stayed red until an unrelated
+        // background rebind — the click looked dead.
+        if (catAdapterInst != null) catAdapterInst.notifyDataSetChanged();
         if (status != null && label != null)
-            status.setText(label.trim());
+            status.setText("Loading " + label.trim() + "…");
         refreshItems(); // re-select also refreshes
     }
 
@@ -501,6 +534,7 @@ public class MainActivity extends Activity {
     private int previewPlayerGen;   // invalidates handed-over listener
     private Item previewItem;
     private String previewClickKey = ""; // item whose preview a click started
+    private String previewScheduledKey = ""; // hover/focus preview pending
     private boolean previewMuted = true;
     private int previewFmt;
     private final Runnable previewStart = () -> {
@@ -517,6 +551,7 @@ public class MainActivity extends Activity {
         if (it.key().equals(previewKey) && previewPlayer != null
                 && previewPlayer.isPlaying()) return;
         previewItem = it;
+        previewScheduledKey = it.key();
         ui.removeCallbacks(previewStart);
         ui.postDelayed(previewStart, 600); // avoid zap storms
     }
@@ -526,6 +561,7 @@ public class MainActivity extends Activity {
                 || previewBox == null) return;
         previewItem = it;
         previewKey = it.key();
+        previewScheduledKey = "";
         previewFmt = 0;
         updatePreviewColumn();
         if (previewTitle != null)
@@ -612,6 +648,7 @@ public class MainActivity extends Activity {
      */
     private void stopPreview(boolean release) {
         ui.removeCallbacks(previewStart);
+        previewScheduledKey = "";
         previewKey = "";
         previewUrl = "";
         if (previewPlayer != null) {
@@ -673,8 +710,8 @@ public class MainActivity extends Activity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setGravity(Gravity.CENTER_HORIZONTAL);
-        card.setBackground(Ui.round(this, Ui.SURF, Ui.LINE, 20));
-        Ui.pad(card, this, 36);
+        card.setBackground(Ui.round(this, Ui.SURF, Ui.LINE, 12));
+        Ui.pad(card, this, 32);
         TextView title = Ui.text(this, "EgyMayor", 34, Ui.TXT, true);
         title.setText(new android.text.SpannableStringBuilder()
                 .append("Egy", new android.text.style.ForegroundColorSpan(Ui.TXT), 0)
@@ -783,7 +820,7 @@ public class MainActivity extends Activity {
             });
             tabBtns.add(btn);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38));
             lp.rightMargin = Ui.dp(this, 8);
             bar.addView(btn, lp);
         }
@@ -791,34 +828,38 @@ public class MainActivity extends Activity {
         View spacer = new View(this);
         bar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
         if (store.settingBool("dashboard", false)) {
-            Button home = Ui.button(this, "⌂");
+            Button home = Ui.button(this, "Home");
             home.setNextFocusDownId(idSearch);
             home.setOnClickListener(v -> showDashboard(true));
-            bar.addView(home);
+            bar.addView(home, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38)));
         }
-        Button refresh = Ui.button(this, "⟳");
+        Button refresh = Ui.button(this, "Refresh");
         refresh.setNextFocusDownId(idSearch);
         refresh.setOnClickListener(v -> loadCatalogue(true));
         acctBtn = Ui.button(this, acctLabel());
         acctBtn.setNextFocusDownId(idSearch);
         acctBtn.setOnClickListener(v -> accountSwitcher());
         TextView ver = Ui.text(this, "v" + versionName(), 12, Ui.FAINT, true);
-        ver.setBackground(Ui.round(this, Ui.SURF, Ui.LINE, 999));
+        ver.setBackground(Ui.round(this, Ui.SURF, Ui.LINE, 10));
+        ver.setGravity(Gravity.CENTER);
         ver.setPadding(Ui.dp(this, 10), Ui.dp(this, 6), Ui.dp(this, 10), Ui.dp(this, 6));
         LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38));
         vlp.leftMargin = Ui.dp(this, 8); vlp.rightMargin = Ui.dp(this, 8);
         vlp.gravity = Gravity.CENTER_VERTICAL;
         bar.addView(ver, vlp);
-        Button settings = Ui.button(this, "⚙ Settings");
+        Button settings = Ui.button(this, "Settings");
         settings.setNextFocusDownId(idSearch);
         settings.setOnClickListener(v -> settingsDialog());
-        bar.addView(refresh);
+        bar.addView(refresh, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38)));
         LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38));
         alp.leftMargin = Ui.dp(this, 8); alp.rightMargin = Ui.dp(this, 8);
         bar.addView(acctBtn, alp);
-        bar.addView(settings);
+        bar.addView(settings, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38)));
         root.addView(bar);
 
         // Row 2: category search + list search on the SAME line.
@@ -836,25 +877,25 @@ public class MainActivity extends Activity {
         catSearch.setNextFocusDownId(idCatList);
         if (restore) catSearch.setText(savedCatSearch);
         catSearchBox.addView(catSearch, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        Button clearCat = Ui.button(this, "✕");
+                Ui.dp(this, 38), 1f));
+        Button clearCat = Ui.button(this, "Clear");
         clearCat.setId(View.generateViewId());
-        clearCat.setPadding(Ui.dp(this, 8), Ui.dp(this, 9),
-                Ui.dp(this, 8), Ui.dp(this, 9));
-        catSearch.setPadding(Ui.dp(this, 16), Ui.dp(this, 11),
-                Ui.dp(this, 8), Ui.dp(this, 11));
+        clearCat.setPadding(Ui.dp(this, 10), Ui.dp(this, 6),
+                Ui.dp(this, 10), Ui.dp(this, 6));
+        catSearch.setPadding(Ui.dp(this, 14), Ui.dp(this, 7),
+                Ui.dp(this, 8), Ui.dp(this, 7));
         clearCat.setNextFocusDownId(idCatList);
         clearCat.setNextFocusRightId(idSearch);
         clearCat.setOnClickListener(v -> {
             catSearch.setText(""); catSearch.requestFocus();
         });
         LinearLayout.LayoutParams cclp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38));
         cclp.leftMargin = Ui.dp(this, 6);
         catSearchBox.addView(clearCat, cclp);
         catSearch.setNextFocusRightId(clearCat.getId());
         LinearLayout.LayoutParams csblp = new LinearLayout.LayoutParams(
-                Ui.dp(this, 270), ViewGroup.LayoutParams.WRAP_CONTENT);
+                Ui.dp(this, 270), Ui.dp(this, 38));
         csblp.rightMargin = Ui.dp(this, 10); // 270+10 = category column
         searchRow.addView(catSearchBox, csblp);
         search = Ui.field(this, "Search", false);
@@ -863,22 +904,22 @@ public class MainActivity extends Activity {
         search.setNextFocusDownId(idItemList);
         if (restore) search.setText(savedSearch);
         searchRow.addView(search, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        Button clearSearch = Ui.button(this, "✕");
+                Ui.dp(this, 38), 1f));
+        Button clearSearch = Ui.button(this, "Clear");
         clearSearch.setNextFocusLeftId(idSearch);
         clearSearch.setNextFocusDownId(idItemList);
         clearSearch.setOnClickListener(v -> { search.setText(""); search.requestFocus(); });
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38));
         clp.leftMargin = Ui.dp(this, 8);
         searchRow.addView(clearSearch, clp);
-        sortBtn = Ui.button(this, "⇅ Sort");
-        sortBtn.setContentDescription("Sort: " + store.setting("sort", "Provider order"));
+        sortBtn = Ui.button(this, sortLabel());
+        sortBtn.setContentDescription(sortLabel());
         sortBtn.setNextFocusLeftId(idSearch);
         sortBtn.setNextFocusDownId(idItemList);
         sortBtn.setOnClickListener(v -> sortDialog());
         LinearLayout.LayoutParams solp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38));
         solp.leftMargin = Ui.dp(this, 8);
         searchRow.addView(sortBtn, solp);
         viewBtn = Ui.button(this, viewLabel());
@@ -891,7 +932,7 @@ public class MainActivity extends Activity {
             bindItems(true, false);
         });
         LinearLayout.LayoutParams vlp2 = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38));
         vlp2.leftMargin = Ui.dp(this, 8);
         searchRow.addView(viewBtn, vlp2);
         // Grid size, per section (grid_cols_<tab>, 0 = Auto from the
@@ -919,14 +960,14 @@ public class MainActivity extends Activity {
             store.setSetting("grid_cols_" + tab, "0");
             gridBtn.setText(gridColsLabel());
             bindItems(true, false);
-            Toast.makeText(this, "Grid columns: Auto", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Columns: Auto", Toast.LENGTH_SHORT).show();
             return true;
         });
         LinearLayout.LayoutParams glp2 = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38));
         glp2.leftMargin = Ui.dp(this, 8);
         searchRow.addView(gridBtn, glp2);
-        sizeBtn = Ui.button(this, "Aa " + uiSize());
+        sizeBtn = Ui.button(this, "Size: " + uiSize());
         sizeBtn.setId(View.generateViewId());
         sizeBtn.setNextFocusLeftId(gridBtn.getId());
         gridBtn.setNextFocusRightId(sizeBtn.getId());
@@ -935,18 +976,18 @@ public class MainActivity extends Activity {
             String next = "S".equals(uiSize()) ? "M"
                     : "M".equals(uiSize()) ? "L" : "S";
             store.setSetting("ui_size", next); cachedUiSize = null;
-            sizeBtn.setText("Aa " + next);
+            sizeBtn.setText("Size: " + next);
             bindItems(true, false);
             if (catList != null && catAdapterInst != null)
                 catAdapterInst.notifyDataSetChanged();
         });
         LinearLayout.LayoutParams szlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38));
         szlp.leftMargin = Ui.dp(this, 8);
         searchRow.addView(sizeBtn, szlp);
         LinearLayout.LayoutParams srlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        srlp.topMargin = Ui.dp(this, 12);
+        srlp.topMargin = Ui.dp(this, 8);
         root.addView(searchRow, srlp);
         // Status line under the search row.
         status = Ui.text(this, "Loading…", 13, Ui.DIM, false);
@@ -957,7 +998,7 @@ public class MainActivity extends Activity {
         status.setEllipsize(android.text.TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams stlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        stlp.topMargin = Ui.dp(this, 6); stlp.bottomMargin = Ui.dp(this, 8);
+        stlp.topMargin = Ui.dp(this, 4); stlp.bottomMargin = Ui.dp(this, 6);
         root.addView(status, stlp);
         // Dismissible per-account failure banner with Retry.
         bannerRow = new LinearLayout(this);
@@ -971,10 +1012,10 @@ public class MainActivity extends Activity {
         bannerText.setEllipsize(android.text.TextUtils.TruncateAt.END);
         bannerRow.addView(bannerText, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        Button bannerRetry = Ui.button(this, "⟳ Retry");
+        Button bannerRetry = Ui.button(this, "Retry");
         bannerRetry.setOnClickListener(v -> retryFailed());
         bannerRow.addView(bannerRetry);
-        Button bannerClose = Ui.button(this, "✕");
+        Button bannerClose = Ui.button(this, "Close");
         bannerClose.setOnClickListener(v -> {
             synchronized (failedAccts) { failedAccts.clear(); }
             bannerRow.setVisibility(View.GONE);
@@ -1025,12 +1066,12 @@ public class MainActivity extends Activity {
         rightCol.setOrientation(LinearLayout.VERTICAL);
         // Live preview pane above the list (muted, debounced).
         previewBox = new android.widget.FrameLayout(this);
-        previewBox.setBackground(Ui.round(this, 0xFF000000, Ui.ACCENT_D, 14));
+        previewBox.setBackground(Ui.round(this, 0xFF000000, Ui.LINE, 10));
         previewBox.setClipToOutline(true);
         previewBox.setOutlineProvider(new android.view.ViewOutlineProvider() {
             @Override public void getOutline(View v, android.graphics.Outline o) {
                 o.setRoundRect(0, 0, v.getWidth(), v.getHeight(),
-                        Ui.dp(MainActivity.this, 14));
+                        Ui.dp(MainActivity.this, 10));
             }
         });
         previewSurface = new android.view.SurfaceView(this);
@@ -1046,12 +1087,12 @@ public class MainActivity extends Activity {
         previewBox.addView(previewTitle, new android.widget.FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
-        previewMute = Ui.button(this, previewMuted ? "🔇 Unmute" : "🔊 Mute");
+        previewMute = Ui.button(this, previewMuted ? "Unmute" : "Mute");
         previewMute.setOnClickListener(v -> {
             previewMuted = !previewMuted;
             if (previewPlayer != null)
                 previewPlayer.setVolume(previewMuted ? 0f : 1f);
-            previewMute.setText(previewMuted ? "🔇 Unmute" : "🔊 Mute");
+            previewMute.setText(previewMuted ? "Unmute" : "Mute");
             if (previewItem != null) startPreview(previewItem);
         });
         android.widget.FrameLayout.LayoutParams mub =
@@ -1102,7 +1143,7 @@ public class MainActivity extends Activity {
         itemsLoading = new LinearLayout(this);
         itemsLoading.setOrientation(LinearLayout.HORIZONTAL);
         itemsLoading.setGravity(Gravity.CENTER_VERTICAL);
-        itemsLoading.setBackground(Ui.round(this, Ui.SURF2, Ui.ACCENT, 999));
+        itemsLoading.setBackground(Ui.round(this, Ui.SURF2, Ui.ACCENT, 10));
         itemsLoading.setPadding(Ui.dp(this, 16), Ui.dp(this, 8),
                 Ui.dp(this, 18), Ui.dp(this, 8));
         android.widget.ProgressBar spin = new android.widget.ProgressBar(
@@ -1330,7 +1371,7 @@ public class MainActivity extends Activity {
         updateSearchHints();
         if (!versionName().equals(store.setting("hint_shown", ""))) {
             store.setSetting("hint_shown", versionName());
-            Toast.makeText(this, "Tip: long-press (or ⋮ / right-click) an item for "
+            Toast.makeText(this, "Tip: long-press (or right-click) an item for "
                     + "favourite, catch-up and external player. Long-press a "
                     + "category to hide or lock it.", Toast.LENGTH_LONG).show();
         }
@@ -1355,7 +1396,7 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("Sort — " + cur)
                 .setSingleChoiceItems(SORTS, checked, (d, w) -> {
                     store.setSetting("sort", SORTS[w]);
-                    if (sortBtn != null) sortBtn.setContentDescription("Sort: " + SORTS[w]);
+                    if (sortBtn != null) sortBtn.setText(sortLabel());
                     refreshItems();
                 }).show();
     }
@@ -1488,7 +1529,18 @@ public class MainActivity extends Activity {
     }
 
     private String gridColsLabel() {
-        return gridCols() + " col";
+        int v = gridColsSetting(tab);
+        return "Columns: " + (v == 0 ? "Auto" : String.valueOf(v));
+    }
+
+    private String sortLabel() {
+        switch (store.setting("sort", "Provider order")) {
+            case "A–Z": return "Sort: A–Z";
+            case "Z–A": return "Sort: Z–A";
+            case "Channel number": return "Sort: Number";
+            case "Newest added": return "Sort: Newest";
+            default: return "Sort: Provider";
+        }
     }
 
     private String gridColsSummary() {
@@ -1504,7 +1556,7 @@ public class MainActivity extends Activity {
     }
 
     private String viewLabel() {
-        return isGrid() ? "▦" : "☰";
+        return isGrid() ? "View: Grid" : "View: List";
     }
 
     private android.widget.AbsListView activeList() {
@@ -1535,7 +1587,7 @@ public class MainActivity extends Activity {
                         .format(new java.util.Date()), 20, Ui.DIM, true);
         top.addView(clock);
         root.addView(top);
-        TextView sub = Ui.text(this, acctLabel().replace(" ▾", "")
+        TextView sub = Ui.text(this, acctLabel()
                 + "   ·   v" + versionName()
                 + "   ·   Long-press items for favourite / catch-up / external player",
                 15, Ui.FAINT, false);
@@ -1543,8 +1595,8 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         sublp.topMargin = Ui.dp(this, 8); sublp.bottomMargin = Ui.dp(this, 24);
         root.addView(sub, sublp);
-        String[] tiles = {"📺  Live TV", "🎬  Movies", "🍿  Series",
-                "★  Favourites", "↺  Continue", "⚙  Settings"};
+        String[] tiles = {"Live TV", "Movies", "Series",
+                "Favourites", "Continue", "Settings"};
         android.widget.GridView grid = new android.widget.GridView(this);
         grid.setNumColumns(3);
         grid.setHorizontalSpacing(Ui.dp(this, 16));
@@ -1558,13 +1610,13 @@ public class MainActivity extends Activity {
                     t = (TextView) convert;
                 } else {
                     t = new TextView(getContext());
-                    t.setTextColor(Ui.TXT); t.setTextSize(24);
+                    t.setTextColor(Ui.TXT); t.setTextSize(22);
                     t.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
                     t.setGravity(Gravity.CENTER);
                     t.setBackground(Ui.focusBg(getContext()));
                     t.setLayoutParams(new android.widget.AbsListView.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
-                            Ui.dp(getContext(), 150)));
+                            Ui.dp(getContext(), 132)));
                 }
                 setTextIfChanged(t, getItem(pos));
                 return t;
@@ -1615,8 +1667,12 @@ public class MainActivity extends Activity {
         for (int i = 0; i < tabBtns.size(); i++) {
             Button b = tabBtns.get(i);
             b.setBackground(Ui.pillBg(this, i == tab));
-            // Typography hierarchy: selected section reads first.
-            b.setTextSize(i == tab ? 17 : 15);
+            // Same size selected/unselected (v0.9.9 height fix):
+            // selection is red fill + weight only, never taller.
+            b.setTextSize(15);
+            b.setTypeface(i == tab
+                    ? android.graphics.Typeface.DEFAULT_BOLD
+                    : android.graphics.Typeface.DEFAULT);
             b.setTextColor(i == tab ? Ui.TXT : Ui.DIM);
         }
     }
@@ -1660,8 +1716,8 @@ public class MainActivity extends Activity {
     }
 
     private String acctLabel() {
-        if (allMode) return "All accounts (" + store.accounts().size() + ") ▾";
-        return (acct == null ? "Account" : acct.name) + " ▾";
+        if (allMode) return "Account: All (" + store.accounts().size() + ")";
+        return "Account: " + (acct == null ? "—" : acct.name);
     }
 
     private final java.util.Map<String, String> acctNames = new java.util.HashMap<>();
@@ -1863,7 +1919,7 @@ public class MainActivity extends Activity {
      * One slow/dead server cannot block the queue beyond its own
      * timeouts (Api: 8 s connect, bounded read, bounded retries),
      * and a failure in one stage no longer skips the other stages.
-     * force=true (manual ⟳) forces every server; explicit lists
+     * force=true (manual Refresh) forces every server; explicit lists
      * (login/import/retry) force just those, others refresh if stale.
      */
     private void loadCatalogue(boolean force, List<Account> explicit) {
@@ -1909,7 +1965,7 @@ public class MainActivity extends Activity {
                 publishCurrent(t0, oldestFresh == Long.MAX_VALUE
                         ? "Updating in background…"
                         : "Lists ready · updated " + ageText(oldestFresh)
-                                + " · press ⟳ to refresh", true);
+                                + " · press Refresh", true);
                 return;
             }
             publishCurrent(t0, "Updating " + claimed.size()
@@ -2249,8 +2305,18 @@ public class MainActivity extends Activity {
                 }, 900);
                 return;
             }
-            preserveNextBind = true; // background update: never blank/jump
             refreshCats();
+            // A user query (category click etc.) is in flight: it owns
+            // the items list + loading badge. Publishing over it used
+            // to supersede/queue behind it and erase its feedback.
+            if (pendingUserItemsToken != 0) return;
+            // Deep-scrolled (multiple pages loaded): NEVER replace the
+            // window with one page (v0.9.9 scroll-jump fix). Counts +
+            // categories above still update; rows refresh on the next
+            // explicit category/tab/search/account/sort change, and
+            // paging keeps reading fresh rows from the DB meanwhile.
+            if (baseOffset > 0 || shown.size() > PAGE) return;
+            preserveNextBind = true; // background update: never blank/jump
             String q = search == null ? ""
                     : search.getText().toString().trim();
             if (selSpecial != 0 && !q.isEmpty()) doSearch(q);
@@ -2337,7 +2403,8 @@ public class MainActivity extends Activity {
             if (ct != null) catTotal = ct;
             applyCatFilter();
         }
-        uiQueries.submit(() -> {
+        catsQueries.submit(() -> {
+            if (token != catsToken) return; // superseded: no DB work
             List<Cat> cats;
             long catTotalFinal;
             List<Cat> processed;
@@ -2608,8 +2675,13 @@ public class MainActivity extends Activity {
         final String statusTemplate = pendingBindStatus;
         pendingBindStatus = null;
         setItemsLoading(true, loadingLabel);
-        uiQueries.submit(() -> {
+        // Background publish (preserve) = low priority; every user
+        // action (category/tab/search/sort/account) jumps the queue.
+        final int prio = preserve ? 1 : 0;
+        if (prio == 0) pendingUserItemsToken = token;
+        submitItems(prio, () -> {
           try {
+            if (token != itemsToken) return; // superseded: skip DB work
             // Page FIRST, count after: COUNT(*) over the whole
             // section (or a LIKE search scan) used to delay the
             // first visible rows. Bind the page as soon as it
@@ -2620,6 +2692,8 @@ public class MainActivity extends Activity {
             final int base = off;
             final List<Item> result = page;
             ui.post(() -> {
+                if (pendingUserItemsToken == token)
+                    pendingUserItemsToken = 0;
                 if (token != itemsToken || screen != SCR_HOME) return;
                 shown.clear(); shown.addAll(result);
                 // Provisional total: a full page means there may be
@@ -2629,6 +2703,7 @@ public class MainActivity extends Activity {
                 baseOffset = base;
                 bindItems(preserve, restore);
             });
+            if (token != itemsToken) return; // stale: skip COUNT scan
             long total = db.count(q);
             ui.post(() -> {
                 if (token != itemsToken || screen != SCR_HOME) return;
@@ -2639,6 +2714,8 @@ public class MainActivity extends Activity {
             });
           } catch (Exception e) {
             ui.post(() -> {
+                if (pendingUserItemsToken == token)
+                    pendingUserItemsToken = 0;
                 if (token != itemsToken) return;
                 setItemsLoading(false, null);
                 playError("Could not load list", e);
@@ -2786,6 +2863,7 @@ public class MainActivity extends Activity {
         if (screen != SCR_HOME) return;
         query = null;
         final long token = ++itemsToken;
+        pendingUserItemsToken = token;
         loadingPage = false;
         final int special = selSpecial;
         final boolean preserve = preserveNextBind;
@@ -2820,6 +2898,8 @@ public class MainActivity extends Activity {
             sortKeyItems(out, special == 1);
             } catch (Exception e) {
                 ui.post(() -> {
+                    if (pendingUserItemsToken == token)
+                        pendingUserItemsToken = 0;
                     if (token != itemsToken) return;
                     setItemsLoading(false, null);
                     playError("Could not load list", e);
@@ -2828,6 +2908,8 @@ public class MainActivity extends Activity {
             }
             final List<Item> result = dedupePage(out);
             ui.post(() -> {
+                if (pendingUserItemsToken == token)
+                    pendingUserItemsToken = 0;
                 if (token != itemsToken || screen != SCR_HOME) return;
                 shown.clear(); shown.addAll(result);
                 totalShown = result.size(); baseOffset = 0;
@@ -2851,6 +2933,7 @@ public class MainActivity extends Activity {
         if (q.isEmpty()) { refreshItems(); return; }
         if (selSpecial != 0) { // search within favourites / continue
             final long token = ++itemsToken;
+            pendingUserItemsToken = token;
             loadingPage = false;
             query = null;
             final int special = selSpecial;
@@ -2884,6 +2967,8 @@ public class MainActivity extends Activity {
                 sortKeyItems(out, special == 1);
                 final List<Item> result = dedupePage(out);
                 ui.post(() -> {
+                    if (pendingUserItemsToken == token)
+                        pendingUserItemsToken = 0;
                     if (token != itemsToken || screen != SCR_HOME) return;
                     shown.clear(); shown.addAll(result);
                     totalShown = result.size(); baseOffset = 0;
@@ -2942,7 +3027,10 @@ public class MainActivity extends Activity {
                         ? itemGrid : itemList;
         int first = restore ? savedItemFirst
                 : preserve ? visibleList.getFirstVisiblePosition() : 0;
-        int top = restore ? savedItemTop : 0;
+        View firstChild = preserve ? visibleList.getChildAt(0) : null;
+        int top = restore ? savedItemTop
+                : firstChild == null ? 0
+                : firstChild.getTop() - visibleList.getPaddingTop();
         boolean grid = isGrid();
         if (viewBtn != null) viewBtn.setText(viewLabel());
         if (gridBtn != null) gridBtn.setText(gridColsLabel());
@@ -2966,13 +3054,20 @@ public class MainActivity extends Activity {
         // else: stable adapter already notified — no flicker/reset
         if (shown.isEmpty() && status != null)
             setTextIfChanged(status, "Nothing here yet. Try another category, clear search, "
-                    + "or press ⟳ to refresh. Long-press an item for favourite / "
+                    + "or press Refresh. Long-press an item for favourite / "
                     + "catch-up / external player.");
         else if (status != null && lastTotals[tab] > 0)
             setTextIfChanged(status, formatStatus(null, progressSummary()));
         if ((restore || preserve) && !shown.isEmpty()) {
-            int clamped = Math.min(Math.max(0, first), shown.size() - 1);
-            if (clamped > 0) active.setSelectionFromTop(clamped, top);
+            // Same list staying visible: notify alone keeps exact
+            // scroll + D-pad selection — moving selection here was
+            // part of the jump-to-beginning. Only a list<->grid
+            // switch or a restore repositions, exactly.
+            if (restore || visibleList != active) {
+                int clamped = Math.min(Math.max(0, first),
+                        shown.size() - 1);
+                active.setSelectionFromTop(clamped, top);
+            }
         } else if (!shown.isEmpty()
                 && active.getFirstVisiblePosition() > 0
                 && baseOffset == 0) {
@@ -3000,7 +3095,7 @@ public class MainActivity extends Activity {
                     h.cell = new LinearLayout(getContext());
                     h.cell.setOrientation(LinearLayout.VERTICAL);
                     h.cell.setBackground(Ui.focusBg(getContext()));
-                    int pad = Ui.dp(getContext(), 8);
+                    int pad = Ui.dp(getContext(), 6);
                     h.cell.setPadding(pad, pad, pad, pad);
                     h.frame = new android.widget.FrameLayout(getContext());
                     h.frame.setBackground(Ui.round(getContext(), Ui.SURF2, 0, 10));
@@ -3060,7 +3155,7 @@ public class MainActivity extends Activity {
                     h.appliedW = posterW; h.appliedH = posterH;
                     h.cell.setLayoutParams(new android.widget.AbsListView.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
-                            posterH + scaledDp(54)));
+                            posterH + scaledDp(48)));
                     LinearLayout.LayoutParams frlp =
                             new LinearLayout.LayoutParams(posterW, posterH);
                     frlp.gravity = Gravity.CENTER_HORIZONTAL;
@@ -3203,12 +3298,12 @@ public class MainActivity extends Activity {
                     h.count = new TextView(getContext());
                     h.count.setTextColor(Ui.FAINT);
                     h.row.addView(h.count);
-                    h.row.setPadding(Ui.dp(getContext(), 16), Ui.dp(getContext(), 11),
-                            Ui.dp(getContext(), 14), Ui.dp(getContext(), 11));
+                    h.row.setPadding(Ui.dp(getContext(), 14), Ui.dp(getContext(), 6),
+                            Ui.dp(getContext(), 12), Ui.dp(getContext(), 6));
                     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
-                            scaledDp(46));
-                    lp.bottomMargin = Ui.dp(getContext(), 4);
+                            scaledDp(40));
+                    lp.bottomMargin = Ui.dp(getContext(), 3);
                     h.row.setLayoutParams(lp);
                     h.row.setTag(h);
                     h.row.setOnContextClickListener(v -> {
@@ -3223,11 +3318,11 @@ public class MainActivity extends Activity {
                 float sc = uiScale();
                 if (h.appliedScale != sc) {
                     h.appliedScale = sc;
-                    h.name.setTextSize(15 * sc);
-                    h.count.setTextSize(12 * sc);
+                    h.name.setTextSize(14 * sc);
+                    h.count.setTextSize(11 * sc);
                     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT, scaledDp(46));
-                    lp.bottomMargin = Ui.dp(getContext(), 4);
+                            ViewGroup.LayoutParams.MATCH_PARENT, scaledDp(40));
+                    lp.bottomMargin = Ui.dp(getContext(), 3);
                     h.row.setLayoutParams(lp);
                 }
                 boolean selected = "__fav".equals(c.id) ? selSpecial == 1
@@ -3258,11 +3353,11 @@ public class MainActivity extends Activity {
             @Override public View getView(int pos, View convert, ViewGroup parent) {
                 TextView t = (TextView) super.getView(pos, convert, parent);
                 if (convert == null) {
-                    t.setTextColor(Ui.TXT); t.setTextSize(15);
+                    t.setTextColor(Ui.TXT); t.setTextSize(14);
                     t.setSingleLine(true);
                     t.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                    t.setPadding(Ui.dp(getContext(), 16), Ui.dp(getContext(), 11),
-                            Ui.dp(getContext(), 16), Ui.dp(getContext(), 11));
+                    t.setPadding(Ui.dp(getContext(), 16), Ui.dp(getContext(), 8),
+                            Ui.dp(getContext(), 16), Ui.dp(getContext(), 8));
                     t.setBackground(Ui.focusBg(getContext()));
                 }
                 return t;
@@ -3287,8 +3382,8 @@ public class MainActivity extends Activity {
                     h.row.setOrientation(LinearLayout.HORIZONTAL);
                     h.row.setGravity(Gravity.CENTER_VERTICAL);
                     h.row.setBackground(Ui.focusBg(getContext()));
-                    h.row.setPadding(Ui.dp(getContext(), 10), Ui.dp(getContext(), 6),
-                            Ui.dp(getContext(), 14), Ui.dp(getContext(), 6));
+                    h.row.setPadding(Ui.dp(getContext(), 10), Ui.dp(getContext(), 4),
+                            Ui.dp(getContext(), 12), Ui.dp(getContext(), 4));
                     h.thumb = new android.widget.FrameLayout(getContext());
                     h.thumb.setBackground(Ui.round(getContext(), Ui.SURF2, 0, 10));
                     h.thumb.setClipToOutline(true);
@@ -3331,14 +3426,14 @@ public class MainActivity extends Activity {
                     tlp.leftMargin = Ui.dp(getContext(), 14);
                     h.row.addView(h.texts, tlp);
                     h.star = new TextView(getContext());
-                    h.star.setTextColor(Ui.GOLD); h.star.setTextSize(18);
+                    h.star.setTextColor(Ui.GOLD); h.star.setTextSize(16);
                     h.row.addView(h.star);
                     h.menu = new TextView(getContext());
                     h.menu.setText("\u22ee"); h.menu.setTextColor(Ui.DIM);
-                    h.menu.setTextSize(20);
+                    h.menu.setTextSize(18);
                     h.menu.setGravity(Gravity.CENTER);
-                    h.menu.setPadding(Ui.dp(getContext(), 10), Ui.dp(getContext(), 10),
-                            Ui.dp(getContext(), 2), Ui.dp(getContext(), 10));
+                    h.menu.setPadding(Ui.dp(getContext(), 10), Ui.dp(getContext(), 6),
+                            Ui.dp(getContext(), 2), Ui.dp(getContext(), 6));
                     h.menu.setBackground(Ui.pillBg(getContext(), false));
                     h.menu.setFocusable(false);
                     h.row.addView(h.menu);
@@ -3364,15 +3459,17 @@ public class MainActivity extends Activity {
                 float sc = uiScale();
                 if (h.appliedScale != sc) {
                     h.appliedScale = sc;
+                    // Compact rows (v0.9.9): 52dp at M vs 68 before —
+                    // ~8 channels per screen instead of ~4-5.
                     LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT, scaledDp(68));
-                    rlp.bottomMargin = Ui.dp(getContext(), 6);
+                            ViewGroup.LayoutParams.MATCH_PARENT, scaledDp(52));
+                    rlp.bottomMargin = Ui.dp(getContext(), 4);
                     h.row.setLayoutParams(rlp);
                     h.thumb.setLayoutParams(new LinearLayout.LayoutParams(
-                            scaledDp(46), scaledDp(56)));
-                    h.title.setTextSize(16 * sc);
-                    h.meta.setTextSize(12 * sc);
-                    h.initial.setTextSize(20 * sc);
+                            scaledDp(40), scaledDp(40)));
+                    h.title.setTextSize(15 * sc);
+                    h.meta.setTextSize(11 * sc);
+                    h.initial.setTextSize(18 * sc);
                 }
                 String num = tab == 0 && !searchActive
                         ? (baseOffset + pos + 1) + "  " : "";
@@ -3407,6 +3504,8 @@ public class MainActivity extends Activity {
             // Never a silent no-op press.
             if (status != null)
                 setTextIfChanged(status, "List is still loading — try again");
+            Toast.makeText(this, "List is still loading — try again",
+                    Toast.LENGTH_SHORT).show();
             return;
         }
         Item it = shown.get(pos);
@@ -3414,13 +3513,17 @@ public class MainActivity extends Activity {
             boolean okKey = System.currentTimeMillis() - lastOkKeyAt < 1500;
             boolean alreadyPreviewing = it.key().equals(previewKey)
                     && previewPlayer != null;
+            // Hover/focus already asked for this preview: a click now
+            // means "open it", not "preview it" (that read as the
+            // press doing nothing, then a slow second click).
+            boolean hoverPreview = it.key().equals(previewScheduledKey);
             // Fullscreen IMMEDIATELY on: remote OK, a click/tap on
             // the channel already previewing (hover/focus/click), or
             // a second click on the channel a first click previewed.
             // Only a first click on a not-yet-previewed channel
             // previews — and it says so, so the press is never
             // swallowed silently.
-            if (okKey || alreadyPreviewing
+            if (okKey || alreadyPreviewing || hoverPreview
                     || it.key().equals(previewClickKey)) {
                 previewClickKey = "";
                 lastOkKeyAt = 0;
@@ -3449,29 +3552,32 @@ public class MainActivity extends Activity {
         // Manual play always attempts: a dead mark only affects zap
         // skipping, and pressing the channel clears it.
         if (it.kind == 0) Learn.clearDead(store, it.key());
+        // Instant, unmissable feedback on every press.
         if (status != null)
             setTextIfChanged(status, "Opening " + it.name + "…");
+        setItemsLoading(true, "Opening " + it.name + "…");
         if (it.kind == 2) { openSeries(it); return; }
-        // Zap siblings: a window around the tapped item from the DB,
-        // never the whole list. Any failure falls back to the visible
-        // page instead of silently doing nothing (a locked DB during
-        // a background refresh used to kill this thread unnoticed).
-        if (query != null) {
-            final Db.Query q = query;
-            final int from = Math.max(0, pos - 100);
-            final List<Item> fallback = new ArrayList<>(shown);
-            new Thread(() -> {
-                List<Item> sib;
-                try { sib = db.page(q, from, 300); }
-                catch (Exception e) { sib = fallback; }
-                if (sib == null || sib.isEmpty()) sib = fallback;
-                final List<Item> result = sib;
-                ui.post(() -> play(it, result));
-            }, "siblings").start();
-        } else play(it, shown);
+        // Fast open (v0.9.9): play NOW from the already-loaded window.
+        // Before, every press waited on a DB siblings query (300 rows,
+        // offset scan over up to 98k live rows, competing with the
+        // 7-server background refresh) before the player even started
+        // — the "does nothing / very slow to open" live bug. The
+        // loaded window (up to ~1500 rows) is plenty for zapping.
+        int idx = pos - baseOffset;
+        if (idx < 0 || idx >= shown.size()) idx = shown.indexOf(it);
+        List<Item> sib;
+        if (idx >= 0 && !shown.isEmpty()) {
+            int from = Math.max(0, idx - 150);
+            int to = Math.min(shown.size(), idx + 151);
+            sib = new ArrayList<>(shown.subList(from, to));
+        } else {
+            sib = new ArrayList<>(shown);
+        }
+        play(it, sib);
     }
 
     private void playError(String what, Exception e) {
+        setItemsLoading(false, null);
         String msg = what + (e == null || e.getMessage() == null
                 ? "" : ": " + e.getMessage());
         if (status != null) status.setText(msg);
@@ -3493,7 +3599,7 @@ public class MainActivity extends Activity {
             showSeasons(series, cached);
             return;
         }
-        status.setText("Loading episodes…");
+        setItemsLoading(true, "Loading episodes…");
         new Thread(() -> {
             try {
                 Account a = accountFor(series);
@@ -3512,6 +3618,7 @@ public class MainActivity extends Activity {
                                 : series.cat;
                 db.saveEpisodes(a.id, rawCat, eps);
                 ui.post(() -> {
+                    setItemsLoading(false, null);
                     if (eps.isEmpty()) {
                         status.setText("No episodes returned for "
                                 + series.name);
@@ -3622,6 +3729,7 @@ public class MainActivity extends Activity {
         // Per-content-type player choice.
         String choice = playerChoiceFor(it.kind);
         if (!"Internal".equals(choice)) {
+            setItemsLoading(false, null);
             stopPreview(true); // external player: no carry-over
             if (launchExternal(it, choice)) {
                 store.addHistory(it.key(), it.name, it.kind);
@@ -3633,6 +3741,7 @@ public class MainActivity extends Activity {
         // Resume prompt for movies/episodes.
         long resume = (it.kind == 1 || it.kind == 3) ? store.resume(it.key()) : 0;
         if (resume > 0 && store.settingBool("resume_prompt", true)) {
+            setItemsLoading(false, null);
             String at = String.format(java.util.Locale.US, "%d:%02d",
                     resume / 60000, (resume / 1000) % 60);
             new AlertDialog.Builder(this).setTitle(it.name)
@@ -3727,6 +3836,7 @@ public class MainActivity extends Activity {
         } else if (previewPlayer != null) {
             stopPreview(true);
         }
+        setItemsLoading(false, null);
         try { startActivity(i); }
         catch (Exception e) {
             // Player never opened: take the preview player back.
@@ -4855,7 +4965,7 @@ public class MainActivity extends Activity {
         opts.add(store.favs.contains(it.key()) ? "Remove from favourites" : "★ Add to favourites");
         if (it.kind == 0)
             opts.add(Learn.isDead(store, it.key())
-                    ? "Clear dead mark ✕" : "Mark as dead ✕");
+                    ? "Clear dead mark" : "Mark as dead");
         if (it.kind == 0 && it.archiveDays > 0) opts.add("Catch-up ⟲ " + it.archiveDays + " days");
         opts.add("Play in external player (VLC/MX)");
         new AlertDialog.Builder(this).setTitle(it.name)

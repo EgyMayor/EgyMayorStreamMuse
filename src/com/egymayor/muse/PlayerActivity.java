@@ -278,7 +278,7 @@ public class PlayerActivity extends Activity {
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         msg = Ui.text(this, "", 14, Ui.ERR, false);
         overlay.addView(title); overlay.addView(msg);
-        overlay.setPadding(Ui.dp(this, 28), Ui.dp(this, 22),
+        overlay.setPadding(Ui.dp(this, 28), Ui.dp(this, 18),
                 Ui.dp(this, 28), Ui.dp(this, 34));
         root.addView(overlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
@@ -321,11 +321,11 @@ public class PlayerActivity extends Activity {
         LinearLayout btnRow = new LinearLayout(this);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
         btnRow.setGravity(Gravity.CENTER);
-        addBtn(btnRow, "← Back", v -> { savePos(); finish(); });
-        addBtn(btnRow, "◀◀ Prev", v -> zap(-1));
-        addBtn(btnRow, "▶ ❚❚", v -> toggle());
-        addBtn(btnRow, "Next ▶▶", v -> zap(1));
-        addBtn(btnRow, "★", v -> Toast.makeText(this,
+        addBtn(btnRow, "Back", v -> { savePos(); finish(); });
+        addBtn(btnRow, "Previous", v -> zap(-1));
+        addBtn(btnRow, "Play / Pause", v -> toggle());
+        addBtn(btnRow, "Next", v -> zap(1));
+        addBtn(btnRow, "Favourite", v -> Toast.makeText(this,
                 store.toggleFav(keys.get(idx)) ? "★ Favourite" : "Removed favourite",
                 Toast.LENGTH_SHORT).show());
         engineBtn = addBtn(btnRow, "Engine: Auto", v -> pickEngine());
@@ -333,12 +333,12 @@ public class PlayerActivity extends Activity {
         addBtn(btnRow, "Subtitles", v -> pickTrack(C.TRACK_TYPE_TEXT, "Subtitles"));
         addBtn(btnRow, "Speed", v -> cycleSpeed());
         addBtn(btnRow, "Aspect", v -> toggleAspect());
-        boostBtn = addBtn(btnRow, "Boost", v -> pickBoost());
+        boostBtn = addBtn(btnRow, "Boost: Off", v -> pickBoost());
         addBtn(btnRow, "Brightness", v -> pickBrightness());
         addBtn(btnRow, "Sleep", v -> sleepTimer());
-        addBtn(btnRow, "PiP", v -> pip());
+        addBtn(btnRow, "Picture in picture", v -> pip());
         addBtn(btnRow, "Info", v -> diagnostics());
-        addBtn(btnRow, "External", v -> external());
+        addBtn(btnRow, "External player", v -> external());
         HorizontalScrollView scroll = new HorizontalScrollView(this);
         scroll.setHorizontalScrollBarEnabled(false);
         scroll.addView(btnRow);
@@ -360,7 +360,7 @@ public class PlayerActivity extends Activity {
         Button btn = Ui.button(this, label);
         btn.setOnClickListener(l);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38));
         lp.rightMargin = Ui.dp(this, 8);
         row.addView(btn, lp);
         return btn;
@@ -1471,7 +1471,7 @@ public class PlayerActivity extends Activity {
     private void setBoost(int db) {
         boostDb = Math.max(0, Math.min(10, db));
         if (boostBtn != null)
-            boostBtn.setText(boostDb > 0 ? "Boost +" + boostDb + "dB" : "Boost");
+            boostBtn.setText(boostDb > 0 ? "Boost: +" + boostDb + "dB" : "Boost: Off");
         int session = -1;
         try {
             session = Learn.ENGINE_BUILTIN.equals(engine)
