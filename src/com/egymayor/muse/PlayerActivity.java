@@ -188,6 +188,7 @@ public class PlayerActivity extends Activity {
         super.onCreate(b);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         store = new Store(this);
+        Ui.applyTheme(store.setting("theme_colour", "Red"));
         try { speed = Float.parseFloat(store.setting("speed", "1.0")); }
         catch (Exception ignored) { }
         String uaName = store.setting("ua", "EgyMayorStreamMuse");
@@ -511,6 +512,7 @@ public class PlayerActivity extends Activity {
         timeCur = Ui.text(this, "0:00", 13, Ui.TXT, false);
         timeDur = Ui.text(this, "0:00", 13, Ui.DIM, false);
         seekBar = new SeekBar(this);
+        Ui.tintBar(seekBar);
         seekBar.setMax(1000);
         seekBar.setContentDescription("Playback position");
         seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -1827,6 +1829,7 @@ public class PlayerActivity extends Activity {
 
     private void pickBoost() {
         SeekBar sb = new SeekBar(this);
+        Ui.tintBar(sb);
         sb.setMax(10);
         sb.setProgress(boostDb);
         int pad = Ui.dp(this, 24);

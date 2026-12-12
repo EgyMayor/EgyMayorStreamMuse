@@ -10,13 +10,15 @@ import android.widget.EditText;
 import android.widget.TextView;
 
 /**
- * EgyMayor brand: near-black neutral surfaces, red accent from the icon.
- * No blue tint anywhere; focus is unmistakable from across the room.
+ * EgyMayor brand: near-black neutral surfaces, ONE accent colour
+ * (Settings > Theme colour; default EgyMayor red from the icon).
+ * Focus is unmistakable from across the room in every theme.
  */
 final class Ui {
-    // Calm near-black + ONE red accent (v0.9.9 polish): neutral
-    // surfaces, no blue/purple tint, no neon glow. Selected = red
-    // fill, focused/hover = red outline, neither changes size.
+    // Calm near-black + ONE accent (v0.9.9 polish; colour is
+    // user-chosen since v0.9.17): neutral surfaces, no neon glow.
+    // Selected = accent fill, focused/hover = accent outline,
+    // neither changes size.
     static final int BG     = Color.rgb(10, 11, 14);
     static final int SURF   = Color.rgb(20, 22, 27);    // card / row
     static final int SURF2  = Color.rgb(29, 32, 39);    // focused / raised
@@ -24,8 +26,28 @@ final class Ui {
     static final int TXT    = Color.rgb(243, 244, 246);
     static final int DIM    = Color.rgb(166, 170, 179);
     static final int FAINT  = Color.rgb(116, 121, 132);
-    static final int ACCENT = Color.rgb(217, 45, 62);   // EgyMayor red
-    static final int ACCENT_D = Color.rgb(160, 32, 46);
+    // Mutable: applyTheme() recolours the whole app immediately.
+    // Every accent use in the app goes through these fields
+    // (audited: no hard-coded red outside the launcher icon,
+    // which stays red as the brand mark).
+    static int ACCENT = ThemeLogic.accent(0);      // EgyMayor red
+    static int ACCENT_D = ThemeLogic.accentDark(0);
+    static int ON_ACCENT = ThemeLogic.onAccent(0); // text on accent fill
+    static int SEL_FILL = ThemeLogic.selFill(0);
+    static String themeName = ThemeLogic.name(0);
+
+    /** Apply a theme colour by name (unknown = Red). Clears the
+     *  cached drawable templates so rebuilt screens use the new
+     *  accent; callers rebuild their screen right after. */
+    static void applyTheme(String name) {
+        int i = ThemeLogic.indexOf(name);
+        themeName = ThemeLogic.name(i);
+        ACCENT = ThemeLogic.accent(i);
+        ACCENT_D = ThemeLogic.accentDark(i);
+        ON_ACCENT = ThemeLogic.onAccent(i);
+        SEL_FILL = ThemeLogic.selFill(i);
+        focusTpl = catSelTpl = catTpl = pillSelTpl = pillTpl = null;
+    }
     static final int GOLD   = Color.rgb(245, 197, 66);
     static final int ERR    = Color.rgb(255, 191, 94);
     static final int LINE   = Color.rgb(38, 41, 50);
@@ -64,7 +86,7 @@ final class Ui {
         return cs == null ? null : cs.newDrawable();
     }
 
-    /** Row/card background: red ring + raised surface on focus/hover,
+    /** Row/card background: accent ring + raised surface on focus/hover,
      *  ripple on touch/mouse press. */
     static android.graphics.drawable.Drawable focusBg(Context c) {
         if (focusTpl != null) return clone(focusTpl);
@@ -81,7 +103,7 @@ final class Ui {
     static android.graphics.drawable.Drawable ripple(
             Context c, android.graphics.drawable.Drawable content, int radiusDp) {
         android.content.res.ColorStateList tint =
-                android.content.res.ColorStateList.valueOf(Color.argb(70, 233, 58, 75));
+                android.content.res.ColorStateList.valueOf(Color.argb(70, Color.red(ACCENT), Color.green(ACCENT), Color.blue(ACCENT)));
         return new android.graphics.drawable.RippleDrawable(
                 tint, content, round(c, Color.WHITE, 0, radiusDp));
     }
@@ -92,9 +114,9 @@ final class Ui {
         if (!selected && pillTpl != null) return clone(pillTpl);
         StateListDrawable s = new StateListDrawable();
         if (selected) {
-            s.addState(new int[]{android.R.attr.state_focused}, round(c, ACCENT, TXT, 10));
-            s.addState(new int[]{android.R.attr.state_hovered}, round(c, ACCENT, TXT, 10));
-            s.addState(new int[]{android.R.attr.state_pressed}, round(c, ACCENT_D, TXT, 10));
+            s.addState(new int[]{android.R.attr.state_focused}, round(c, ACCENT, ON_ACCENT, 10));
+            s.addState(new int[]{android.R.attr.state_hovered}, round(c, ACCENT, ON_ACCENT, 10));
+            s.addState(new int[]{android.R.attr.state_pressed}, round(c, ACCENT_D, ON_ACCENT, 10));
             s.addState(new int[]{}, round(c, ACCENT, 0, 10));
         } else {
             s.addState(new int[]{android.R.attr.state_focused}, round(c, SURF2, ACCENT, 10));
@@ -108,11 +130,11 @@ final class Ui {
         return d;
     }
 
-    /** Selected category: persistent red-tinted surface, focus adds ring. */
+    /** Selected category: persistent accent-tinted surface, focus adds ring. */
     static android.graphics.drawable.Drawable catBg(Context c, boolean selected) {
         if (selected && catSelTpl != null) return clone(catSelTpl);
         if (!selected && catTpl != null) return clone(catTpl);
-        int selFill = Color.rgb(52, 24, 29);
+        int selFill = SEL_FILL;
         StateListDrawable s = new StateListDrawable();
         s.addState(new int[]{android.R.attr.state_focused},
                 round(c, selected ? selFill : SURF2, ACCENT, 10));
@@ -146,6 +168,7 @@ final class Ui {
     static Button primaryButton(Context c, String label) {
         Button b = button(c, label);
         b.setBackground(pillBg(c, true));
+        b.setTextColor(ON_ACCENT);
         b.setTextSize(15);
         return b;
     }
@@ -164,6 +187,19 @@ final class Ui {
         if (password) e.setInputType(android.text.InputType.TYPE_CLASS_TEXT
                 | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         return e;
+    }
+
+    /** Tint a SeekBar/ProgressBar with the theme accent (their
+     *  platform default is a fixed teal/blue that would clash). */
+    static void tintBar(android.widget.ProgressBar bar) {
+        android.content.res.ColorStateList a =
+                android.content.res.ColorStateList.valueOf(ACCENT);
+        bar.setProgressTintList(a);
+        bar.setProgressBackgroundTintList(
+                android.content.res.ColorStateList.valueOf(LINE));
+        bar.setIndeterminateTintList(a);
+        if (bar instanceof android.widget.SeekBar)
+            ((android.widget.SeekBar) bar).setThumbTintList(a);
     }
 
     /** Vertical scrim gradient for player overlays. */

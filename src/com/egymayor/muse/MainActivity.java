@@ -199,6 +199,7 @@ public class MainActivity extends Activity {
         Crash.noteStart(this);
         boolean recover = Crash.shouldRecover(this);
         store = new Store(this);
+        Ui.applyTheme(store.setting("theme_colour", "Red"));
         db = new Db(this);
         Posters.init(this);
         posterMode = store.setting("poster_mode", "Idle");
@@ -1348,6 +1349,7 @@ public class MainActivity extends Activity {
                 Ui.dp(this, 18), Ui.dp(this, 8));
         android.widget.ProgressBar spin = new android.widget.ProgressBar(
                 this, null, android.R.attr.progressBarStyleSmall);
+        Ui.tintBar(spin);
         itemsLoading.addView(spin);
         itemsLoadingText = Ui.text(this, "Loading…", 14, Ui.TXT, true);
         LinearLayout.LayoutParams iltp = new LinearLayout.LayoutParams(
@@ -2045,12 +2047,12 @@ public class MainActivity extends Activity {
             Button b = tabBtns.get(i);
             b.setBackground(Ui.pillBg(this, i == tab));
             // Same size selected/unselected (v0.9.9 height fix):
-            // selection is red fill + weight only, never taller.
+            // selection is accent fill + weight only, never taller.
             b.setTextSize(13);
             b.setTypeface(i == tab
                     ? android.graphics.Typeface.DEFAULT_BOLD
                     : android.graphics.Typeface.DEFAULT);
-            b.setTextColor(i == tab ? Ui.TXT : Ui.DIM);
+            b.setTextColor(i == tab ? Ui.ON_ACCENT : Ui.DIM);
         }
     }
 
@@ -5108,6 +5110,7 @@ public class MainActivity extends Activity {
             "Reset dead channels (" + Learn.deadCount(store) + ")",
             "Grid columns: " + gridColsSummary(),
             "Quran quality: " + ("64k".equals(store.setting("quran_quality", "Original")) ? "64k (less data)" : "Original"),
+            "Theme colour: " + Ui.themeName,
         };
         // Full-screen scrollable settings (dialog lists don't scroll
         // reliably with a TV remote).
@@ -5321,6 +5324,7 @@ public class MainActivity extends Activity {
                         case 31: gridColsDialog(); break;
                         case 32: pickSetting("Quran quality", "quran_quality",
                                 new String[]{"Original", "64k"}); break;
+                        case 33: pickThemeColour(); break;
                         case 30:
                             Learn.resetDead(store);
                             Toast.makeText(this, "Dead channel marks cleared",
@@ -5553,6 +5557,26 @@ public class MainActivity extends Activity {
                     .setMessage(result)
                     .setPositiveButton("OK", (d, w) -> settingsDialog()).show());
         }, "speed-test").start();
+    }
+
+    /** Theme colour (Ahmed): cyclic picker, persisted, applied
+     *  immediately — Settings rebuilds in the new colour and every
+     *  screen built after (home/Quran/player/dialogs) follows.
+     *  The launcher icon stays EgyMayor red (brand mark). */
+    private void pickThemeColour() {
+        String[] opts = new String[ThemeLogic.count()];
+        for (int i = 0; i < opts.length; i++)
+            opts[i] = ThemeLogic.name(i)
+                    + (ThemeLogic.name(i).equals(Ui.themeName) ? "  ●" : "");
+        Ui.showCyclic(new AlertDialog.Builder(this)
+                .setTitle("Theme colour")
+                .setItems(opts, (d, w) -> {
+                    store.setSetting("theme_colour", ThemeLogic.name(w));
+                    Ui.applyTheme(ThemeLogic.name(w));
+                    Toast.makeText(this, "Theme colour: "
+                            + ThemeLogic.name(w), Toast.LENGTH_SHORT).show();
+                    settingsDialog();
+                }));
     }
 
     private void pickSetting(String title, String key, String[] options) {
@@ -5841,7 +5865,7 @@ public class MainActivity extends Activity {
             Button btn = headerBtn(tabs[i]);
             btn.setNextFocusDownId(idCatSearch);
             btn.setBackground(Ui.pillBg(this, t == 3));
-            btn.setTextColor(t == 3 ? Ui.TXT : Ui.DIM);
+            btn.setTextColor(t == 3 ? Ui.ON_ACCENT : Ui.DIM);
             btn.setTypeface(t == 3
                     ? android.graphics.Typeface.DEFAULT_BOLD
                     : android.graphics.Typeface.DEFAULT);

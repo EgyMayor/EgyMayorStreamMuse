@@ -14,6 +14,7 @@ import java.util.Random;
  *     src/com/egymayor/muse/QuranLogic.java \
  *     src/com/egymayor/muse/UpdateLogic.java \
  *     src/com/egymayor/muse/StartLogic.java \
+ *     src/com/egymayor/muse/ThemeLogic.java \
  *     tests/LogicTest.java
  *   java -cp /tmp/muse-test com.egymayor.muse.LogicTest
  * Exits non-zero if any check fails.
@@ -388,6 +389,47 @@ public final class LogicTest {
                 && StartLogic.clampTab(-1) == 0
                 && StartLogic.clampLevel(2) == 2
                 && StartLogic.clampLevel(5) == 0);
+
+        System.out.println("ThemeLogic colours / cycle / contrast");
+        check("six themes in order", ThemeLogic.count() == 6
+                && ThemeLogic.name(0).equals("Red")
+                && ThemeLogic.name(1).equals("Blue")
+                && ThemeLogic.name(5).equals("Gold"));
+        check("stored name maps, unknown/null -> Red",
+                ThemeLogic.indexOf("Blue") == 1
+                && ThemeLogic.indexOf(" gold ") == 5
+                && ThemeLogic.indexOf("Pink") == 0
+                && ThemeLogic.indexOf(null) == 0);
+        check("theme cycle wraps both ends",
+                ThemeLogic.cycle(5, 1) == 0
+                && ThemeLogic.cycle(0, -1) == 5
+                && ThemeLogic.cycle(2, 1) == 3);
+        check("red palette unchanged (brand)",
+                ThemeLogic.accent(0) == ThemeLogic.rgb(217, 45, 62)
+                && ThemeLogic.selFill(0) == ThemeLogic.rgb(52, 24, 29));
+        boolean distinct = true, contrastOk = true;
+        int bg = ThemeLogic.rgb(10, 11, 14);
+        for (int i = 0; i < ThemeLogic.count(); i++) {
+            for (int j = i + 1; j < ThemeLogic.count(); j++)
+                if (ThemeLogic.accent(i) == ThemeLogic.accent(j))
+                    distinct = false;
+            // Accent must read on near-black (focus ring / text)
+            // and carry its on-accent text on a filled pill.
+            if (ThemeLogic.contrast(ThemeLogic.accent(i), bg) < 3.0)
+                contrastOk = false;
+            if (ThemeLogic.contrast(ThemeLogic.onAccent(i),
+                    ThemeLogic.accent(i)) < 3.5)
+                contrastOk = false;
+            if (ThemeLogic.contrast(ThemeLogic.accentDark(i), bg) < 2.0)
+                contrastOk = false;
+        }
+        check("all theme accents distinct", distinct);
+        check("contrast: accent on bg >=3, on-accent >=3.5", contrastOk);
+        check("gold uses dark on-accent text, others light",
+                ThemeLogic.contrast(ThemeLogic.onAccent(5),
+                        ThemeLogic.rgb(0, 0, 0)) < 3.0
+                && ThemeLogic.contrast(ThemeLogic.onAccent(1),
+                        ThemeLogic.rgb(255, 255, 255)) < 1.5);
 
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");

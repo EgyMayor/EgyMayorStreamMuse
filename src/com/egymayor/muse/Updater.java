@@ -600,6 +600,7 @@ final class Updater {
             statusTv = Ui.text(act, "", 17, Ui.TXT, true);
             root.addView(statusTv);
             bar = new ProgressBar(act, null, android.R.attr.progressBarStyleHorizontal);
+            Ui.tintBar(bar);
             bar.setMax(1000);
             root.addView(bar, lp(0, 12, 0, 8));
             detailTv = Ui.text(act, "", 15, Ui.DIM, false);
