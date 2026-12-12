@@ -311,15 +311,15 @@ public final class LogicTest {
                 && StartLogic.volumeForPercent(50, 10) == 5
                 && StartLogic.clampBrightnessPercent(0) == 1
                 && StartLogic.clampBrightnessPercent(101) == 100);
-        check("reconnect backoff 1/2/4/8/15 capped + jitter",
-                StartLogic.reconnectDelayMs(1, 0) == 1000
-                && StartLogic.reconnectDelayMs(2, 0) == 2000
-                && StartLogic.reconnectDelayMs(3, 0) == 4000
-                && StartLogic.reconnectDelayMs(4, 0) == 8000
-                && StartLogic.reconnectDelayMs(5, 0) == 15000
-                && StartLogic.reconnectDelayMs(9, 0) == 15000
-                && StartLogic.reconnectDelayMs(1, 123) == 1123
-                && StartLogic.reconnectDelayMs(1, -123) == 1123);
+        check("reconnect backoff fast first, capped + jitter",
+                StartLogic.reconnectDelayMs(1, 0) == 500
+                && StartLogic.reconnectDelayMs(2, 0) == 1500
+                && StartLogic.reconnectDelayMs(3, 0) == 3000
+                && StartLogic.reconnectDelayMs(4, 0) == 6000
+                && StartLogic.reconnectDelayMs(5, 0) == 12000
+                && StartLogic.reconnectDelayMs(9, 0) == 12000
+                && StartLogic.reconnectDelayMs(1, 123) == 623
+                && StartLogic.reconnectDelayMs(1, -123) == 623);
         check("reconnect caps / user pause / gave up",
                 StartLogic.shouldReconnect(0, false, false)
                 && StartLogic.shouldReconnect(7, false, false)
@@ -337,25 +337,44 @@ public final class LogicTest {
                 && StartLogic.reconnectResumeMs(false, 60000, 0) == 60000
                 && StartLogic.reconnectResumeMs(false, 0, 45000) == 45000
                 && StartLogic.reconnectResumeMs(false, -5, 0) == 0);
+        int[] liveSmall = StartLogic.bufferDurationsMs("Small", true, false);
         int[] liveAuto = StartLogic.bufferDurationsMs("Auto", true, false);
         int[] liveLarge = StartLogic.bufferDurationsMs("Large", true, false);
+        int[] preview = StartLogic.previewBufferDurationsMs();
         int[] vodAuto = StartLogic.bufferDurationsMs("Auto", false, false);
-        check("live startup buffer small, cushion grows",
-                liveAuto[2] <= 600 && liveAuto[3] <= 1500
-                && liveAuto[1] >= 40000 && liveAuto[0] > liveAuto[2]);
-        check("learned large keeps cushion, startup still fast",
-                liveLarge[2] <= 1000 && liveLarge[1] > liveAuto[1]
-                && liveLarge[3] > liveAuto[3]);
+        check("live first frame fast at every level (v0.9.32)",
+                liveSmall[2] == 200 && liveAuto[2] == 250
+                && liveLarge[2] == 300 && preview[2] == 200);
+        check("live cushion steady min==max behind picture",
+                liveSmall[0] == liveSmall[1] && liveSmall[0] == 12000
+                && liveAuto[0] == liveAuto[1] && liveAuto[0] == 20000
+                && liveLarge[0] == liveLarge[1] && liveLarge[0] == 40000
+                && preview[0] == preview[1]);
+        check("live rebuffer threshold above startup, grows with level",
+                liveSmall[3] > liveSmall[2] && liveAuto[3] > liveSmall[3]
+                && liveLarge[3] > liveAuto[3]
+                && liveLarge[3] <= 2000);
+        check("live byte ceiling is a guard by level",
+                StartLogic.targetBufferBytes("Small", true)
+                        < StartLogic.targetBufferBytes("Auto", true)
+                && StartLogic.targetBufferBytes("Auto", true)
+                        < StartLogic.targetBufferBytes("Large", true));
         check("vod startup faster than old 1200ms",
                 vodAuto[2] < 1200 && vodAuto[1] >= 50000);
-        check("start timeouts bounded, later attempts shorter",
-                StartLogic.startTimeoutMs(true, 1) == 12000
-                && StartLogic.startTimeoutMs(true, 2) < 12000
+        check("live start timeout fast failover, later shorter",
+                StartLogic.startTimeoutMs(true, 1) == 7000
+                && StartLogic.startTimeoutMs(true, 2) == 5000
                 && StartLogic.startTimeoutMs(false, 1) == 20000);
-        check("http timeouts shorter than old 15s/30s",
-                StartLogic.connectTimeoutMs(true) < 15000
-                && StartLogic.readTimeoutMs(true) < 30000
-                && StartLogic.loadRetryCount(true) < StartLogic.loadRetryCount(false));
+        check("preview/ladder waits short, no silent hang",
+                StartLogic.PREVIEW_DELAY_MS == 120
+                && StartLogic.PREVIEW_TIMEOUT_MS == 6000
+                && StartLogic.LADDER_THROTTLE_MS == 300);
+        check("http timeouts short for live failover",
+                StartLogic.connectTimeoutMs(true) == 5000
+                && StartLogic.readTimeoutMs(true) == 8000
+                && StartLogic.loadRetryCount(true) == 1
+                && StartLogic.loadRetryCount(true)
+                        < StartLogic.loadRetryCount(false));
 
         System.out.println("QuranLogic details / download (v0.9.15)");
         check("v3 server maps to recitation code",

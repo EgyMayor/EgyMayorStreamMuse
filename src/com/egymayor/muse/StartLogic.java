@@ -110,9 +110,11 @@ final class StartLogic {
     // ---- auto-reconnect (all media) ------------------------------
     static final int MAX_RECONNECTS = 8;
 
-    /** Backoff 1/2/4/8/15s capped + deterministic jitter 0..499ms. */
+    /** Backoff 0.5/1.5/3/6/12s capped + jitter 0..499ms.
+     *  First retry is quick (most live drops are a panel hiccup);
+     *  later attempts still back off so a dead server is not hammered. */
     static long reconnectDelayMs(int attempt, long jitterSeed) {
-        long[] steps = {1000, 2000, 4000, 8000, 15000};
+        long[] steps = {500, 1500, 3000, 6000, 12000};
         int i = attempt < 1 ? 0 : Math.min(attempt - 1, steps.length - 1);
         long jitter = Math.abs(jitterSeed % 500);
         return steps[i] + jitter;
@@ -157,20 +159,40 @@ final class StartLogic {
         boolean large = "Large".equals(level);
         if (quran) return new int[]{4000, 30000, 400, 1000};
         if (live) {
-            if (small) return new int[]{4000, 20000, 400, 1200};
-            if (large) return new int[]{15000, 60000, 1000, 2500};
-            return new int[]{8000, 40000, 600, 1500};
+            // v0.9.32 (Ahmed: live buffering too long, channel must
+            // show fast): first frame after only 200-300 ms of media
+            // at EVERY level, even learned-Large. Stability is kept
+            // behind the picture: min == max (steady drip refill, no
+            // fill-stop-refill burst loop) with a 12/20/40 s cushion
+            // and a rebuffer threshold well above the startup one.
+            if (small) return new int[]{12000, 12000, 200, 900};
+            if (large) return new int[]{40000, 40000, 300, 2000};
+            return new int[]{20000, 20000, 250, 1200};
         }
         if (small) return new int[]{6000, 30000, 700, 1500};
         if (large) return new int[]{25000, 90000, 1500, 3000};
         return new int[]{12000, 50000, 1000, 2000};
     }
 
+    /** Preview pane: same fast first frame, smaller cushion (it is
+     *  muted and replaced on the next focus move). */
+    static int[] previewBufferDurationsMs() {
+        return new int[]{8000, 8000, 200, 900};
+    }
+
+    /** Byte ceiling guard (not a target; time thresholds win). */
+    static int targetBufferBytes(String level, boolean live) {
+        if (!live) return 32 * 1024 * 1024;
+        if ("Small".equals(level)) return 12 * 1024 * 1024;
+        if ("Large".equals(level)) return 24 * 1024 * 1024;
+        return 16 * 1024 * 1024;
+    }
+
     /** HTTP connect timeout: fail over to next form/engine sooner. */
-    static int connectTimeoutMs(boolean live) { return live ? 7000 : 10000; }
+    static int connectTimeoutMs(boolean live) { return live ? 5000 : 10000; }
 
     /** HTTP read timeout: a silent segment should not hang 30 s. */
-    static int readTimeoutMs(boolean live) { return live ? 12000 : 20000; }
+    static int readTimeoutMs(boolean live) { return live ? 8000 : 20000; }
 
     /**
      * How long an attempt may take to become ready before the ladder
@@ -180,15 +202,32 @@ final class StartLogic {
      * DNS/TLS), later attempts less (connection already warm).
      */
     static long startTimeoutMs(boolean live, int attempt) {
-        if (live) return attempt <= 1 ? 12000 : 9000;
+        // Live: a form/engine that has not produced a ready stream
+        // in 7 s (5 s once warm) is hung, not slow — try the next
+        // form/engine instead of making the user watch buffering.
+        // The ladder + reconnect still bound the total wait.
+        if (live) return attempt <= 1 ? 7000 : 5000;
         return attempt <= 1 ? 20000 : 15000;
     }
 
-    /** Media3 load-error retries before surfacing to the ladder. */
-    static int loadRetryCount(boolean live) { return live ? 2 : 3; }
+    /** Media3 load-error retries before surfacing to the ladder.
+     *  Live gets one: each internal retry is silent buffering time
+     *  before the visible form/engine failover can even start. */
+    static int loadRetryCount(boolean live) { return live ? 1 : 3; }
 
-    /** Preview debounce: warm the focused channel sooner. */
-    static final int PREVIEW_DELAY_MS = 300;
+    /** Preview debounce: warm the focused channel almost at once,
+     *  still enough to skip channels flashed past while scrolling.
+     *  A press never waits for this (it starts preview directly). */
+    static final int PREVIEW_DELAY_MS = 120;
+
+    /** Preview hang watchdog: no ready state in this long means the
+     *  preview form is hung; fall to the other form / reconnect
+     *  instead of a frozen preview pane forever. */
+    static final int PREVIEW_TIMEOUT_MS = 6000;
+
+    /** Ladder throttle: coalesce duplicate error callbacks without
+     *  adding over a second to a real form/engine failover. */
+    static final int LADDER_THROTTLE_MS = 300;
 
     // End-of-media actions.
     static final int END_LADDER = 0, END_REPEAT_ONE = 1,

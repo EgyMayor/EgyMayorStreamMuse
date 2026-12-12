@@ -176,10 +176,14 @@ public class PlayerActivity extends Activity {
     };
     private final Runnable sleepRun = () -> { savePos(); finish(); };
     private final Runnable digitCommit = this::commitDigits;
+    private long lastTickAt;
     private final Runnable watchdog = new Runnable() {
         @Override public void run() {
             tick();
-            ui.postDelayed(this, 1000);
+            // While a channel is still starting, check 4x/s so the
+            // start timeout / failover fires on time instead of up
+            // to a second late; once ready, 1x/s is plenty.
+            ui.postDelayed(this, readyOnce || gaveUp ? 1000 : 250);
         }
     };
 
@@ -915,7 +919,12 @@ public class PlayerActivity extends Activity {
         int[] buf = StartLogic.bufferDurationsMs(effectiveBuffer, live, quran);
         DefaultLoadControl load = new DefaultLoadControl.Builder()
                 .setBufferDurationsMs(buf[0], buf[1], buf[2], buf[3])
+                .setTargetBufferBytes(StartLogic.targetBufferBytes(
+                        effectiveBuffer, live))
                 .setPrioritizeTimeOverSizeThresholds(true)
+                // Live has nothing to seek back into: no back buffer
+                // competing with the forward cushion.
+                .setBackBuffer(live ? 0 : 5000, false)
                 .build();
         // TS: AUD / non-IDR keyframes for direct .ts from IPTV panels.
         // (Applies to progressive extraction; HLS uses its own extractor.)
@@ -1192,13 +1201,13 @@ public class PlayerActivity extends Activity {
     private void ladder(String why, int kind) {
         if (gaveUp) return;
         long now = System.currentTimeMillis();
-        if (now - lastLadderAt < 1200) {
+        if (now - lastLadderAt < StartLogic.LADDER_THROTTLE_MS) {
             // Never drop silently: retry after the throttle window.
             final int g = attemptGen, at = idx;
             ui.postDelayed(() -> {
                 if (!gaveUp && g == attemptGen && at == idx)
                     ladder(why, kind);
-            }, 1250);
+            }, StartLogic.LADDER_THROTTLE_MS + 50);
             return;
         }
         lastLadderAt = now;
@@ -1383,8 +1392,11 @@ public class PlayerActivity extends Activity {
         if (bigGlyph != null && bar.getVisibility() == View.VISIBLE)
             bigGlyph.setText(playing ? "❚❚" : "▶");
 
+        long tickDelta = lastTickAt > 0
+                ? Math.min(2000, Math.max(0, now - lastTickAt)) : 1000;
+        lastTickAt = now;
         if (playing && pos > lastPos && lastPos >= 0 && pos - lastPos < 5000) {
-            advancingMs += 1000;
+            advancingMs += tickDelta;
             lastAdvanceAt = now;
             if (advancingMs >= 5000 && !learnedDone) {
                 learnedDone = true;

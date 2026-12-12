@@ -675,8 +675,19 @@ public class MainActivity extends Activity {
     private boolean previewMuted = true;
     private int previewFmt;
     private int previewRetries;
+    private int previewAttempt;
     private final Runnable previewStart = () -> {
         if (previewItem != null) startPreview(previewItem);
+    };
+    private final Runnable previewTimeout = () -> {
+        // Hung preview form (no error, no ready): same fallback as
+        // an error instead of a frozen pane. Attempt/key guards in
+        // previewFailed keep a stale timer off a newer channel.
+        if (previewPlayer != null && previewItem != null
+                && previewItem.key().equals(previewKey)
+                && previewPlayer.getPlaybackState()
+                        != androidx.media3.common.Player.STATE_READY)
+            previewFailed();
     };
 
     private boolean previewEnabled() {
@@ -726,10 +737,13 @@ public class MainActivity extends Activity {
                                 .setAllowCrossProtocolRedirects(true)
                                 .setConnectTimeoutMs(StartLogic.connectTimeoutMs(true))
                                 .setReadTimeoutMs(StartLogic.readTimeoutMs(true));
+                int[] pb = StartLogic.previewBufferDurationsMs();
                 androidx.media3.exoplayer.DefaultLoadControl load =
                         new androidx.media3.exoplayer.DefaultLoadControl.Builder()
-                                .setBufferDurationsMs(3000, 12000, 400, 1200)
+                                .setBufferDurationsMs(pb[0], pb[1], pb[2], pb[3])
+                                .setTargetBufferBytes(8 * 1024 * 1024)
                                 .setPrioritizeTimeOverSizeThresholds(true)
+                                .setBackBuffer(0, false)
                                 .build();
                 final int gen = ++previewPlayerGen;
                 previewPlayer = new androidx.media3.exoplayer.ExoPlayer.Builder(
@@ -737,41 +751,27 @@ public class MainActivity extends Activity {
                         .setMediaSourceFactory(
                                 new androidx.media3.exoplayer.source
                                         .DefaultMediaSourceFactory(this)
-                                        .setDataSourceFactory(http))
+                                        .setDataSourceFactory(http)
+                                        .setLoadErrorHandlingPolicy(
+                                                new androidx.media3.exoplayer.upstream
+                                                        .DefaultLoadErrorHandlingPolicy(
+                                                                StartLogic.loadRetryCount(true))))
                         .setLoadControl(load)
                         .build();
                 previewPlayer.addListener(
                         new androidx.media3.common.Player.Listener() {
+                    @Override public void onPlaybackStateChanged(int state) {
+                        if (gen == previewPlayerGen
+                                && state == androidx.media3.common.Player.STATE_READY)
+                            ui.removeCallbacks(previewTimeout);
+                    }
                     @Override public void onPlayerError(
                             androidx.media3.common.PlaybackException e) {
                         // Handed over to fullscreen: not ours any more.
                         if (gen != previewPlayerGen || previewPlayer == null)
                             return;
-                        // Live fallback: HLS -> TS, then give up quietly.
-                        if (previewItem != null && previewFmt == 0
-                                && (previewItem.url == null
-                                || previewItem.url.isEmpty()
-                                || previewItem.url.endsWith(".m3u8"))) {
-                            previewFmt = 1;
-                            playPreviewUrl(previewItem);
-                        } else if (previewItem != null
-                                && previewRetries < 3) {
-                            // Auto-reconnect preview with backoff.
-                            previewRetries++;
-                            Item it = previewItem;
-                            if (previewTitle != null) previewTitle.setText(
-                                    it.name + "  ·  reconnecting preview…");
-                            ui.postDelayed(() -> {
-                                if (it.key().equals(previewKey)
-                                        && screen == SCR_HOME && tab == 0)
-                                    playPreviewUrl(it);
-                            }, StartLogic.reconnectDelayMs(
-                                    previewRetries, System.nanoTime()));
-                        } else if (previewTitle != null && previewItem != null) {
-                            previewTitle.setText(previewItem.name
-                                    + "  ·  preview unavailable"
-                                    + "  ·  OK for fullscreen");
-                        }
+                        ui.removeCallbacks(previewTimeout);
+                        previewFailed();
                     }
                 });
             }
@@ -788,9 +788,41 @@ public class MainActivity extends Activity {
                             android.net.Uri.parse(url)));
             previewPlayer.prepare();
             previewPlayer.play();
+            previewAttempt++;
+            ui.removeCallbacks(previewTimeout);
+            ui.postDelayed(previewTimeout, StartLogic.PREVIEW_TIMEOUT_MS);
         } catch (Exception e) {
             if (previewTitle != null)
                 previewTitle.setText(it.name + "  ·  preview unavailable");
+        }
+    }
+
+    /** Preview error/hang fallback: HLS -> TS, then bounded
+     *  auto-reconnect with backoff, then an honest unavailable. */
+    private void previewFailed() {
+        if (previewItem == null
+                || !previewItem.key().equals(previewKey)) return;
+        if (previewFmt == 0
+                && (previewItem.url == null
+                || previewItem.url.isEmpty()
+                || previewItem.url.endsWith(".m3u8"))) {
+            previewFmt = 1;
+            playPreviewUrl(previewItem);
+        } else if (previewRetries < 3) {
+            previewRetries++;
+            Item it = previewItem;
+            if (previewTitle != null) previewTitle.setText(
+                    it.name + "  ·  reconnecting preview…");
+            ui.postDelayed(() -> {
+                if (it.key().equals(previewKey)
+                        && screen == SCR_HOME && tab == 0)
+                    playPreviewUrl(it);
+            }, StartLogic.reconnectDelayMs(
+                    previewRetries, System.nanoTime()));
+        } else if (previewTitle != null) {
+            previewTitle.setText(previewItem.name
+                    + "  ·  preview unavailable"
+                    + "  ·  OK for fullscreen");
         }
     }
 
@@ -801,6 +833,7 @@ public class MainActivity extends Activity {
      */
     private void stopPreview(boolean release) {
         ui.removeCallbacks(previewStart);
+        ui.removeCallbacks(previewTimeout);
         previewScheduledKey = "";
         previewKey = "";
         previewUrl = "";
@@ -5089,17 +5122,24 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Category label for the player Channels dialog pane. */
-    private String catLabelFor(Item it) {
+    /** Category labels built ONCE per launch. The old per-sibling
+     *  scan walked every cached category list for each of ~300
+     *  siblings on the click path — pure press-to-picture latency. */
+    private java.util.Map<String, String> catLabelMap() {
+        java.util.Map<String, String> map = new java.util.HashMap<>();
+        for (List<Cat> list : catsCache.values())
+            for (Cat c : list) map.put(c.id, c.name);
+        for (Cat c : shownCats) map.put(c.id, c.name);
+        return map;
+    }
+
+    private String catLabelFor(Item it,
+            java.util.Map<String, String> labels, String fallback) {
         if (it != null && it.cat != null && !it.cat.isEmpty()) {
-            for (List<Cat> list : catsCache.values())
-                for (Cat c : list)
-                    if (it.cat.equals(c.id)) return c.name;
-            for (Cat c : shownCats)
-                if (it.cat.equals(c.id)) return c.name;
+            String name = labels.get(it.cat);
+            if (name != null) return name;
         }
-        String cur = currentSelectionLabel();
-        return cur == null || cur.isEmpty() ? "All" : cur;
+        return fallback;
     }
 
     private void playInternal(Item it, List<Item> siblings) {
@@ -5109,6 +5149,10 @@ public class MainActivity extends Activity {
         // was pure click-to-player latency on every channel press.
         java.util.Map<String, Account> byId = new java.util.HashMap<>();
         for (Account a : store.accounts()) byId.put(a.id, a);
+        java.util.Map<String, String> catLabels = catLabelMap();
+        String curLabel = currentSelectionLabel();
+        String catFallback = curLabel == null || curLabel.isEmpty()
+                ? "All" : curLabel;
         ArrayList<String> urls = new ArrayList<>(), names = new ArrayList<>(), keys = new ArrayList<>(), cats = new ArrayList<>();
         int start = -1;
         List<Item> all = siblings == null ? new ArrayList<>() : siblings;
@@ -5120,7 +5164,8 @@ public class MainActivity extends Activity {
                     : a == null ? "" : new Api(a).streamUrl(s);
             if (url == null || url.isEmpty()) continue;
             if (s.key().equals(it.key())) start = urls.size();
-            urls.add(url); names.add(s.name); keys.add(s.key()); cats.add(catLabelFor(s));
+            urls.add(url); names.add(s.name); keys.add(s.key());
+            cats.add(catLabelFor(s, catLabels, catFallback));
         }
         if (start < 0) { // clicked item must always be playable
             Account a = byId.containsKey(it.acctId) ? byId.get(it.acctId) : acct;
@@ -5131,7 +5176,8 @@ public class MainActivity extends Activity {
                         + " (account missing?)", null);
                 return;
             }
-            urls.add(0, url); names.add(0, it.name); keys.add(0, it.key()); cats.add(0, catLabelFor(it));
+            urls.add(0, url); names.add(0, it.name); keys.add(0, it.key());
+            cats.add(0, catLabelFor(it, catLabels, catFallback));
             start = 0;
         }
         Intent i = new Intent(this, PlayerActivity.class);
@@ -5154,6 +5200,7 @@ public class MainActivity extends Activity {
             previewKey = "";
             previewUrl = "";
             ui.removeCallbacks(previewStart);
+            ui.removeCallbacks(previewTimeout);
         } else if (previewPlayer != null) {
             stopPreview(true);
         }
