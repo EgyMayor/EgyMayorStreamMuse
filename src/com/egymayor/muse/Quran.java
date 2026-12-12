@@ -44,11 +44,18 @@ final class Quran {
         String code = "";          // mahmoud-husary/r1
         String reciterCode = "", reciterName = "";
         String riwayah = "", riwayahCode = "", style = "";
+        // Full display name from mp3quran v3 moshaf.name, e.g.
+        // "حفص عن عاصم - تسجيل عام 1387 هـ - 1967م" — v4 has no
+        // name/year field, so this is merged in by recitation code.
+        String name = "", tariq = "", wajh = "";
+        long durationMs;
+        boolean hasTimings, complete;
         String base = "", pattern = "{surah:03d}.mp3";
         final boolean[] surahs = new boolean[115]; // 1..114
         int surahCount;
 
         String label() {
+            if (!name.isEmpty()) return name;
             StringBuilder sb = new StringBuilder();
             if (!riwayah.isEmpty()) sb.append(riwayah);
             String st = QuranLogic.styleLabel(style);
@@ -63,11 +70,14 @@ final class Quran {
 
     static final class Radio {
         String id = "", name = "", url = "", category = "";
+        String riwayah = "", reciterName = "";
+        boolean playlist;
     }
 
     static final class Surah {
         int number, ayahs;
-        String name = "", code = "";
+        String name = "", code = "", revelation = "";
+        int juzStart, juzEnd, hizbStart, hizbEnd;
     }
 
     static final class Catalogue {
@@ -96,6 +106,13 @@ final class Quran {
                 List<Recitation> l = byReciter.get(r.code);
                 r.recitations = l == null ? 0 : l.size();
             }
+        }
+
+        /** Cached catalogue predates detail fields: refetch. */
+        boolean needsDetailRefresh() {
+            for (Recitation rc : recitations)
+                if (rc.name.isEmpty()) return true;
+            return false;
         }
 
         Surah surah(int n) {
@@ -164,7 +181,11 @@ final class Quran {
             o.put("reciterName", rc.reciterName);
             o.put("riwayah", rc.riwayah);
             o.put("riwayahCode", rc.riwayahCode);
-            o.put("style", rc.style);
+            o.put("style", rc.style); o.put("name", rc.name);
+            o.put("tariq", rc.tariq); o.put("wajh", rc.wajh);
+            o.put("dur", rc.durationMs);
+            o.put("timings", rc.hasTimings);
+            o.put("complete", rc.complete);
             o.put("base", rc.base); o.put("pattern", rc.pattern);
             StringBuilder sb = new StringBuilder();
             for (int i = 1; i <= 114; i++)
@@ -181,6 +202,9 @@ final class Quran {
             JSONObject o = new JSONObject();
             o.put("id", r.id); o.put("name", r.name);
             o.put("url", r.url); o.put("cat", r.category);
+            o.put("riwayah", r.riwayah);
+            o.put("reciter", r.reciterName);
+            o.put("playlist", r.playlist);
             radios.put(o);
         }
         root.put("radios", radios);
@@ -189,6 +213,9 @@ final class Quran {
             JSONObject o = new JSONObject();
             o.put("n", s.number); o.put("name", s.name);
             o.put("code", s.code); o.put("ayahs", s.ayahs);
+            o.put("rev", s.revelation);
+            o.put("juz", s.juzStart + "-" + s.juzEnd);
+            o.put("hizb", s.hizbStart + "-" + s.hizbEnd);
             surahs.put(o);
         }
         root.put("surahs", surahs);
@@ -219,6 +246,12 @@ final class Quran {
             rc.riwayah = o.optString("riwayah");
             rc.riwayahCode = o.optString("riwayahCode");
             rc.style = o.optString("style");
+            rc.name = o.optString("name");
+            rc.tariq = o.optString("tariq");
+            rc.wajh = o.optString("wajh");
+            rc.durationMs = o.optLong("dur");
+            rc.hasTimings = o.optBoolean("timings");
+            rc.complete = o.optBoolean("complete");
             rc.base = o.optString("base");
             rc.pattern = o.optString("pattern", "{surah:03d}.mp3");
             fillSurahs(rc, o.optString("surahs"));
@@ -231,6 +264,9 @@ final class Quran {
             Radio r = new Radio();
             r.id = o.optString("id"); r.name = o.optString("name");
             r.url = o.optString("url"); r.category = o.optString("cat");
+            r.riwayah = o.optString("riwayah");
+            r.reciterName = o.optString("reciter");
+            r.playlist = o.optBoolean("playlist");
             if (!r.url.isEmpty()) cat.radios.add(r);
         }
         JSONArray surahs = root.optJSONArray("surahs");
@@ -240,10 +276,26 @@ final class Quran {
             Surah s = new Surah();
             s.number = o.optInt("n"); s.name = o.optString("name");
             s.code = o.optString("code"); s.ayahs = o.optInt("ayahs");
+            s.revelation = o.optString("rev");
+            int[] jz = parseRange(o.optString("juz"));
+            s.juzStart = jz[0]; s.juzEnd = jz[1];
+            int[] hz = parseRange(o.optString("hizb"));
+            s.hizbStart = hz[0]; s.hizbEnd = hz[1];
             if (s.number >= 1 && s.number <= 114) cat.surahs.add(s);
         }
         cat.index();
         return cat;
+    }
+
+    private static int[] parseRange(String v) {
+        int[] out = {0, 0};
+        if (v == null) return out;
+        String[] p = v.split("-");
+        try {
+            out[0] = Integer.parseInt(p[0].trim());
+            out[1] = p.length > 1 ? Integer.parseInt(p[1].trim()) : out[0];
+        } catch (Exception ignored) { }
+        return out;
     }
 
     private static void fillSurahs(Recitation rc, String csv) {
@@ -384,6 +436,7 @@ final class Quran {
                 bodies[3]);
         if (cat.reciters.isEmpty() || cat.recitations.isEmpty())
             throw new Exception("empty catalogue");
+        enrichNamesFromV3(cat);
         cat.source = "v4";
         cat.updatedAt = System.currentTimeMillis();
         saveCache(ctx, cat);
@@ -436,7 +489,13 @@ final class Quran {
                 rc.riwayahCode = codes.toString();
             }
             rc.style = o.optString("style");
+            JSONObject tq = o.optJSONObject("tariq");
+            if (tq != null) rc.tariq = tq.optString("name");
+            rc.wajh = o.optString("wajh");
+            rc.durationMs = o.optLong("total_duration_ms");
+            rc.hasTimings = o.optBoolean("has_ayah_timings");
             JSONObject cov = o.optJSONObject("coverage");
+            if (cov != null) rc.complete = cov.optBoolean("complete");
             if (cov != null) {
                 JSONArray ss = cov.optJSONArray("surahs");
                 if (ss != null) for (int j = 0; j < ss.length(); j++) {
@@ -467,6 +526,17 @@ final class Quran {
             s.name = o.optString("name");
             s.code = o.optString("code");
             s.ayahs = o.optInt("ayah_count");
+            s.revelation = o.optString("revelation");
+            JSONObject jz = o.optJSONObject("juzs");
+            if (jz != null) {
+                s.juzStart = jz.optInt("start");
+                s.juzEnd = jz.optInt("end");
+            }
+            JSONObject hz = o.optJSONObject("hizbs");
+            if (hz != null) {
+                s.hizbStart = hz.optInt("start");
+                s.hizbEnd = hz.optInt("end");
+            }
             if (s.number >= 1 && s.number <= 114) cat.surahs.add(s);
         }
         JSONArray radiosArr = data(radios);
@@ -479,11 +549,53 @@ final class Quran {
             r.url = o.optString("stream_url");
             JSONObject c = o.optJSONObject("category");
             if (c != null) r.category = c.optString("name");
+            JSONObject rw = o.optJSONObject("riwayah");
+            if (rw != null) r.riwayah = rw.optString("name");
+            JSONObject rr2 = o.optJSONObject("reciter");
+            if (rr2 != null) r.reciterName = rr2.optString("name");
+            r.playlist = o.optBoolean("is_playlist");
             if (!r.url.isEmpty()) cat.radios.add(r);
         }
         cat.surahs.sort((a, b) -> Integer.compare(a.number, b.number));
         cat.index();
         return cat;
+    }
+
+    /**
+     * Merge full recitation names from v3 (moshaf.name carries the
+     * details v4 omits: المصحف المجود / المعلم / تسجيل عام 1387 هـ).
+     * v3 server is cdn.mp3quran.net/audio/<recitationCode>/, which
+     * maps 1:1 onto v4 codes. Best-effort: failure keeps v4 labels.
+     */
+    private static void enrichNamesFromV3(Catalogue cat) {
+        try {
+            Resp rr = get(V3 + "/reciters?language=ar", "");
+            if (rr.code != 200) return;
+            JSONArray rs = new JSONObject(rr.body)
+                    .optJSONArray("reciters");
+            if (rs == null) return;
+            java.util.Map<String, String> names =
+                    new java.util.HashMap<>();
+            for (int i = 0; i < rs.length(); i++) {
+                JSONObject o = rs.optJSONObject(i);
+                if (o == null) continue;
+                JSONArray moshaf = o.optJSONArray("moshaf");
+                if (moshaf == null) continue;
+                for (int j = 0; j < moshaf.length(); j++) {
+                    JSONObject m = moshaf.optJSONObject(j);
+                    if (m == null) continue;
+                    String code = QuranLogic.codeFromV3Server(
+                            m.optString("server"));
+                    String nm = m.optString("name");
+                    if (!code.isEmpty() && !nm.isEmpty())
+                        names.put(code, nm);
+                }
+            }
+            for (Recitation rc : cat.recitations) {
+                String nm = names.get(rc.code);
+                if (nm != null) rc.name = nm;
+            }
+        } catch (Exception ignored) { /* v4 labels stand */ }
     }
 
     /** v3 fallback: reciters carry moshaf[] (server + surah_list). */
@@ -509,7 +621,8 @@ final class Quran {
                 rc.code = "v3/" + o.optInt("id") + "/" + m.optInt("id");
                 rc.reciterCode = r.code;
                 rc.reciterName = r.name;
-                rc.riwayah = m.optString("name");
+                rc.name = m.optString("name");
+                rc.riwayah = rc.name;
                 rc.base = m.optString("server");
                 fillSurahs(rc, m.optString("surah_list"));
                 if (!rc.base.isEmpty()) cat.recitations.add(rc);

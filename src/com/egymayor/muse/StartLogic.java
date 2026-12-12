@@ -189,4 +189,33 @@ final class StartLogic {
 
     /** Preview debounce: warm the focused channel sooner. */
     static final int PREVIEW_DELAY_MS = 300;
+
+    // End-of-media actions.
+    static final int END_LADDER = 0, END_REPEAT_ONE = 1,
+            END_NEXT = 2, END_WRAP = 3, END_FINISHED = 4;
+    static final int REPEAT_OFF = 0, REPEAT_ONE = 1, REPEAT_ALL = 2;
+
+    /** What to do when media truly ends (never on drop/error). */
+    static int endAction(boolean live, int repeatMode, int idx,
+            int size) {
+        if (live) return END_LADDER;
+        if (repeatMode == REPEAT_ONE) return END_REPEAT_ONE;
+        if (idx + 1 < size) return END_NEXT;
+        if (repeatMode == REPEAT_ALL && size > 0) return END_WRAP;
+        return END_FINISHED;
+    }
+
+    static int nextRepeatMode(int mode) {
+        return mode == REPEAT_ALL ? REPEAT_ONE
+                : mode == REPEAT_ONE ? REPEAT_OFF : REPEAT_ALL;
+    }
+
+    static String repeatLabel(int mode) {
+        return mode == REPEAT_ALL ? "Repeat: All"
+                : mode == REPEAT_ONE ? "Repeat: One" : "Repeat: Off";
+    }
+
+    /** Restored tab must be a real section (0 Live 1 Movies 2 Series). */
+    static int clampTab(int t) { return t < 0 || t > 2 ? 0 : t; }
+    static int clampLevel(int l) { return l < 0 || l > 2 ? 0 : l; }
 }

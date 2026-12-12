@@ -333,6 +333,62 @@ public final class LogicTest {
                 && StartLogic.readTimeoutMs(true) < 30000
                 && StartLogic.loadRetryCount(true) < StartLogic.loadRetryCount(false));
 
+        System.out.println("QuranLogic details / download (v0.9.15)");
+        check("v3 server maps to recitation code",
+                "muhammad-minshawi/r4".equals(QuranLogic.codeFromV3Server(
+                    "https://cdn.mp3quran.net/audio/muhammad-minshawi/r4/"))
+                && "".equals(QuranLogic.codeFromV3Server(
+                    "https://server10.mp3quran.net/minsh1387/"))
+                && "".equals(QuranLogic.codeFromV3Server(null)));
+        check("duration label",
+                "28h 55m".equals(QuranLogic.durationLabel(104129000L))
+                && "45m".equals(QuranLogic.durationLabel(45L*60000))
+                && "".equals(QuranLogic.durationLabel(0)));
+        check("revelation/wajh labels",
+                "مكية".equals(QuranLogic.revelationLabel("makki"))
+                && "مدنية".equals(QuranLogic.revelationLabel("madani"))
+                && "جمع الأوجه".equals(QuranLogic.wajhLabel("jam_al_awjuh"))
+                && "".equals(QuranLogic.wajhLabel("")));
+        check("join details skips empties",
+                "a  ·  b".equals(QuranLogic.joinDetails("a", "", null, " b "))
+                && "".equals(QuranLogic.joinDetails("", null)));
+        check("download path safe + padded",
+                "muhammad-minshawi/r4/002.mp3".equals(
+                    QuranLogic.downloadRelPath("muhammad-minshawi/r4", 2))
+                && !QuranLogic.downloadRelPath("../etc/passwd", 1)
+                    .contains(".."));
+        check("archival style label",
+                "تسجيل قديم".equals(QuranLogic.styleLabel("archival")));
+
+        System.out.println("End-of-media / repeat (v0.9.15)");
+        check("quran surah end -> next, last wraps repeat-all",
+                StartLogic.endAction(false, StartLogic.REPEAT_ALL, 0, 114)
+                        == StartLogic.END_NEXT
+                && StartLogic.endAction(false, StartLogic.REPEAT_ALL, 113, 114)
+                        == StartLogic.END_WRAP);
+        check("repeat one / off finished / live ladder",
+                StartLogic.endAction(false, StartLogic.REPEAT_ONE, 113, 114)
+                        == StartLogic.END_REPEAT_ONE
+                && StartLogic.endAction(false, StartLogic.REPEAT_OFF, 0, 1)
+                        == StartLogic.END_FINISHED
+                && StartLogic.endAction(true, StartLogic.REPEAT_ALL, 0, 5)
+                        == StartLogic.END_LADDER);
+        check("repeat cycle All->One->Off->All",
+                StartLogic.nextRepeatMode(StartLogic.REPEAT_ALL)
+                        == StartLogic.REPEAT_ONE
+                && StartLogic.nextRepeatMode(StartLogic.REPEAT_ONE)
+                        == StartLogic.REPEAT_OFF
+                && StartLogic.nextRepeatMode(StartLogic.REPEAT_OFF)
+                        == StartLogic.REPEAT_ALL
+                && "Repeat: All".equals(
+                        StartLogic.repeatLabel(StartLogic.REPEAT_ALL)));
+
+        check("ui state restore clamps tab/level",
+                StartLogic.clampTab(2) == 2 && StartLogic.clampTab(9) == 0
+                && StartLogic.clampTab(-1) == 0
+                && StartLogic.clampLevel(2) == 2
+                && StartLogic.clampLevel(5) == 0);
+
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);

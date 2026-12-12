@@ -121,7 +121,8 @@ public class PlayerActivity extends Activity {
     private ArrayList<String> urls, names, keys;
     private int idx, prevIdx = -1, uaIdx, defaultUaIdx, fmtIdx;
     private boolean live, fill, readyOnce, renderedFrame, userPaused, gaveUp;
-    private boolean quran, repeatOne;
+    private boolean quran;
+    private int repeatMode = StartLogic.REPEAT_OFF;
     private Button repeatBtn;
     private float speed = 1f;
     private int videoW, videoH;
@@ -202,6 +203,18 @@ public class PlayerActivity extends Activity {
         idx = getIntent().getIntExtra("start", 0);
         live = getIntent().getBooleanExtra("live", false);
         quran = getIntent().getBooleanExtra("quran", false);
+        // Quran surahs repeat the whole list by default (Ahmed);
+        // radios are live and unaffected. User choice persists.
+        try {
+            repeatMode = Integer.parseInt(store.setting(
+                    quran && !live ? "quran_repeat" : "repeat_mode",
+                    String.valueOf(quran && !live
+                            ? StartLogic.REPEAT_ALL
+                            : StartLogic.REPEAT_OFF)));
+        } catch (Exception ignored) {
+            repeatMode = quran && !live ? StartLogic.REPEAT_ALL
+                    : StartLogic.REPEAT_OFF;
+        }
         if (urls == null || urls.isEmpty() || names == null || keys == null
                 || idx < 0 || idx >= urls.size()) {
             Learn.releaseCarry();
@@ -307,6 +320,7 @@ public class PlayerActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
         msg = Ui.text(this, "", 16, Ui.ERR, false);
+        msg.setClickable(false); msg.setFocusable(false);
         msg.setGravity(Gravity.CENTER);
         FrameLayout.LayoutParams msgLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -357,6 +371,7 @@ public class PlayerActivity extends Activity {
 
         // Floating seek-accumulate label under the top bar.
         seekLabel = Ui.text(this, "", 13, Ui.TXT, true);
+        seekLabel.setClickable(false); seekLabel.setFocusable(false);
         seekLabel.setBackground(Ui.round(this, 0x59000000, 0, 8));
         seekLabel.setPadding(Ui.dp(this, 12), Ui.dp(this, 3),
                 Ui.dp(this, 12), Ui.dp(this, 3));
@@ -429,17 +444,41 @@ public class PlayerActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.RIGHT | Gravity.CENTER_VERTICAL));
 
-        // Edge seek pills (VOD/Quran): -10s/+10s, long-press 30s.
+        // Left pill column (Ahmed): Previous / -10s / Next, same
+        // pill style as +10s on the right. Offset 90dp so it never
+        // crowds the brightness slider flush to the left edge.
+        LinearLayout leftCol = new LinearLayout(this);
+        leftCol.setOrientation(LinearLayout.VERTICAL);
+        leftCol.setGravity(Gravity.CENTER_HORIZONTAL);
+        Button prevPill = Ui.button(this, "‹ Previous");
+        prevPill.setContentDescription(live ? "Previous channel"
+                : quran ? "Previous surah" : "Previous");
+        prevPill.setOnClickListener(v -> { zap(-1); showBar(); });
+        leftCol.addView(prevPill, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 44)));
         Button skL = Ui.button(this, "-10s");
         skL.setOnClickListener(v -> { skipSeek(-10000); showBar(); });
         skL.setOnLongClickListener(v -> {
             skipSeek(-30000); showBar(); return true; });
         edgeL = skL;
-        FrameLayout.LayoutParams skLLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 44),
+        LinearLayout.LayoutParams skLLp2 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 44));
+        skLLp2.topMargin = Ui.dp(this, 14);
+        skLLp2.bottomMargin = Ui.dp(this, 14);
+        leftCol.addView(skL, skLLp2);
+        Button nextPill = Ui.button(this, "Next ›");
+        nextPill.setContentDescription(live ? "Next channel"
+                : quran ? "Next surah" : "Next");
+        nextPill.setOnClickListener(v -> { zap(1); showBar(); });
+        leftCol.addView(nextPill, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 44)));
+        chevCol = leftCol;
+        FrameLayout.LayoutParams leftLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.LEFT | Gravity.CENTER_VERTICAL);
-        skLLp.leftMargin = Ui.dp(this, 90);
-        root.addView(skL, skLLp);
+        leftLp.leftMargin = Ui.dp(this, 76);
+        root.addView(leftCol, leftLp);
         Button skR = Ui.button(this, "+10s");
         skR.setOnClickListener(v -> { skipSeek(10000); showBar(); });
         skR.setOnLongClickListener(v -> {
@@ -450,25 +489,6 @@ public class PlayerActivity extends Activity {
                 Gravity.RIGHT | Gravity.CENTER_VERTICAL);
         skRLp.rightMargin = Ui.dp(this, 84);
         root.addView(skR, skRLp);
-
-        // Live prev/next chevrons (no circle), right side.
-        chevCol = new LinearLayout(this);
-        chevCol.setOrientation(LinearLayout.VERTICAL);
-        chevCol.setGravity(Gravity.CENTER_HORIZONTAL);
-        TextView chPrev = chevron("∧", "Previous channel", () -> zap(-1));
-        TextView chNext = chevron("∨", "Next channel", () -> zap(1));
-        LinearLayout.LayoutParams chLp = new LinearLayout.LayoutParams(
-                Ui.dp(this, 64), Ui.dp(this, 64));
-        chLp.bottomMargin = Ui.dp(this, 18);
-        chevCol.addView(chPrev, chLp);
-        chevCol.addView(chNext, new LinearLayout.LayoutParams(
-                Ui.dp(this, 64), Ui.dp(this, 64)));
-        FrameLayout.LayoutParams chevLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        chevLp.rightMargin = Ui.dp(this, 84);
-        root.addView(chevCol, chevLp);
 
         // Big centre play/pause glyph, no circle.
         bigGlyph = Ui.text(this, "❚❚", 64, Ui.TXT, true);
@@ -715,17 +735,7 @@ public class PlayerActivity extends Activity {
                 checkAudio();
                 applyLearnedAmode();
             }
-            if (state == Player.STATE_ENDED && !gaveUp) {
-                if (repeatOne && !live) {
-                    player.seekTo(0);
-                    player.play();
-                    return;
-                }
-                savePos();
-                if (!live && idx + 1 < urls.size()) zap(1);
-                else if (live) ladder("stream ended", KIND_ENDED);
-                else { msg.setText("Finished."); showBar(); }
-            }
+            if (state == Player.STATE_ENDED && !gaveUp) onEnded(false);
         }
         @Override public void onPlayerError(PlaybackException e) {
             if (Learn.ENGINE_BUILTIN.equals(engine) || gaveUp) return;
@@ -1040,14 +1050,7 @@ public class PlayerActivity extends Activity {
         });
         mp.setOnCompletionListener(p -> {
             if (!Learn.ENGINE_BUILTIN.equals(engine) || gaveUp) return;
-            if (repeatOne && !live) {
-                try { p.seekTo(0); p.start(); } catch (Exception ignored) { }
-                return;
-            }
-            savePos();
-            if (!live && idx + 1 < urls.size()) zap(1);
-            else if (live) ladder("stream ended", KIND_ENDED);
-            else { msg.setText("Finished."); showBar(); }
+            onEnded(true);
         });
     }
 
@@ -1488,6 +1491,42 @@ public class PlayerActivity extends Activity {
         }
     }
 
+    /**
+     * True end of media only — drops/errors go through ladder()
+     * reconnect and never reach here, so a drop cannot skip/finish.
+     * Quran: next surah, wrap to first and repeat all by default.
+     * Series: auto-next episode. Movie end: controls + message,
+     * never a black dead end.
+     */
+    private void onEnded(boolean builtin) {
+        int act = StartLogic.endAction(live, repeatMode, idx,
+                urls.size());
+        switch (act) {
+            case StartLogic.END_REPEAT_ONE:
+                try {
+                    if (builtin && mp != null) { mp.seekTo(0); mp.start(); }
+                    else if (player != null) {
+                        player.seekTo(0); player.play();
+                    }
+                } catch (Exception ignored) { }
+                return;
+            case StartLogic.END_NEXT:
+                savePos(); zap(1); return;
+            case StartLogic.END_WRAP:
+                savePos();
+                msg.setText(quran ? "↺ Repeating list…"
+                        : "↺ Repeating…");
+                zapTo(0); return;
+            case StartLogic.END_LADDER:
+                ladder("stream ended", KIND_ENDED); return;
+            default:
+                savePos();
+                msg.setText("Finished — Previous / Next pills, "
+                        + "MENU, or Back to list.");
+                showBar();
+        }
+    }
+
     private void zap(int dir) {
         int n = idx;
         for (int step = 0; step < urls.size(); step++) {
@@ -1811,7 +1850,7 @@ public class PlayerActivity extends Activity {
         if (seekRow != null) seekRow.setVisibility(live ? View.GONE : View.VISIBLE);
         if (edgeL != null) edgeL.setVisibility(live ? View.GONE : View.VISIBLE);
         if (edgeR != null) edgeR.setVisibility(live ? View.GONE : View.VISIBLE);
-        if (chevCol != null) chevCol.setVisibility(live ? View.VISIBLE : View.GONE);
+        if (chevCol != null) chevCol.setVisibility(View.VISIBLE);
     }
 
     // ---- EgyMayor-style overlay helpers ----
@@ -2017,7 +2056,7 @@ public class PlayerActivity extends Activity {
         String[] opts = {
             store.favs.contains(keys.get(idx))
                     ? "★ Remove favourite" : "☆ Add favourite",
-            repeatOne ? "Repeat: One" : "Repeat: Off",
+            StartLogic.repeatLabel(repeatMode),
             boostDb > 0 ? "Boost: +" + boostDb + "dB" : "Boost: Off",
             "Sleep timer", "Picture in picture", "Info",
             "External player", "Retry", "Mute / Unmute", "Back to list",
@@ -2029,9 +2068,14 @@ public class PlayerActivity extends Activity {
                                 store.toggleFav(keys.get(idx))
                                         ? "★ Favourite" : "Removed favourite",
                                 Toast.LENGTH_SHORT).show(); break;
-                        case 1: repeatOne = !repeatOne;
-                            Toast.makeText(this, repeatOne
-                                    ? "Repeat: One" : "Repeat: Off",
+                        case 1:
+                            repeatMode = StartLogic
+                                    .nextRepeatMode(repeatMode);
+                            store.setSetting(quran && !live
+                                    ? "quran_repeat" : "repeat_mode",
+                                    String.valueOf(repeatMode));
+                            Toast.makeText(this, StartLogic
+                                    .repeatLabel(repeatMode),
                                     Toast.LENGTH_SHORT).show(); break;
                         case 2: pickBoost(); break;
                         case 3: sleepTimer(); break;

@@ -131,4 +131,60 @@ final class QuranLogic {
         return updatedAt <= 0 || now < updatedAt
                 || now - updatedAt > 24L * 60 * 60 * 1000;
     }
+
+    /** Recitation code from a v3 server URL (.../audio/<code>/). */
+    static String codeFromV3Server(String server) {
+        if (server == null) return "";
+        String v = server.trim();
+        int i = v.indexOf("/audio/");
+        if (i < 0) return "";
+        String rest = v.substring(i + 7);
+        while (rest.endsWith("/")) rest = rest.substring(0, rest.length() - 1);
+        return rest.contains("/") ? rest : "";
+    }
+
+    /** "28h 55m" / "45m" for a total duration, "" when unknown. */
+    static String durationLabel(long ms) {
+        if (ms <= 0) return "";
+        long m = ms / 60000;
+        if (m < 60) return m + "m";
+        return (m / 60) + "h " + String.format(java.util.Locale.US,
+                "%02dm", m % 60);
+    }
+
+    static String revelationLabel(String rev) {
+        if ("makki".equals(rev)) return "مكية";
+        if ("madani".equals(rev)) return "مدنية";
+        return rev == null ? "" : rev;
+    }
+
+    static String wajhLabel(String wajh) {
+        if (wajh == null || wajh.isEmpty()) return "";
+        switch (wajh) {
+            case "qasr": return "قصر";
+            case "qasr_sukun": return "قصر مع السكون";
+            case "qasr_silah": return "قصر مع الصلة";
+            case "tawassut": return "توسط";
+            case "jam_al_awjuh": return "جمع الأوجه";
+            default: return wajh.replace('_', ' ');
+        }
+    }
+
+    /** Join non-empty detail parts with a separator. */
+    static String joinDetails(String... parts) {
+        StringBuilder sb = new StringBuilder();
+        for (String p : parts) {
+            if (p == null || p.trim().isEmpty()) continue;
+            if (sb.length() > 0) sb.append("  ·  ");
+            sb.append(p.trim());
+        }
+        return sb.toString();
+    }
+
+    /** Safe relative path segment for downloaded audio. */
+    static String downloadRelPath(String recitationCode, int surah) {
+        String code = recitationCode == null ? "quran" : recitationCode;
+        code = code.replaceAll("[^A-Za-z0-9/_-]", "_");
+        return code + "/" + pad3(surah) + ".mp3";
+    }
 }
