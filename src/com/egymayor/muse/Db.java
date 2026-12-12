@@ -1084,6 +1084,17 @@ final class Db extends SQLiteOpenHelper {
         return out;
     }
 
+    /** Planner stats after bulk import (Smarters has no indexes at
+     *  all; ours exist - ANALYZE makes SQLite actually pick them
+     *  for search/category plans at 400k rows). Background only. */
+    void optimize() {
+        try {
+            SQLiteDatabase db = getWritableDatabase();
+            pragma(db, "PRAGMA optimize");
+            pragma(db, "ANALYZE sqlite_schema");
+        } catch (Exception ignored) { }
+    }
+
     Item byKey(String acctId, int kind, String id) {
         try (Cursor c = getReadableDatabase().rawQuery(
                 "SELECT acctId,kind,id,name,img,cat,ext,url,archive,rating FROM items"

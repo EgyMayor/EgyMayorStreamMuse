@@ -1113,9 +1113,11 @@ public class MainActivity extends Activity {
         Posters.setPaused(false);
         if (screen == SCR_HOME) {
             // Favourite/resume/continue may have changed in player.
-            notifyCatsPreserving();
-            notifyPreserving(itemList, itemAdapterInst);
-            notifyPreserving(itemGrid, gridAdapterInst);
+            // Only the visible surface rebinds (external report:
+            // redraw on return from player) - hidden list/grid and
+            // categories rebind when next shown/refreshed.
+            if (isGrid()) notifyPreserving(itemGrid, gridAdapterInst);
+            else notifyPreserving(itemList, itemAdapterInst);
             refreshStatusLine(null, progressSummary());
         }
         Updater.onResume(this); // restore blocking update box if needed
@@ -2879,6 +2881,7 @@ public class MainActivity extends Activity {
                     refreshing.remove(a.id);
                 }
             }
+            if (ready > 0) db.optimize();
             BugReport.note("refresh done ready=" + ready + "/"
                     + claimed.size());
             ui.post(this::refreshBanner);

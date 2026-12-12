@@ -289,7 +289,23 @@ final class Store {
         saveHistory(list);
     }
 
+    private static final java.util.concurrent.ExecutorService HIST_IO =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "history-io");
+                t.setDaemon(true); return t;
+            });
+
     void saveHistory(java.util.List<Hist> list) {
+        // Cache first (callers read it back immediately), JSON +
+        // prefs write off the main thread: zap must never wait on
+        // serialising 200 history rows (external report 2026-12-13).
+        final java.util.List<Hist> copy = new java.util.ArrayList<>(
+                list.subList(0, Math.min(list.size(), 200)));
+        histCache = copy;
+        HIST_IO.execute(() -> saveHistoryNow(copy));
+    }
+
+    private void saveHistoryNow(java.util.List<Hist> list) {
         JSONArray a = new JSONArray();
         for (int i = 0; i < Math.min(list.size(), 200); i++) {
             Hist h = list.get(i);
