@@ -699,6 +699,17 @@ public final class LogicTest {
                 arb.isHighlighted(5)
                 && HighlightLogic.visibleCount(arb, 0, -1, 5) == 1);
 
+        System.out.println("Server badge in All accounts (v0.9.31)");
+        check("badge in All accounts",
+                ScrollLogic.serverBadge(true, false, "N").equals("N"));
+        check("badge in all-accounts search",
+                ScrollLogic.serverBadge(false, true, " MH ").equals("MH"));
+        check("no badge single account",
+                ScrollLogic.serverBadge(false, false, "N").isEmpty());
+        check("no badge unknown/blank name",
+                ScrollLogic.serverBadge(true, false, null).isEmpty()
+                && ScrollLogic.serverBadge(true, false, "  ").isEmpty());
+
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);

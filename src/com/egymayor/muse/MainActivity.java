@@ -3894,13 +3894,15 @@ public class MainActivity extends Activity {
     private static final class ItemHolder {
         LinearLayout row, texts; android.widget.FrameLayout thumb;
         android.widget.ImageView img;
-        TextView initial, title, meta, star, menu;
+        TextView initial, title, meta, star, menu, badge;
+        String appliedBadge;
         Item current; float appliedScale = -1; int appliedLogo = -1; int pos;
     }
     private static final class GridHolder {
         LinearLayout cell; android.widget.FrameLayout frame;
         android.widget.ImageView img;
-        TextView initial, title, meta;
+        TextView initial, title, meta, badge;
+        String appliedBadge;
         Item current; int appliedW = -1, appliedH = -1, appliedLogo = -1; int pos;
         float appliedScale = -1; int appliedCols = -1;
     }
@@ -4013,6 +4015,15 @@ public class MainActivity extends Activity {
                     h.frame.addView(h.img, new android.widget.FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT));
+                    h.badge = serverBadgeView();
+                    android.widget.FrameLayout.LayoutParams blp =
+                            new android.widget.FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT);
+                    blp.gravity = Gravity.TOP | Gravity.START;
+                    blp.leftMargin = Ui.dp(getContext(), 4);
+                    blp.topMargin = Ui.dp(getContext(), 4);
+                    h.frame.addView(h.badge, blp);
                     h.cell.addView(h.frame);
                     h.title = new TextView(getContext());
                     h.title.setTextColor(Ui.TXT);
@@ -4076,6 +4087,7 @@ public class MainActivity extends Activity {
                     h.appliedScale = sc; h.appliedCols = cols;
                     h.title.setTextSize(ScrollLogic.gridTitleSp(cols) * sc);
                     h.meta.setTextSize(ScrollLogic.gridMetaSp(cols) * sc);
+                    h.badge.setTextSize(ScrollLogic.gridMetaSp(cols) * sc);
                     h.initial.setTextSize(34 * sc);
                 }
                 String nm = it.name == null ? "" : it.name.trim();
@@ -4095,6 +4107,13 @@ public class MainActivity extends Activity {
                 setTextIfChanged(h.title,
                         (store.favs.contains(key) ? "\u2605 " : "") + it.name);
                 setTextIfChanged(h.meta, metaFor(it, key));
+                String badge = serverBadge(it);
+                if (!badge.equals(h.appliedBadge)) {
+                    h.appliedBadge = badge;
+                    h.badge.setText(badge);
+                    h.badge.setVisibility(badge.isEmpty()
+                            ? View.GONE : View.VISIBLE);
+                }
                 return h.cell;
             }
         };
@@ -4112,6 +4131,29 @@ public class MainActivity extends Activity {
         if (d < 30) return d + "d ago";
         return new java.text.SimpleDateFormat("dd MMM yyyy",
                 java.util.Locale.US).format(new java.util.Date(at));
+    }
+
+    private String serverBadge(Item it) {
+        return ScrollLogic.serverBadge(allMode, searchAllAccounts,
+                accountName(it.acctId));
+    }
+
+    /** Small server-name pill; never ellipsized into meta. */
+    private TextView serverBadgeView() {
+        TextView b = new TextView(this);
+        b.setTextColor(Ui.TXT);
+        b.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        b.setSingleLine(true);
+        b.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        b.setIncludeFontPadding(false);
+        b.setPadding(Ui.dp(this, 6), Ui.dp(this, 2),
+                Ui.dp(this, 6), Ui.dp(this, 2));
+        b.setBackground(Ui.round(this,
+                android.graphics.Color.argb(215, 10, 11, 14),
+                Ui.ACCENT, 8));
+        b.setClickable(false); b.setFocusable(false);
+        b.setVisibility(View.GONE);
+        return b;
     }
 
     private String metaFor(Item it) { return metaFor(it, it.key()); }
@@ -4142,10 +4184,8 @@ public class MainActivity extends Activity {
             if (m.length() > 0) m.append("   ");
             m.append(it.kind == 0 ? "Live" : it.kind == 1 ? "Movie" : "Series");
         }
-        if (allMode || searchAllAccounts) {
-            if (m.length() > 0) m.append("   ·   ");
-            m.append(accountName(it.acctId));
-        }
+        // Server name is the badge (grid overlay / list pill),
+        // not meta tail: meta ellipsized it away in grid.
         if (store.watched.contains(key)) {
             if (m.length() > 0) m.append("   ");
             m.append("✓ watched");
@@ -4405,6 +4445,13 @@ public class MainActivity extends Activity {
                             ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
                     tlp.leftMargin = Ui.dp(getContext(), 14);
                     h.row.addView(h.texts, tlp);
+                    h.badge = serverBadgeView();
+                    LinearLayout.LayoutParams blp2 =
+                            new LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT);
+                    blp2.leftMargin = Ui.dp(getContext(), 10);
+                    h.row.addView(h.badge, blp2);
                     h.star = new TextView(getContext());
                     h.star.setTextColor(Ui.GOLD); h.star.setTextSize(16);
                     h.row.addView(h.star);
@@ -4432,6 +4479,7 @@ public class MainActivity extends Activity {
                 h.title.setClickable(false); h.title.setFocusable(false);
                 h.meta.setClickable(false); h.meta.setFocusable(false);
                 h.star.setClickable(false); h.star.setFocusable(false);
+                h.badge.setClickable(false); h.badge.setFocusable(false);
                 float sc = uiScale();
                 if (h.appliedScale != sc) {
                     h.appliedScale = sc;
@@ -4448,6 +4496,7 @@ public class MainActivity extends Activity {
                             scaledDp(26), scaledDp(26)));
                     h.title.setTextSize(ScrollLogic.listTitleSp() * sc);
                     h.meta.setTextSize(ScrollLogic.listMetaSp() * sc);
+                    h.badge.setTextSize(ScrollLogic.listMetaSp() * sc);
                     h.initial.setTextSize(13 * sc);
                 }
                 String num = tab == 0 && !searchActive
@@ -4457,6 +4506,13 @@ public class MainActivity extends Activity {
                 setTextIfChanged(h.meta, metaFor(it, key));
                 setTextIfChanged(h.star,
                         store.favs.contains(key) ? "\u2605" : "");
+                String badge = serverBadge(it);
+                if (!badge.equals(h.appliedBadge)) {
+                    h.appliedBadge = badge;
+                    h.badge.setText(badge);
+                    h.badge.setVisibility(badge.isEmpty()
+                            ? View.GONE : View.VISIBLE);
+                }
                 String name = it.name == null ? "" : it.name.trim();
                 setTextIfChanged(h.initial, name.isEmpty() ? "\u25b6"
                         : name.substring(0, 1).toUpperCase(java.util.Locale.US));

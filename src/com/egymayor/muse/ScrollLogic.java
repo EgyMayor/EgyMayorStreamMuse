@@ -27,6 +27,18 @@ import java.util.List;
 public final class ScrollLogic {
     private ScrollLogic() { }
 
+    /** Server badge text in All-accounts / all-accounts search:
+     *  the account name, trimmed; "" (no badge) for a single
+     *  account or an unknown/blank name. Badge is separate from
+     *  meta so it can never be ellipsized away (Ahmed v0.9.30:
+     *  Movies grid showed no server name — it was last in meta). */
+    public static String serverBadge(boolean allMode,
+            boolean searchAllAccounts, String accountName) {
+        if (!allMode && !searchAllAccounts) return "";
+        if (accountName == null) return "";
+        return accountName.trim();
+    }
+
     /** Selection outside the visible window while scrolled deep:
      *  a notify would sync-layout from the stale selection. */
     public static boolean needsRestore(int first, int last,
