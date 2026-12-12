@@ -450,13 +450,13 @@ public class PlayerActivity extends Activity {
         // brightness bar; Previous / Next / +10s RIGHT close
         // next to the volume bar. 48dp bar wrap + 6dp gap each.
         // Seek pills hidden in Live/radio via updateSeekRow.
-        Button skL = Ui.button(this, "-10s");
+        Button skL = Ui.button(this, "-10s"); skL.setTextSize(13);
         skL.setContentDescription("Seek back 10 seconds");
         skL.setOnClickListener(v -> { skipSeek(-10000); showBar(); });
         skL.setOnLongClickListener(v -> {
             skipSeek(-30000); showBar(); return true; });
         FrameLayout.LayoutParams skLLp = new FrameLayout.LayoutParams(
-                Ui.dp(this, 84), Ui.dp(this, 44),
+                Ui.dp(this, 64), Ui.dp(this, 34),
                 Gravity.LEFT | Gravity.CENTER_VERTICAL);
         skLLp.leftMargin = Ui.dp(this, 54);
         root.addView(skL, skLLp);
@@ -465,29 +465,37 @@ public class PlayerActivity extends Activity {
         LinearLayout rightCol = new LinearLayout(this);
         rightCol.setOrientation(LinearLayout.VERTICAL);
         rightCol.setGravity(Gravity.END);
-        Button prevPill = Ui.button(this, "\u2039 Previous");
+        Button prevPill = Ui.button(this, "\u2039 Previous"); prevPill.setTextSize(13);
         prevPill.setContentDescription(live ? "Previous channel"
                 : quran ? "Previous surah" : "Previous");
         prevPill.setOnClickListener(v -> { zap(-1); showBar(); });
         rightCol.addView(prevPill, new LinearLayout.LayoutParams(
-                Ui.dp(this, 132), Ui.dp(this, 44)));
-        Button nextPill = Ui.button(this, "Next \u203a");
+                Ui.dp(this, 108), Ui.dp(this, 34)));
+        Button nextPill = Ui.button(this, "Next \u203a"); nextPill.setTextSize(13);
         nextPill.setContentDescription(live ? "Next channel"
                 : quran ? "Next surah" : "Next");
         nextPill.setOnClickListener(v -> { zap(1); showBar(); });
         LinearLayout.LayoutParams nextLp = new LinearLayout.LayoutParams(
-                Ui.dp(this, 132), Ui.dp(this, 44));
-        nextLp.topMargin = Ui.dp(this, 10);
+                Ui.dp(this, 108), Ui.dp(this, 34));
+        nextLp.topMargin = Ui.dp(this, 6);
         rightCol.addView(nextPill, nextLp);
-        Button skR = Ui.button(this, "+10s");
+        Button skR = Ui.button(this, "+10s"); skR.setTextSize(13);
         skR.setContentDescription("Seek forward 10 seconds");
         skR.setOnClickListener(v -> { skipSeek(10000); showBar(); });
         skR.setOnLongClickListener(v -> {
             skipSeek(30000); showBar(); return true; });
         LinearLayout.LayoutParams skRLp2 = new LinearLayout.LayoutParams(
-                Ui.dp(this, 132), Ui.dp(this, 44));
-        skRLp2.topMargin = Ui.dp(this, 10);
+                Ui.dp(this, 108), Ui.dp(this, 34));
+        skRLp2.topMargin = Ui.dp(this, 6);
         rightCol.addView(skR, skRLp2);
+        // Movies/Series: no Previous/Next pills (Ahmed); Live
+        // channels + Quran keep them, seek pills stay everywhere.
+        if (!live && !quran) {
+            prevPill.setVisibility(View.GONE);
+            nextPill.setVisibility(View.GONE);
+            prevPill.setFocusable(false);
+            nextPill.setFocusable(false);
+        }
         chevCol = rightCol;
         edgeR = skR;
         FrameLayout.LayoutParams rightLp = new FrameLayout.LayoutParams(
@@ -509,7 +517,7 @@ public class PlayerActivity extends Activity {
         prevPill.setNextFocusLeftId(skL.getId());
 
         // Big centre play/pause glyph, no circle.
-        bigGlyph = Ui.text(this, "❚❚", 64, Ui.TXT, true);
+        bigGlyph = Ui.text(this, "❚❚", 36, Ui.TXT, true);
         bigGlyph.setGravity(Gravity.CENTER);
         bigGlyph.setShadowLayer(6, 0, 0, 0xFF000000);
         bigGlyph.setContentDescription("Play / Pause");
@@ -517,7 +525,7 @@ public class PlayerActivity extends Activity {
         bigGlyph.setFocusable(true);
         bigGlyph.setOnClickListener(v -> toggle());
         root.addView(bigGlyph, new FrameLayout.LayoutParams(
-                Ui.dp(this, 110), Ui.dp(this, 110), Gravity.CENTER));
+                Ui.dp(this, 64), Ui.dp(this, 64), Gravity.CENTER));
 
         // Bottom: seek line (VOD/Quran) + compact transport row.
         bar = new LinearLayout(this);
@@ -559,7 +567,7 @@ public class PlayerActivity extends Activity {
         LinearLayout btnRow = new LinearLayout(this);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
         btnRow.setGravity(Gravity.CENTER);
-        addBtn(btnRow, "Prev", v -> zap(-1));
+        addBtn(btnRow, "Previous", v -> zap(-1));
         Button back60 = addBtn(btnRow, "-60s", v -> skipSeek(-60000));
         back60.setOnLongClickListener(v -> {
             skipSeek(-300000); showBar(); return true; });
@@ -568,7 +576,7 @@ public class PlayerActivity extends Activity {
         fwd60.setOnLongClickListener(v -> {
             skipSeek(300000); showBar(); return true; });
         addBtn(btnRow, "Next", v -> zap(1));
-        speedBtn = addBtn(btnRow, speedLabel(), v -> cycleSpeed());
+        speedBtn = addBtn(btnRow, speedLabel(), v -> speedDialog());
         addBtn(btnRow, "Aspect", v -> toggleAspect());
         addBtn(btnRow, "Audio", v -> pickTrack(C.TRACK_TYPE_AUDIO, "Audio track"));
         addBtn(btnRow, "Subtitles", v -> pickTrack(C.TRACK_TYPE_TEXT, "Subtitles"));
@@ -1593,8 +1601,26 @@ public class PlayerActivity extends Activity {
     }
 
     private String speedLabel() {
-        return String.format(Locale.US, "%.2f×", speed)
-                .replace(".00×", "x").replace("×", "x");
+        return String.format(Locale.US, "Speed: %.2fx", speed);
+    }
+
+    /** Speed opens a list to choose (Ahmed), not blind cycling. */
+    private void speedDialog() {
+        String[] labels = new String[StartLogic.SPEEDS.length];
+        for (int i = 0; i < labels.length; i++)
+            labels[i] = String.format(Locale.US, "Speed: %.2fx",
+                    StartLogic.SPEEDS[i]);
+        Ui.showCyclic(Ui.dialog(this).setTitle("Speed")
+                .setSingleChoiceItems(labels,
+                        StartLogic.speedIndex(speed), (d, w) -> {
+                    speed = StartLogic.SPEEDS[w];
+                    if (speedBtn != null)
+                        speedBtn.setText(speedLabel());
+                    setSpeedNow();
+                    Toast.makeText(this, speedLabel(),
+                            Toast.LENGTH_SHORT).show();
+                    showBar();
+                }));
     }
 
     private void cycleSpeed() {

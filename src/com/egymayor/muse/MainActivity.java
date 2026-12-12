@@ -955,6 +955,25 @@ public class MainActivity extends Activity {
         if (screen == SCR_HOME && tab == 0 && previewItem != null
                 && previewEnabled())
             schedulePreview(previewItem);
+        // Back from player: Android default focus lands on the
+        // first tab (Live) even when Movies is selected, so Live
+        // looked selected/focused. Restore focus to where the
+        // user was: items/categories, else the SELECTED tab.
+        // Focus is outline only (pillBg); selection is accent fill.
+        ui.post(() -> {
+            if (screen == SCR_HOME) {
+                paintTabs();
+                if (homeFocus == 1 && catList != null)
+                    catList.requestFocus();
+                else if (activeList() != null
+                        && activeList().getVisibility() == View.VISIBLE)
+                    activeList().requestFocus();
+                else if (tab >= 0 && tab < tabBtns.size())
+                    tabBtns.get(tab).requestFocus();
+            } else if (screen == SCR_QURAN
+                    && quranItemList != null)
+                quranItemList.requestFocus();
+        });
     }
 
     // ---------- Login ----------
@@ -1706,6 +1725,8 @@ public class MainActivity extends Activity {
         }
         if (restore && homeFocus == 1) catList.requestFocus();
         else if (restore && homeFocus == 2) activeList().requestFocus();
+        else if (restore && tab >= 0 && tab < tabBtns.size())
+            tabBtns.get(tab).requestFocus(); // selected tab, never Live default
         // DB-first always: cached lists show immediately (with the
         // loading badge), background refresh publishes over them.
         refreshCats();
@@ -2696,6 +2717,34 @@ public class MainActivity extends Activity {
         if (ScrollLogic.pressStale(quranTouchDown, quranTouchDownAt,
                 System.currentTimeMillis())) quranTouchDown = false;
         return quranTouchDown;
+    }
+
+    /** Row-level press tracking (root cause, Ahmed v0.9.21 Quran
+     *  search "can't open"): the touch listener sat on the
+     *  AbsListView, but a clickable row child consumes DOWN/UP, so
+     *  the list listener never ran and the press flag never set.
+     *  A delayed search rebuild (150 ms) or API-search append then
+     *  rebound rows mid-press and cancelled the mouse/touch click.
+     *  Track on the row itself (return false: click still fires).
+     *  kind: 0 home items, 1 home categories, 2 Quran. */
+    private void trackRowPress(View row, int kind) {
+        row.setOnTouchListener((v, e) -> {
+            int a = e.getActionMasked();
+            long now = System.currentTimeMillis();
+            if (a == MotionEvent.ACTION_DOWN) {
+                if (kind == 0) { itemTouchDown = true; itemTouchDownAt = now; }
+                else if (kind == 1) { catTouchDown = true; catTouchDownAt = now; }
+                else { quranTouchDown = true; quranTouchDownAt = now; }
+            } else if (a == MotionEvent.ACTION_UP
+                    || a == MotionEvent.ACTION_CANCEL) {
+                if (kind == 0) itemTouchDown = false;
+                else if (kind == 1) catTouchDown = false;
+                else quranTouchDown = false;
+                ui.postDelayed(kind == 2 ? this::quranFlushDeferred
+                        : this::flushDeferredUi, 80);
+            }
+            return false;
+        });
     }
 
     /** Apply UI work deferred while scrolling/pressing. */
@@ -3747,6 +3796,7 @@ public class MainActivity extends Activity {
                     // can swallow it — "press does nothing").
                     // onItemClicked debounces the double-fire.
                     h.cell.setOnClickListener(v -> onItemClicked(h.pos));
+                    trackRowPress(h.cell, 0);
                     h.cell.setFocusable(false);
                     h.cell.setOnContextClickListener(v -> {
                         if (h.current != null) itemMenu(h.current);
@@ -3957,6 +4007,7 @@ public class MainActivity extends Activity {
                         catUserInputAt = System.currentTimeMillis();
                         selectCategory(h.pos, false);
                     });
+                    trackRowPress(h.row, 1);
                     h.row.setFocusable(false);
                     h.row.setOnContextClickListener(v -> {
                         Cat c = h.current;
@@ -4105,6 +4156,7 @@ public class MainActivity extends Activity {
                         return false;
                     });
                     h.row.setOnClickListener(v -> onItemClicked(h.pos));
+                    trackRowPress(h.row, 0);
                     h.row.setFocusable(false);
                     h.row.setOnContextClickListener(v -> {
                         if (h.current != null) itemMenu(h.current);
@@ -6930,6 +6982,7 @@ public class MainActivity extends Activity {
                         quranCatInputAt = System.currentTimeMillis();
                         quranSelectCat(rowPos);
                     });
+                    trackRowPress(row, 2);
                     boolean sel = quranLevel == QLV_LIST
                             && Integer.parseInt(c[1]) == quranCatKind
                             && c[2].equals(quranCatValue);
@@ -7479,7 +7532,7 @@ public class MainActivity extends Activity {
             row.addView(sub);
             row.setTag(new TextView[]{title, sub});
         }
-        float sc = uiScale();
+        float sc = Math.min(uiScale(), 1.05f);
         // Position, never indexOf(rowObject): after a rebuild the
         // recycled view's old row object is gone from quranRows and
         // indexOf returned -1 — "some rows not clickable" (Ahmed).
@@ -7491,6 +7544,7 @@ public class MainActivity extends Activity {
         row.setFocusable(false);
         final int rowPos = pos;
         row.setOnClickListener(v -> quranRowClicked(rowPos));
+        trackRowPress(row, 2);
         row.setOnContextClickListener(v -> {
             if (rowPos >= 0 && rowPos < quranRows.size())
                 quranRowMenu(quranRows.get(rowPos));
@@ -7514,9 +7568,9 @@ public class MainActivity extends Activity {
         row.setLayoutParams(new android.widget.AbsListView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 scaledDp(ScrollLogic.quranRowDp(grid))));
-        title.setTypeface(Ui.quranFont(this, true));
+        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD); // system Arabic renders on Ahmed's box; bundled bold title was invisible/clipped
         sub.setTypeface(Ui.quranFont(this, false));
-        title.setTextSize((grid ? 14.5f : 15.5f) * sc);
+        title.setTextSize((grid ? 14f : 15f) * sc);
         title.setTextColor(r.dim ? Ui.FAINT : Ui.TXT);
         // Arabic names render RTL inside the row; numbers stay LTR
         // via bidi. Alignment follows the text direction.
@@ -7533,6 +7587,7 @@ public class MainActivity extends Activity {
     // ---- actions ----
     private void quranRowClicked(int pos) {
         clearPressFlags();
+        quranSearchGen++; // pending search/API rebuild must not land after open
         if (pos < 0 || pos >= quranRows.size()) {
             Toast.makeText(this, "List is still loading — try again",
                     Toast.LENGTH_SHORT).show();

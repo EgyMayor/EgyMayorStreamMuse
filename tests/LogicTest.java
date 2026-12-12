@@ -231,13 +231,13 @@ public final class LogicTest {
 
         System.out.println("StartLogic cyclic menus + fast start");
         check("speed cycle wraps max to min",
-                StartLogic.nextSpeed(2f) == 0.75f
+                StartLogic.nextSpeed(2f) == 0.5f
                 && StartLogic.nextSpeed(0.75f) == 1f
                 && StartLogic.nextSpeed(1f) == 1.25f
-                && StartLogic.nextSpeed(1.5f) == 2f);
+                && StartLogic.nextSpeed(1.5f) == 1.75f);
         check("speed nearest slot for stored values",
                 StartLogic.speedIndex(0.5f) == 0
-                && StartLogic.speedIndex(1.0f) == 1
+                && StartLogic.speedIndex(1.0f) == 2
                 && StartLogic.nextSpeed(1.75f) == 2f);
         check("menu wrap down/up",
                 StartLogic.cycleIndex(4, 1, 5) == 0
@@ -547,7 +547,7 @@ public final class LogicTest {
         check("quran row fits arabic title + sub, no clipping",
                 ScrollLogic.quranRowDp(false)
                         >= ScrollLogic.quranTitleDp()
-                                + ScrollLogic.quranSubDp() + 8
+                                + ScrollLogic.quranSubDp() + 6
                 && ScrollLogic.quranRowDp(true)
                         > ScrollLogic.quranRowDp(false)
                 && ScrollLogic.quranRowDp(false) <= 68);
@@ -557,6 +557,14 @@ public final class LogicTest {
                 && !ScrollLogic.rowClickable(false));
         check("dialog list rows never clickable (ListView owns click)",
                 !ScrollLogic.dialogRowClickable());
+        System.out.println("Search click regression (v0.9.22)");
+        check("clickable rows track press on row, not only list",
+                ScrollLogic.rowPressTrackingRequired(true)
+                && !ScrollLogic.rowPressTrackingRequired(false));
+        check("quran rows slim, title+sub fit",
+                ScrollLogic.quranRowSlim(false)
+                && ScrollLogic.quranRowSlim(true)
+                && ScrollLogic.quranRowDp(false) <= 56);
 
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");

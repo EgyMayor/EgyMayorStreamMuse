@@ -15,7 +15,7 @@ final class StartLogic {
 
     // ---- cyclic menus / values -------------------------------------
     /** Playback speeds, in cycle order. Pressing Speed wraps 2 -> 0.75. */
-    static final float[] SPEEDS = {0.75f, 1f, 1.25f, 1.5f, 2f};
+    static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f};
 
     /** Index wrapped into [0,count): down past last -> first, up past first -> last. */
     static int wrapIndex(int index, int count) {

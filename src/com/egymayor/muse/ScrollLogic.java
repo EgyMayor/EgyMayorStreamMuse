@@ -104,9 +104,9 @@ public final class ScrollLogic {
     }
     /** Quran row height (dp, unscaled) that always fits the
      *  Naskh Arabic title + Latin sub-line without clipping. */
-    public static int quranRowDp(boolean grid) { return grid ? 88 : 64; }
-    public static int quranTitleDp() { return 34; }
-    public static int quranSubDp() { return 20; }
+    public static int quranRowDp(boolean grid) { return grid ? 74 : 54; }
+    public static int quranTitleDp() { return 29; }
+    public static int quranSubDp() { return 18; }
     /** AdapterView row rule (Ahmed v0.9.20, whole-app audit):
      *  a row child may be clickable ONLY when it carries its own
      *  direct click listener. Clickable-without-listener rows
@@ -119,6 +119,18 @@ public final class ScrollLogic {
     /** Dialog list rows never carry a direct listener (the
      *  AlertController owns it), so they are never clickable. */
     public static boolean dialogRowClickable() { return false; }
+
+    /** Press tracking must live on the clickable row, not only
+     *  the AbsListView: the row consumes DOWN/UP, so a list-level
+     *  listener never sets the flag and a delayed search/API
+     *  rebuild cancels the click (Ahmed v0.9.21). */
+    public static boolean rowPressTrackingRequired(
+            boolean rowClickable) { return rowClickable; }
+    /** Quran rows stay slim even at Size L. */
+    public static boolean quranRowSlim(boolean grid) {
+        return quranRowDp(grid) <= (grid ? 76 : 56)
+                && quranTitleDp() + quranSubDp() <= quranRowDp(false);
+    }
 
     /** Paging should load the next page before the user reaches
      *  the end of the loaded window. */
