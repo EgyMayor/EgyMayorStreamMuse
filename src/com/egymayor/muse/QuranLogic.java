@@ -170,21 +170,26 @@ final class QuranLogic {
         }
     }
 
-    /** Join non-empty detail parts with a separator. */
+    /**
+     * Bidi-isolate one mixed-direction part (FSI..PDI) so Arabic
+     * riwayah names inside a Latin meta line (or Latin inside an
+     * Arabic line) render in their own order instead of garbling
+     * into the surrounding text (Ahmed: text not clear).
+     */
+    static String isolate(String part) {
+        if (part == null) return "";
+        String t = part.trim();
+        return t.isEmpty() ? "" : "\u2068" + t + "\u2069";
+    }
+
+    /** Join non-empty detail parts, each bidi-isolated. */
     static String joinDetails(String... parts) {
         StringBuilder sb = new StringBuilder();
         for (String p : parts) {
             if (p == null || p.trim().isEmpty()) continue;
             if (sb.length() > 0) sb.append("  ·  ");
-            sb.append(p.trim());
+            sb.append(isolate(p));
         }
         return sb.toString();
-    }
-
-    /** Safe relative path segment for downloaded audio. */
-    static String downloadRelPath(String recitationCode, int surah) {
-        String code = recitationCode == null ? "quran" : recitationCode;
-        code = code.replaceAll("[^A-Za-z0-9/_-]", "_");
-        return code + "/" + pad3(surah) + ".mp3";
     }
 }

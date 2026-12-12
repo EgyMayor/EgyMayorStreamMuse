@@ -3565,6 +3565,9 @@ public class MainActivity extends Activity {
                     h.meta = new TextView(getContext());
                     h.meta.setTextColor(Ui.DIM);
                     h.meta.setSingleLine(true);
+                    h.meta.setIncludeFontPadding(false);
+                    h.meta.setTextDirection(
+                            View.TEXT_DIRECTION_FIRST_STRONG);
                     h.meta.setEllipsize(android.text.TextUtils.TruncateAt.END);
                     h.cell.addView(h.meta);
                     h.cell.setTag(h);
@@ -3896,6 +3899,9 @@ public class MainActivity extends Activity {
                     h.title.setTextColor(Ui.TXT);
                     h.title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
                     h.title.setSingleLine(true);
+                    h.title.setIncludeFontPadding(false);
+                    h.title.setTextDirection(
+                            View.TEXT_DIRECTION_FIRST_STRONG);
                     h.title.setEllipsize(android.text.TextUtils.TruncateAt.END);
                     // Meta line is ALWAYS present (empty text when no
                     // meta): toggling GONE/VISIBLE made the title jump
@@ -5829,14 +5835,16 @@ public class MainActivity extends Activity {
     private EditText quranCatSearch, quranSearch;
     private TextView quranStatus, quranCount, quranDetailTitle;
     private LinearLayout quranDetailBar;
-    private Button quranFavBtn, quranDownloadBtn;
-    private volatile boolean quranDownloading;
+    private Button quranFavBtn;
     private Button quranViewBtn, quranColsBtn, quranSortBtn;
     private ArrayAdapter<QRow> quranAdapter, quranGridAdapter;
     private ArrayAdapter<String[]> quranCatAdapter;
     private int quranSuppressPos = -1;
     private long quranSuppressAt, quranCatInputAt;
     private boolean quranTouchDown; // press in progress: defer publish
+    private boolean quranPendingRebuild, quranPendingReset;
+    private boolean quranPendingBindCats, quranPendingBindRows;
+    private boolean quranSuppressSearch; // programmatic clear
     private long quranLastPressAt;
     private String quranLastPressKey = "";
 
@@ -5961,7 +5969,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         srlp.topMargin = Ui.dp(this, 8);
         root.addView(searchRow, srlp);
-        quranStatus = Ui.text(this, "Loading MP3Quran…", 12, Ui.DIM,
+        quranStatus = Ui.text(this, "Loading MP3Quran…", 12.5f, Ui.DIM,
                 false);
         quranStatus.setSingleLine(true);
         quranStatus.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -5971,30 +5979,31 @@ public class MainActivity extends Activity {
         stlp.leftMargin = Ui.dp(this, 280);
         stlp.topMargin = Ui.dp(this, 3); stlp.bottomMargin = Ui.dp(this, 6);
         root.addView(quranStatus, stlp);
-        // Reciter header (like Ahmed's other Quran app): full title,
-        // favourite heart, download — shown at recitation/surah level.
+        // Reciter header (like Ahmed's other Quran app): full title
+        // + favourite — shown at recitation/surah level. No download
+        // (Ahmed: streaming only).
         quranDetailBar = new LinearLayout(this);
         quranDetailBar.setOrientation(LinearLayout.HORIZONTAL);
         quranDetailBar.setGravity(Gravity.CENTER_VERTICAL);
         quranDetailBar.setBackground(Ui.round(this, Ui.SURF, Ui.LINE, 10));
         quranDetailBar.setPadding(Ui.dp(this, 14), Ui.dp(this, 4),
                 Ui.dp(this, 8), Ui.dp(this, 4));
-        quranDetailTitle = Ui.text(this, "", 14, Ui.TXT, true);
-        quranDetailTitle.setSingleLine(true);
+        quranDetailTitle = Ui.text(this, "", 15, Ui.TXT, true);
+        // Two lines max, never clipped by the bar (header truncation,
+        // Ahmed): Arabic title + recitation label stay readable.
+        quranDetailTitle.setMaxLines(2);
+        quranDetailTitle.setIncludeFontPadding(false);
         quranDetailTitle.setEllipsize(
                 android.text.TextUtils.TruncateAt.END);
         quranDetailTitle.setTypeface(Ui.quranFont(this, true));
         quranDetailBar.addView(quranDetailTitle,
                 new LinearLayout.LayoutParams(0,
                         ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        quranFavBtn = headerBtn("♡");
+        quranFavBtn = headerBtn("♡ Favourite");
         quranFavBtn.setOnClickListener(v -> quranToggleHeaderFav());
-        quranDetailBar.addView(quranFavBtn, barLp(0.55f, 8));
-        quranDownloadBtn = headerBtn("⬇ تحميل Download");
-        quranDownloadBtn.setOnClickListener(v -> quranDownloadCurrent());
-        quranDetailBar.addView(quranDownloadBtn, barLp(1.7f, 8));
+        quranDetailBar.addView(quranFavBtn, barLp(1.5f, 8));
         LinearLayout.LayoutParams dblp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 44));
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 52));
         dblp.leftMargin = Ui.dp(this, 280);
         dblp.bottomMargin = Ui.dp(this, 6);
         quranDetailBar.setVisibility(View.GONE);
@@ -6020,7 +6029,9 @@ public class MainActivity extends Activity {
             lv.setAnimationCacheEnabled(false);
             lv.setBackgroundColor(0);
         }
-        quranCatList.setPadding(0, 0, Ui.dp(this, 10), 0);
+        quranCatList.setPadding(0, Ui.dp(this, 2), Ui.dp(this, 10),
+                Ui.dp(this, 8));
+        quranItemList.setPadding(0, Ui.dp(this, 2), 0, Ui.dp(this, 8));
         body.addView(quranCatList, new LinearLayout.LayoutParams(
                 Ui.dp(this, 280), ViewGroup.LayoutParams.MATCH_PARENT));
         LinearLayout rightCol = new LinearLayout(this);
@@ -6039,6 +6050,8 @@ public class MainActivity extends Activity {
         quranGrid.setVerticalSpacing(Ui.dp(this, 10));
         quranGrid.setSelector(new android.graphics.drawable.ColorDrawable(0));
         quranGrid.setVerticalScrollBarEnabled(false);
+        quranGrid.setPadding(0, Ui.dp(this, 2), 0, Ui.dp(this, 8));
+        quranGrid.setClipToPadding(false);
         quranGrid.setVisibility(View.GONE);
         rightCol.addView(quranGrid, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -6073,12 +6086,12 @@ public class MainActivity extends Activity {
             @Override public void onTextChanged(CharSequence a, int b,
                     int c, int d) { }
         });
-        final long[] gen = {0};
         quranSearch.addTextChangedListener(new TextWatcher() {
             @Override public void afterTextChanged(Editable e) {
-                final long g = ++gen[0];
+                if (quranSuppressSearch) return;
+                final long g = ++quranSearchGen;
                 ui.postDelayed(() -> {
-                    if (g == gen[0] && screen == SCR_QURAN) {
+                    if (g == quranSearchGen && screen == SCR_QURAN) {
                         quranRebuildRows(true);
                         quranApiSearch(quranQuery());
                     }
@@ -6098,8 +6111,11 @@ public class MainActivity extends Activity {
             int a = e.getActionMasked();
             if (a == MotionEvent.ACTION_DOWN) quranTouchDown = true;
             else if (a == MotionEvent.ACTION_UP
-                    || a == MotionEvent.ACTION_CANCEL)
+                    || a == MotionEvent.ACTION_CANCEL) {
                 quranTouchDown = false;
+                // Flush deferred rebuild AFTER the click dispatch.
+                ui.postDelayed(this::quranFlushDeferred, 80);
+            }
             return false;
         };
         quranCatList.setOnTouchListener(quranPressTrack);
@@ -6147,6 +6163,34 @@ public class MainActivity extends Activity {
         quranEnsureCatalogue();
         noteCleanExitOnce();
         quranItemList.requestFocus();
+    }
+
+    /** Clear search without scheduling a delayed rebuild that would
+     *  rebind rows under the user's next press (first rows dead). */
+    private void quranClearSearch() {
+        quranSearchGen++;
+        if (quranSearch != null && quranSearch.getText().length() > 0) {
+            quranSuppressSearch = true;
+            quranSearch.setText("");
+            quranSuppressSearch = false;
+        }
+    }
+
+    private void quranFlushDeferred() {
+        if (screen != SCR_QURAN || quranTouchDown) return;
+        if (quranPendingBindCats) {
+            quranPendingBindCats = false;
+            quranBindCats();
+        }
+        if (quranPendingRebuild) {
+            boolean reset = quranPendingReset;
+            quranPendingRebuild = false;
+            quranPendingReset = false;
+            quranRebuildRows(reset);
+        } else if (quranPendingBindRows) {
+            quranPendingBindRows = false;
+            quranBindRows(false);
+        }
     }
 
     /** Account switch from MP3Quran: relabel only, tab unaffected. */
@@ -6276,17 +6320,8 @@ public class MainActivity extends Activity {
                         // Publish must not rebind under a press in
                         // progress (cancels the click, as on home).
                         applyPendingQuranState();
-                        if (quranTouchDown) {
-                            ui.postDelayed(() -> {
-                                if (screen == SCR_QURAN) {
-                                    quranBindCats();
-                                    quranRebuildRows(false);
-                                }
-                            }, 300);
-                        } else {
-                            quranBindCats();
-                            quranRebuildRows(false);
-                        }
+                        quranBindCats(); // deferred if press active
+                        quranRebuildRows(false);
                         Toast.makeText(this, "MP3Quran updated: "
                                 + cat.reciters.size() + " reciters · "
                                 + cat.radios.size() + " radios",
@@ -6318,12 +6353,15 @@ public class MainActivity extends Activity {
                     : "Loading MP3Quran from mp3quran.net…";
         StringBuilder sb = new StringBuilder("Audio from mp3quran.net");
         if (quranLevel == QLV_SURAHS && quranRecitation != null)
-            sb.append("  ·  ").append(quranRecitation.reciterName)
-              .append("  ·  ").append(quranRecitation.label());
+            sb.append("  ·  ").append(QuranLogic.isolate(
+                    quranRecitation.reciterName))
+              .append("  ·  ").append(QuranLogic.isolate(
+                    quranRecitation.label()));
         else if (quranLevel == QLV_RECITATIONS && quranReciter != null)
-            sb.append("  ·  القرآن الكريم بصوت ")
-              .append(quranReciter.name);
-        else sb.append("  ·  ").append(quranCatLabel);
+            sb.append("  ·  ").append(QuranLogic.isolate(
+                    "القرآن الكريم بصوت " + quranReciter.name));
+        else sb.append("  ·  ").append(QuranLogic.isolate(
+                quranCatLabel));
         sb.append("  ·  updated ").append(ageText(quranCat.updatedAt));
         if (quranLoading) sb.append("  ·  updating…");
         return sb.toString();
@@ -6400,6 +6438,7 @@ public class MainActivity extends Activity {
 
     private void quranBindCats() {
         if (screen != SCR_QURAN || quranCatList == null) return;
+        if (quranTouchDown) { quranPendingBindCats = true; return; }
         quranBuildCats();
         final List<String[]> shown = quranShownCats();
         if (quranCatAdapter == null) {
@@ -6459,10 +6498,12 @@ public class MainActivity extends Activity {
                     row.setLayoutParams(
                             new android.widget.AbsListView.LayoutParams(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
-                                    scaledDp(29)));
+                                    scaledDp(33)));
+                    name.setIncludeFontPadding(false);
+                    count.setIncludeFontPadding(false);
                     name.setTypeface(Ui.quranFont(getContext(),
                             sel));
-                    name.setTextSize(11.5f * uiScale());
+                    name.setTextSize(12.5f * uiScale());
                     name.setTextColor(sel ? Ui.TXT : Ui.DIM);
                     name.setTypeface(sel
                             ? android.graphics.Typeface.DEFAULT_BOLD
@@ -6508,9 +6549,7 @@ public class MainActivity extends Activity {
         quranReciter = null;
         quranRecitation = null;
         quranListSel = 0;
-        quranSearchGen++; // drop watcher delayed rebuild
-        if (quranSearch != null && quranSearch.getText().length() > 0)
-            quranSearch.setText("");
+        quranClearSearch();
         quranBindCats(); // instant red highlight move
         quranRebuildRows(true);
     }
@@ -6523,6 +6562,14 @@ public class MainActivity extends Activity {
 
     private void quranRebuildRows(boolean resetScroll) {
         if (screen != SCR_QURAN) return;
+        // NEVER rebind under a press: it cancels the click — the
+        // first rows Ahmed tries right after opening a list died
+        // when a delayed search/publish rebuild landed mid-press.
+        if (quranTouchDown) {
+            quranPendingRebuild = true;
+            quranPendingReset |= resetScroll;
+            return;
+        }
         quranRows.clear();
         String q = quranQuery();
         if (quranSearch != null) {
@@ -6570,8 +6617,6 @@ public class MainActivity extends Activity {
                             s.hizbStart > 0 ? "حزب " + s.hizbStart
                                 + (s.hizbEnd > s.hizbStart
                                     ? "-" + s.hizbEnd : "") : "",
-                            quranDownloaded(quranRecitation, s.number)
-                                ? "⬇ downloaded" : "",
                             pos > 0 ? "continue at " + fmtClock(pos) : "",
                             store.favs.contains(r.key) ? "★" : "");
                 quranRows.add(r);
@@ -6596,8 +6641,7 @@ public class MainActivity extends Activity {
                         QuranLogic.durationLabel(rc.durationMs),
                         rc.tariq.isEmpty() ? "" : "طريق " + rc.tariq,
                         QuranLogic.wajhLabel(rc.wajh),
-                        rc.hasTimings ? "ayah timings" : "",
-                        "⬇ long-press to download");
+                        rc.hasTimings ? "ayah timings" : "");
                 quranRows.add(r);
             }
         } else if (quranCatKind == QCAT_RADIOS) {
@@ -6894,6 +6938,14 @@ public class MainActivity extends Activity {
 
     private void quranBindRows(boolean resetScroll) {
         if (screen != SCR_QURAN || quranItemList == null) return;
+        if (quranTouchDown) {
+            quranPendingBindRows = true;
+            if (resetScroll) {
+                quranPendingRebuild = true;
+                quranPendingReset = true;
+            }
+            return;
+        }
         boolean grid = quranIsGrid() && quranLevel == QLV_LIST;
         quranItemList.setVisibility(grid ? View.GONE : View.VISIBLE);
         quranGrid.setVisibility(grid ? View.VISIBLE : View.GONE);
@@ -6939,15 +6991,17 @@ public class MainActivity extends Activity {
             row.setOrientation(LinearLayout.VERTICAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setBackground(Ui.focusBg(this));
-            row.setPadding(Ui.dp(this, 16), Ui.dp(this, 4),
-                    Ui.dp(this, 16), Ui.dp(this, 4));
+            row.setPadding(Ui.dp(this, 16), Ui.dp(this, 6),
+                    Ui.dp(this, 16), Ui.dp(this, 6));
             title = new TextView(this);
             title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
             title.setSingleLine(true);
+            title.setIncludeFontPadding(false);
             title.setEllipsize(android.text.TextUtils.TruncateAt.END);
             sub = new TextView(this);
             sub.setTextColor(Ui.DIM);
             sub.setSingleLine(true);
+            sub.setIncludeFontPadding(false);
             sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
             row.addView(title);
             row.addView(sub);
@@ -6969,18 +7023,22 @@ public class MainActivity extends Activity {
                 quranRowMenu(quranRows.get(rowPos));
             return true;
         });
+        // 58dp: at 40dp the Naskh Arabic title line was clipped
+        // out of the row entirely (Ahmed: Arabic text missing) —
+        // only the Latin sub-line showed. Two clear lines now:
+        // Arabic name large, Latin/meta below.
         row.setLayoutParams(new android.widget.AbsListView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                scaledDp(grid ? 72 : 40)));
+                scaledDp(grid ? 92 : 62)));
         title.setTypeface(Ui.quranFont(this, true));
         sub.setTypeface(Ui.quranFont(this, false));
-        title.setTextSize((grid ? 13 : 13.5f) * sc);
+        title.setTextSize((grid ? 14.5f : 15.5f) * sc);
         title.setTextColor(r.dim ? Ui.FAINT : Ui.TXT);
         // Arabic names render RTL inside the row; numbers stay LTR
         // via bidi. Alignment follows the text direction.
         title.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
         setTextIfChanged(title, r.title);
-        sub.setTextSize(10.5f * sc);
+        sub.setTextSize(11.5f * sc);
         sub.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
         setTextIfChanged(sub, r.sub);
         sub.setVisibility(r.sub.isEmpty() ? View.GONE : View.VISIBLE);
@@ -6989,7 +7047,11 @@ public class MainActivity extends Activity {
 
     // ---- actions ----
     private void quranRowClicked(int pos) {
-        if (pos < 0 || pos >= quranRows.size()) return;
+        if (pos < 0 || pos >= quranRows.size()) {
+            Toast.makeText(this, "List is still loading — try again",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
         QRow r = quranRows.get(pos);
         // Row click + AdapterView click for ONE press arrive within
         // milliseconds (same double-fire as home lists): drop the
@@ -7003,6 +7065,8 @@ public class MainActivity extends Activity {
         quranLastPressKey = pk;
         if (r.action == 4) {
             if (quranCat == null && quranFetchFailed) quranFetch(true);
+            else Toast.makeText(this, r.title,
+                    Toast.LENGTH_SHORT).show();
             return;
         }
         if (r.dim) {
@@ -7039,7 +7103,7 @@ public class MainActivity extends Activity {
         } else {
             quranLevel = QLV_RECITATIONS;
             quranRecSel = 0;
-            quranSearchGen++; if (quranSearch != null) quranSearch.setText("");
+            quranClearSearch();
             quranBindCats();
             quranRebuildRows(true);
             quranItemList.requestFocus();
@@ -7055,7 +7119,7 @@ public class MainActivity extends Activity {
         quranFromRecitations = fromRecitations;
         quranLevel = QLV_SURAHS;
         quranSurahSel = 0;
-        quranSearchGen++; if (quranSearch != null) quranSearch.setText("");
+        quranClearSearch();
         quranBindCats();
         quranRebuildRows(true);
         quranItemList.requestFocus();
@@ -7093,11 +7157,8 @@ public class MainActivity extends Activity {
         for (int n = 1; n <= 114; n++) {
             if (!rc.surahs[n]) continue;
             if (n == surah) start = urls.size();
-            java.io.File local = quranDownloadFile(rc, n);
-            urls.add(local.isFile() && local.length() > 0
-                    ? android.net.Uri.fromFile(local).toString()
-                    : QuranLogic.audioUrl(rc.base, rc.pattern,
-                            rc.code, n, quality));
+            urls.add(QuranLogic.audioUrl(rc.base, rc.pattern,
+                    rc.code, n, quality));
             names.add(quranSurahName(rc, n));
             keys.add(QuranLogic.surahKey(rc.code, n));
         }
@@ -7182,7 +7243,7 @@ public class MainActivity extends Activity {
         StringBuilder sb = new StringBuilder();
         for (String part : parts) {
             if (sb.length() > 0) sb.append(" · ");
-            sb.append(part);
+            sb.append(QuranLogic.isolate(part));
             if (sb.length() > 60) break;
         }
         if (total > 0) {
@@ -7206,9 +7267,7 @@ public class MainActivity extends Activity {
         setTextIfChanged(quranDetailTitle, title);
         boolean fav = store.favs.contains(
                 QuranLogic.reciterKey(quranReciter.code));
-        quranFavBtn.setText(fav ? "♥" : "♡");
-        quranDownloadBtn.setText(quranLevel == QLV_SURAHS
-                ? "⬇ تحميل Download all" : "⬇ تحميل Download");
+        quranFavBtn.setText(fav ? "♥ Favourite" : "♡ Favourite");
     }
 
     private void quranToggleHeaderFav() {
@@ -7222,162 +7281,6 @@ public class MainActivity extends Activity {
         quranRebuildRows(false);
     }
 
-    private java.io.File quranDownloadFile(Quran.Recitation rc,
-            int surah) {
-        java.io.File dir = getExternalFilesDir(
-                android.os.Environment.DIRECTORY_MUSIC);
-        if (dir == null) dir = getFilesDir();
-        return new java.io.File(dir, "quran/"
-                + QuranLogic.downloadRelPath(rc.code, surah));
-    }
-
-    private boolean quranDownloaded(Quran.Recitation rc, int surah) {
-        if (rc == null) return false;
-        java.io.File f = quranDownloadFile(rc, surah);
-        return f.isFile() && f.length() > 0;
-    }
-
-    /** Download button: whole recitation at surah level, else pick. */
-    private void quranDownloadCurrent() {
-        if (quranLevel == QLV_SURAHS && quranRecitation != null) {
-            quranDownloadRecitation(quranRecitation);
-        } else if (quranReciter != null && quranCat != null) {
-            java.util.List<Quran.Recitation> list =
-                    quranCat.byReciter.get(quranReciter.code);
-            if (list == null || list.isEmpty()) return;
-            if (list.size() == 1) {
-                quranDownloadRecitation(list.get(0));
-                return;
-            }
-            String[] labels = new String[list.size()];
-            for (int i = 0; i < list.size(); i++)
-                labels[i] = "⬇ " + list.get(i).label();
-            new AlertDialog.Builder(this)
-                    .setTitle("Download recitation")
-                    .setItems(labels, (d, w) ->
-                            quranDownloadRecitation(list.get(w)))
-                    .show();
-        }
-    }
-
-    private void quranDownloadRecitation(Quran.Recitation rc) {
-        java.util.List<Integer> todo = new ArrayList<>();
-        for (int n = 1; n <= 114; n++)
-            if (rc.surahs[n] && !quranDownloaded(rc, n)) todo.add(n);
-        if (todo.isEmpty()) {
-            Toast.makeText(this, "Already downloaded ✓",
-                    Toast.LENGTH_SHORT).show();
-            return;
-        }
-        new AlertDialog.Builder(this)
-                .setTitle("Download " + rc.label())
-                .setMessage(todo.size() + " surahs to download for "
-                        + "offline listening. This can be large; "
-                        + "use Wi-Fi. Already-downloaded surahs "
-                        + "are skipped.")
-                .setPositiveButton("Download", (d, w) ->
-                        quranRunDownload(rc, todo))
-                .setNegativeButton("Cancel", null)
-                .show();
-    }
-
-    private void quranDownloadSurah(Quran.Recitation rc, int surah) {
-        if (quranDownloaded(rc, surah)) {
-            Toast.makeText(this, "Already downloaded ✓",
-                    Toast.LENGTH_SHORT).show();
-            return;
-        }
-        java.util.List<Integer> todo = new ArrayList<>();
-        todo.add(surah);
-        quranRunDownload(rc, todo);
-    }
-
-    private void quranRunDownload(Quran.Recitation rc,
-            java.util.List<Integer> todo) {
-        if (quranDownloading) {
-            Toast.makeText(this, "Download already running",
-                    Toast.LENGTH_SHORT).show();
-            return;
-        }
-        quranDownloading = true;
-        android.app.ProgressDialog dlg =
-                new android.app.ProgressDialog(this);
-        dlg.setTitle("⬇ تحميل Downloading");
-        dlg.setMessage(rc.reciterName + " · " + rc.label());
-        dlg.setProgressStyle(
-                android.app.ProgressDialog.STYLE_HORIZONTAL);
-        dlg.setMax(todo.size());
-        dlg.setCancelable(true);
-        dlg.setButton(android.content.DialogInterface.BUTTON_NEGATIVE,
-                "Cancel", (d, w) -> quranDownloading = false);
-        dlg.show();
-        String quality = store.setting("quran_quality", "Original");
-        new Thread(() -> {
-            int done = 0, failed = 0;
-            for (int n : todo) {
-                if (!quranDownloading) break;
-                try {
-                    quranDownloadOne(rc, n, quality);
-                    done++;
-                } catch (Exception e) {
-                    failed++;
-                }
-                final int prog = done + failed;
-                ui.post(() -> {
-                    if (dlg.isShowing()) dlg.setProgress(prog);
-                });
-            }
-            final int d2 = done, f2 = failed;
-            boolean cancelled = !quranDownloading;
-            quranDownloading = false;
-            ui.post(() -> {
-                if (dlg.isShowing()) dlg.dismiss();
-                Toast.makeText(this, cancelled
-                        ? "Download cancelled (" + d2 + " saved)"
-                        : "Downloaded " + d2 + " surahs"
-                            + (f2 > 0 ? ", " + f2 + " failed" : " ✓"),
-                        Toast.LENGTH_LONG).show();
-                if (screen == SCR_QURAN) quranRebuildRows(false);
-            });
-        }, "quran-download").start();
-    }
-
-    private void quranDownloadOne(Quran.Recitation rc, int surah,
-            String quality) throws Exception {
-        String url = QuranLogic.audioUrl(rc.base, rc.pattern,
-                rc.code, surah, quality);
-        java.io.File out = quranDownloadFile(rc, surah);
-        java.io.File parent = out.getParentFile();
-        if (parent != null) parent.mkdirs();
-        java.io.File tmp = new java.io.File(
-                out.getAbsolutePath() + ".part");
-        java.net.HttpURLConnection c =
-                (java.net.HttpURLConnection)
-                        new java.net.URL(url).openConnection();
-        c.setConnectTimeout(15000);
-        c.setReadTimeout(60000);
-        c.setRequestProperty("User-Agent", "EgyMayorStreamMuse");
-        if (c.getResponseCode() != 200)
-            throw new Exception("HTTP " + c.getResponseCode());
-        try (java.io.InputStream in = c.getInputStream();
-             java.io.FileOutputStream fos =
-                     new java.io.FileOutputStream(tmp)) {
-            byte[] buf = new byte[65536];
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                if (!quranDownloading)
-                    throw new Exception("cancelled");
-                fos.write(buf, 0, n);
-            }
-        } finally {
-            c.disconnect();
-        }
-        if (tmp.length() == 0 || !tmp.renameTo(out)) {
-            tmp.delete();
-            throw new Exception("save failed");
-        }
-    }
-
     private void quranRowMenu(QRow r) {
         List<String> items = new ArrayList<>();
         if (r.action == 0) items.add("Open reciter");
@@ -7389,12 +7292,6 @@ public class MainActivity extends Activity {
                     ? "★ Remove favourite" : "☆ Add favourite");
         if (r.action == 2 && store.resume(r.key) > 0)
             items.add("↺ Play from start");
-        if (r.action == 2 && !r.dim)
-            items.add(quranDownloaded((Quran.Recitation) r.ref,
-                    r.surah) ? "⬇ Downloaded ✓"
-                    : "⬇ Download surah");
-        if (r.action == 1) items.add("⬇ Download recitation");
-        if (r.action == 0) items.add("⬇ Download…");
         if (items.isEmpty()) return;
         new AlertDialog.Builder(this).setTitle(r.title)
                 .setItems(items.toArray(new String[0]), (d, w) -> {
@@ -7406,15 +7303,6 @@ public class MainActivity extends Activity {
                                 Toast.LENGTH_SHORT).show();
                         quranBindCats();
                         quranRebuildRows(false);
-                    } else if (it.contains("Download surah")) {
-                        quranDownloadSurah(
-                                (Quran.Recitation) r.ref, r.surah);
-                    } else if (it.contains("Download recitation")) {
-                        quranDownloadRecitation(
-                                (Quran.Recitation) r.ref);
-                    } else if (it.startsWith("⬇ Download")) {
-                        quranReciter = (Quran.Reciter) r.ref;
-                        quranDownloadCurrent();
                     } else if (it.contains("from start")) {
                         store.setResume(r.key, 0, 0);
                         quranPlaySurahNow((Quran.Recitation) r.ref,
@@ -7428,7 +7316,8 @@ public class MainActivity extends Activity {
     private void handleQuranBack() {
         if (quranSearch != null && quranSearch.getText().length() > 0) {
             lastBackAt = 0;
-            quranSearch.setText("");
+            quranClearSearch();
+            quranRebuildRows(true);
             quranSearch.requestFocus();
             return;
         }

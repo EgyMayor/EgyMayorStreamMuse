@@ -351,13 +351,28 @@ public final class LogicTest {
                 && "جمع الأوجه".equals(QuranLogic.wajhLabel("jam_al_awjuh"))
                 && "".equals(QuranLogic.wajhLabel("")));
         check("join details skips empties",
-                "a  ·  b".equals(QuranLogic.joinDetails("a", "", null, " b "))
+                ("\u2068a\u2069  ·  \u2068b\u2069")
+                        .equals(QuranLogic.joinDetails("a", "", null, " b "))
                 && "".equals(QuranLogic.joinDetails("", null)));
-        check("download path safe + padded",
-                "muhammad-minshawi/r4/002.mp3".equals(
-                    QuranLogic.downloadRelPath("muhammad-minshawi/r4", 2))
-                && !QuranLogic.downloadRelPath("../etc/passwd", 1)
-                    .contains(".."));
+        check("bidi isolate wraps Arabic and Latin parts",
+                "\u2068حفص عن عاصم\u2069".equals(
+                        QuranLogic.isolate(" حفص عن عاصم "))
+                && "".equals(QuranLogic.isolate(null))
+                && "".equals(QuranLogic.isolate("  ")));
+        check("mixed meta line keeps parts isolated",
+                QuranLogic.joinDetails("Ibrahim Al-Akdar",
+                        "1 recitation", "حفص عن عاصم",
+                        "114 surahs recorded")
+                        .equals("\u2068Ibrahim Al-Akdar\u2069  ·  "
+                                + "\u20681 recitation\u2069  ·  "
+                                + "\u2068حفص عن عاصم\u2069  ·  "
+                                + "\u2068114 surahs recorded\u2069"));
+        check("search still matches isolated text",
+                QuranLogic.matches("حفص",
+                        QuranLogic.joinDetails("Ibrahim", "حفص عن عاصم"))
+                && QuranLogic.matches("ibrahim",
+                        QuranLogic.joinDetails("Ibrahim Al-Akdar",
+                                "حفص عن عاصم")));
         check("archival style label",
                 "تسجيل قديم".equals(QuranLogic.styleLabel("archival")));
 
