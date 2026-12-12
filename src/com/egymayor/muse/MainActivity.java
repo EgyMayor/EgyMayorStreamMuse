@@ -95,7 +95,12 @@ public class MainActivity extends Activity {
     // Categories cache per (accounts|tab|allMode): shown instantly on
     // tab/account switch, then refreshed in background.
     private final java.util.Map<String, List<Cat>> catsCache =
-            new java.util.HashMap<>();
+            new java.util.LinkedHashMap<String, List<Cat>>(32, 0.75f, true) {
+                @Override protected boolean removeEldestEntry(
+                        java.util.Map.Entry<String, List<Cat>> e) {
+                    return size() > CacheLogic.CATS_CACHE_MAX;
+                }
+            };
     private final java.util.Map<String, Long> catsTotalCache =
             new java.util.HashMap<>();
     // User queries (category/tab/search/sort clicks) must never queue
@@ -158,7 +163,12 @@ public class MainActivity extends Activity {
             new java.util.HashMap<>();
     // Series episodes cached per series for the session.
     private final java.util.Map<String, List<Item>> episodeCache =
-            new java.util.HashMap<>();
+            new java.util.LinkedHashMap<String, List<Item>>(32, 0.75f, true) {
+                @Override protected boolean removeEldestEntry(
+                        java.util.Map.Entry<String, List<Item>> e) {
+                    return size() > CacheLogic.EPISODE_CACHE_MAX;
+                }
+            };
     private char[] pendingExportPass; // encrypted-export password, one use
 
     // Screen tracking for proper Back navigation (content views are
@@ -287,6 +297,28 @@ public class MainActivity extends Activity {
         stopPreview(true);
         Updater.onDestroy(this);
         super.onDestroy();
+    }
+
+    /** Memory pressure (competitors ignore this; LMK kills on
+     *  1-2GB boxes when switching apps): shed caches before the
+     *  system kills us. Selection/scroll state is never touched. */
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        int action = CacheLogic.trimAction(level);
+        if (action == CacheLogic.TRIM_NONE) return;
+        Posters.trimMemory(action == CacheLogic.TRIM_ALL);
+        if (action == CacheLogic.TRIM_ALL) {
+            episodeCache.clear();
+            catsCache.clear(); catsTotalCache.clear();
+            stopPreview(false);
+        }
+    }
+
+    @Override public void onLowMemory() {
+        super.onLowMemory();
+        Posters.trimMemory(true);
+        episodeCache.clear();
+        catsCache.clear(); catsTotalCache.clear();
     }
 
     // ---------- Back navigation ----------
@@ -2614,7 +2646,7 @@ public class MainActivity extends Activity {
     // update (that was the empty-list-on-account-switch bug).
     private volatile int uiGen;
     private boolean preserveNextBind; // background publish: keep scroll
-    private static final long REFRESH_TTL_MS = 6L * 60 * 60 * 1000;
+    private static final long REFRESH_TTL_MS = CacheLogic.ttlForKind(0);
 
     /** Account changed: clear filters, show DB lists NOW, refresh if stale. */
     private void onAccountSwitched() {
@@ -2781,7 +2813,7 @@ public class MainActivity extends Activity {
                         if (a.isM3u() && kind > 0) continue;
                         if (!forced.contains(a.id)
                                 && db.stageFresh(a.id, a.isM3u() ? -1 : kind,
-                                        REFRESH_TTL_MS)
+                                        CacheLogic.ttlForStage(a.isM3u(), kind))
                                 && db.hasData(a.id)) {
                             setProgress(a, STAGE_NAMES[kind]
                                     + " ✓ (fresh)");

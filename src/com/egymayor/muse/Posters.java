@@ -88,10 +88,16 @@ final class Posters {
     private static final ExecutorService PREFETCH = Executors.newSingleThreadExecutor();
     private static final Handler UI = new Handler(Looper.getMainLooper());
 
-    private static final long DISK_CAP_BYTES = StorageLogic.POSTER_CAP_BYTES;
-    private static final long DISK_TRIM_TO_BYTES = StorageLogic.POSTER_TRIM_TO_BYTES;
+    private static long diskCapBytes() {
+        try {
+            File d = diskDir;
+            long free = d == null ? 0 : new android.os.StatFs(
+                    d.getAbsolutePath()).getAvailableBytes();
+            return CacheLogic.posterDiskCap(free);
+        } catch (Exception e) { return StorageLogic.POSTER_CAP_BYTES; }
+    }
     private static final int MAX_DOWNLOAD_BYTES = 8 * 1024 * 1024;
-    private static final int MAX_PREFETCH = 30;
+    private static int maxPrefetch() { return CacheLogic.posterPrefetchMax(lowRam); }
     private static final long FAIL_RETRY_MS = 2L * 60 * 1000;      // transient
     private static final long FAIL_RETRY_404_MS = 30L * 60 * 1000; // gone
     /** Paused longer than this = scroll-end event was lost; resume anyway. */
@@ -115,11 +121,21 @@ final class Posters {
     private static final Map<String, Long> FAILED = new HashMap<>();
     private static boolean pendingCheckScheduled;
 
+    private static volatile boolean lowRam;
     private static int memCacheBytes() {
-        long heap = Runtime.getRuntime().maxMemory();
-        long want = Math.max(8L * 1024 * 1024,
-                Math.min(24L * 1024 * 1024, heap / 8));
-        return (int) want;
+        return CacheLogic.posterMemBytes(
+                Runtime.getRuntime().maxMemory(), lowRam);
+    }
+
+    /** Shed memory under pressure: half, or all + queues. */
+    static void trimMemory(boolean all) {
+        if (all) {
+            CACHE.evictAll();
+            synchronized (FAILED) { FAILED.clear(); }
+            synchronized (PENDING) { PENDING.clear(); }
+        } else {
+            CACHE.trimToSize(CACHE.maxSize() / 2);
+        }
     }
 
     /**
@@ -130,6 +146,13 @@ final class Posters {
     static void init(Context ctx) {
         if (ctx == null) return;
         appCtx = ctx.getApplicationContext();
+        try {
+            android.app.ActivityManager am = (android.app.ActivityManager)
+                    ctx.getSystemService(Context.ACTIVITY_SERVICE);
+            boolean lr = am != null && (am.isLowRamDevice()
+                    || am.getMemoryClass() <= 128);
+            if (lr != lowRam) { lowRam = lr; CACHE.resize(memCacheBytes()); }
+        } catch (Exception ignored) { }
         paused = false; // a fresh screen must not inherit a stuck pause
         try {
             String m = ctx.getSharedPreferences("muse", Context.MODE_PRIVATE)
@@ -236,7 +259,7 @@ final class Posters {
         if (urls == null || urls.isEmpty() || "Off".equals(mode())) return;
         int n = 0;
         for (String raw : urls) {
-            if (n >= MAX_PREFETCH) break;
+            if (n >= maxPrefetch()) break;
             String url = normalizeUrl(raw);
             if (url == null) continue;
             if (CACHE.get(url) != null || failedRecently(url)) continue;
@@ -469,7 +492,7 @@ final class Posters {
             }
             if (!tmp.renameTo(f)) { tmp.delete(); return; }
             addDiskBytes(data.length - old);
-            if (diskBytes.get() > DISK_CAP_BYTES)
+            if (diskBytes.get() > diskCapBytes())
                 PREFETCH.submit(Posters::measureAndTrim);
         } catch (Throwable t) {
             tmp.delete();
@@ -506,11 +529,12 @@ final class Posters {
             long total = 0;
             for (File f : files) if (f.isFile()) total += f.length();
             diskBytes.set(total);
-            if (total <= DISK_CAP_BYTES) return;
+            long cap = diskCapBytes();
+            if (total <= cap) return;
             Arrays.sort(files, (a, b) ->
                     Long.compare(a.lastModified(), b.lastModified()));
             for (File f : files) {
-                if (total <= DISK_TRIM_TO_BYTES) break;
+                if (total <= CacheLogic.posterDiskTrimTo(cap)) break;
                 long len = f.length();
                 if (f.delete()) total -= len;
             }
@@ -642,6 +666,10 @@ final class Posters {
             sample *= 2;
         o.inJustDecodeBounds = false;
         o.inSampleSize = sample;
+        // Opaque posters (JPEG) in RGB_565: half the memory,
+        // effectively doubles the cache. Alpha logos stay ARGB.
+        if ("image/jpeg".equals(o.outMimeType))
+            o.inPreferredConfig = Bitmap.Config.RGB_565;
         return BitmapFactory.decodeByteArray(data, 0, data.length, o);
     }
 

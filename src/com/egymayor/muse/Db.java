@@ -142,13 +142,23 @@ final class Db extends SQLiteOpenHelper {
         } catch (Exception ignored) { }
     }
 
+    private boolean lowRam() {
+        try {
+            android.app.ActivityManager am = (android.app.ActivityManager)
+                    appCtx.getSystemService(
+                            android.content.Context.ACTIVITY_SERVICE);
+            return am != null && (am.isLowRamDevice()
+                    || am.getMemoryClass() <= 128);
+        } catch (Exception e) { return false; }
+    }
+
     @Override public void onConfigure(SQLiteDatabase db) {
         db.enableWriteAheadLogging();
         // Bulk-import friendly, still crash-safe with WAL.
         pragma(db, "PRAGMA synchronous=NORMAL");
         pragma(db, "PRAGMA temp_store=MEMORY");
-        pragma(db, "PRAGMA cache_size=-8000"); // ~8 MB page cache
-        pragma(db, "PRAGMA mmap_size=67108864");
+        pragma(db, "PRAGMA cache_size=" + CacheLogic.dbCacheKb(lowRam()));
+        pragma(db, "PRAGMA mmap_size=" + CacheLogic.dbMmapBytes(lowRam()));
         pragma(db, "PRAGMA busy_timeout=8000"); // 30s turned contention into freezes
         // Freed pages must be returnable (see reclaim()); on an
         // existing DB this only takes effect after the one-time

@@ -20,6 +20,7 @@ import java.util.Random;
      src/com/egymayor/muse/AspectLogic.java \
      src/com/egymayor/muse/StorageLogic.java \
      src/com/egymayor/muse/HangLogic.java \
+     src/com/egymayor/muse/CacheLogic.java \
      src/com/egymayor/muse/Qr.java \
  *     tests/LogicTest.java
  *   java -cp /tmp/muse-test com.egymayor.muse.LogicTest
@@ -1125,6 +1126,30 @@ public final class LogicTest {
         check("qr data codewords v1/v10 M",
                 Qr.numDataCodewords(1) == 16
                 && Qr.numDataCodewords(10) == 216);
+
+        System.out.println("CacheLogic (caching/memory v0.9.39)");
+        check("ttl live 6h vod/series 24h m3u 6h",
+                CacheLogic.ttlForKind(0) == 6 * CacheLogic.HOUR
+                && CacheLogic.ttlForKind(1) == 24 * CacheLogic.HOUR
+                && CacheLogic.ttlForKind(2) == 24 * CacheLogic.HOUR
+                && CacheLogic.ttlForStage(true, 1) == 6 * CacheLogic.HOUR);
+        check("poster mem low-ram smaller",
+                CacheLogic.posterMemBytes(512L*1024*1024, false) == 24*1024*1024
+                && CacheLogic.posterMemBytes(512L*1024*1024, true) == 12*1024*1024
+                && CacheLogic.posterMemBytes(32L*1024*1024, true) == 4*1024*1024);
+        check("poster disk cap by free space",
+                CacheLogic.posterDiskCap(100L*1024*1024) == 8L*1024*1024
+                && CacheLogic.posterDiskCap(1024L*1024*1024) == 16L*1024*1024
+                && CacheLogic.posterDiskCap(8L*1024*1024*1024) == 32L*1024*1024
+                && CacheLogic.posterDiskTrimTo(32L*1024*1024) == 24L*1024*1024);
+        check("trim actions + db low-ram",
+                CacheLogic.trimAction(5) == CacheLogic.TRIM_NONE
+                && CacheLogic.trimAction(20) == CacheLogic.TRIM_HALF
+                && CacheLogic.trimAction(40) == CacheLogic.TRIM_ALL
+                && CacheLogic.trimAction(80) == CacheLogic.TRIM_ALL
+                && CacheLogic.dbCacheKb(true) == -4000
+                && CacheLogic.dbMmapBytes(true) < CacheLogic.dbMmapBytes(false)
+                && CacheLogic.posterPrefetchMax(true) < CacheLogic.posterPrefetchMax(false));
 
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");
