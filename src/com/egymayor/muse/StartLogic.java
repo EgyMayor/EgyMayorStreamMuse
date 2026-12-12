@@ -46,6 +46,103 @@ final class StartLogic {
         return SPEEDS[cycleIndex(speedIndex(speed), 1, SPEEDS.length)];
     }
 
+    // ---- merged Size + Columns picker (Ahmed: list 1 to 10,
+    // NOT cyclic: D-pad stops at both ends, no wrap) -------------
+    /** Columns are exactly 1..10 in the picker. */
+    static int clampCols(int v) { return v < 1 ? 1 : v > 10 ? 10 : v; }
+
+    /** Effective columns: stored 1..10 wins; legacy Auto (0/other)
+     *  maps from UI size (S=5, M=4, L=3) as before. */
+    static int effectiveCols(int stored, String uiSize) {
+        if (stored >= 1 && stored <= 10) return stored;
+        return "S".equals(uiSize) ? 5 : "L".equals(uiSize) ? 3 : 4;
+    }
+
+    /** Non-cyclic step: stops at first/last, never wraps. */
+    static int clampedIndex(int current, int delta, int count) {
+        if (count <= 0) return -1;
+        int n = current + delta;
+        return n < 0 ? 0 : n >= count ? count - 1 : n;
+    }
+
+    // ---- live preview-first press (Ahmed) ------------------------
+    static final int PRESS_PREVIEW = 1;
+    static final int PRESS_FULLSCREEN = 2;
+
+    /**
+     * First press on a live channel plays it in the preview pane;
+     * pressing the SAME channel again goes fullscreen. Hover/focus
+     * preview alone does not count as the first press, and remote
+     * OK, mouse click and touch all follow this same rule.
+     * pressedKey = channel whose first press already previewed.
+     */
+    static int livePressAction(String pressedKey, String key) {
+        return key != null && key.equals(pressedKey)
+                ? PRESS_FULLSCREEN : PRESS_PREVIEW;
+    }
+
+    // ---- player bars + seek buttons ------------------------------
+    /** Seek-button target clamped to [0, duration] (duration<=0: only >=0). */
+    static long seekTargetMs(long posMs, long deltaMs, long durMs) {
+        long t = Math.max(0, posMs + deltaMs);
+        return durMs > 0 ? Math.min(t, durMs) : t;
+    }
+
+    /** 0..100 percent for a value/max pair (volume bar). */
+    static int percentOf(int value, int max) {
+        if (max <= 0) return 0;
+        int p = Math.round(100f * value / max);
+        return p < 0 ? 0 : p > 100 ? 100 : p;
+    }
+
+    /** Stream volume step nearest to a 0..100 percent. */
+    static int volumeForPercent(int percent, int max) {
+        if (max <= 0) return 0;
+        int p = percent < 0 ? 0 : percent > 100 ? 100 : percent;
+        return Math.round(p * max / 100f);
+    }
+
+    /** Brightness percent clamped 1..100 (never a black screen). */
+    static int clampBrightnessPercent(int p) {
+        return p < 1 ? 1 : p > 100 ? 100 : p;
+    }
+
+    // ---- auto-reconnect (all media) ------------------------------
+    static final int MAX_RECONNECTS = 8;
+
+    /** Backoff 1/2/4/8/15s capped + deterministic jitter 0..499ms. */
+    static long reconnectDelayMs(int attempt, long jitterSeed) {
+        long[] steps = {1000, 2000, 4000, 8000, 15000};
+        int i = attempt < 1 ? 0 : Math.min(attempt - 1, steps.length - 1);
+        long jitter = Math.abs(jitterSeed % 500);
+        return steps[i] + jitter;
+    }
+
+    static boolean shouldReconnect(int reconnects, boolean userPaused,
+            boolean gaveUp) {
+        return !userPaused && !gaveUp && reconnects < MAX_RECONNECTS;
+    }
+
+    /** Transient failures must not mark a channel dead. */
+    static boolean isTransientWhy(String why) {
+        if (why == null) return true;
+        String w = why.toLowerCase(java.util.Locale.US);
+        return w.contains("network") || w.contains("timed out")
+                || w.contains("timeout") || w.contains("connection")
+                || w.contains("stall") || w.contains("ended")
+                || w.contains("behind the live window")
+                || w.contains("unreachable") || w.contains("reset")
+                || w.contains("eof") || w.contains("http error");
+    }
+
+    /** Position to resume after a drop: VOD/Quran keep position,
+     *  live/radio rejoin at the live edge (0). */
+    static long reconnectResumeMs(boolean live, long posMs,
+            long pendingMs) {
+        if (live) return 0;
+        return pendingMs > 0 ? pendingMs : Math.max(0, posMs);
+    }
+
     // ---- buffer policy ----------------------------------------------
     /**
      * LoadControl durations {minBufferMs, maxBufferMs,

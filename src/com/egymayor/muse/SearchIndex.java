@@ -10,6 +10,7 @@ import java.util.List;
 final class SearchIndex {
     static List<String> tokenize(String s) {
         List<String> out = new ArrayList<>();
+        if (s == null) return out;
         StringBuilder cur = new StringBuilder();
         for (int i = 0; i < s.length(); i++) {
             char c = normalize(s.charAt(i));
@@ -22,6 +23,7 @@ final class SearchIndex {
     }
 
     static String normalize(String s) {
+        if (s == null) return "";
         StringBuilder b = new StringBuilder(s.length());
         for (int i = 0; i < s.length(); i++) {
             char c = normalize(s.charAt(i));

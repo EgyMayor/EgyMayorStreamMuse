@@ -65,7 +65,7 @@ public class MainActivity extends Activity {
     private String pendingBindStatus; // e.g. "%d result(s) for ..." after bind
     private ListView catList, itemList;
     private android.widget.GridView itemGrid;
-    private Button sortBtn, viewBtn, gridBtn;
+    private Button sortBtn, viewBtn, gridBtn; // gridBtn = merged Size+Columns
     private EditText search;
     private int tab; // 0 live 1 movies 2 series 3 favourites
     // Stable identity: adapters bind to this list once and are only
@@ -143,7 +143,6 @@ public class MainActivity extends Activity {
     private boolean pinUnlockedThisSession;
     // Enter in search = search every account until the query is cleared.
     private boolean searchAllAccounts;
-    private Button sizeBtn;
     private String posterMode = "Idle";
     // Failure banner state (per-account, announced once per load).
     private LinearLayout bannerRow;
@@ -559,6 +558,7 @@ public class MainActivity extends Activity {
     private String previewScheduledKey = ""; // hover/focus preview pending
     private boolean previewMuted = true;
     private int previewFmt;
+    private int previewRetries;
     private final Runnable previewStart = () -> {
         if (previewItem != null) startPreview(previewItem);
     };
@@ -569,7 +569,7 @@ public class MainActivity extends Activity {
 
     private void schedulePreview(Item it) {
         if (!previewEnabled() || screen != SCR_HOME || tab != 0
-                || it == null || it.kind != 0) return;
+                || it == null || it.kind != 0 || itemLocked(it)) return;
         if (it.key().equals(previewKey) && previewPlayer != null
                 && previewPlayer.isPlaying()) return;
         previewItem = it;
@@ -580,7 +580,8 @@ public class MainActivity extends Activity {
 
     private void startPreview(Item it) {
         if (!previewEnabled() || screen != SCR_HOME || tab != 0
-                || previewBox == null) return;
+                || previewBox == null || itemLocked(it)) return;
+        if (!it.key().equals(previewKey)) previewRetries = 0;
         previewItem = it;
         previewKey = it.key();
         previewScheduledKey = "";
@@ -632,10 +633,24 @@ public class MainActivity extends Activity {
                             return;
                         // Live fallback: HLS -> TS, then give up quietly.
                         if (previewItem != null && previewFmt == 0
-                                && previewItem.url != null
-                                && previewItem.url.isEmpty()) {
+                                && (previewItem.url == null
+                                || previewItem.url.isEmpty()
+                                || previewItem.url.endsWith(".m3u8"))) {
                             previewFmt = 1;
                             playPreviewUrl(previewItem);
+                        } else if (previewItem != null
+                                && previewRetries < 3) {
+                            // Auto-reconnect preview with backoff.
+                            previewRetries++;
+                            Item it = previewItem;
+                            if (previewTitle != null) previewTitle.setText(
+                                    it.name + "  ·  reconnecting preview…");
+                            ui.postDelayed(() -> {
+                                if (it.key().equals(previewKey)
+                                        && screen == SCR_HOME && tab == 0)
+                                    playPreviewUrl(it);
+                            }, StartLogic.reconnectDelayMs(
+                                    previewRetries, System.nanoTime()));
                         } else if (previewTitle != null && previewItem != null) {
                             previewTitle.setText(previewItem.name
                                     + "  ·  preview unavailable"
@@ -714,6 +729,14 @@ public class MainActivity extends Activity {
         super.onResume();
         Posters.setPaused(false);
         if (screen == SCR_HOME) {
+            // Favourite/resume/continue may have changed in player.
+            if (catAdapterInst != null)
+                catAdapterInst.notifyDataSetChanged();
+            if (itemAdapterInst != null)
+                itemAdapterInst.notifyDataSetChanged();
+            if (gridAdapterInst != null)
+                gridAdapterInst.notifyDataSetChanged();
+            refreshStatusLine(null, progressSummary());
         }
         Updater.onResume(this); // restore blocking update box if needed
         new Updater(this).resumeCheck(); // re-check if last check >15 min old
@@ -907,7 +930,7 @@ public class MainActivity extends Activity {
                 previewItem = null; previewClickKey = "";
                 updatePreviewColumn();
                 if (viewBtn != null) viewBtn.setText(viewLabel());
-                if (gridBtn != null) gridBtn.setText(gridColsLabel());
+                if (gridBtn != null) gridBtn.setText(sizeColsLabel());
                 refreshStatusLine(null, progressSummary());
                 // Drop the previous section's categories NOW: until
                 // the new ones land, a click/focus must not select a
@@ -963,46 +986,16 @@ public class MainActivity extends Activity {
             bindItems(true, false);
         });
         bar.addView(viewBtn, barLp(1.55f, 6));
-        // Grid size, per section (grid_cols_<tab>, 0 = Auto from the
-        // S/M/L UI size). Click cycles Auto->3..8->Auto and applies
-        // immediately; in List view the first click switches this
-        // section to Grid. Long-press resets to Auto. A plain Button,
-        // so remote OK, mouse click and touch all work the same.
-        gridBtn = headerBtn(gridColsLabel());
+        // Merged Size + Columns in ONE button (Ahmed): label shows
+        // both, e.g. "Size: L \u00b7 Columns: 8". Tap opens one picker:
+        // Size S/M/L and Columns listed 1 to 10, NOT cyclic (D-pad
+        // stops at both ends). Per-section columns pref
+        // grid_cols_<tab> (1-10; legacy 0=Auto maps from UI size).
+        gridBtn = headerBtn(sizeColsLabel());
         gridBtn.setId(View.generateViewId());
         gridBtn.setNextFocusDownId(idItemList);
-        gridBtn.setOnClickListener(v -> {
-            if (!isGrid()) {
-                store.setSetting("view_" + tab, "Grid");
-            } else {
-                int cur = gridColsSetting(tab);
-                int next = cur == 0 ? 3 : cur >= 8 ? 0 : cur + 1;
-                store.setSetting("grid_cols_" + tab, String.valueOf(next));
-            }
-            gridBtn.setText(gridColsLabel());
-            bindItems(true, false);
-        });
-        gridBtn.setOnLongClickListener(v -> {
-            store.setSetting("grid_cols_" + tab, "0");
-            gridBtn.setText(gridColsLabel());
-            bindItems(true, false);
-            Toast.makeText(this, "Columns: Auto", Toast.LENGTH_SHORT).show();
-            return true;
-        });
-        bar.addView(gridBtn, barLp(1.6f, 6));
-        sizeBtn = headerBtn("Size: " + uiSize());
-        sizeBtn.setId(View.generateViewId());
-        sizeBtn.setNextFocusDownId(idItemList);
-        sizeBtn.setOnClickListener(v -> {
-            String next = "S".equals(uiSize()) ? "M"
-                    : "M".equals(uiSize()) ? "L" : "S";
-            store.setSetting("ui_size", next); cachedUiSize = null;
-            sizeBtn.setText("Size: " + next);
-            bindItems(true, false);
-            if (catList != null && catAdapterInst != null)
-                catAdapterInst.notifyDataSetChanged();
-        });
-        bar.addView(sizeBtn, barLp(1.05f, 6));
+        gridBtn.setOnClickListener(v -> sizeColsDialog(false));
+        bar.addView(gridBtn, barLp(2.65f, 6));
         sortBtn = headerBtn(sortLabel());
         sortBtn.setId(idSort);
         sortBtn.setContentDescription(sortLabel());
@@ -1177,8 +1170,10 @@ public class MainActivity extends Activity {
             if (previewPlayer != null)
                 previewPlayer.setVolume(previewMuted ? 0f : 1f);
             previewMute.setText(previewMuted ? "Unmute" : "Mute");
-            if (previewItem != null) startPreview(previewItem);
+            // No startPreview: toggling sound must not restart it.
         });
+        Button previewFull = Ui.button(this, "Fullscreen");
+        previewFull.setOnClickListener(v -> previewToFullscreen());
         android.widget.FrameLayout.LayoutParams mub =
                 new android.widget.FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1186,14 +1181,24 @@ public class MainActivity extends Activity {
                         Gravity.BOTTOM | Gravity.END);
         mub.rightMargin = Ui.dp(this, 12); mub.bottomMargin = Ui.dp(this, 12);
         previewBox.addView(previewMute, mub);
+        android.widget.FrameLayout.LayoutParams fub =
+                new android.widget.FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.BOTTOM | Gravity.START);
+        fub.leftMargin = Ui.dp(this, 12); fub.bottomMargin = Ui.dp(this, 12);
+        previewBox.addView(previewFull, fub);
         previewBox.setFocusable(true);
-        previewBox.setOnClickListener(v -> {
-            if (previewItem != null) {
-                Item it = previewItem;
-                // No stopPreview: playInternal hands the running
-                // player over to fullscreen (carry-over).
-                open(it, baseOffset + Math.max(0, shown.indexOf(it)));
+        previewBox.setOnClickListener(v -> previewToFullscreen());
+        previewBox.setOnKeyListener((v, key, ev) -> {
+            if (ev.getAction() == KeyEvent.ACTION_DOWN
+                    && (key == KeyEvent.KEYCODE_DPAD_CENTER
+                    || key == KeyEvent.KEYCODE_ENTER
+                    || key == KeyEvent.KEYCODE_NUMPAD_ENTER)) {
+                previewToFullscreen();
+                return true;
             }
+            return false;
         });
         previewTitle.setText("Select a channel to preview"
                 + "  ·  OK / click again for fullscreen");
@@ -1259,7 +1264,8 @@ public class MainActivity extends Activity {
         previewCol.addView(previewBox, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, previewHdp)));
         TextView previewHint = Ui.text(this,
-                "Preview plays muted. OK / click the picture for fullscreen.",
+                "First press previews here. Press the same channel again,\n"
+                + "or Fullscreen / Enter on the picture, for fullscreen.",
                 12, Ui.FAINT, false);
         LinearLayout.LayoutParams phlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1505,8 +1511,9 @@ public class MainActivity extends Activity {
                 "Search series"};
         // Sample hint carries the search scope; Enter widens a
         // single-account search to every account.
-        String scope = allMode ? " (Enter: all accounts)"
-                : acct != null ? " (" + acct.name + ")" : "";
+        String scope = allMode ? " (all accounts)"
+                : acct != null ? " (" + acct.name
+                        + " · Enter: all accounts)" : "";
         search.setHint(selSpecial == 1 ? "Search favourites"
                 : selSpecial == 2 ? "Search continue"
                 : hints[Math.min(tab, 2)] + scope);
@@ -1552,7 +1559,7 @@ public class MainActivity extends Activity {
 
     private String uiSize() {
         // Cached: this ran (via uiScale/scaledDp) several times per
-        // row bind. Invalidated where ui_size is written (sizeBtn /
+        // row bind. Invalidated where ui_size is written (merged Size+Columns button /
         // settings), which set cachedUiSize = null.
         if (cachedUiSize != null) return cachedUiSize;
         String v = store.setting("ui_size", "M");
@@ -1612,25 +1619,183 @@ public class MainActivity extends Activity {
         return "Grid".equals(store.setting("view_" + tab, def));
     }
 
-    /** Persisted grid columns for a section: 0 = Auto, else 3-8. */
+    /** Persisted grid columns for a section: 1-10, 0 = legacy Auto. */
     private int gridColsSetting(int t) {
         try {
             int v = Integer.parseInt(store.setting("grid_cols_" + t, "0"));
-            return v >= 3 && v <= 8 ? v : 0;
+            return v >= 1 && v <= 10 ? v : 0;
         } catch (Exception e) { return 0; }
     }
 
-    /** Effective grid columns: per-section choice, else Auto from
-     *  the S/M/L UI size (S=5, M=4, L=3) as before. */
+    /** Effective grid columns 1-10: per-section choice, else legacy
+     *  Auto mapped from the S/M/L UI size (S=5, M=4, L=3). */
     private int gridCols() {
-        int v = gridColsSetting(tab);
-        if (v >= 3) return v;
-        return "S".equals(uiSize()) ? 5 : "L".equals(uiSize()) ? 3 : 4;
+        return StartLogic.effectiveCols(gridColsSetting(tab), uiSize());
     }
 
-    private String gridColsLabel() {
-        int v = gridColsSetting(tab);
-        return "Columns: " + (v == 0 ? "Auto" : String.valueOf(v));
+    private int gridColsFor(int t) {
+        return StartLogic.effectiveCols(gridColsSetting(t), uiSize());
+    }
+
+    /** Merged button label, e.g. "Size: L \u00b7 Columns: 8". */
+    private String sizeColsLabel() {
+        return "Size: " + uiSize() + " \u00b7 Columns: " + gridCols();
+    }
+
+    /**
+     * Merged Size + Columns picker (Ahmed): Size S/M/L on the left,
+     * Columns listed 1 to 10 on the right. NOT cyclic: D-pad Up on
+     * the first item and Down on the last item stay put (explicit
+     * self focus targets at both ends) \u2014 no wrap, unlike the
+     * other menus. Mouse/touch click and remote OK apply at once
+     * and persist; the dialog stays open so both can be changed,
+     * Back/Close leaves. Current values are marked \u25cf.
+     */
+    private void sizeColsDialog(boolean quran) {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.HORIZONTAL);
+        root.setBackgroundColor(Ui.BG);
+        Ui.pad(root, this, 16);
+        LinearLayout sizeCol = new LinearLayout(this);
+        sizeCol.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout colsCol = new LinearLayout(this);
+        colsCol.setOrientation(LinearLayout.VERTICAL);
+        TextView sizeTitle = Ui.text(this, "Size", 16, Ui.TXT, true);
+        sizeCol.addView(sizeTitle);
+        TextView colsTitle = Ui.text(this, "Columns (1 to 10)", 16,
+                Ui.TXT, true);
+        colsCol.addView(colsTitle);
+        String[] sizes = {"S", "M", "L"};
+        String[] sizeNames = {"Size: S (small)", "Size: M (medium)",
+                "Size: L (large)"};
+        Button[] sizeBtns = new Button[3];
+        Button[] colBtns = new Button[10];
+        Runnable[] refresh = new Runnable[1];
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            Button b = Ui.button(this, sizeNames[i]);
+            b.setId(View.generateViewId());
+            b.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+            b.setOnClickListener(v -> {
+                store.setSetting("ui_size", sizes[idx]);
+                cachedUiSize = null;
+                if (quran) {
+                    if (quranColsBtn != null)
+                        quranColsBtn.setText(quranSizeColsLabel());
+                    if (quranAdapter != null)
+                        quranAdapter.notifyDataSetChanged();
+                    if (quranGridAdapter != null)
+                        quranGridAdapter.notifyDataSetChanged();
+                    if (quranCatAdapter != null)
+                        quranCatAdapter.notifyDataSetChanged();
+                } else {
+                    if (gridBtn != null)
+                        gridBtn.setText(sizeColsLabel());
+                    bindItems(true, false);
+                    if (catList != null && catAdapterInst != null)
+                        catAdapterInst.notifyDataSetChanged();
+                }
+                refresh[0].run();
+            });
+            sizeBtns[i] = b;
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    Ui.dp(this, 190), Ui.dp(this, 44));
+            lp.topMargin = Ui.dp(this, 6);
+            sizeCol.addView(b, lp);
+        }
+        TextView hint = Ui.text(this,
+                "Applies at once.\nBack or Close when done.",
+                12, Ui.DIM, false);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+                Ui.dp(this, 190), ViewGroup.LayoutParams.WRAP_CONTENT);
+        hlp.topMargin = Ui.dp(this, 14);
+        sizeCol.addView(hint, hlp);
+        for (int c = 1; c <= 10; c++) {
+            final int cols = c;
+            Button b = Ui.button(this, "Columns: " + c);
+            b.setId(View.generateViewId());
+            b.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+            b.setOnClickListener(v -> {
+                if (quran) {
+                    store.setSetting("quran_cols", String.valueOf(cols));
+                    if (!quranIsGrid()) {
+                        store.setSetting("quran_view", "Grid");
+                        if (quranViewBtn != null)
+                            quranViewBtn.setText(quranViewLabel());
+                    }
+                    if (quranColsBtn != null)
+                        quranColsBtn.setText(quranSizeColsLabel());
+                    quranBindRows(false);
+                } else {
+                    store.setSetting("grid_cols_" + tab,
+                            String.valueOf(cols));
+                    if (!isGrid()) {
+                        store.setSetting("view_" + tab, "Grid");
+                        if (viewBtn != null)
+                            viewBtn.setText(viewLabel());
+                    }
+                    if (gridBtn != null)
+                        gridBtn.setText(sizeColsLabel());
+                    bindItems(true, false);
+                }
+                refresh[0].run();
+            });
+            colBtns[c - 1] = b;
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    Ui.dp(this, 190), Ui.dp(this, 40));
+            lp.topMargin = Ui.dp(this, 4);
+            colsCol.addView(b, lp);
+        }
+        // NOT cyclic: first item Up -> itself, last item Down ->
+        // itself, in both lists. Left/Right move between lists.
+        for (int i = 0; i < 3; i++) {
+            sizeBtns[i].setNextFocusUpId(
+                    sizeBtns[Math.max(0, i - 1)].getId());
+            if (i < 2) sizeBtns[i].setNextFocusDownId(
+                    sizeBtns[i + 1].getId());
+            sizeBtns[i].setNextFocusRightId(
+                    colBtns[Math.min(9, i)].getId());
+            sizeBtns[i].setNextFocusLeftId(sizeBtns[i].getId());
+        }
+        for (int i = 0; i < 10; i++) {
+            colBtns[i].setNextFocusUpId(
+                    colBtns[Math.max(0, i - 1)].getId());
+            if (i < 9) colBtns[i].setNextFocusDownId(
+                    colBtns[i + 1].getId());
+            // last item Down: no self trap, Close is reachable;
+            // still non-cyclic (never wraps to first).
+            colBtns[i].setNextFocusLeftId(
+                    sizeBtns[Math.min(2, i)].getId());
+            // Right: no self trap (Close reachable), no wrap.
+        }
+        refresh[0] = () -> {
+            for (int i = 0; i < 3; i++)
+                sizeBtns[i].setText((sizes[i].equals(uiSize())
+                        ? "\u25cf " : "") + sizeNames[i]);
+            int cur = quran ? quranCols() : gridCols();
+            for (int c = 1; c <= 10; c++)
+                colBtns[c - 1].setText((c == cur ? "\u25cf " : "")
+                        + "Columns: " + c);
+        };
+        refresh[0].run();
+        root.addView(sizeCol);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.leftMargin = Ui.dp(this, 18);
+        root.addView(colsCol, clp);
+        android.widget.ScrollView scroll =
+                new android.widget.ScrollView(this);
+        scroll.setBackgroundColor(Ui.BG);
+        scroll.addView(root);
+        AlertDialog d = new AlertDialog.Builder(this)
+                .setTitle("Size \u00b7 Columns")
+                .setView(scroll)
+                .setPositiveButton("Close", null)
+                .create();
+        d.show();
+        int cur = quran ? quranCols() : gridCols();
+        colBtns[StartLogic.clampCols(cur) - 1].requestFocus();
     }
 
     private String sortLabel() {
@@ -1648,9 +1813,7 @@ public class MainActivity extends Activity {
         StringBuilder sb = new StringBuilder();
         for (int t = 0; t < 3; t++) {
             if (t > 0) sb.append(" · ");
-            int v = gridColsSetting(t);
-            sb.append(names[t]).append(' ')
-              .append(v == 0 ? "Auto" : String.valueOf(v));
+            sb.append(names[t]).append(' ').append(gridColsFor(t));
         }
         return sb.toString();
     }
@@ -2163,7 +2326,8 @@ public class MainActivity extends Activity {
             if (serverProgress.isEmpty()) return "";
             int ready = 0;
             for (String v : serverProgress.values())
-                if (v.endsWith(": ready")) ready++;
+                if (v.contains(": ready") || v.contains(": failed"))
+                    ready++;
             if (ready >= serverProgress.size()) return ""; // collapsed
             return "updating " + ready + "/" + serverProgress.size()
                     + " servers ready";
@@ -3190,7 +3354,7 @@ public class MainActivity extends Activity {
                 : firstChild.getTop() - visibleList.getPaddingTop();
         boolean grid = isGrid();
         if (viewBtn != null) viewBtn.setText(viewLabel());
-        if (gridBtn != null) gridBtn.setText(gridColsLabel());
+        if (gridBtn != null) gridBtn.setText(sizeColsLabel());
         int listVis = grid ? View.GONE : View.VISIBLE;
         if (itemList.getVisibility() != listVis)
             itemList.setVisibility(listVis);
@@ -3691,8 +3855,29 @@ public class MainActivity extends Activity {
         return itemAdapterInst;
     }
 
-    /** Click/tap/OK on an item. Live + preview on: first tap/click
-     *  previews, second tap/click (or remote OK) goes fullscreen. */
+    /** Preview pane -> fullscreen, carrying the running player
+     *  over (no restart). No preview yet: say so, never silent. */
+    private void previewToFullscreen() {
+        if (previewItem == null || previewKey.isEmpty()
+                || !previewItem.key().equals(previewKey)) {
+            Toast.makeText(this, "Select a channel first",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Item it = previewItem;
+        previewClickKey = "";
+        int pos = 0;
+        for (int i = 0; i < shown.size(); i++)
+            if (shown.get(i).key().equals(it.key())) { pos = i; break; }
+        // No stopPreview: playInternal hands the running player
+        // over to fullscreen (carry-over, no restart).
+        open(it, baseOffset + pos);
+    }
+
+    /** Click/tap/OK on an item. Live + preview on (Ahmed): FIRST
+     *  press plays in the preview pane, pressing the SAME channel
+     *  again goes fullscreen. Remote OK, mouse and touch alike;
+     *  hover/focus preview does not count as the first press. */
     private long lastPressAt;
     private String lastPressKey = "";
 
@@ -3711,36 +3896,41 @@ public class MainActivity extends Activity {
         // milliseconds: drop the synthetic duplicate (a human second
         // click, e.g. live preview -> fullscreen, is slower).
         long pressNow = System.currentTimeMillis();
-        if (pressNow - lastPressAt < 200
+        if (pressNow - lastPressAt < 120
                 && it.key().equals(lastPressKey)) return;
         lastPressAt = pressNow;
         lastPressKey = it.key();
         if (tab == 0 && it.kind == 0 && previewEnabled()) {
-            boolean okKey = System.currentTimeMillis() - lastOkKeyAt < 1500;
-            boolean alreadyPreviewing = it.key().equals(previewKey)
-                    && previewPlayer != null;
-            // Hover/focus already asked for this preview: a click now
-            // means "open it", not "preview it" (that read as the
-            // press doing nothing, then a slow second click).
-            boolean hoverPreview = it.key().equals(previewScheduledKey);
-            // Fullscreen IMMEDIATELY on: remote OK, a click/tap on
-            // the channel already previewing (hover/focus/click), or
-            // a second click on the channel a first click previewed.
-            // Only a first click on a not-yet-previewed channel
-            // previews — and it says so, so the press is never
-            // swallowed silently.
-            if (okKey || alreadyPreviewing || hoverPreview
-                    || it.key().equals(previewClickKey)) {
+            if (StartLogic.livePressAction(previewClickKey, it.key())
+                    == StartLogic.PRESS_FULLSCREEN) {
                 previewClickKey = "";
                 lastOkKeyAt = 0;
-                open(it, baseOffset + pos);
+                open(it, baseOffset + pos); // carry-over, no restart
+            } else if (itemLocked(it)) {
+                // PIN first; a correct PIN counts as the first
+                // press and previews (never previews locked).
+                askPin(it.cat, () -> {
+                    previewClickKey = it.key();
+                    if (status != null) setTextIfChanged(status,
+                            "Previewing " + it.name
+                            + " \u2014 press again for fullscreen");
+                    startPreview(it);
+                });
             } else {
                 ui.removeCallbacks(previewStart);
                 previewClickKey = it.key();
                 if (status != null) setTextIfChanged(status,
                         "Previewing " + it.name
-                        + " — press OK / click again for fullscreen");
-                startPreview(it);
+                        + " \u2014 press again for fullscreen");
+                // Already previewing from hover/focus: keep it
+                // playing, do not restart the stream.
+                boolean already = it.key().equals(previewKey)
+                        && previewPlayer != null;
+                if (!already) startPreview(it);
+                else if (previewTitle != null) previewTitle.setText(
+                        it.name + "  \u00b7  preview"
+                        + (previewMuted ? " (muted)" : "")
+                        + "  \u00b7  press again for fullscreen");
                 if (activeList().getSelectedItemPosition() != pos)
                     activeList().setSelection(pos);
             }
@@ -5152,27 +5342,34 @@ public class MainActivity extends Activity {
                 }));
     }
 
-    /** Settings: grid columns per section (Auto or 3-8), persisted
-     *  as grid_cols_<tab>; the main-screen Cols button cycles the
-     *  current section the same way. */
+    /** Settings: grid columns per section, listed 1 to 10 and
+     *  NOT cyclic (plain dialog, D-pad stops at both ends),
+     *  persisted as grid_cols_<tab>; the merged main-screen
+     *  Size \u00b7 Columns button sets the current section. */
     private void gridColsDialog() {
         String[] names = {"Live", "Movies", "Series"};
         String[] opts = new String[3];
-        for (int t = 0; t < 3; t++) {
-            int v = gridColsSetting(t);
-            opts[t] = names[t] + " grid columns: "
-                    + (v == 0 ? "Auto (UI size)" : String.valueOf(v));
-        }
+        for (int t = 0; t < 3; t++)
+            opts[t] = names[t] + " grid columns: " + gridColsFor(t);
         Ui.showCyclic(new AlertDialog.Builder(this).setTitle("Grid columns")
                 .setItems(opts, (d, w) -> {
-                    String[] vals = {"Auto", "3", "4", "5", "6", "7", "8"};
-                    Ui.showCyclic(new AlertDialog.Builder(this)
-                            .setTitle(names[w] + " grid columns")
-                            .setItems(vals, (d2, w2) -> {
-                                store.setSetting("grid_cols_" + w,
-                                        w2 == 0 ? "0" : vals[w2]);
-                                gridColsDialog();
-                            }));
+                    String[] vals = new String[10];
+                    for (int c = 1; c <= 10; c++)
+                        vals[c - 1] = "Columns: " + c;
+                    // Plain show(), not showCyclic: 1..10 stops at ends.
+                    new AlertDialog.Builder(this)
+                            .setTitle(names[w] + " grid columns (1 to 10)")
+                            .setSingleChoiceItems(vals,
+                                    gridColsFor(w) - 1, (d2, w2) -> {
+                                        store.setSetting("grid_cols_" + w,
+                                                String.valueOf(w2 + 1));
+                                        if (gridBtn != null)
+                                            gridBtn.setText(sizeColsLabel());
+                                        gridColsDialog();
+                                    })
+                            .setNegativeButton("Back",
+                                    (d2, w2) -> gridColsDialog())
+                            .show();
                 })
                 .setNegativeButton("Back", (d, w) -> settingsDialog()));
     }
@@ -5376,10 +5573,11 @@ public class MainActivity extends Activity {
                 .setPositiveButton("Unlock", (d, w) -> {
                     if (store.checkPin(in.getText().toString())) {
                         pinFailures = 0;
-                        pinUnlockedThisSession = true;
-                        // Only this category unlocks: unlocking one must
-                        // not expose every other locked category.
-                        if (catId != null) unlockedCatIds.add(catId);
+                        // Category unlock must not authorise PIN
+                        // change/removal in Settings: session flag
+                        // only for the settings (catId==null) path.
+                        if (catId == null) pinUnlockedThisSession = true;
+                        else unlockedCatIds.add(catId);
                         ok.run();
                     } else {
                         if (++pinFailures >= 5) {
@@ -5475,6 +5673,9 @@ public class MainActivity extends Activity {
     private ArrayAdapter<String[]> quranCatAdapter;
     private int quranSuppressPos = -1;
     private long quranSuppressAt, quranCatInputAt;
+    private boolean quranTouchDown; // press in progress: defer publish
+    private long quranLastPressAt;
+    private String quranLastPressKey = "";
 
     private void showQuran() {
         screen = SCR_QURAN;
@@ -5533,35 +5734,11 @@ public class MainActivity extends Activity {
             quranBindRows(false);
         });
         bar.addView(quranViewBtn, barLp(1.55f, 6));
-        quranColsBtn = headerBtn(quranColsLabel());
+        // Merged Size + Columns, same as home (1-10, not cyclic).
+        quranColsBtn = headerBtn(quranSizeColsLabel());
         quranColsBtn.setNextFocusDownId(idItemList);
-        quranColsBtn.setOnClickListener(v -> {
-            if (!quranIsGrid()) {
-                store.setSetting("quran_view", "Grid");
-                quranViewBtn.setText(quranViewLabel());
-            } else {
-                int cur = quranColsSetting();
-                int next = cur == 0 ? 3 : cur >= 8 ? 0 : cur + 1;
-                store.setSetting("quran_cols", String.valueOf(next));
-            }
-            quranColsBtn.setText(quranColsLabel());
-            quranBindRows(false);
-        });
-        bar.addView(quranColsBtn, barLp(1.6f, 6));
-        Button sizeB = headerBtn("Size: " + uiSize());
-        sizeB.setNextFocusDownId(idItemList);
-        sizeB.setOnClickListener(v -> {
-            String next = "S".equals(uiSize()) ? "M"
-                    : "M".equals(uiSize()) ? "L" : "S";
-            store.setSetting("ui_size", next); cachedUiSize = null;
-            sizeB.setText("Size: " + next);
-            if (quranAdapter != null) quranAdapter.notifyDataSetChanged();
-            if (quranGridAdapter != null)
-                quranGridAdapter.notifyDataSetChanged();
-            if (quranCatAdapter != null)
-                quranCatAdapter.notifyDataSetChanged();
-        });
-        bar.addView(sizeB, barLp(1.05f, 6));
+        quranColsBtn.setOnClickListener(v -> sizeColsDialog(true));
+        bar.addView(quranColsBtn, barLp(2.65f, 6));
         quranSortBtn = headerBtn(quranSortLabel());
         quranSortBtn.setId(idSort);
         quranSortBtn.setNextFocusDownId(idItemList);
@@ -5721,10 +5898,18 @@ public class MainActivity extends Activity {
             quranCatInputAt = System.currentTimeMillis();
             quranSelectCat(pos);
         });
-        quranCatList.setOnTouchListener((v, e) -> {
+        android.view.View.OnTouchListener quranPressTrack = (v, e) -> {
             quranCatInputAt = System.currentTimeMillis();
+            int a = e.getActionMasked();
+            if (a == MotionEvent.ACTION_DOWN) quranTouchDown = true;
+            else if (a == MotionEvent.ACTION_UP
+                    || a == MotionEvent.ACTION_CANCEL)
+                quranTouchDown = false;
             return false;
-        });
+        };
+        quranCatList.setOnTouchListener(quranPressTrack);
+        quranItemList.setOnTouchListener(quranPressTrack);
+        quranGrid.setOnTouchListener(quranPressTrack);
         quranCatList.setOnKeyListener((v, code, e) -> {
             if (e.getAction() == KeyEvent.ACTION_DOWN
                     && (code == KeyEvent.KEYCODE_DPAD_UP
@@ -5810,19 +5995,16 @@ public class MainActivity extends Activity {
     private int quranColsSetting() {
         try {
             int v = Integer.parseInt(store.setting("quran_cols", "0"));
-            return v >= 3 && v <= 8 ? v : 0;
+            return v >= 1 && v <= 10 ? v : 0;
         } catch (Exception e) { return 0; }
     }
 
     private int quranCols() {
-        int v = quranColsSetting();
-        if (v >= 3) return v;
-        return "S".equals(uiSize()) ? 5 : "L".equals(uiSize()) ? 3 : 4;
+        return StartLogic.effectiveCols(quranColsSetting(), uiSize());
     }
 
-    private String quranColsLabel() {
-        int v = quranColsSetting();
-        return "Columns: " + (v == 0 ? "Auto" : String.valueOf(v));
+    private String quranSizeColsLabel() {
+        return "Size: " + uiSize() + " \u00b7 Columns: " + quranCols();
     }
 
     private String quranSortLabel() {
@@ -5894,8 +6076,19 @@ public class MainActivity extends Activity {
                     quranFetchFailed = false;
                     quranCat = cat;
                     if (screen == SCR_QURAN) {
-                        quranBindCats();
-                        quranRebuildRows(false);
+                        // Publish must not rebind under a press in
+                        // progress (cancels the click, as on home).
+                        if (quranTouchDown) {
+                            ui.postDelayed(() -> {
+                                if (screen == SCR_QURAN) {
+                                    quranBindCats();
+                                    quranRebuildRows(false);
+                                }
+                            }, 300);
+                        } else {
+                            quranBindCats();
+                            quranRebuildRows(false);
+                        }
                         Toast.makeText(this, "MP3Quran updated: "
                                 + cat.reciters.size() + " reciters · "
                                 + cat.radios.size() + " radios",
@@ -6105,6 +6298,7 @@ public class MainActivity extends Activity {
         quranReciter = null;
         quranRecitation = null;
         quranListSel = 0;
+        quranSearchGen++; // drop watcher delayed rebuild
         if (quranSearch != null && quranSearch.getText().length() > 0)
             quranSearch.setText("");
         quranBindCats(); // instant red highlight move
@@ -6551,6 +6745,15 @@ public class MainActivity extends Activity {
     private void quranRowClicked(int pos) {
         if (pos < 0 || pos >= quranRows.size()) return;
         QRow r = quranRows.get(pos);
+        // Row click + AdapterView click for ONE press arrive within
+        // milliseconds (same double-fire as home lists): drop the
+        // duplicate so a surah/radio never launches twice.
+        long now = System.currentTimeMillis();
+        String pk = quranLevel + ":" + r.action + ":" + r.title;
+        if (now - quranLastPressAt < 120 && pk.equals(quranLastPressKey))
+            return;
+        quranLastPressAt = now;
+        quranLastPressKey = pk;
         if (r.action == 4) {
             if (quranCat == null && quranFetchFailed) quranFetch(true);
             return;
@@ -6587,7 +6790,7 @@ public class MainActivity extends Activity {
         } else {
             quranLevel = QLV_RECITATIONS;
             quranRecSel = 0;
-            if (quranSearch != null) quranSearch.setText("");
+            quranSearchGen++; if (quranSearch != null) quranSearch.setText("");
             quranBindCats();
             quranRebuildRows(true);
             quranItemList.requestFocus();
@@ -6603,7 +6806,7 @@ public class MainActivity extends Activity {
         quranFromRecitations = fromRecitations;
         quranLevel = QLV_SURAHS;
         quranSurahSel = 0;
-        if (quranSearch != null) quranSearch.setText("");
+        quranSearchGen++; if (quranSearch != null) quranSearch.setText("");
         quranBindCats();
         quranRebuildRows(true);
         quranItemList.requestFocus();

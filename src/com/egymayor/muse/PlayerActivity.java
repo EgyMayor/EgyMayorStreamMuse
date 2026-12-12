@@ -106,9 +106,15 @@ public class PlayerActivity extends Activity {
     private SurfaceView surface;
     private boolean surfaceReady, pendingBuiltIn;
     private TextView title, msg, timeCur, timeDur;
-    private LinearLayout bar, seekRow;
+    private LinearLayout bar, seekRow, topBar, volWrap, brightWrap, chevCol;
     private SeekBar seekBar;
-    private Button engineBtn, boostBtn, speedBtn;
+    private TextView volumePct, brightnessPct, infoTv, clockTv, seekLabel;
+    private TextView bigGlyph, speakerBtn;
+    private View dimView, volFade, brightFade, edgeL, edgeR;
+    private EdgeSlider volumeBar, brightnessBar;
+    private Button engineBtn, boostBtn, speedBtn, playBtn;
+    private long seekAccumMs;
+    private int preMuteVol = -1;
     private int attemptsThisItem;
     private long readyMs = -1, firstFrameMs = -1;
     private Store store;
@@ -153,7 +159,20 @@ public class PlayerActivity extends Activity {
     private boolean scrubbing;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private final Runnable hideBar = () -> { if (bar != null) bar.setVisibility(View.GONE); };
+    private final Runnable hideBar = this::hideControls;
+    private final Runnable seekExec = () -> {
+        long a = seekAccumMs; seekAccumMs = 0;
+        if (a != 0 && !live)
+            seekToMs(StartLogic.seekTargetMs(curPosMs(), a, durMs()));
+        ui.postDelayed(() -> { if (seekLabel != null)
+            seekLabel.setVisibility(View.GONE); }, 900);
+    };
+    private final Runnable hideVolOnly = () -> {
+        if (bar != null && bar.getVisibility() != View.VISIBLE) {
+            if (volWrap != null) volWrap.setVisibility(View.GONE);
+            if (volFade != null) volFade.setVisibility(View.GONE);
+        }
+    };
     private final Runnable sleepRun = () -> { savePos(); finish(); };
     private final Runnable digitCommit = this::commitDigits;
     private final Runnable watchdog = new Runnable() {
@@ -192,7 +211,7 @@ public class PlayerActivity extends Activity {
         float bright = -1f;
         try { bright = Float.parseFloat(store.setting("brightness", "-1")); }
         catch (Exception ignored) { }
-        if (bright > 0f) setBrightness(bright);
+        if (bright > 0f) setBrightness(bright); // dim applied in buildUi refresh
         try {
             buildUi();
             String carryKey = getIntent().getStringExtra("carryKey");
@@ -208,6 +227,7 @@ public class PlayerActivity extends Activity {
             return;
         }
         ui.postDelayed(watchdog, 1000);
+        registerNetworkCallback();
         showBar();
     }
 
@@ -276,35 +296,208 @@ public class PlayerActivity extends Activity {
         root.addView(surface, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER));
 
-        LinearLayout overlay = new LinearLayout(this);
-        overlay.setOrientation(LinearLayout.VERTICAL);
-        overlay.setBackground(Ui.scrim(true));
-        title = Ui.text(this, "", 22, Ui.TXT, true);
+        // Dim overlay for brightness (TV boxes often cannot change
+        // the real backlight): black, alpha up to 85% at 0%.
+        dimView = new View(this);
+        dimView.setBackgroundColor(0xFF000000);
+        dimView.setAlpha(0f);
+        dimView.setClickable(false);
+        dimView.setFocusable(false);
+        root.addView(dimView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        msg = Ui.text(this, "", 16, Ui.ERR, false);
+        msg.setGravity(Gravity.CENTER);
+        FrameLayout.LayoutParams msgLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        msgLp.topMargin = Ui.dp(this, 70);
+        root.addView(msg, msgLp);
+
+        // Top bar (Ahmed's EgyMayor view): title + tech info line,
+        // clock, Player and channel-list buttons. No version pill.
+        topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setBackgroundColor(0xB3000000); // 70% black
+        topBar.setPadding(Ui.dp(this, 6), Ui.dp(this, 5),
+                Ui.dp(this, 10), Ui.dp(this, 5));
+        LinearLayout titleCol = new LinearLayout(this);
+        titleCol.setOrientation(LinearLayout.VERTICAL);
+        title = Ui.text(this, "", 17, Ui.TXT, true);
         title.setSingleLine(true);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        msg = Ui.text(this, "", 14, Ui.ERR, false);
-        overlay.addView(title); overlay.addView(msg);
-        overlay.setPadding(Ui.dp(this, 28), Ui.dp(this, 18),
-                Ui.dp(this, 28), Ui.dp(this, 34));
-        root.addView(overlay, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
+        title.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 8), Ui.dp(this, 3));
+        infoTv = Ui.text(this, "", 13, 0xFFC8CCD4, false);
+        infoTv.setSingleLine(true);
+        infoTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        infoTv.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 8), 0);
+        titleCol.addView(title);
+        titleCol.addView(infoTv);
+        topBar.addView(titleCol, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        clockTv = Ui.text(this, "", 14, Ui.TXT, false);
+        clockTv.setSingleLine(true);
+        clockTv.setPadding(Ui.dp(this, 4), 0, Ui.dp(this, 12), 0);
+        topBar.addView(clockTv);
+        Button listBtn = Ui.button(this,
+                live ? "Channels" : quran ? "Surahs" : "List");
+        listBtn.setOnClickListener(v -> channelListDialog());
+        topBar.addView(listBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38)));
+        engineBtn = Ui.button(this, "Player ▾");
+        engineBtn.setOnClickListener(v -> pickEngine());
+        LinearLayout.LayoutParams engLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38));
+        engLp.leftMargin = Ui.dp(this, 8);
+        topBar.addView(engineBtn, engLp);
+        root.addView(topBar, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
 
+        // Floating seek-accumulate label under the top bar.
+        seekLabel = Ui.text(this, "", 13, Ui.TXT, true);
+        seekLabel.setBackground(Ui.round(this, 0x59000000, 0, 8));
+        seekLabel.setPadding(Ui.dp(this, 12), Ui.dp(this, 3),
+                Ui.dp(this, 12), Ui.dp(this, 3));
+        FrameLayout.LayoutParams slLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER_HORIZONTAL | Gravity.TOP);
+        slLp.topMargin = Ui.dp(this, 64);
+        seekLabel.setVisibility(View.GONE);
+        root.addView(seekLabel, slLp);
+
+        // Edge gradient fades (no panels) behind the slim sliders.
+        brightFade = new View(this);
+        brightFade.setBackground(edgeFade(false));
+        root.addView(brightFade, new FrameLayout.LayoutParams(
+                Ui.dp(this, 56), ViewGroup.LayoutParams.MATCH_PARENT,
+                Gravity.LEFT));
+        volFade = new View(this);
+        volFade.setBackground(edgeFade(true));
+        root.addView(volFade, new FrameLayout.LayoutParams(
+                Ui.dp(this, 56), ViewGroup.LayoutParams.MATCH_PARENT,
+                Gravity.RIGHT));
+
+        // Brightness: slim vertical slider flush left, sun icon, %.
+        brightWrap = edgeWrap();
+        TextView sun = Ui.text(this, "☀", 18, Ui.TXT, false);
+        sun.setGravity(Gravity.CENTER);
+        sun.setShadowLayer(3, 0, 0, 0xFF000000);
+        brightWrap.addView(sun, new LinearLayout.LayoutParams(
+                Ui.dp(this, 44), Ui.dp(this, 30)));
+        brightnessBar = new EdgeSlider(this);
+        brightnessBar.setContentDescription("Brightness");
+        brightnessBar.listener = pct -> applyBrightnessPct(pct, true);
+        brightWrap.addView(brightnessBar, new LinearLayout.LayoutParams(
+                Ui.dp(this, 48), Ui.dp(this, 190)));
+        brightnessPct = Ui.text(this, "", 10, 0xCCFFFFFF, false);
+        brightnessPct.setGravity(Gravity.CENTER);
+        brightnessPct.setShadowLayer(3, 0, 0, 0xFF000000);
+        brightWrap.addView(brightnessPct, new LinearLayout.LayoutParams(
+                Ui.dp(this, 48), ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(brightWrap, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.LEFT | Gravity.CENTER_VERTICAL));
+
+        // Volume: slim vertical slider flush right, speaker (mute
+        // tap), small %.
+        volWrap = edgeWrap();
+        speakerBtn = Ui.text(this, "🔊", 18, Ui.TXT, false);
+        speakerBtn.setGravity(Gravity.CENTER);
+        speakerBtn.setShadowLayer(3, 0, 0, 0xFF000000);
+        speakerBtn.setContentDescription("Mute");
+        speakerBtn.setClickable(true);
+        speakerBtn.setFocusable(true);
+        speakerBtn.setOnClickListener(v -> muteToggle());
+        volWrap.addView(speakerBtn, new LinearLayout.LayoutParams(
+                Ui.dp(this, 44), Ui.dp(this, 44)));
+        volumeBar = new EdgeSlider(this);
+        volumeBar.setContentDescription("Volume");
+        volumeBar.listener = pct -> applyVolumePct(pct);
+        volWrap.addView(volumeBar, new LinearLayout.LayoutParams(
+                Ui.dp(this, 48), Ui.dp(this, 190)));
+        volumePct = Ui.text(this, "", 10, 0xCCFFFFFF, false);
+        volumePct.setGravity(Gravity.CENTER);
+        volumePct.setShadowLayer(3, 0, 0, 0xFF000000);
+        volWrap.addView(volumePct, new LinearLayout.LayoutParams(
+                Ui.dp(this, 48), ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(volWrap, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.RIGHT | Gravity.CENTER_VERTICAL));
+
+        // Edge seek pills (VOD/Quran): -10s/+10s, long-press 30s.
+        Button skL = Ui.button(this, "-10s");
+        skL.setOnClickListener(v -> { skipSeek(-10000); showBar(); });
+        skL.setOnLongClickListener(v -> {
+            skipSeek(-30000); showBar(); return true; });
+        edgeL = skL;
+        FrameLayout.LayoutParams skLLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 44),
+                Gravity.LEFT | Gravity.CENTER_VERTICAL);
+        skLLp.leftMargin = Ui.dp(this, 90);
+        root.addView(skL, skLLp);
+        Button skR = Ui.button(this, "+10s");
+        skR.setOnClickListener(v -> { skipSeek(10000); showBar(); });
+        skR.setOnLongClickListener(v -> {
+            skipSeek(30000); showBar(); return true; });
+        edgeR = skR;
+        FrameLayout.LayoutParams skRLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 44),
+                Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        skRLp.rightMargin = Ui.dp(this, 84);
+        root.addView(skR, skRLp);
+
+        // Live prev/next chevrons (no circle), right side.
+        chevCol = new LinearLayout(this);
+        chevCol.setOrientation(LinearLayout.VERTICAL);
+        chevCol.setGravity(Gravity.CENTER_HORIZONTAL);
+        TextView chPrev = chevron("∧", "Previous channel", () -> zap(-1));
+        TextView chNext = chevron("∨", "Next channel", () -> zap(1));
+        LinearLayout.LayoutParams chLp = new LinearLayout.LayoutParams(
+                Ui.dp(this, 64), Ui.dp(this, 64));
+        chLp.bottomMargin = Ui.dp(this, 18);
+        chevCol.addView(chPrev, chLp);
+        chevCol.addView(chNext, new LinearLayout.LayoutParams(
+                Ui.dp(this, 64), Ui.dp(this, 64)));
+        FrameLayout.LayoutParams chevLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        chevLp.rightMargin = Ui.dp(this, 84);
+        root.addView(chevCol, chevLp);
+
+        // Big centre play/pause glyph, no circle.
+        bigGlyph = Ui.text(this, "❚❚", 64, Ui.TXT, true);
+        bigGlyph.setGravity(Gravity.CENTER);
+        bigGlyph.setShadowLayer(6, 0, 0, 0xFF000000);
+        bigGlyph.setContentDescription("Play / Pause");
+        bigGlyph.setClickable(true);
+        bigGlyph.setFocusable(true);
+        bigGlyph.setOnClickListener(v -> toggle());
+        root.addView(bigGlyph, new FrameLayout.LayoutParams(
+                Ui.dp(this, 110), Ui.dp(this, 110), Gravity.CENTER));
+
+        // Bottom: seek line (VOD/Quran) + compact transport row.
         bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.VERTICAL);
         bar.setBackground(Ui.scrim(false));
-
         seekRow = new LinearLayout(this);
         seekRow.setOrientation(LinearLayout.HORIZONTAL);
         seekRow.setGravity(Gravity.CENTER_VERTICAL);
-        timeCur = Ui.text(this, "0:00", 14, Ui.TXT, false);
-        timeDur = Ui.text(this, "0:00", 14, Ui.DIM, false);
+        timeCur = Ui.text(this, "0:00", 13, Ui.TXT, false);
+        timeDur = Ui.text(this, "0:00", 13, Ui.DIM, false);
         seekBar = new SeekBar(this);
         seekBar.setMax(1000);
+        seekBar.setContentDescription("Playback position");
         seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+            @Override public void onProgressChanged(SeekBar sb, int pr, boolean fromUser) {
                 if (fromUser) {
                     long d = durMs();
-                    if (d > 0) timeCur.setText(fmtTime(d * p / 1000));
+                    if (d > 0) timeCur.setText(fmtTime(d * pr / 1000));
                     showBar();
                 }
             }
@@ -320,63 +513,58 @@ public class PlayerActivity extends Activity {
         seekRow.addView(seekBar, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         seekRow.addView(timeDur);
-        seekRow.setPadding(Ui.dp(this, 24), Ui.dp(this, 26),
+        seekRow.setPadding(Ui.dp(this, 24), Ui.dp(this, 22),
                 Ui.dp(this, 24), 0);
         bar.addView(seekRow);
 
         LinearLayout btnRow = new LinearLayout(this);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
         btnRow.setGravity(Gravity.CENTER);
-        addBtn(btnRow, "Back", v -> { savePos(); finish(); });
-        addBtn(btnRow, "Previous", v -> zap(-1));
-        addBtn(btnRow, "Play / Pause", v -> toggle());
+        addBtn(btnRow, "Prev", v -> zap(-1));
+        Button back60 = addBtn(btnRow, "-60s", v -> skipSeek(-60000));
+        back60.setOnLongClickListener(v -> {
+            skipSeek(-300000); showBar(); return true; });
+        playBtn = addBtn(btnRow, "Pause", v -> toggle());
+        Button fwd60 = addBtn(btnRow, "+60s", v -> skipSeek(60000));
+        fwd60.setOnLongClickListener(v -> {
+            skipSeek(300000); showBar(); return true; });
         addBtn(btnRow, "Next", v -> zap(1));
-        addBtn(btnRow, "Favourite", v -> Toast.makeText(this,
-                store.toggleFav(keys.get(idx)) ? "★ Favourite" : "Removed favourite",
-                Toast.LENGTH_SHORT).show());
-        repeatBtn = addBtn(btnRow, "Repeat: Off", v -> {
-            repeatOne = !repeatOne;
-            repeatBtn.setText(repeatOne ? "Repeat: One" : "Repeat: Off");
-            Toast.makeText(this, repeatOne
-                    ? "Repeat this " + (quran && !live ? "surah" : "item")
-                    : "Repeat off", Toast.LENGTH_SHORT).show();
-            showBar();
-        });
-        engineBtn = addBtn(btnRow, "Engine: Auto", v -> pickEngine());
-        addBtn(btnRow, "Audio", v -> pickTrack(C.TRACK_TYPE_AUDIO, "Audio track"));
-        addBtn(btnRow, "Subtitles", v -> pickTrack(C.TRACK_TYPE_TEXT, "Subtitles"));
         speedBtn = addBtn(btnRow, speedLabel(), v -> cycleSpeed());
         addBtn(btnRow, "Aspect", v -> toggleAspect());
-        boostBtn = addBtn(btnRow, "Boost: Off", v -> pickBoost());
-        addBtn(btnRow, "Brightness", v -> pickBrightness());
-        addBtn(btnRow, "Sleep", v -> sleepTimer());
-        addBtn(btnRow, "Picture in picture", v -> pip());
-        addBtn(btnRow, "Info", v -> diagnostics());
-        addBtn(btnRow, "External player", v -> external());
-        // Cyclic D-pad focus in the player menu row: Right on the
-        // last button wraps to the first, Left on the first wraps
-        // to the last (menus must be cyclic — Ahmed).
-        int nb = btnRow.getChildCount();
-        for (int i = 0; i < nb; i++) {
-            View btn = btnRow.getChildAt(i);
-            if (btn.getId() == View.NO_ID)
-                btn.setId(View.generateViewId());
+        addBtn(btnRow, "Audio", v -> pickTrack(C.TRACK_TYPE_AUDIO, "Audio track"));
+        addBtn(btnRow, "Subtitles", v -> pickTrack(C.TRACK_TYPE_TEXT, "Subtitles"));
+        addBtn(btnRow, "MENU", v -> actionMenu());
+        if (live) { // hide seek/speed in live; zap remains
+            back60.setVisibility(View.GONE);
+            fwd60.setVisibility(View.GONE);
+            speedBtn.setVisibility(View.GONE);
         }
-        for (int i = 0; i < nb; i++) {
-            View btn = btnRow.getChildAt(i);
-            btn.setNextFocusRightId(
-                    btnRow.getChildAt(StartLogic.cycleIndex(i, 1, nb)).getId());
-            btn.setNextFocusLeftId(
-                    btnRow.getChildAt(StartLogic.cycleIndex(i, -1, nb)).getId());
+        // Cyclic D-pad focus among visible transport buttons.
+        java.util.List<View> vis = new ArrayList<>();
+        for (int i = 0; i < btnRow.getChildCount(); i++) {
+            View b = btnRow.getChildAt(i);
+            if (b.getVisibility() == View.VISIBLE) {
+                b.setId(View.generateViewId());
+                vis.add(b);
+            }
+        }
+        for (int i = 0; i < vis.size(); i++) {
+            vis.get(i).setNextFocusRightId(
+                    vis.get(StartLogic.cycleIndex(i, 1, vis.size())).getId());
+            vis.get(i).setNextFocusLeftId(
+                    vis.get(StartLogic.cycleIndex(i, -1, vis.size())).getId());
         }
         HorizontalScrollView scroll = new HorizontalScrollView(this);
         scroll.setHorizontalScrollBarEnabled(false);
         scroll.addView(btnRow);
-        btnRow.setPadding(Ui.dp(this, 20), Ui.dp(this, 10),
-                Ui.dp(this, 20), Ui.dp(this, 20));
+        btnRow.setPadding(Ui.dp(this, 20), Ui.dp(this, 8),
+                Ui.dp(this, 20), Ui.dp(this, 18));
         bar.addView(scroll);
         root.addView(bar, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
+        refreshVolumeBrightness();
+        updateSeekRow();
         root.setOnClickListener(v -> showBar());
         root.setOnContextClickListener(v -> { handleBack(); return true; });
         root.setOnHoverListener((v, e) -> {
@@ -974,7 +1162,15 @@ public class PlayerActivity extends Activity {
     private void ladder(String why, int kind) {
         if (gaveUp) return;
         long now = System.currentTimeMillis();
-        if (now - lastLadderAt < 1200) return;
+        if (now - lastLadderAt < 1200) {
+            // Never drop silently: retry after the throttle window.
+            final int g = attemptGen, at = idx;
+            ui.postDelayed(() -> {
+                if (!gaveUp && g == attemptGen && at == idx)
+                    ladder(why, kind);
+            }, 1250);
+            return;
+        }
         lastLadderAt = now;
         String cleanWhy = why == null ? "" : why;
 
@@ -1001,8 +1197,9 @@ public class PlayerActivity extends Activity {
                 return;
             }
             if (!autoSwitched) { switchEngine("silent audio"); return; }
+            gaveUp = true;
             msg.setText("This stream plays without sound on both engines. "
-                    + "Try External (VLC/MX) or another channel.");
+                    + "Try MENU → Retry, External (VLC/MX) or another channel.");
             showBar();
             return;
         }
@@ -1057,8 +1254,7 @@ public class PlayerActivity extends Activity {
             startEngine();
             return;
         }
-        if (reconnects < 2) { reconnect(shortWhy(cleanWhy)); return; }
-        exhausted(cleanWhy);
+        reconnect(shortWhy(cleanWhy));
     }
 
     private static String shortWhy(String why) {
@@ -1074,8 +1270,13 @@ public class PlayerActivity extends Activity {
 
     private boolean nextFmt() {
         fmtTried[fmtIdx] = true;
+        String cur = variant(urls.get(idx), fmtIdx);
         for (int k = 0; k < 3; k++) {
-            if (!fmtTried[k]) { fmtIdx = k; return true; }
+            if (!fmtTried[k]
+                    && !variant(urls.get(idx), k).equals(cur)) {
+                fmtIdx = k; return true;
+            }
+            fmtTried[k] = true; // identical URL: not a new attempt
         }
         return false;
     }
@@ -1098,14 +1299,27 @@ public class PlayerActivity extends Activity {
     }
 
     private void reconnect(String why) {
-        if (reconnects >= 4) { exhausted(why); return; }
+        if (!StartLogic.shouldReconnect(reconnects, userPaused, gaveUp)) {
+            if (!userPaused) exhausted(why);
+            return;
+        }
         reconnects++;
-        if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
-        msg.setText("Reconnecting (" + why + ")…");
+        // All media: live/radio rejoin live edge; movies/series/
+        // Quran surah resume at the same position, same item.
+        pendingSeekMs = StartLogic.reconnectResumeMs(live, curPosMs(),
+                pendingSeekMs);
+        long delay = StartLogic.reconnectDelayMs(reconnects,
+                System.nanoTime());
+        msg.setText("Reconnecting… attempt " + reconnects + "/"
+                + StartLogic.MAX_RECONNECTS + " in "
+                + Math.max(1, delay / 1000) + "s (" + shortWhy(why) + ")");
+        showBar();
         final int gen = attemptGen, at = idx;
         ui.postDelayed(() -> {
-            if (!gaveUp && gen == attemptGen && at == idx) startEngine();
-        }, 1000);
+            // Stop on user zap/back/pause: gen/idx guard + pause check.
+            if (!gaveUp && !userPaused && gen == attemptGen && at == idx)
+                startEngine();
+        }, delay);
     }
 
     private void exhausted(String why) {
@@ -1113,12 +1327,14 @@ public class PlayerActivity extends Activity {
         if (player != null) player.stop();
         stopBuiltIn();
         String dead = "";
-        if (live && !quran) {
+        if (live && !quran && !StartLogic.isTransientWhy(why)
+                && !readyOnce) {
             Learn.markDead(store, keys.get(idx));
             dead = " Marked dead — zapping will skip it (reset in Settings).";
         }
         msg.setText("Could not play this stream (" + shortWhy(why) + ")." + dead
-                + " Try External (VLC/MX), zap to another channel, or press Back.");
+                + " Press MENU → Retry, try External (VLC/MX),"
+                + " zap to another channel, or press Back.");
         showBar();
     }
 
@@ -1131,6 +1347,11 @@ public class PlayerActivity extends Activity {
         boolean playing = isPlayingNow();
         long pos = curPosMs();
         updateSeekBar(pos);
+        updateInfoLine();
+        if (playBtn != null && bar.getVisibility() == View.VISIBLE)
+            playBtn.setText(playing ? "Pause" : "Play");
+        if (bigGlyph != null && bar.getVisibility() == View.VISIBLE)
+            bigGlyph.setText(playing ? "❚❚" : "▶");
 
         if (playing && pos > lastPos && lastPos >= 0 && pos - lastPos < 5000) {
             advancingMs += 1000;
@@ -1314,7 +1535,8 @@ public class PlayerActivity extends Activity {
     }
 
     private String speedLabel() {
-        return String.format(Locale.US, "Speed: %.2f×", speed);
+        return String.format(Locale.US, "%.2f×", speed)
+                .replace(".00×", "x").replace("×", "x");
     }
 
     private void cycleSpeed() {
@@ -1365,10 +1587,32 @@ public class PlayerActivity extends Activity {
     // Pickers: engine, tracks, boost, brightness
     // ------------------------------------------------------------------
     private void updateEngineBtn() {
-        if (engineBtn != null)
-            engineBtn.setText("Engine: " + store.setting("engine", Learn.ENGINE_AUTO)
-                    + (Learn.ENGINE_AUTO.equals(store.setting("engine", Learn.ENGINE_AUTO))
-                            ? " (" + engine + ")" : ""));
+        if (engineBtn != null) engineBtn.setText("Player ▾");
+        updateInfoLine();
+    }
+
+    private void updateInfoLine() {
+        if (infoTv == null) return;
+        StringBuilder sb = new StringBuilder();
+        if (videoW > 0 && videoH > 0)
+            sb.append(videoW).append("x").append(videoH);
+        if (videoDecoder.length() > 0) {
+            if (sb.length() > 0) sb.append("  ·  ");
+            sb.append(videoDecoder);
+        }
+        if (audioMime.length() > 0) {
+            if (sb.length() > 0) sb.append("  ·  ");
+            sb.append(audioMime.replace("audio/", ""));
+        }
+        if (sb.length() > 0) sb.append("  ·  ");
+        sb.append(engine);
+        sb.append("  ·  ").append(quran ? (live ? "Quran radio" : "Quran")
+                : live ? "Live" : "Video");
+        if (readyMs >= 0) sb.append("  ·  start ").append(readyMs)
+                .append(" ms");
+        infoTv.setText(sb.toString());
+        if (clockTv != null) clockTv.setText(new java.text.SimpleDateFormat(
+                "HH:mm", Locale.US).format(new java.util.Date()));
     }
 
     private void pickEngine() {
@@ -1560,37 +1804,255 @@ public class PlayerActivity extends Activity {
         getWindow().setAttributes(lp);
     }
 
-    private void pickBrightness() {
-        float cur = getWindow().getAttributes().screenBrightness;
-        SeekBar sb = new SeekBar(this);
-        sb.setMax(100);
-        sb.setProgress(cur < 0 ? 70 : (int) (cur * 100));
-        int pad = Ui.dp(this, 24);
-        sb.setPadding(pad, pad, pad, pad);
-        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar s, int p, boolean u) {
-                if (u) setBrightness(Math.max(1, p) / 100f);
-            }
-            @Override public void onStartTrackingTouch(SeekBar s) { }
-            @Override public void onStopTrackingTouch(SeekBar s) { }
-        });
-        new AlertDialog.Builder(this).setTitle("Brightness")
-                .setView(sb)
-                .setPositiveButton("OK", (d, w) -> store.setSetting("brightness",
-                        Float.toString(Math.max(1, sb.getProgress()) / 100f)))
-                .setNegativeButton("Cancel", (d, w) -> {
-                    WindowManager.LayoutParams lp =
-                            getWindow().getAttributes();
-                    lp.screenBrightness = cur; // -1 = system default
-                    getWindow().setAttributes(lp);
-                }).show();
-    }
-
     // ------------------------------------------------------------------
     // Seek bar, diagnostics, misc player extras
     // ------------------------------------------------------------------
     private void updateSeekRow() {
         if (seekRow != null) seekRow.setVisibility(live ? View.GONE : View.VISIBLE);
+        if (edgeL != null) edgeL.setVisibility(live ? View.GONE : View.VISIBLE);
+        if (edgeR != null) edgeR.setVisibility(live ? View.GONE : View.VISIBLE);
+        if (chevCol != null) chevCol.setVisibility(live ? View.VISIBLE : View.GONE);
+    }
+
+    // ---- EgyMayor-style overlay helpers ----
+    private LinearLayout edgeWrap() {
+        LinearLayout w = new LinearLayout(this);
+        w.setOrientation(LinearLayout.VERTICAL);
+        w.setGravity(Gravity.CENTER_HORIZONTAL);
+        w.setPadding(Ui.dp(this, 5), Ui.dp(this, 7),
+                Ui.dp(this, 5), Ui.dp(this, 7));
+        return w;
+    }
+
+    private TextView chevron(String glyph, String desc, Runnable act) {
+        TextView t = Ui.text(this, glyph, 40, Ui.TXT, true);
+        t.setGravity(Gravity.CENTER);
+        t.setShadowLayer(5, 0, 0, 0xFF000000);
+        t.setContentDescription(desc);
+        t.setClickable(true);
+        t.setFocusable(true);
+        t.setOnClickListener(v -> { act.run(); showBar(); });
+        return t;
+    }
+
+    private android.graphics.drawable.GradientDrawable edgeFade(
+            boolean right) {
+        return new android.graphics.drawable.GradientDrawable(
+                right ? android.graphics.drawable.GradientDrawable
+                        .Orientation.RIGHT_LEFT
+                      : android.graphics.drawable.GradientDrawable
+                        .Orientation.LEFT_RIGHT,
+                new int[]{0x66000000, 0x00000000});
+    }
+
+    /** Slim vertical slider: thin track + thumb, drag/click and
+     *  D-pad Up/Down when focused. No panel, no thick SeekBar. */
+    private final class EdgeSlider extends View {
+        interface Listener { void onPercent(int pct); }
+        Listener listener;
+        private int pct = 50;
+        EdgeSlider(android.content.Context c) {
+            super(c);
+            setFocusable(true);
+            setClickable(true);
+        }
+        void setPercent(int p) {
+            pct = Math.max(0, Math.min(100, p));
+            invalidate();
+        }
+        int getPercent() { return pct; }
+        private void fromY(float y) {
+            int h = getHeight();
+            if (h <= 0) return;
+            int p = Math.round(100f * (1f - y / h));
+            p = Math.max(0, Math.min(100, p));
+            setPercent(p);
+            if (listener != null) listener.onPercent(p);
+            showBar();
+        }
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            if (e.getAction() == MotionEvent.ACTION_DOWN
+                    || e.getAction() == MotionEvent.ACTION_MOVE) {
+                fromY(e.getY());
+                return true;
+            }
+            return super.onTouchEvent(e);
+        }
+        @Override public boolean onKeyDown(int code, KeyEvent e) {
+            if (code == KeyEvent.KEYCODE_DPAD_UP
+                    || code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                int p = Math.max(0, Math.min(100, pct
+                        + (code == KeyEvent.KEYCODE_DPAD_UP ? 5 : -5)));
+                setPercent(p);
+                if (listener != null) listener.onPercent(p);
+                showBar();
+                return true;
+            }
+            return super.onKeyDown(code, e);
+        }
+        @Override protected void onDraw(android.graphics.Canvas cv) {
+            float cx = getWidth() / 2f;
+            float top = Ui.dp(getContext(), 8);
+            float bot = getHeight() - Ui.dp(getContext(), 8);
+            float y = bot - (bot - top) * pct / 100f;
+            android.graphics.Paint paint = new android.graphics.Paint(
+                    android.graphics.Paint.ANTI_ALIAS_FLAG);
+            paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+            paint.setColor(0x66FFFFFF);
+            paint.setStrokeWidth(Ui.dp(getContext(), 2));
+            cv.drawLine(cx, top, cx, bot, paint);
+            paint.setColor(Ui.ACCENT);
+            cv.drawLine(cx, y, cx, bot, paint);
+            paint.setStyle(android.graphics.Paint.Style.FILL);
+            paint.setColor(hasFocus() ? Ui.ACCENT : 0xFFFFFFFF);
+            cv.drawCircle(cx, y, Ui.dp(getContext(), hasFocus() ? 8 : 6),
+                    paint);
+        }
+        @Override protected void onFocusChanged(boolean focused,
+                int direction, android.graphics.Rect prev) {
+            super.onFocusChanged(focused, direction, prev);
+            invalidate();
+        }
+    }
+
+    private void applyVolumePct(int pct) {
+        AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+        if (am != null) {
+            int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            am.setStreamVolume(AudioManager.STREAM_MUSIC,
+                    StartLogic.volumeForPercent(pct, max), 0);
+        }
+        if (volumePct != null) volumePct.setText(pct + "%");
+        if (speakerBtn != null)
+            speakerBtn.setText(pct == 0 ? "🔇" : "🔊");
+    }
+
+    private void muteToggle() {
+        AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+        if (am == null) return;
+        int cur = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+        if (cur > 0) {
+            preMuteVol = cur;
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0);
+        } else {
+            int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            am.setStreamVolume(AudioManager.STREAM_MUSIC,
+                    preMuteVol > 0 ? preMuteVol : Math.max(1, max / 2), 0);
+        }
+        refreshVolumeBrightness();
+        showBar();
+    }
+
+    /** Brightness: black dim overlay (up to 85%) + window
+     *  brightness, persisted — works on TV boxes. */
+    private void applyBrightnessPct(int pct, boolean persist) {
+        int p = StartLogic.clampBrightnessPercent(pct);
+        if (dimView != null)
+            dimView.setAlpha((100f - p) / 100f * 0.85f);
+        setBrightness(Math.max(0.05f, p / 100f));
+        if (persist) store.setSetting("brightness",
+                Float.toString(p / 100f));
+        if (brightnessPct != null) brightnessPct.setText(p + "%");
+        if (brightnessBar != null) brightnessBar.setPercent(p);
+    }
+
+    /** Sync edge sliders + % with reality (hardware keys etc). */
+    private void refreshVolumeBrightness() {
+        if (volumeBar == null || brightnessBar == null) return;
+        AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+        int pct = 0;
+        if (am != null) pct = StartLogic.percentOf(
+                am.getStreamVolume(AudioManager.STREAM_MUSIC),
+                am.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+        volumeBar.setPercent(pct);
+        if (volumePct != null) volumePct.setText(pct + "%");
+        if (speakerBtn != null)
+            speakerBtn.setText(pct == 0 ? "🔇" : "🔊");
+        float cur = getWindow().getAttributes().screenBrightness;
+        int bpct;
+        if (cur > 0f) bpct = Math.round(cur * 100);
+        else {
+            int sys = 128;
+            try {
+                sys = android.provider.Settings.System.getInt(
+                        getContentResolver(),
+                        android.provider.Settings.System.SCREEN_BRIGHTNESS);
+            } catch (Exception ignored) { }
+            bpct = StartLogic.percentOf(sys, 255);
+        }
+        applyBrightnessPct(bpct, false);
+        updateInfoLine();
+    }
+
+    /** Layered seek: presses accumulate, one seek 0.7s after the
+     *  last press, floating label shows the running total. */
+    private void skipSeek(long deltaMs) {
+        if (live) return;
+        seekAccumMs += deltaMs;
+        long target = StartLogic.seekTargetMs(curPosMs(), seekAccumMs,
+                durMs());
+        if (seekLabel != null) {
+            seekLabel.setText((seekAccumMs > 0 ? "▶▶ +" : "◀◀ -")
+                    + (Math.abs(seekAccumMs) / 1000) + "s   "
+                    + fmtTime(target));
+            seekLabel.setVisibility(View.VISIBLE);
+        }
+        ui.removeCallbacks(seekExec);
+        ui.postDelayed(seekExec, 700);
+    }
+
+    private void channelListDialog() {
+        if (names == null || names.isEmpty()) return;
+        String[] opts = names.toArray(new String[0]);
+        Ui.showCyclic(new AlertDialog.Builder(this)
+                .setTitle(live ? "Channels" : quran ? "Surahs" : "List")
+                .setSingleChoiceItems(opts, idx, (d, w) -> {
+                    d.dismiss();
+                    if (w != idx) zapTo(w);
+                }));
+    }
+
+    /** MENU: secondary actions in one cyclic list. */
+    private void actionMenu() {
+        String[] opts = {
+            store.favs.contains(keys.get(idx))
+                    ? "★ Remove favourite" : "☆ Add favourite",
+            repeatOne ? "Repeat: One" : "Repeat: Off",
+            boostDb > 0 ? "Boost: +" + boostDb + "dB" : "Boost: Off",
+            "Sleep timer", "Picture in picture", "Info",
+            "External player", "Retry", "Mute / Unmute", "Back to list",
+        };
+        Ui.showCyclic(new AlertDialog.Builder(this).setTitle("MENU")
+                .setItems(opts, (d, w) -> {
+                    switch (w) {
+                        case 0: Toast.makeText(this,
+                                store.toggleFav(keys.get(idx))
+                                        ? "★ Favourite" : "Removed favourite",
+                                Toast.LENGTH_SHORT).show(); break;
+                        case 1: repeatOne = !repeatOne;
+                            Toast.makeText(this, repeatOne
+                                    ? "Repeat: One" : "Repeat: Off",
+                                    Toast.LENGTH_SHORT).show(); break;
+                        case 2: pickBoost(); break;
+                        case 3: sleepTimer(); break;
+                        case 4: pip(); break;
+                        case 5: diagnostics(); break;
+                        case 6: external(); break;
+                        case 7: retryNow(); break;
+                        case 8: muteToggle(); break;
+                        case 9: savePos(); finish(); break;
+                    }
+                    showBar();
+                }));
+    }
+
+    private void retryNow() {
+        gaveUp = false;
+        reconnects = 0;
+        if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
+        msg.setText("Reconnecting…");
+        startEngine();
+        showBar();
     }
 
     private void updateSeekBar(long pos) {
@@ -1752,16 +2214,57 @@ public class PlayerActivity extends Activity {
     }
 
     private void showBar() {
-        bar.setVisibility(View.VISIBLE);
+        refreshVolumeBrightness();
+        updateSeekRow();
+        if (topBar != null) topBar.setVisibility(View.VISIBLE);
+        if (bar != null) bar.setVisibility(View.VISIBLE);
+        if (volWrap != null) volWrap.setVisibility(View.VISIBLE);
+        if (volFade != null) volFade.setVisibility(View.VISIBLE);
+        if (brightWrap != null) brightWrap.setVisibility(View.VISIBLE);
+        if (brightFade != null) brightFade.setVisibility(View.VISIBLE);
+        if (bigGlyph != null) {
+            bigGlyph.setText(isPlayingNow() ? "❚❚" : "▶");
+            bigGlyph.setVisibility(View.VISIBLE);
+        }
+        if (playBtn != null)
+            playBtn.setText(isPlayingNow() ? "Pause" : "Play");
         ui.removeCallbacks(hideBar);
-        ui.postDelayed(hideBar, 4000);
+        ui.removeCallbacks(hideVolOnly);
+        ui.postDelayed(hideBar, 5000); // auto-hide 5s
+    }
+
+    private void hideControls() {
+        if (topBar != null) topBar.setVisibility(View.GONE);
+        if (bar != null) bar.setVisibility(View.GONE);
+        if (volWrap != null) volWrap.setVisibility(View.GONE);
+        if (volFade != null) volFade.setVisibility(View.GONE);
+        if (brightWrap != null) brightWrap.setVisibility(View.GONE);
+        if (brightFade != null) brightFade.setVisibility(View.GONE);
+        if (edgeL != null) edgeL.setVisibility(View.GONE);
+        if (edgeR != null) edgeR.setVisibility(View.GONE);
+        if (chevCol != null) chevCol.setVisibility(View.GONE);
+        if (bigGlyph != null)
+            bigGlyph.setVisibility(userPaused ? View.VISIBLE : View.GONE);
+    }
+
+    /** Volume key: show only the volume slider for 3s. */
+    private void showVolumeOnly() {
+        refreshVolumeBrightness();
+        if (bar != null && bar.getVisibility() == View.VISIBLE) {
+            showBar();
+            return;
+        }
+        if (volWrap != null) volWrap.setVisibility(View.VISIBLE);
+        if (volFade != null) volFade.setVisibility(View.VISIBLE);
+        ui.removeCallbacks(hideVolOnly);
+        ui.postDelayed(hideVolOnly, 3000);
     }
 
     /** Back: hide controls first, then leave to the lists. */
     private void handleBack() {
         if (bar != null && bar.getVisibility() == View.VISIBLE) {
             ui.removeCallbacks(hideBar);
-            bar.setVisibility(View.GONE);
+            hideControls();
         } else {
             savePos();
             finish();
@@ -1817,6 +2320,8 @@ public class PlayerActivity extends Activity {
                 toggleAspect(); return true;
             case KeyEvent.KEYCODE_PROG_BLUE:
                 savePos(); finish(); return true; // back to the list
+            case KeyEvent.KEYCODE_MENU:
+                actionMenu(); return true;
             case KeyEvent.KEYCODE_INFO:
             case KeyEvent.KEYCODE_GUIDE:
                 diagnostics(); return true;
@@ -1829,13 +2334,26 @@ public class PlayerActivity extends Activity {
                         >= am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
                         && boostDb < 10) {
                     setBoost(boostDb + 1); // past max: boost instead
-                    return true;
+                } else if (am != null) {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                            AudioManager.ADJUST_RAISE, 0);
                 }
-                break; // let the system raise the volume
+                showVolumeOnly(); // only volume slider, 3s
+                return true;
             }
             case KeyEvent.KEYCODE_VOLUME_DOWN:
-                if (boostDb > 0) { setBoost(boostDb - 1); return true; }
-                break;
+                if (boostDb > 0) setBoost(boostDb - 1);
+                else {
+                    AudioManager am = (AudioManager)
+                            getSystemService(AUDIO_SERVICE);
+                    if (am != null) am.adjustStreamVolume(
+                            AudioManager.STREAM_MUSIC,
+                            AudioManager.ADJUST_LOWER, 0);
+                }
+                showVolumeOnly();
+                return true;
+            case KeyEvent.KEYCODE_VOLUME_MUTE:
+                muteToggle(); showVolumeOnly(); return true;
             case KeyEvent.KEYCODE_CHANNEL_UP:
                 zap(1); return true;
             case KeyEvent.KEYCODE_CHANNEL_DOWN:
@@ -1860,11 +2378,11 @@ public class PlayerActivity extends Activity {
             case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
                 zap(-1); return true;
             case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
-                if (!live) seekToMs(curPosMs() + 30000);
-                showBar(); return true;
+                if (!live) skipSeek(30000);
+                return true;
             case KeyEvent.KEYCODE_MEDIA_REWIND:
-                if (!live) seekToMs(curPosMs() - 10000);
-                showBar(); return true;
+                if (!live) skipSeek(-10000);
+                return true;
             case KeyEvent.KEYCODE_DPAD_CENTER:
             case KeyEvent.KEYCODE_ENTER:
             case KeyEvent.KEYCODE_NUMPAD_ENTER:
@@ -1887,10 +2405,13 @@ public class PlayerActivity extends Activity {
                     showBar();
                     return handled;
                 }
-                if (!live) {
-                    seekToMs(curPosMs() + (code == KeyEvent.KEYCODE_DPAD_RIGHT
-                            ? 30000 : -10000));
-                    showBar(); return true;
+                if (!live && bar.getVisibility() == View.GONE) {
+                    // Bar hidden: D-pad seek accumulates, executes
+                    // 0.7s after last press (floating label). Bar
+                    // visible: focus moves between controls.
+                    skipSeek(code == KeyEvent.KEYCODE_DPAD_RIGHT
+                            ? 10000 : -10000);
+                    return true;
                 }
                 break;
         }
@@ -1927,10 +2448,45 @@ public class PlayerActivity extends Activity {
 
     @Override public void onPictureInPictureModeChanged(boolean inPip) {
         super.onPictureInPictureModeChanged(inPip);
-        bar.setVisibility(inPip ? View.GONE : View.VISIBLE);
+        if (inPip) hideControls(); else showBar();
+    }
+
+    private android.net.ConnectivityManager.NetworkCallback netCb;
+    private void registerNetworkCallback() {
+        try {
+            android.net.ConnectivityManager cm =
+                    (android.net.ConnectivityManager)
+                    getSystemService(CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            netCb = new android.net.ConnectivityManager.NetworkCallback() {
+                @Override public void onAvailable(
+                        android.net.Network n) {
+                    ui.post(() -> {
+                        // Network returned: reconnect all media at
+                        // once instead of waiting out the backoff.
+                        if (!userPaused && (gaveUp || reconnects > 0)) {
+                            gaveUp = false;
+                            reconnects = 0;
+                            if (!live && pendingSeekMs == 0)
+                                pendingSeekMs = curPosMs();
+                            msg.setText("Network back — reconnecting…");
+                            startEngine();
+                        }
+                    });
+                }
+            };
+            cm.registerDefaultNetworkCallback(netCb);
+        } catch (Exception ignored) { }
     }
 
     @Override protected void onDestroy() {
+        try {
+            android.net.ConnectivityManager cm =
+                    (android.net.ConnectivityManager)
+                    getSystemService(CONNECTIVITY_SERVICE);
+            if (cm != null && netCb != null)
+                cm.unregisterNetworkCallback(netCb);
+        } catch (Exception ignored) { }
         ui.removeCallbacksAndMessages(null);
         releaseLoudness();
         if (mp != null) { try { mp.release(); } catch (Exception ignored) { } mp = null; }

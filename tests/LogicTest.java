@@ -175,6 +175,20 @@ public final class LogicTest {
                 && QuranLogic.stale(1000, 1000 + 25L * 3600 * 1000)
                 && !QuranLogic.stale(1000, 1000 + 3600 * 1000));
 
+        check("stale clock-backwards + null safety",
+                QuranLogic.stale(5000, 1000)
+                && SearchIndex.normalize(null).equals("")
+                && SearchIndex.tokenize(null).isEmpty()
+                && QuranLogic.matches(null, "x")
+                && QuranLogic.surahOf(null) == -1
+                && QuranLogic.idOf(null).equals(""));
+        check("update name edges",
+                UpdateLogic.compareNames("v0.9.14", "0.9.14") == 0
+                && UpdateLogic.compareNames(null, "0.9.14") < 0
+                && UpdateLogic.compareNames("0.9.14-beta", "0.9.14") == 0
+                && !UpdateLogic.isNewer(34, "9.9.9", 34, "0.9.14")
+                && UpdateLogic.isNewer(0, "0.9.15", 34, "0.9.14"));
+
         System.out.println("UpdateLogic version / cache / throttle");
         check("code newer wins", UpdateLogic.isNewer(31, "0.9.11", 30, "0.9.10"));
         check("same code not newer", !UpdateLogic.isNewer(31, "0.9.11", 31, "0.9.11"));
@@ -230,6 +244,75 @@ public final class LogicTest {
                 && StartLogic.cycleIndex(2, 1, 5) == 3
                 && StartLogic.cycleIndex(0, 1, 1) == 0
                 && StartLogic.cycleIndex(0, 1, 0) == -1);
+        check("columns clamp to 1..10",
+                StartLogic.clampCols(0) == 1 && StartLogic.clampCols(1) == 1
+                && StartLogic.clampCols(8) == 8 && StartLogic.clampCols(10) == 10
+                && StartLogic.clampCols(11) == 10);
+        check("columns effective: stored wins, Auto maps from size",
+                StartLogic.effectiveCols(8, "L") == 8
+                && StartLogic.effectiveCols(1, "S") == 1
+                && StartLogic.effectiveCols(10, "M") == 10
+                && StartLogic.effectiveCols(0, "S") == 5
+                && StartLogic.effectiveCols(0, "M") == 4
+                && StartLogic.effectiveCols(0, "L") == 3
+                && StartLogic.effectiveCols(99, "M") == 4);
+        check("size/columns picker NOT cyclic: stops at ends",
+                StartLogic.clampedIndex(0, -1, 10) == 0
+                && StartLogic.clampedIndex(9, 1, 10) == 9
+                && StartLogic.clampedIndex(0, 1, 10) == 1
+                && StartLogic.clampedIndex(9, -1, 10) == 8
+                && StartLogic.clampedIndex(2, 1, 3) == 2
+                && StartLogic.clampedIndex(0, -1, 3) == 0);
+        check("live first press previews, second same channel fullscreen",
+                StartLogic.livePressAction("", "a:0:1")
+                        == StartLogic.PRESS_PREVIEW
+                && StartLogic.livePressAction("a:0:1", "a:0:1")
+                        == StartLogic.PRESS_FULLSCREEN
+                && StartLogic.livePressAction("a:0:1", "a:0:2")
+                        == StartLogic.PRESS_PREVIEW
+                && StartLogic.livePressAction(null, "a:0:1")
+                        == StartLogic.PRESS_PREVIEW);
+        check("seek buttons clamp to stream bounds",
+                StartLogic.seekTargetMs(5000, -30000, 60000) == 0
+                && StartLogic.seekTargetMs(5000, -10000, 60000) == 0
+                && StartLogic.seekTargetMs(5000, 10000, 60000) == 15000
+                && StartLogic.seekTargetMs(50000, 30000, 60000) == 60000
+                && StartLogic.seekTargetMs(5000, 30000, 0) == 35000);
+        check("volume/brightness percent conversions",
+                StartLogic.percentOf(0, 15) == 0
+                && StartLogic.percentOf(15, 15) == 100
+                && StartLogic.percentOf(99, 15) == 100
+                && StartLogic.volumeForPercent(0, 15) == 0
+                && StartLogic.volumeForPercent(100, 15) == 15
+                && StartLogic.volumeForPercent(50, 10) == 5
+                && StartLogic.clampBrightnessPercent(0) == 1
+                && StartLogic.clampBrightnessPercent(101) == 100);
+        check("reconnect backoff 1/2/4/8/15 capped + jitter",
+                StartLogic.reconnectDelayMs(1, 0) == 1000
+                && StartLogic.reconnectDelayMs(2, 0) == 2000
+                && StartLogic.reconnectDelayMs(3, 0) == 4000
+                && StartLogic.reconnectDelayMs(4, 0) == 8000
+                && StartLogic.reconnectDelayMs(5, 0) == 15000
+                && StartLogic.reconnectDelayMs(9, 0) == 15000
+                && StartLogic.reconnectDelayMs(1, 123) == 1123
+                && StartLogic.reconnectDelayMs(1, -123) == 1123);
+        check("reconnect caps / user pause / gave up",
+                StartLogic.shouldReconnect(0, false, false)
+                && StartLogic.shouldReconnect(7, false, false)
+                && !StartLogic.shouldReconnect(8, false, false)
+                && !StartLogic.shouldReconnect(0, true, false)
+                && !StartLogic.shouldReconnect(0, false, true));
+        check("transient why never marks dead",
+                StartLogic.isTransientWhy("network connection failed")
+                && StartLogic.isTransientWhy("stream ended")
+                && StartLogic.isTransientWhy("stall")
+                && !StartLogic.isTransientWhy("decoder could not start")
+                && !StartLogic.isTransientWhy("stream format not recognised"));
+        check("reconnect resume: live edge, VOD/Quran position kept",
+                StartLogic.reconnectResumeMs(true, 60000, 0) == 0
+                && StartLogic.reconnectResumeMs(false, 60000, 0) == 60000
+                && StartLogic.reconnectResumeMs(false, 0, 45000) == 45000
+                && StartLogic.reconnectResumeMs(false, -5, 0) == 0);
         int[] liveAuto = StartLogic.bufferDurationsMs("Auto", true, false);
         int[] liveLarge = StartLogic.bufferDurationsMs("Large", true, false);
         int[] vodAuto = StartLogic.bufferDurationsMs("Auto", false, false);

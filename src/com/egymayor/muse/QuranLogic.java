@@ -128,6 +128,7 @@ final class QuranLogic {
 
     /** Catalogue is stale after a day (API cache guidance is generous). */
     static boolean stale(long updatedAt, long now) {
-        return updatedAt <= 0 || now - updatedAt > 24L * 60 * 60 * 1000;
+        return updatedAt <= 0 || now < updatedAt
+                || now - updatedAt > 24L * 60 * 60 * 1000;
     }
 }
