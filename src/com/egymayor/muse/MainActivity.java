@@ -52,6 +52,7 @@ public class MainActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
 
     private TextView status;
+    private TextView countLabel; // section count, search row right
     private LinearLayout itemsLoading; // badge over the items area
     private TextView itemsLoadingText;
     // Latest-wins token for every items query (category / search /
@@ -815,6 +816,26 @@ public class MainActivity extends Activity {
         return box;
     }
 
+    /** Row-1 button: slimmer text/padding than Ui.button so all
+     *  ten text-labelled controls fit one row at 1080p. */
+    private Button headerBtn(String label) {
+        Button b = Ui.button(this, label);
+        b.setTextSize(13);
+        b.setPadding(Ui.dp(this, 8), Ui.dp(this, 6),
+                Ui.dp(this, 8), Ui.dp(this, 6));
+        return b;
+    }
+
+    /** Row-1 slot: weight-proportional width, fixed 38dp height.
+     *  Weights guarantee the row fits any width/overscan; labels
+     *  ellipsise only on very narrow (phone portrait) screens. */
+    private LinearLayout.LayoutParams barLp(float weight, int leftDp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, Ui.dp(this, 38), weight);
+        lp.leftMargin = Ui.dp(this, leftDp);
+        return lp;
+    }
+
     // ---------- Home ----------
     private void showHome(boolean load) {
         screen = SCR_HOME;
@@ -835,14 +856,20 @@ public class MainActivity extends Activity {
         final int idItemList = View.generateViewId();
         final int idItemGrid = View.generateViewId();
         final int idSort = View.generateViewId();
+        // Ahmed's layout lesson (v0.9.10, approved sample):
+        // ONE row of buttons, ONE row of search.
+        // Row 1: every control, equal slim 38dp height, text
+        // labels (no symbols-only), flexible weights so the row
+        // always fits 1080p + overscan without truncation.
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         String[] tabs = {"Live", "Movies", "Series"};
+        float[] tabWeights = {1.0f, 1.25f, 1.15f};
         tabBtns.clear();
         for (int i = 0; i < tabs.length; i++) {
             final int t = i;
-            Button btn = Ui.button(this, tabs[i]);
+            Button btn = headerBtn(tabs[i]);
             btn.setNextFocusDownId(idCatSearch);
             btn.setOnClickListener(v -> {
                 tab = t; selCat = null; selSpecial = 0;
@@ -857,6 +884,7 @@ public class MainActivity extends Activity {
                 updatePreviewColumn();
                 if (viewBtn != null) viewBtn.setText(viewLabel());
                 if (gridBtn != null) gridBtn.setText(gridColsLabel());
+                refreshStatusLine(null, progressSummary());
                 // Drop the previous section's categories NOW: until
                 // the new ones land, a click/focus must not select a
                 // category id from the old section (empty/wrong list).
@@ -864,109 +892,46 @@ public class MainActivity extends Activity {
                 refreshCats(); refreshItems();
             });
             tabBtns.add(btn);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38));
-            lp.rightMargin = Ui.dp(this, 8);
-            bar.addView(btn, lp);
+            bar.addView(btn, barLp(tabWeights[i], i == 0 ? 0 : 6));
         }
         paintTabs();
-        View spacer = new View(this);
-        bar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+        // Breathing gap between section tabs and the controls,
+        // as in the sample (fixed, so weights absorb the rest).
+        View gap = new View(this);
+        bar.addView(gap, new LinearLayout.LayoutParams(Ui.dp(this, 18), 1));
         if (store.settingBool("dashboard", false)) {
-            Button home = Ui.button(this, "Home");
+            // Home only when the dashboard is enabled; the weight
+            // system shrinks every button slightly to fit it.
+            Button home = headerBtn("Home");
             home.setNextFocusDownId(idSearch);
             home.setOnClickListener(v -> showDashboard(true));
-            bar.addView(home, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38)));
+            bar.addView(home, barLp(1.0f, 0));
         }
-        Button refresh = Ui.button(this, "Refresh");
-        refresh.setNextFocusDownId(idSearch);
-        refresh.setOnClickListener(v -> loadCatalogue(true));
-        acctBtn = Ui.button(this, acctLabel());
+        acctBtn = headerBtn(acctLabel());
         acctBtn.setNextFocusDownId(idSearch);
         acctBtn.setOnClickListener(v -> accountSwitcher());
-        TextView ver = Ui.text(this, "v" + versionName(), 12, Ui.FAINT, true);
-        ver.setBackground(Ui.round(this, Ui.SURF, Ui.LINE, 10));
-        ver.setGravity(Gravity.CENTER);
-        ver.setPadding(Ui.dp(this, 10), Ui.dp(this, 6), Ui.dp(this, 10), Ui.dp(this, 6));
-        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38));
-        vlp.leftMargin = Ui.dp(this, 8); vlp.rightMargin = Ui.dp(this, 8);
-        vlp.gravity = Gravity.CENTER_VERTICAL;
-        bar.addView(ver, vlp);
-        Button settings = Ui.button(this, "Settings");
-        settings.setNextFocusDownId(idSearch);
-        settings.setOnClickListener(v -> settingsDialog());
-        bar.addView(refresh, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38)));
-        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38));
-        alp.leftMargin = Ui.dp(this, 8); alp.rightMargin = Ui.dp(this, 8);
-        bar.addView(acctBtn, alp);
-        bar.addView(settings, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38)));
-        root.addView(bar);
-
-        // Row 2: category search + list search on the SAME line.
-        // Category search sits over the 280dp category column, list
-        // search over the items area; both always visible, each with
-        // a small ✕ INSIDE the field (Ahmed: no separate big Clear
-        // buttons — frees width for search and text controls).
-        LinearLayout searchRow = new LinearLayout(this);
-        searchRow.setOrientation(LinearLayout.HORIZONTAL);
-        searchRow.setGravity(Gravity.CENTER_VERTICAL);
-        catSearch = Ui.field(this, "Search categories", false);
-        catSearch.setId(idCatSearch);
-        catSearch.setNextFocusDownId(idCatList);
-        if (restore) catSearch.setText(savedCatSearch);
-        FrameLayout catSearchBox = searchFieldBox(catSearch, idSearch, idCatList);
-        LinearLayout.LayoutParams csblp = new LinearLayout.LayoutParams(
-                Ui.dp(this, 270), Ui.dp(this, 38));
-        csblp.rightMargin = Ui.dp(this, 10); // 270+10 = category column
-        searchRow.addView(catSearchBox, csblp);
-        search = Ui.field(this, "Search", false);
-        search.setId(idSearch);
-        search.setNextFocusLeftId(idCatSearch);
-        search.setNextFocusDownId(idItemList);
-        if (restore) search.setText(savedSearch);
-        // ✕ inside list search; D-pad right from it reaches Sort
-        // (sortBtn id is assigned below via its own focus chain).
-        FrameLayout searchBox = searchFieldBox(search, idSort, idItemList);
-        searchRow.addView(searchBox, new LinearLayout.LayoutParams(0,
-                Ui.dp(this, 38), 1f));
-        sortBtn = Ui.button(this, sortLabel());
-        sortBtn.setId(idSort);
-        sortBtn.setContentDescription(sortLabel());
-        sortBtn.setNextFocusLeftId(idSearch);
-        sortBtn.setNextFocusDownId(idItemList);
-        sortBtn.setOnClickListener(v -> sortDialog());
-        LinearLayout.LayoutParams solp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38));
-        solp.leftMargin = Ui.dp(this, 8);
-        searchRow.addView(sortBtn, solp);
-        viewBtn = Ui.button(this, viewLabel());
+        bar.addView(acctBtn, barLp(2.3f, 6));
+        Button refresh = headerBtn("Refresh");
+        refresh.setNextFocusDownId(idSearch);
+        refresh.setOnClickListener(v -> loadCatalogue(true));
+        bar.addView(refresh, barLp(1.35f, 6));
+        viewBtn = headerBtn(viewLabel());
         viewBtn.setId(View.generateViewId());
-        viewBtn.setNextFocusLeftId(idSearch);
         viewBtn.setNextFocusDownId(idItemList);
         viewBtn.setOnClickListener(v -> {
             store.setSetting("view_" + tab, isGrid() ? "List" : "Grid");
             viewBtn.setText(viewLabel());
             bindItems(true, false);
         });
-        LinearLayout.LayoutParams vlp2 = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38));
-        vlp2.leftMargin = Ui.dp(this, 8);
-        searchRow.addView(viewBtn, vlp2);
+        bar.addView(viewBtn, barLp(1.55f, 6));
         // Grid size, per section (grid_cols_<tab>, 0 = Auto from the
         // S/M/L UI size). Click cycles Auto->3..8->Auto and applies
         // immediately; in List view the first click switches this
         // section to Grid. Long-press resets to Auto. A plain Button,
         // so remote OK, mouse click and touch all work the same.
-        gridBtn = Ui.button(this, gridColsLabel());
+        gridBtn = headerBtn(gridColsLabel());
         gridBtn.setId(View.generateViewId());
-        gridBtn.setNextFocusLeftId(viewBtn.getId());
         gridBtn.setNextFocusDownId(idItemList);
-        viewBtn.setNextFocusRightId(gridBtn.getId());
         gridBtn.setOnClickListener(v -> {
             if (!isGrid()) {
                 store.setSetting("view_" + tab, "Grid");
@@ -985,14 +950,9 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "Columns: Auto", Toast.LENGTH_SHORT).show();
             return true;
         });
-        LinearLayout.LayoutParams glp2 = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38));
-        glp2.leftMargin = Ui.dp(this, 8);
-        searchRow.addView(gridBtn, glp2);
-        sizeBtn = Ui.button(this, "Size: " + uiSize());
+        bar.addView(gridBtn, barLp(1.6f, 6));
+        sizeBtn = headerBtn("Size: " + uiSize());
         sizeBtn.setId(View.generateViewId());
-        sizeBtn.setNextFocusLeftId(gridBtn.getId());
-        gridBtn.setNextFocusRightId(sizeBtn.getId());
         sizeBtn.setNextFocusDownId(idItemList);
         sizeBtn.setOnClickListener(v -> {
             String next = "S".equals(uiSize()) ? "M"
@@ -1003,24 +963,87 @@ public class MainActivity extends Activity {
             if (catList != null && catAdapterInst != null)
                 catAdapterInst.notifyDataSetChanged();
         });
-        LinearLayout.LayoutParams szlp = new LinearLayout.LayoutParams(
+        bar.addView(sizeBtn, barLp(1.05f, 6));
+        sortBtn = headerBtn(sortLabel());
+        sortBtn.setId(idSort);
+        sortBtn.setContentDescription(sortLabel());
+        sortBtn.setNextFocusDownId(idItemList);
+        sortBtn.setOnClickListener(v -> sortDialog());
+        bar.addView(sortBtn, barLp(1.75f, 6));
+        // Settings is the LAST button in row 1 (Ahmed), far right.
+        Button settings = headerBtn("Settings");
+        settings.setNextFocusDownId(idSearch);
+        settings.setOnClickListener(v -> settingsDialog());
+        bar.addView(settings, barLp(1.35f, 6));
+        root.addView(bar);
+
+        // Row 2: SEARCH ONLY. Category search over the 280dp
+        // category column, content search over the items area,
+        // each with a small ✕ INSIDE the field; section count at
+        // the right of the row (sample: "218,244 movies · 7/7
+        // ready"), then a bold version label at the far right so
+        // row 1 stays buttons-only.
+        LinearLayout searchRow = new LinearLayout(this);
+        searchRow.setOrientation(LinearLayout.HORIZONTAL);
+        searchRow.setGravity(Gravity.CENTER_VERTICAL);
+        catSearch = Ui.field(this, "Search categories", false);
+        catSearch.setId(idCatSearch);
+        catSearch.setNextFocusDownId(idCatList);
+        if (restore) catSearch.setText(savedCatSearch);
+        FrameLayout catSearchBox = searchFieldBox(catSearch, idSearch, idCatList);
+        LinearLayout.LayoutParams csblp = new LinearLayout.LayoutParams(
+                Ui.dp(this, 270), Ui.dp(this, 38));
+        csblp.rightMargin = Ui.dp(this, 10); // 270+10 = category column
+        searchRow.addView(catSearchBox, csblp);
+        search = Ui.field(this, "Search", false);
+        search.setId(idSearch);
+        search.setNextFocusLeftId(idCatSearch);
+        search.setNextFocusDownId(idItemList);
+        if (restore) search.setText(savedSearch);
+        // ✕ inside content search; D-pad right from it reaches
+        // Sort (row 1 far right, the next control after search).
+        FrameLayout searchBox = searchFieldBox(search, idSort, idItemList);
+        searchRow.addView(searchBox, new LinearLayout.LayoutParams(0,
+                Ui.dp(this, 38), 1f));
+        countLabel = Ui.text(this, "", 13, Ui.DIM, false);
+        countLabel.setSingleLine(true);
+        countLabel.setMaxLines(1);
+        countLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        countLabel.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38));
-        szlp.leftMargin = Ui.dp(this, 8);
-        searchRow.addView(sizeBtn, szlp);
+        clp.leftMargin = Ui.dp(this, 12);
+        searchRow.addView(countLabel, clp);
+        // Version clearly visible on the main screen (Ahmed:
+        // "I can't see version"): bold label at the right end of
+        // the search row, never buried in Settings only.
+        TextView verLabel = Ui.text(this, "v" + versionName(), 14,
+                Ui.TXT, true);
+        verLabel.setSingleLine(true);
+        verLabel.setGravity(Gravity.CENTER);
+        verLabel.setBackground(Ui.round(this, Ui.SURF, Ui.ACCENT, 10));
+        verLabel.setPadding(Ui.dp(this, 10), 0, Ui.dp(this, 10), 0);
+        LinearLayout.LayoutParams vlp3 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38));
+        vlp3.leftMargin = Ui.dp(this, 10);
+        searchRow.addView(verLabel, vlp3);
         LinearLayout.LayoutParams srlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         srlp.topMargin = Ui.dp(this, 8);
         root.addView(searchRow, srlp);
-        // Status line under the search row.
-        status = Ui.text(this, "Loading…", 13, Ui.DIM, false);
-        // One line, always: a status wrapping to 2 lines during a
-        // background refresh reflowed the whole body mid-scroll.
+        // Per-server counts for the current section: one slim
+        // quiet line under the CONTENT search (indented past the
+        // category column), single line so refresh updates never
+        // reflow the body mid-scroll. Transient messages (Loading
+        // category, Opening, errors) also land here.
+        status = Ui.text(this, "Loading…", 12, Ui.DIM, false);
         status.setSingleLine(true);
         status.setMaxLines(1);
         status.setEllipsize(android.text.TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams stlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        stlp.topMargin = Ui.dp(this, 4); stlp.bottomMargin = Ui.dp(this, 6);
+        stlp.leftMargin = Ui.dp(this, 280);
+        stlp.topMargin = Ui.dp(this, 3); stlp.bottomMargin = Ui.dp(this, 6);
         root.addView(status, stlp);
         // Dismissible per-account failure banner with Retry.
         bannerRow = new LinearLayout(this);
@@ -1429,9 +1452,13 @@ public class MainActivity extends Activity {
         // Short hints: long ones truncated in the flex fields.
         String[] hints = {"Search channels", "Search movies",
                 "Search series"};
+        // Sample hint carries the search scope; Enter widens a
+        // single-account search to every account.
+        String scope = allMode ? " (Enter: all accounts)"
+                : acct != null ? " (" + acct.name + ")" : "";
         search.setHint(selSpecial == 1 ? "Search favourites"
                 : selSpecial == 2 ? "Search continue"
-                : hints[Math.min(tab, 2)]);
+                : hints[Math.min(tab, 2)] + scope);
         if (catSearch != null) catSearch.setHint("Search categories");
     }
 
@@ -1557,8 +1584,8 @@ public class MainActivity extends Activity {
 
     private String sortLabel() {
         switch (store.setting("sort", "Provider order")) {
-            case "A–Z": return "Sort: A–Z";
-            case "Z–A": return "Sort: Z–A";
+            case "A–Z": return "Sort: A to Z";
+            case "Z–A": return "Sort: Z to A";
             case "Channel number": return "Sort: Number";
             case "Newest added": return "Sort: Newest";
             default: return "Sort: Provider";
@@ -1691,7 +1718,7 @@ public class MainActivity extends Activity {
             b.setBackground(Ui.pillBg(this, i == tab));
             // Same size selected/unselected (v0.9.9 height fix):
             // selection is red fill + weight only, never taller.
-            b.setTextSize(15);
+            b.setTextSize(13);
             b.setTypeface(i == tab
                     ? android.graphics.Typeface.DEFAULT_BOLD
                     : android.graphics.Typeface.DEFAULT);
@@ -1862,6 +1889,7 @@ public class MainActivity extends Activity {
         if (search != null && search.getText().length() > 0) search.setText("");
         if (catSearch != null && catSearch.getText().length() > 0) catSearch.setText("");
         acctBtn.setText(acctLabel());
+        updateSearchHints();
         status.setText("Loading lists…");
         // Previous account's categories must not be selectable while
         // the new account's load: clicking one built a query for a
@@ -2220,35 +2248,69 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Status row: current section only, per-server counts in All
-     *  mode, servers ready, updated age. Single line, ellipsised. */
-    private String formatStatus(String note, String progress) {
-        String[] names = {"Live", "Movies", "Series"};
+    /** Count at the right of the search row (sample):
+     *  "218,244 movies · 7/7 ready" (version label sits beside
+     *  it). While a category /
+     *  search subset is showing, its size leads. */
+    private String formatCount(String progress) {
+        String[] names = {"live", "movies", "series"};
         StringBuilder sb = new StringBuilder();
-        sb.append(names[Math.min(tab, 2)]).append(' ')
-          .append(String.format(java.util.Locale.US, "%,d",
-                  lastTotals[Math.min(tab, 2)]));
-        if (selCat != null || selSpecial != 0 || searchActive)
-            sb.append("  ·  showing ")
-              .append(String.format(java.util.Locale.US, "%,d", totalShown));
-        if (allMode && lastPerServerTab == tab) {
-            for (Account a : store.accounts()) {
-                Long n = lastPerServer.get(a.id);
-                if (n != null) sb.append("  ·  ").append(a.name)
-                        .append(' ').append(String.format(
-                                java.util.Locale.US, "%,d", n));
-            }
-        }
+        long total = lastTotals[Math.min(tab, 2)];
+        if (total <= 0) return "";
+        if ((selCat != null || selSpecial != 0 || searchActive)
+                && totalShown > 0 && totalShown != total)
+            sb.append(String.format(java.util.Locale.US, "%,d", totalShown))
+              .append(" of ");
+        sb.append(String.format(java.util.Locale.US, "%,d", total))
+          .append(' ').append(names[Math.min(tab, 2)]);
         if (progress != null && !progress.isEmpty())
             sb.append("  ·  ").append(progress);
         else if (allMode)
             sb.append("  ·  ").append(store.accounts().size())
               .append('/').append(store.accounts().size()).append(" ready");
-        if (lastUpdatedAt > 0)
-            sb.append("  ·  updated ").append(ageText(lastUpdatedAt));
-        if (!expiry.isEmpty()) sb.append("  ·  expires ").append(expiry);
-        if (note != null && !note.isEmpty()) sb.append("  ·  ").append(note);
         return sb.toString();
+    }
+
+    /** Slim line under the content search: per-server counts for
+     *  the CURRENT section (All mode), updated age, expiry, note.
+     *  Single line, ellipsised; never reflows the body. */
+    private String formatStatus(String note, String progress) {
+        StringBuilder sb = new StringBuilder();
+        if (allMode && lastPerServerTab == tab) {
+            for (Account a : store.accounts()) {
+                Long n = lastPerServer.get(a.id);
+                if (n != null) {
+                    if (sb.length() > 0) sb.append("  ·  ");
+                    sb.append(a.name).append(' ')
+                      .append(String.format(java.util.Locale.US, "%,d", n));
+                }
+            }
+        } else if (!allMode && acct != null) {
+            sb.append(acct.name);
+        }
+        if (lastUpdatedAt > 0) {
+            if (sb.length() > 0) sb.append("  ·  ");
+            sb.append("updated ").append(ageText(lastUpdatedAt));
+        }
+        if (!expiry.isEmpty()) {
+            if (sb.length() > 0) sb.append("  ·  ");
+            sb.append("expires ").append(expiry);
+        }
+        if (note != null && !note.isEmpty()) {
+            if (sb.length() > 0) sb.append("  ·  ");
+            sb.append(note);
+        }
+        return sb.toString();
+    }
+
+    /** Refresh count (search row) + per-server line together. */
+    private void refreshStatusLine(String note, String progress) {
+        if (countLabel != null)
+            setTextIfChanged(countLabel, formatCount(progress));
+        if (status != null) {
+            String line = formatStatus(note, progress);
+            if (!line.isEmpty()) setTextIfChanged(status, line);
+        }
     }
 
     private void publishCurrent(long t0, String note) {
@@ -2314,7 +2376,7 @@ public class MainActivity extends Activity {
             lastTotals = t; lastPerServer = perServer;
             lastPerServerTab = pubTab; lastUpdatedAt = updatedAt;
             String progress = progressSummary();
-            setTextIfChanged(status, formatStatus(note, progress));
+            refreshStatusLine(note, progress);
             if (uiScrolling()) {
                 // Never drop the publish, never rebind mid-scroll:
                 // flushDeferredUi runs it at scroll-idle; the timer
@@ -3079,7 +3141,7 @@ public class MainActivity extends Activity {
                     + "or press Refresh. Long-press an item for favourite / "
                     + "catch-up / external player.");
         else if (status != null && lastTotals[tab] > 0)
-            setTextIfChanged(status, formatStatus(null, progressSummary()));
+            refreshStatusLine(null, progressSummary());
         if ((restore || preserve) && !shown.isEmpty()) {
             // Same list staying visible: notify alone keeps exact
             // scroll + D-pad selection — moving selection here was
