@@ -107,6 +107,27 @@ public final class ScrollLogic {
     public static int quranRowDp(boolean grid) { return grid ? 74 : 54; }
     public static int quranTitleDp() { return 29; }
     public static int quranSubDp() { return 18; }
+    /** v0.9.24 radical row: ONE TextView, two spanned lines,
+     *  wrap-content height. No child views, no fixed child
+     *  heights, no centre gravity pushing the Arabic title out
+     *  of a fixed row (Ahmed: Arabic missing, v0.9.18-0.9.23). */
+    public static boolean quranSingleViewRow() { return true; }
+    public static int quranRowMinDp(boolean grid) {
+        return grid ? 72 : 56;
+    }
+    /** Guaranteed press decision on ACTION_UP, by identity
+     *  captured at ACTION_DOWN: 0 none (scroll/cancel),
+     *  1 click, 2 long-press. Android's own click delivery was
+     *  repeatedly cancelled by rebinds under the press. */
+    public static final int PRESS_NONE = 0, PRESS_CLICK = 1,
+            PRESS_LONG = 2;
+    public static int pressDecision(long downAt, long upAt,
+            float dx, float dy, float slopPx) {
+        if (downAt <= 0 || upAt < downAt) return PRESS_NONE;
+        if (Math.abs(dx) > slopPx || Math.abs(dy) > slopPx)
+            return PRESS_NONE;
+        return upAt - downAt >= 550 ? PRESS_LONG : PRESS_CLICK;
+    }
     /** AdapterView row rule (Ahmed v0.9.20, whole-app audit):
      *  a row child may be clickable ONLY when it carries its own
      *  direct click listener. Clickable-without-listener rows

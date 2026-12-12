@@ -572,6 +572,33 @@ public final class LogicTest {
                 && ScrollLogic.quranRowSlim(true)
                 && ScrollLogic.quranRowDp(false) <= 56);
 
+        System.out.println("Guaranteed press (v0.9.24)");
+        check("press up inside = click, long = long, scroll = none",
+                ScrollLogic.pressDecision(1000, 1200, 2, 2, 28)
+                        == ScrollLogic.PRESS_CLICK
+                && ScrollLogic.pressDecision(1000, 1700, 0, 0, 28)
+                        == ScrollLogic.PRESS_LONG
+                && ScrollLogic.pressDecision(1000, 1200, 90, 0, 28)
+                        == ScrollLogic.PRESS_NONE
+                && ScrollLogic.pressDecision(0, 1200, 0, 0, 28)
+                        == ScrollLogic.PRESS_NONE);
+        check("quran single-view row, min height fits two lines",
+                ScrollLogic.quranSingleViewRow()
+                && ScrollLogic.quranRowMinDp(false) >= 54
+                && ScrollLogic.quranRowMinDp(true)
+                        > ScrollLogic.quranRowMinDp(false));
+
+        check("continue label number once, no 111.111",
+                QuranLogic.dedupeNumberLabel("111. 111. سورة المسد")
+                        .equals("111.  سورة المسد")
+                && QuranLogic.numberedLabel(111, "111. سورة المسد")
+                        .equals("111.  سورة المسد")
+                && QuranLogic.numberedLabel(3, "Channel")
+                        .equals("3.  Channel"));
+
+        check("focus outline only, transparent fill everywhere",
+                ThemeLogic.focusFillAlpha() == 0);
+
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);

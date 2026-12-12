@@ -2151,6 +2151,8 @@ public class PlayerActivity extends Activity {
             lv.setChoiceMode(
                     android.widget.ListView.CHOICE_MODE_SINGLE);
             lv.setItemsCanFocus(false);
+            lv.setPadding(0, 0, 0, Ui.dp(this, 12));
+            lv.setClipToPadding(false);
             lv.setOnGenericMotionListener((v, e) -> {
                 if (e.getAction() == MotionEvent.ACTION_SCROLL) {
                     float dy = e.getAxisValue(
@@ -2206,6 +2208,12 @@ public class PlayerActivity extends Activity {
                             : catNames.get(pos - 1);
                     rebuild[0].run();
                 });
+                row.setContentDescription(pos == 0 ? ""
+                        : catNames.get(pos - 1));
+                guaranteedRowPress(row, key -> {
+                    selCat[0] = key.isEmpty() ? null : key;
+                    rebuild[0].run();
+                });
                 return row;
             }
         };
@@ -2225,12 +2233,22 @@ public class PlayerActivity extends Activity {
                 int i = getItem(pos);
                 row.setText(i < 0 ? "Nothing matches — clear search"
                         : (i == idx ? "▶ " : "")
-                        + (i + 1) + ".  " + names.get(i));
+                        + QuranLogic.numberedLabel(i + 1,
+                                names.get(i)));
                 row.setChecked(i == idx);
                 row.setOnClickListener(v -> {
                     if (i < 0) return;
                     dialog.dismiss();
                     if (i != idx) zapTo(i);
+                });
+                row.setContentDescription(String.valueOf(i));
+                guaranteedRowPress(row, key -> {
+                    int want;
+                    try { want = Integer.parseInt(key); }
+                    catch (Exception ex) { return; }
+                    if (want < 0) return;
+                    dialog.dismiss();
+                    if (want != idx) zapTo(want);
                 });
                 return row;
             }
@@ -2299,6 +2317,42 @@ public class PlayerActivity extends Activity {
     }
 
     /** Themed dialog row with direct listener set by caller. */
+
+    /** v0.9.24: decide click on ACTION_UP ourselves (identity =
+     *  contentDescription captured at DOWN); Android click
+     *  delivery cancelled by rebinds under the press. */
+    private void guaranteedRowPress(View row,
+            java.util.function.Consumer<String> open) {
+        row.setClickable(true); row.setFocusable(false);
+        final String[] key = {null};
+        final float[] xy = new float[2];
+        final long[] at = {0};
+        row.setOnTouchListener((v, e) -> {
+            int a = e.getActionMasked();
+            if (a == android.view.MotionEvent.ACTION_DOWN) {
+                key[0] = String.valueOf(v.getContentDescription());
+                xy[0] = e.getX(); xy[1] = e.getY();
+                at[0] = System.currentTimeMillis();
+                v.setPressed(true); return true;
+            }
+            if (a == android.view.MotionEvent.ACTION_MOVE) return true;
+            if (a == android.view.MotionEvent.ACTION_UP
+                    || a == android.view.MotionEvent.ACTION_CANCEL) {
+                v.setPressed(false);
+                if (a == android.view.MotionEvent.ACTION_UP
+                        && key[0] != null
+                        && ScrollLogic.pressDecision(at[0],
+                                System.currentTimeMillis(),
+                                e.getX() - xy[0], e.getY() - xy[1],
+                                Ui.dp(this, 28))
+                                != ScrollLogic.PRESS_NONE)
+                    open.accept(key[0]);
+                key[0] = null; return true;
+            }
+            return false;
+        });
+    }
+
     private android.widget.CheckedTextView dialogRowView(
             View convert) {
         android.widget.CheckedTextView row;
@@ -2311,9 +2365,9 @@ public class PlayerActivity extends Activity {
             row.setSingleLine(true);
             row.setEllipsize(android.text.TextUtils.TruncateAt.END);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setMinHeight(Ui.dp(this, 48));
-            row.setPadding(Ui.dp(this, 18), Ui.dp(this, 10),
-                    Ui.dp(this, 18), Ui.dp(this, 10));
+            row.setMinHeight(Ui.dp(this, 44));
+            row.setPadding(Ui.dp(this, 18), Ui.dp(this, 6),
+                    Ui.dp(this, 18), Ui.dp(this, 6));
             row.setCheckMarkTintList(android.content.res
                     .ColorStateList.valueOf(Ui.ACCENT));
             row.setBackground(Ui.dialogRowBg(this));

@@ -15,6 +15,25 @@ package com.egymayor.muse;
 final class QuranLogic {
     static final int KIND_SURAH = 4, KIND_RADIO = 5, KIND_RECITER = 6;
 
+    /** Label number ONCE: "111. 111. سورة المسد" -> "111. سورة
+     *  المسد" (Ahmed Continue dialog duplicate). Also strips a
+     *  repeated prefix when a list adds its own index. */
+    static String dedupeNumberLabel(String label) {
+        if (label == null) return "";
+        String t = label.trim();
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("^(\\d{1,4})\\.\\s+\\1\\.\\s+(.*)$")
+                .matcher(t);
+        return m.matches() ? m.group(1) + ".  " + m.group(2) : t;
+    }
+    /** "111. name" unless name already starts with a number. */
+    static String numberedLabel(int n, String name) {
+        String t = dedupeNumberLabel(name == null ? "" : name);
+        if (t.matches("^\\d{1,4}\\.\\s+.*"))
+            return t.replaceFirst("^(\\d{1,4})\\.\\s+", "$1.  ");
+        return n + ".  " + t;
+    }
+
     static String surahKey(String recitationCode, int surah) {
         return "quran:" + KIND_SURAH + ":" + recitationCode + "/" + surah;
     }

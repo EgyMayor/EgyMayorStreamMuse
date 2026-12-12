@@ -2727,6 +2727,80 @@ public class MainActivity extends Activity {
      *  rebound rows mid-press and cancelled the mouse/touch click.
      *  Track on the row itself (return false: click still fires).
      *  kind: 0 home items, 1 home categories, 2 Quran. */
+
+    // ---- v0.9.24 guaranteed press (radical click fix) ----
+    // Ahmed: mouse click on Quran reciter still did nothing in
+    // v0.9.23, after four narrower fixes. Android click delivery
+    // (row OnClick + AdapterView onItemClick) is cancelled when
+    // a rebind/recycle lands between DOWN and UP. So we no longer
+    // rely on it for mouse/touch: capture the row's stable
+    // identity at DOWN, decide on UP ourselves, resolve identity
+    // in the CURRENT data, open it, and toast "Opening ..." so a
+    // press can never be silent. D-pad OK still uses onItemClick.
+    private static final class PressState {
+        String key; float x, y; long at;
+    }
+    private final java.util.Map<View, PressState> pressStates =
+            new java.util.WeakHashMap<>();
+    private void guaranteedPress(View row, int kind,
+            java.util.function.Supplier<String> identity,
+            java.util.function.Consumer<String> open,
+            java.util.function.Consumer<String> longPress) {
+        row.setClickable(true);
+        row.setFocusable(false);
+        row.setOnTouchListener((v, e) -> {
+            int a = e.getActionMasked();
+            long now = System.currentTimeMillis();
+            if (a == MotionEvent.ACTION_DOWN) {
+                PressState st = new PressState();
+                try { st.key = identity.get(); }
+                catch (Exception ex) { st.key = null; }
+                st.x = e.getX(); st.y = e.getY(); st.at = now;
+                pressStates.put(v, st);
+                if (kind == 0) { itemTouchDown = true; itemTouchDownAt = now; }
+                else if (kind == 1) { catTouchDown = true; catTouchDownAt = now; }
+                else if (kind == 2) { quranTouchDown = true; quranTouchDownAt = now; }
+                v.setPressed(true);
+                return true;
+            }
+            if (a == MotionEvent.ACTION_MOVE) return true;
+            if (a == MotionEvent.ACTION_UP
+                    || a == MotionEvent.ACTION_CANCEL) {
+                PressState st = pressStates.remove(v);
+                v.setPressed(false);
+                if (kind == 0) itemTouchDown = false;
+                else if (kind == 1) catTouchDown = false;
+                else if (kind == 2) quranTouchDown = false;
+                if (a == MotionEvent.ACTION_UP && st != null
+                        && st.key != null) {
+                    int d = ScrollLogic.pressDecision(st.at, now,
+                            e.getX() - st.x, e.getY() - st.y,
+                            Ui.dp(this, 28));
+                    if (d == ScrollLogic.PRESS_CLICK) open.accept(st.key);
+                    else if (d == ScrollLogic.PRESS_LONG
+                            && longPress != null) longPress.accept(st.key);
+                    else if (d == ScrollLogic.PRESS_LONG) open.accept(st.key);
+                }
+                ui.postDelayed(kind == 2 ? this::quranFlushDeferred
+                        : this::flushDeferredUi, 80);
+                return true;
+            }
+            return false;
+        });
+    }
+    private void openItemByKey(String key) {
+        for (int i = 0; i < shown.size(); i++)
+            if (shown.get(i).key().equals(key)) {
+                onItemClicked(i); return;
+            }
+        Toast.makeText(this, "List changed — try again",
+                Toast.LENGTH_SHORT).show();
+    }
+    private void itemMenuByKey(String key) {
+        for (Item it : shown)
+            if (it.key().equals(key)) { itemMenu(it); return; }
+    }
+
     private void trackRowPress(View row, int kind) {
         row.setOnTouchListener((v, e) -> {
             int a = e.getActionMasked();
@@ -3796,8 +3870,9 @@ public class MainActivity extends Activity {
                     // can swallow it — "press does nothing").
                     // onItemClicked debounces the double-fire.
                     h.cell.setOnClickListener(v -> onItemClicked(h.pos));
-                    trackRowPress(h.cell, 0);
-                    h.cell.setFocusable(false);
+                    guaranteedPress(h.cell, 0,
+                            () -> h.current == null ? null : h.current.key(),
+                            MainActivity.this::openItemByKey, MainActivity.this::itemMenuByKey);
                     h.cell.setOnContextClickListener(v -> {
                         if (h.current != null) itemMenu(h.current);
                         return true;
@@ -4007,8 +4082,28 @@ public class MainActivity extends Activity {
                         catUserInputAt = System.currentTimeMillis();
                         selectCategory(h.pos, false);
                     });
-                    trackRowPress(h.row, 1);
-                    h.row.setFocusable(false);
+                    guaranteedPress(h.row, 1,
+                            () -> h.current == null ? null
+                                    : String.valueOf(h.current.id),
+                            key -> {
+                                catUserInputAt = System.currentTimeMillis();
+                                for (int i = 0; i < catRows.size(); i++)
+                                    if (key.equals(String.valueOf(
+                                            catRows.get(i).id))) {
+                                        selectCategory(i, false);
+                                        return;
+                                    }
+                                Toast.makeText(MainActivity.this,
+                                        "Categories changed — try again",
+                                        Toast.LENGTH_SHORT).show();
+                            },
+                            key -> {
+                                for (Cat c : catRows)
+                                    if (key.equals(String.valueOf(c.id))
+                                            && c.id != null
+                                            && !c.id.startsWith("__"))
+                                        catMenu(c);
+                            });
                     h.row.setOnContextClickListener(v -> {
                         Cat c = h.current;
                         if (c != null && c.id != null
@@ -4156,8 +4251,9 @@ public class MainActivity extends Activity {
                         return false;
                     });
                     h.row.setOnClickListener(v -> onItemClicked(h.pos));
-                    trackRowPress(h.row, 0);
-                    h.row.setFocusable(false);
+                    guaranteedPress(h.row, 0,
+                            () -> h.current == null ? null : h.current.key(),
+                            MainActivity.this::openItemByKey, MainActivity.this::itemMenuByKey);
                     h.row.setOnContextClickListener(v -> {
                         if (h.current != null) itemMenu(h.current);
                         return true;
@@ -4545,6 +4641,17 @@ public class MainActivity extends Activity {
                     currentSeason[0] = seasons.get(spos);
                     bindEpisodesRef[0].run();
                 });
+                row.setContentDescription("season:" + sn);
+                guaranteedPress(row, 3,
+                        () -> String.valueOf(row.getContentDescription()),
+                        key -> {
+                            int want = Integer.parseInt(
+                                    key.substring(7));
+                            if (seasons.contains(want)) {
+                                currentSeason[0] = want;
+                                bindEpisodesRef[0].run();
+                            }
+                        }, null);
                 return row;
             }
         };
@@ -4575,6 +4682,20 @@ public class MainActivity extends Activity {
                 final int epos = pos;
                 row.setOnClickListener(v ->
                         openEpisode(dialogRef[0], shownEps, all, epos));
+                row.setContentDescription(ep.key());
+                guaranteedPress(row, 3,
+                        () -> String.valueOf(row.getContentDescription()),
+                        key -> {
+                            for (int i = 0; i < shownEps.size(); i++)
+                                if (shownEps.get(i).key().equals(key)) {
+                                    openEpisode(dialogRef[0],
+                                            shownEps, all, i);
+                                    return;
+                                }
+                            Toast.makeText(MainActivity.this,
+                                    "Episodes changed — try again",
+                                    Toast.LENGTH_SHORT).show();
+                        }, null);
                 return row;
             }
         };
@@ -4680,9 +4801,9 @@ public class MainActivity extends Activity {
             row.setSingleLine(true);
             row.setEllipsize(android.text.TextUtils.TruncateAt.END);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setMinHeight(Ui.dp(this, 48));
-            row.setPadding(Ui.dp(this, 18), Ui.dp(this, 10),
-                    Ui.dp(this, 18), Ui.dp(this, 10));
+            row.setMinHeight(Ui.dp(this, 44));
+            row.setPadding(Ui.dp(this, 18), Ui.dp(this, 6),
+                    Ui.dp(this, 18), Ui.dp(this, 6));
             row.setCheckMarkTintList(android.content.res
                     .ColorStateList.valueOf(Ui.ACCENT));
             row.setBackground(Ui.dialogRowBg(this));
@@ -6982,7 +7103,23 @@ public class MainActivity extends Activity {
                         quranCatInputAt = System.currentTimeMillis();
                         quranSelectCat(rowPos);
                     });
-                    trackRowPress(row, 2);
+                    row.setContentDescription(c[1] + ":" + c[2]);
+                    guaranteedPress(row, 2,
+                            () -> String.valueOf(
+                                    row.getContentDescription()),
+                            key -> {
+                                quranCatInputAt =
+                                        System.currentTimeMillis();
+                                List<String[]> now = quranShownCats();
+                                for (int i = 0; i < now.size(); i++)
+                                    if (key.equals(now.get(i)[1]
+                                            + ":" + now.get(i)[2])) {
+                                        quranSelectCat(i); return;
+                                    }
+                                Toast.makeText(MainActivity.this,
+                                        "Categories changed — try again",
+                                        Toast.LENGTH_SHORT).show();
+                            }, null);
                     boolean sel = quranLevel == QLV_LIST
                             && Integer.parseInt(c[1]) == quranCatKind
                             && c[2].equals(quranCatValue);
@@ -7498,89 +7635,96 @@ public class MainActivity extends Activity {
 
     private View quranRowView(QRow r, int pos, View convert,
             boolean grid) {
-        LinearLayout row;
-        TextView title, sub;
-        if (convert instanceof LinearLayout
-                && convert.getTag() instanceof TextView[]) {
-            row = (LinearLayout) convert;
-            TextView[] h = (TextView[]) convert.getTag();
-            title = h[0]; sub = h[1];
+        // v0.9.24 RADICAL: ONE TextView, two spanned lines,
+        // wrap-content height. The old LinearLayout+2 TextViews
+        // with fixed child heights + centre gravity clipped the
+        // Arabic title out on Ahmed's box in every version
+        // 0.9.18-0.9.23 (only the Latin sub-line showed). A single
+        // view cannot clip its first line: the row grows to fit.
+        TextView row;
+        if (convert instanceof TextView
+                && "quran-row".equals(convert.getTag())) {
+            row = (TextView) convert;
         } else {
-            row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.VERTICAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
+            row = new TextView(this);
+            row.setTag("quran-row");
             row.setBackground(Ui.focusBg(this));
-            row.setClipChildren(false);
-            row.setClipToPadding(false);
-            row.setPadding(Ui.dp(this, 16), Ui.dp(this, 4),
-                    Ui.dp(this, 16), Ui.dp(this, 4));
-            title = new TextView(this);
-            title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-            title.setSingleLine(true);
-            // Font padding ON: Naskh ascent/descent overflow the
-            // em box; with it off + fixed height + centre gravity
-            // the Arabic title was pushed out and clipped
-            // (Ahmed: Arabic missing, huge empty rows).
-            title.setIncludeFontPadding(true);
-            title.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            sub = new TextView(this);
-            sub.setTextColor(Ui.DIM);
-            sub.setSingleLine(true);
-            sub.setIncludeFontPadding(true);
-            sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            row.addView(title);
-            row.addView(sub);
-            row.setTag(new TextView[]{title, sub});
+            row.setPadding(Ui.dp(this, 16), Ui.dp(this, 8),
+                    Ui.dp(this, 16), Ui.dp(this, 8));
+            row.setIncludeFontPadding(true);
+            row.setMaxLines(2);
+            row.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            row.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
+            row.setGravity(Gravity.CENTER_VERTICAL);
         }
         float sc = Math.min(uiScale(), 1.05f);
-        // Position, never indexOf(rowObject): after a rebuild the
-        // recycled view's old row object is gone from quranRows and
-        // indexOf returned -1 — "some rows not clickable" (Ahmed).
-        row.setDescendantFocusability(
-                ViewGroup.FOCUS_BLOCK_DESCENDANTS);
-        title.setClickable(false); title.setFocusable(false);
-        sub.setClickable(false); sub.setFocusable(false);
-        row.setClickable(true);
-        row.setFocusable(false);
+        String title = QuranLogic.dedupeNumberLabel(
+                r.title == null || r.title.isEmpty() ? r.sub : r.title);
+        String sub = r.sub == null ? "" : r.sub;
+        android.text.SpannableStringBuilder b =
+                new android.text.SpannableStringBuilder(title);
+        b.setSpan(new android.text.style.RelativeSizeSpan(1.18f),
+                0, title.length(),
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        b.setSpan(new android.text.style.StyleSpan(
+                android.graphics.Typeface.BOLD), 0, title.length(),
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        b.setSpan(new android.text.style.ForegroundColorSpan(
+                r.dim ? Ui.FAINT : Ui.TXT), 0, title.length(),
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        if (!sub.isEmpty() && !sub.equals(title)) {
+            b.append("\n").append(sub);
+            b.setSpan(new android.text.style.RelativeSizeSpan(0.82f),
+                    title.length() + 1, b.length(),
+                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            b.setSpan(new android.text.style.ForegroundColorSpan(
+                    Ui.DIM), title.length() + 1, b.length(),
+                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        row.setText(b);
+        row.setTextSize((grid ? 14f : 15f) * sc);
+        row.setTypeface(android.graphics.Typeface.DEFAULT);
+        row.setMinHeight(scaledDp(ScrollLogic.quranRowMinDp(grid)));
+        row.setLayoutParams(new android.widget.AbsListView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        // Stable identity for guaranteed press (captured at DOWN,
+        // resolved in current rows at UP).
+        final String identity = r.action + ":" + r.key + ":"
+                + r.surah + ":" + title;
+        row.setContentDescription(identity);
         final int rowPos = pos;
         row.setOnClickListener(v -> quranRowClicked(rowPos));
-        trackRowPress(row, 2);
+        guaranteedPress(row, 2,
+                () -> String.valueOf(row.getContentDescription()),
+                key -> {
+                    for (int i = 0; i < quranRows.size(); i++) {
+                        QRow q = quranRows.get(i);
+                        String t = q.title == null || q.title.isEmpty()
+                                ? q.sub : q.title;
+                        if (key.equals(q.action + ":" + q.key + ":"
+                                + q.surah + ":" + t)) {
+                            quranRowClicked(i); return;
+                        }
+                    }
+                    Toast.makeText(this, "List changed — try again",
+                            Toast.LENGTH_SHORT).show();
+                },
+                key -> {
+                    for (QRow q : quranRows) {
+                        String t = q.title == null || q.title.isEmpty()
+                                ? q.sub : q.title;
+                        if (key.equals(q.action + ":" + q.key + ":"
+                                + q.surah + ":" + t)) {
+                            quranRowMenu(q); return;
+                        }
+                    }
+                });
         row.setOnContextClickListener(v -> {
             if (rowPos >= 0 && rowPos < quranRows.size())
                 quranRowMenu(quranRows.get(rowPos));
             return true;
         });
-        // 58dp: at 40dp the Naskh Arabic title line was clipped
-        // out of the row entirely (Ahmed: Arabic text missing) —
-        // only the Latin sub-line showed. Two clear lines now:
-        // Arabic name large, Latin/meta below.
-        // Explicit child heights: Naskh line metrics overflowed
-        // 62dp on some recycled rows, pushing the Arabic title
-        // out of the row (only Latin sub showed, inconsistently).
-        title.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                scaledDp(ScrollLogic.quranTitleDp())));
-        title.setGravity(Gravity.CENTER_VERTICAL);
-        sub.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                scaledDp(ScrollLogic.quranSubDp())));
-        sub.setGravity(Gravity.CENTER_VERTICAL);
-        row.setLayoutParams(new android.widget.AbsListView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                scaledDp(ScrollLogic.quranRowDp(grid))));
-        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD); // system Arabic renders on Ahmed's box; bundled bold title was invisible/clipped
-        sub.setTypeface(Ui.quranFont(this, false));
-        title.setTextSize((grid ? 14f : 15f) * sc);
-        title.setTextColor(r.dim ? Ui.FAINT : Ui.TXT);
-        // Arabic names render RTL inside the row; numbers stay LTR
-        // via bidi. Alignment follows the text direction.
-        title.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
-        title.setVisibility(View.VISIBLE);
-        setTextIfChanged(title, r.title.isEmpty() ? r.sub : r.title);
-        sub.setTextSize(11.5f * sc);
-        sub.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
-        setTextIfChanged(sub, r.sub);
-        sub.setVisibility(r.sub.isEmpty() ? View.GONE : View.VISIBLE);
         return row;
     }
 
@@ -7620,6 +7764,8 @@ public class MainActivity extends Activity {
         else quranSurahSel = pos;
         if (quranStatus != null)
             quranStatus.setText("Opening " + r.title + "…");
+        Toast.makeText(this, "Opening " + r.title + "…",
+                Toast.LENGTH_SHORT).show();
         switch (r.action) {
             case 0: quranOpenReciter((Quran.Reciter) r.ref); break;
             case 1: quranOpenRecitation((Quran.Recitation) r.ref, true);

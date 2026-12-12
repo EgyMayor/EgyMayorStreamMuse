@@ -11,6 +11,10 @@ package com.egymayor.muse;
  * to carry its on-accent text colour on a filled pill.
  */
 final class ThemeLogic {
+    /** Focus/hover/pressed fill alpha: 0 = outline only, never
+     *  looks selected (Ahmed repeated). Selection fill is the
+     *  only fill, on the selected item only. */
+    static int focusFillAlpha() { return 0; }
     static final String[] NAMES = {
             "Red", "Blue", "Green", "Purple", "Orange", "Gold"};
 

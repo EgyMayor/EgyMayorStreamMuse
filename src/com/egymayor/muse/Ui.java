@@ -86,14 +86,16 @@ final class Ui {
         return cs == null ? null : cs.newDrawable();
     }
 
-    /** Row/card background: accent ring + raised surface on focus/hover,
-     *  ripple on touch/mouse press. */
+    /** Row/card background: focus/hover/pressed = accent OUTLINE
+     *  ONLY, transparent fill (Ahmed repeated: focused Movies
+     *  looked selected while Live was selected). Selection fill
+     *  is separate and only on the selected tab/category. */
     static android.graphics.drawable.Drawable focusBg(Context c) {
         if (focusTpl != null) return clone(focusTpl);
         StateListDrawable s = new StateListDrawable();
-        s.addState(new int[]{android.R.attr.state_focused}, round(c, SURF, ACCENT, 10));
-        s.addState(new int[]{android.R.attr.state_hovered}, round(c, SURF, ACCENT, 10));
-        s.addState(new int[]{android.R.attr.state_pressed}, round(c, SURF3, ACCENT, 10));
+        s.addState(new int[]{android.R.attr.state_focused}, round(c, Color.TRANSPARENT, ACCENT, 10));
+        s.addState(new int[]{android.R.attr.state_hovered}, round(c, Color.TRANSPARENT, ACCENT, 10));
+        s.addState(new int[]{android.R.attr.state_pressed}, round(c, Color.TRANSPARENT, ACCENT, 10));
         s.addState(new int[]{}, round(c, SURF, LINE, 10));
         android.graphics.drawable.Drawable d = ripple(c, s, 10);
         focusTpl = d.getConstantState();
@@ -102,10 +104,9 @@ final class Ui {
 
     static android.graphics.drawable.Drawable ripple(
             Context c, android.graphics.drawable.Drawable content, int radiusDp) {
-        android.content.res.ColorStateList tint =
-                android.content.res.ColorStateList.valueOf(Color.argb(70, Color.red(ACCENT), Color.green(ACCENT), Color.blue(ACCENT)));
-        return new android.graphics.drawable.RippleDrawable(
-                tint, content, round(c, Color.WHITE, 0, radiusDp));
+        // No ripple: it is a fill on press and made focused/
+        // pressed controls look selected (Ahmed). Outline only.
+        return content;
     }
 
     /** Pill button background (tabs, top bar, player controls). */
@@ -116,12 +117,12 @@ final class Ui {
         if (selected) {
             s.addState(new int[]{android.R.attr.state_focused}, round(c, ACCENT, ON_ACCENT, 10));
             s.addState(new int[]{android.R.attr.state_hovered}, round(c, ACCENT, ON_ACCENT, 10));
-            s.addState(new int[]{android.R.attr.state_pressed}, round(c, ACCENT_D, ON_ACCENT, 10));
+            s.addState(new int[]{android.R.attr.state_pressed}, round(c, ACCENT, ON_ACCENT, 10));
             s.addState(new int[]{}, round(c, ACCENT, 0, 10));
         } else {
-            s.addState(new int[]{android.R.attr.state_focused}, round(c, SURF, ACCENT, 10));
-            s.addState(new int[]{android.R.attr.state_hovered}, round(c, SURF, ACCENT, 10));
-            s.addState(new int[]{android.R.attr.state_pressed}, round(c, SURF3, ACCENT, 10));
+            s.addState(new int[]{android.R.attr.state_focused}, round(c, Color.TRANSPARENT, ACCENT, 10));
+            s.addState(new int[]{android.R.attr.state_hovered}, round(c, Color.TRANSPARENT, ACCENT, 10));
+            s.addState(new int[]{android.R.attr.state_pressed}, round(c, Color.TRANSPARENT, ACCENT, 10));
             s.addState(new int[]{}, round(c, SURF, LINE, 10));
         }
         android.graphics.drawable.Drawable d = ripple(c, s, 10);
@@ -140,7 +141,8 @@ final class Ui {
                 round(c, selected ? selFill : Color.TRANSPARENT, ACCENT, 10));
         s.addState(new int[]{android.R.attr.state_hovered},
                 round(c, selected ? selFill : Color.TRANSPARENT, ACCENT, 10));
-        s.addState(new int[]{android.R.attr.state_pressed}, round(c, SURF3, ACCENT, 10));
+        s.addState(new int[]{android.R.attr.state_pressed},
+                round(c, selected ? selFill : Color.TRANSPARENT, ACCENT, 10));
         s.addState(new int[]{}, selected ? round(c, selFill, ACCENT_D, 10)
                 : round(c, Color.TRANSPARENT, 0, 10));
         android.graphics.drawable.Drawable d = ripple(c, s, 10);
@@ -177,8 +179,8 @@ final class Ui {
         EditText e = new EditText(c);
         e.setHint(hint); e.setHintTextColor(FAINT); e.setTextColor(TXT); e.setTextSize(15);
         StateListDrawable s = new StateListDrawable();
-        s.addState(new int[]{android.R.attr.state_focused}, round(c, SURF2, ACCENT, 10));
-        s.addState(new int[]{android.R.attr.state_hovered}, round(c, SURF2, ACCENT, 10));
+        s.addState(new int[]{android.R.attr.state_focused}, round(c, Color.TRANSPARENT, ACCENT, 10));
+        s.addState(new int[]{android.R.attr.state_hovered}, round(c, Color.TRANSPARENT, ACCENT, 10));
         s.addState(new int[]{}, round(c, SURF, LINE, 10));
         e.setBackground(s);
         e.setPadding(dp(c, 16), dp(c, 7), dp(c, 16), dp(c, 7));
@@ -296,12 +298,12 @@ final class Ui {
         s.addState(new int[]{android.R.attr.state_checked},
                 round(c, SEL_FILL, ACCENT_D, 10));
         s.addState(new int[]{android.R.attr.state_focused},
-                round(c, SURF, ACCENT, 10));
+                round(c, Color.TRANSPARENT, ACCENT, 10));
         s.addState(new int[]{android.R.attr.state_hovered},
-                round(c, SURF, ACCENT, 10));
+                round(c, Color.TRANSPARENT, ACCENT, 10));
         s.addState(new int[]{android.R.attr.state_pressed},
-                round(c, SURF3, ACCENT, 10));
-        s.addState(new int[]{}, round(c, SURF, 0, 10));
+                round(c, Color.TRANSPARENT, ACCENT, 10));
+        s.addState(new int[]{}, round(c, Color.TRANSPARENT, 0, 10));
         return ripple(c, s, 10);
     }
 
@@ -351,6 +353,8 @@ final class Ui {
             lv.setCacheColorHint(SURF);
             lv.setBackgroundColor(SURF);
             lv.setItemsCanFocus(false);
+            lv.setPadding(0, 0, 0, dp(c, 12));
+            lv.setClipToPadding(false);
             lv.post(() -> styleDialogTree(c, lv, lv));
         }
     }
@@ -363,10 +367,10 @@ final class Ui {
                     (android.widget.CheckedTextView) v;
             ct.setTextColor(TXT);
             ct.setTextSize(16);
-            ct.setMinHeight(dp(c, 48));
+            ct.setMinHeight(dp(c, 44));
             ct.setGravity(android.view.Gravity.CENTER_VERTICAL);
-            ct.setPadding(dp(c, 20), dp(c, 10), dp(c, 20),
-                    dp(c, 10));
+            ct.setPadding(dp(c, 20), dp(c, 6), dp(c, 20),
+                    dp(c, 6));
             ct.setCheckMarkTintList(
                     android.content.res.ColorStateList.valueOf(ACCENT));
             ct.setBackground(dialogRowBg(c));
