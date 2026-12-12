@@ -58,6 +58,11 @@ import java.util.Locale;
 final class Updater {
     static final String UPDATE_URL =
             "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/version.json";
+    // Same file via a different path = different CDN cache key. A
+    // manual check reads both and takes the newer, so one stale edge
+    // copy can never hide a published update.
+    static final String UPDATE_URL_ALT =
+            "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/refs/heads/main/version.json";
     private static final long MAX_APK = 60L * 1024 * 1024;
 
     private enum Phase {
@@ -71,6 +76,8 @@ final class Updater {
     private static int newCode = 0;
     private static long expectedSize = 0, downloaded = 0, totalBytes = 0;
     private static boolean manualCheck = false;
+    private static boolean errorFromCheck = false;
+    private static long lastCheckMs = 0;
     private static boolean installerLaunched = false;
     private static boolean permissionLaunched = false;
     private static long lastUiMs = 0;
@@ -91,13 +98,46 @@ final class Updater {
 
     // ---------------------------------------------------------------- entry
 
+    /** Cold launch: always check. Updates are forced (Ahmed), so
+     *  there is no opt-out toggle that can silently strand a box on
+     *  an old version — that failure mode is what this prevents. */
     void autoCheck() {
-        // Honour the Settings toggle for the silent launch check —
-        // unless an update is already known, which always blocks.
-        loadKnown();
-        if (newCode <= currentCode()
-                && !sp.getBoolean("set_auto_update", true)) return;
         check(false);
+    }
+
+    /** Resume: re-check when the last check is >15 min old. This is
+     *  the v0.9.10 miss: the app was already running when v0.9.11 was
+     *  published, and the old code only checked on cold launch, so
+     *  no notification ever appeared. */
+    void resumeCheck() {
+        loadKnown();
+        if (newCode > currentCode()) { check(false); return; }
+        long last = Math.max(lastCheckMs, sp.getLong("upd_last_check", 0));
+        synchronized (Updater.class) {
+            if (phase != Phase.IDLE) return;
+        }
+        if (UpdateLogic.shouldRecheckOnResume(last, System.currentTimeMillis()))
+            check(false);
+    }
+
+    /** One-line last-check status for Settings, e.g.
+     *  "last 11:20 · up to date" / "never checked". */
+    static String lastCheckSummary(Activity a) {
+        try {
+            SharedPreferences sp = a.getSharedPreferences("muse", Activity.MODE_PRIVATE);
+            long t = sp.getLong("upd_last_check", 0);
+            String r = sp.getString("upd_last_result", "");
+            if (t <= 0) return "never checked";
+            String when = new java.text.SimpleDateFormat("HH:mm", Locale.US)
+                    .format(new java.util.Date(t));
+            return "last " + when + (r.isEmpty() ? "" : " · " + r);
+        } catch (Exception e) { return ""; }
+    }
+
+    private void recordCheck(String result) {
+        lastCheckMs = System.currentTimeMillis();
+        sp.edit().putLong("upd_last_check", lastCheckMs)
+                .putString("upd_last_result", result).apply();
     }
 
     void check(boolean manual) {
@@ -105,10 +145,18 @@ final class Updater {
             if (phase == Phase.CHECKING) {
                 // A manual request during the silent check upgrades
                 // it: its result/error must be reported, not silent.
-                if (manual) manualCheck = true;
+                if (manual) {
+                    manualCheck = true;
+                    Toast.makeText(act, "Checking for updates…",
+                            Toast.LENGTH_SHORT).show();
+                }
                 return;
             }
-            if (phase == Phase.DOWNLOADING || phase == Phase.VERIFYING
+            if (manual && phase == Phase.ERROR && errorFromCheck) {
+                // Manual check after a failed check retries the fetch
+                // instead of just re-showing the old error.
+                phase = Phase.IDLE;
+            } else if (phase == Phase.DOWNLOADING || phase == Phase.VERIFYING
                     || phase == Phase.INSTALLING
                     || phase == Phase.AVAILABLE || phase == Phase.READY
                     || phase == Phase.PERMISSION || phase == Phase.ERROR) {
@@ -177,73 +225,135 @@ final class Updater {
     // ---------------------------------------------------------------- check
 
     private void fetchInBackground(boolean knownAlready) {
+        final boolean manual = manualCheck;
         new Thread(() -> {
-            try {
-                JSONObject info = fetchInfo();
-                int code = info.optInt("versionCode", 0);
-                String name = info.optString("versionName", "");
-                String url = info.optString("apkUrl", "");
-                String s = info.optString("sha256", "");
-                long size = info.optLong("size", 0);
-                if (code > currentCode()) {
-                    if (url.isEmpty()) throw new Exception("Version file has no download address");
-                    synchronized (Updater.class) {
-                        if (phase == Phase.DOWNLOADING
-                                || phase == Phase.VERIFYING
-                                || phase == Phase.INSTALLING) {
-                            // Never mutate URL/SHA under a running
-                            // download; the next check picks it up.
-                            refreshUi(true);
-                            return;
+            Exception failure = null;
+            int attempts = UpdateLogic.maxAttempts(manual);
+            for (int attempt = 1; attempt <= attempts; attempt++) {
+                try {
+                    JSONObject info = fetchInfo(attempt, manual);
+                    handleInfo(info, knownAlready, manual);
+                    return;
+                } catch (Exception e) {
+                    failure = e;
+                    if (attempt < attempts) {
+                        try {
+                            Thread.sleep(UpdateLogic.retryDelayMs(attempt));
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            break;
                         }
-                        // A different build invalidates cached APK
-                        // AND any partial download (resuming a new
-                        // file onto an old .part can never verify).
-                        if (!s.equalsIgnoreCase(sha)) {
-                            deleteCached();
-                            try { partFile().delete(); }
-                            catch (Exception ignored) { }
-                        }
-                        newCode = code; newName = name; apkUrl = url; sha = s;
-                        expectedSize = size;
                     }
-                    saveKnown();
-                    if (!knownAlready || phase == Phase.CHECKING) {
-                        setPhase(Phase.AVAILABLE, null);
-                        postShow();
-                    } else refreshUi(true);
-                } else {
-                    clearKnown();
-                    synchronized (Updater.class) { phase = Phase.IDLE; }
-                    post(() -> {
-                        dismissDialog();
-                        if (manualCheck) Toast.makeText(act,
-                                "You're on the latest version (" + currentName() + ")",
-                                Toast.LENGTH_LONG).show();
-                    });
                 }
-            } catch (Exception e) {
-                if (knownAlready) {
-                    // Known update still blocks; metadata refresh just failed.
-                    refreshUi(true);
-                    return;
-                }
-                if (!manualCheck) {
-                    // Auto-check failure is silent: no box, retry next launch.
-                    // Forced blocking starts once an update is known.
-                    synchronized (Updater.class) { phase = Phase.IDLE; }
-                    return;
-                }
-                setPhase(Phase.ERROR, "Could not check for updates: " + friendly(e)
-                        + "\nCheck your internet connection, then Retry.");
-                postShow();
             }
+            // All attempts failed.
+            recordCheck("check failed");
+            if (knownAlready) {
+                // Known update still blocks; metadata refresh just failed.
+                refreshUi(true);
+                return;
+            }
+            if (!manual) {
+                // Auto-check failure stays silent (no box), but it is
+                // recorded for Settings and retried on next resume
+                // once the 15-minute window passes / next launch.
+                synchronized (Updater.class) { phase = Phase.IDLE; }
+                return;
+            }
+            errorFromCheck = true;
+            setPhase(Phase.ERROR, "Could not check for updates: "
+                    + friendly(failure)
+                    + "\nCheck your internet connection, then Retry.");
+            postShow();
         }, "updater").start();
     }
 
-    private JSONObject fetchInfo() throws Exception {
-        HttpURLConnection conn = openAllowed(
-                UPDATE_URL + "?t=" + System.currentTimeMillis(), true, null);
+    private void handleInfo(JSONObject info, boolean knownAlready,
+                            boolean manual) throws Exception {
+        int code = info.optInt("versionCode", 0);
+        String name = info.optString("versionName", "");
+        String url = info.optString("apkUrl", "");
+        String s = info.optString("sha256", "");
+        long size = info.optLong("size", 0);
+        if (UpdateLogic.isNewer(code, name, currentCode(), currentName())) {
+            if (url.isEmpty()) throw new Exception("Version file has no download address");
+            if (code <= 0) code = currentCode() + 1; // name-only file
+            recordCheck("update " + name + " found");
+            synchronized (Updater.class) {
+                if (phase == Phase.DOWNLOADING
+                        || phase == Phase.VERIFYING
+                        || phase == Phase.INSTALLING) {
+                    refreshUi(true);
+                    return;
+                }
+                if (!s.equalsIgnoreCase(sha)) {
+                    deleteCached();
+                    try { partFile().delete(); }
+                    catch (Exception ignored) { }
+                }
+                newCode = code; newName = name; apkUrl = url; sha = s;
+                expectedSize = size;
+            }
+            saveKnown();
+            errorFromCheck = false;
+            if (!knownAlready || phase == Phase.CHECKING) {
+                setPhase(Phase.AVAILABLE, null);
+                postShow();
+            } else refreshUi(true);
+        } else {
+            // Not newer. Only clear a known update when this file is
+            // at least as new as the known one — an older file is a
+            // stale CDN copy and must not unblock the old version.
+            int known;
+            synchronized (Updater.class) { known = newCode; }
+            if (known > currentCode()
+                    && !UpdateLogic.mayClearKnown(code, known)) {
+                recordCheck("update " + newName + " found");
+                setPhase(Phase.AVAILABLE, null);
+                postShow();
+                return;
+            }
+            recordCheck("up to date");
+            clearKnown();
+            synchronized (Updater.class) { phase = Phase.IDLE; }
+            post(() -> {
+                dismissDialog();
+                if (manual) Toast.makeText(act,
+                        "You're up to date (v" + currentName() + ")",
+                        Toast.LENGTH_LONG).show();
+            });
+        }
+    }
+
+    /**
+     * Fetch version.json cache-busted. A manual check also reads the
+     * alternate path and takes the newer of the two, defeating a
+     * stale CDN edge on either path.
+     */
+    private JSONObject fetchInfo(int attempt, boolean manual) throws Exception {
+        JSONObject info = fetchOne(UPDATE_URL, attempt);
+        if (manual && !UpdateLogic.isNewer(info.optInt("versionCode", 0),
+                info.optString("versionName", ""),
+                currentCode(), currentName())) {
+            try {
+                JSONObject alt = fetchOne(UPDATE_URL_ALT, attempt);
+                if (UpdateLogic.newerCode(alt.optInt("versionCode", 0),
+                        info.optInt("versionCode", 0))
+                        == alt.optInt("versionCode", 0)
+                        && alt.optInt("versionCode", 0)
+                                > info.optInt("versionCode", 0))
+                    return alt;
+            } catch (Exception ignored) {
+                // Primary already answered; alternate is best-effort.
+            }
+        }
+        return info;
+    }
+
+    private JSONObject fetchOne(String base, int attempt) throws Exception {
+        String url = UpdateLogic.cacheBusted(
+                base, System.currentTimeMillis(), attempt);
+        HttpURLConnection conn = openAllowed(url, true, null, true);
         StringBuilder sb = new StringBuilder();
         try (BufferedReader br = new BufferedReader(
                 new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
@@ -340,6 +450,7 @@ final class Updater {
                 postShow();
             } catch (Exception e) {
                 // Partial .part is kept so Retry resumes where it stopped.
+                errorFromCheck = false;
                 setPhase(Phase.ERROR, "Download failed: " + friendly(e)
                         + "\nThe old version stays blocked. Retry to continue.");
                 postShow();
@@ -560,7 +671,8 @@ final class Updater {
                     u.startDownloadOrInstall();
                 else {
                     synchronized (Updater.class) { phase = Phase.IDLE; }
-                    u.check(manualCheck);
+                    errorFromCheck = false;
+                    u.check(true); // dialog Retry always reports back
                 }
                 break;
             default:
@@ -717,8 +829,15 @@ final class Updater {
     }
 
     private static String friendly(Exception e) {
+        if (e == null) return "Unknown error.";
         String m = e.getMessage();
         if (m == null || m.isEmpty()) m = e.getClass().getSimpleName();
+        String cls = e.getClass().getName();
+        if (cls.contains("SSL") || cls.contains("Certificate")
+                || m.contains("certificate") || m.contains("Certificate")
+                || m.contains("Trust anchor"))
+            return "Secure connection failed. If this box lost power, "
+                    + "check its date & time are correct, then Retry.";
         if (m.contains("Unable to resolve host") || m.contains("No address associated"))
             return "No internet connection.";
         if (m.contains("timed out") || m.contains("Timeout"))
@@ -733,6 +852,12 @@ final class Updater {
      *  to the caller, a 200 means the server ignored the range. */
     private HttpURLConnection openAllowed(String url, boolean start,
                                           String rangeHeader) throws Exception {
+        return openAllowed(url, start, rangeHeader, false);
+    }
+
+    private HttpURLConnection openAllowed(String url, boolean start,
+                                          String rangeHeader,
+                                          boolean shortTimeout) throws Exception {
         String cur = url;
         for (int hop = 0; hop < 6; hop++) {
             URL u = new URL(cur);
@@ -742,10 +867,12 @@ final class Updater {
                 throw new Exception("Update address is not allowed: " + u.getHost());
             HttpURLConnection conn = (HttpURLConnection) u.openConnection();
             conn.setInstanceFollowRedirects(false);
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(60000);
+            conn.setConnectTimeout(shortTimeout ? 10000 : 15000);
+            conn.setReadTimeout(shortTimeout ? 15000 : 60000);
+            conn.setUseCaches(false);
             conn.setRequestProperty("User-Agent", "EgyMayorStreamMuse-updater");
-            conn.setRequestProperty("Cache-Control", "no-cache");
+            conn.setRequestProperty("Cache-Control", "no-cache, no-store, max-age=0");
+            conn.setRequestProperty("Pragma", "no-cache");
             if (rangeHeader != null) conn.setRequestProperty("Range", rangeHeader);
             int code = conn.getResponseCode();
             if (code >= 300 && code < 400) {
@@ -757,7 +884,7 @@ final class Updater {
             }
             if (code == 416) { // range beyond file: treat as restart signal
                 conn.disconnect();
-                return openAllowed(url, start, null);
+                return openAllowed(url, start, null, shortTimeout);
             }
             if (code < 200 || code >= 300)
                 throw new Exception("Server answered HTTP " + code);

@@ -716,6 +716,7 @@ public class MainActivity extends Activity {
         if (screen == SCR_HOME) {
         }
         Updater.onResume(this); // restore blocking update box if needed
+        new Updater(this).resumeCheck(); // re-check if last check >15 min old
         if (screen == SCR_HOME && tab == 0 && previewItem != null
                 && previewEnabled())
             schedulePreview(previewItem);
@@ -4734,8 +4735,8 @@ public class MainActivity extends Activity {
         }
         screen = SCR_SETTINGS;
         String[] labels = {
-            "Search for updates",
-            "Automatic update check: " + (store.settingBool("auto_update", true) ? "On" : "Off"),
+            "Check for updates: " + Updater.lastCheckSummary(this),
+            "Automatic update check: Always on",
             "Buffer size: " + store.setting("buffer", "Auto"),
             "Live stream format: " + store.setting("live_format", "HLS first"),
             "Preferred audio language: " + store.setting("audio_lang", "ar"),
@@ -4874,9 +4875,12 @@ public class MainActivity extends Activity {
                     switch (w) {
                         case 0: new Updater(this).check(true); break;
                         case 1:
-                            store.setSettingBool("auto_update",
-                                    !store.settingBool("auto_update", true));
-                            settingsDialog(); break;
+                            // Forced updates: no opt-out that can strand
+                            // the box on an old version. Tapping checks now.
+                            Toast.makeText(this,
+                                    "Updates are forced and always checked",
+                                    Toast.LENGTH_SHORT).show();
+                            new Updater(this).check(true); break;
                         case 2: pickSetting("Buffer size", "buffer",
                                 new String[]{"Small (fast start)", "Auto", "Large (stable)"}); break;
                         case 3: pickSetting("Live stream format", "live_format",

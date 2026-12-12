@@ -12,6 +12,7 @@ import java.util.Random;
  *     src/com/egymayor/muse/BackupCrypto.java \
  *     src/com/egymayor/muse/SearchIndex.java \
  *     src/com/egymayor/muse/QuranLogic.java \
+ *     src/com/egymayor/muse/UpdateLogic.java \
  *     tests/LogicTest.java
  *   java -cp /tmp/muse-test com.egymayor.muse.LogicTest
  * Exits non-zero if any check fails.
@@ -172,6 +173,45 @@ public final class LogicTest {
         check("stale after 24h", QuranLogic.stale(0, 1000)
                 && QuranLogic.stale(1000, 1000 + 25L * 3600 * 1000)
                 && !QuranLogic.stale(1000, 1000 + 3600 * 1000));
+
+        System.out.println("UpdateLogic version / cache / throttle");
+        check("code newer wins", UpdateLogic.isNewer(31, "0.9.11", 30, "0.9.10"));
+        check("same code not newer", !UpdateLogic.isNewer(31, "0.9.11", 31, "0.9.11"));
+        check("downgrade never offered",
+                !UpdateLogic.isNewer(30, "9.9.9", 31, "0.9.11"));
+        check("name fallback when code missing",
+                UpdateLogic.isNewer(0, "0.9.11", 30, "0.9.10")
+                && !UpdateLogic.isNewer(0, "0.9.10", 30, "0.9.10"));
+        check("name compare numeric not lexical",
+                UpdateLogic.compareNames("0.9.11", "0.9.9") > 0
+                && UpdateLogic.compareNames("0.9.10", "0.9.9") > 0
+                && UpdateLogic.compareNames("v0.9.11", "0.9.11") == 0
+                && UpdateLogic.compareNames("0.9", "0.9.0") == 0
+                && UpdateLogic.compareNames(null, "0.9.1") < 0);
+        check("cache buster unique per attempt",
+                UpdateLogic.cacheBusted("https://x/version.json", 123, 1)
+                        .equals("https://x/version.json?t=123&r=1")
+                && UpdateLogic.cacheBusted("https://x/v.json?a=1", 9, 2)
+                        .equals("https://x/v.json?a=1&t=9&r=2")
+                && !UpdateLogic.cacheBusted("https://x/v.json", 1, 1)
+                        .equals(UpdateLogic.cacheBusted("https://x/v.json", 2, 1)));
+        long t0u = 1_000_000L;
+        check("resume recheck after 15 min",
+                UpdateLogic.shouldRecheckOnResume(0, t0u)
+                && !UpdateLogic.shouldRecheckOnResume(t0u, t0u + 60_000)
+                && UpdateLogic.shouldRecheckOnResume(
+                        t0u, t0u + UpdateLogic.RESUME_RECHECK_MS)
+                && UpdateLogic.shouldRecheckOnResume(t0u + 999_999, t0u));
+        check("retry backoff grows",
+                UpdateLogic.retryDelayMs(1) < UpdateLogic.retryDelayMs(2)
+                && UpdateLogic.retryDelayMs(2) < UpdateLogic.retryDelayMs(3)
+                && UpdateLogic.maxAttempts(true) >= 3
+                && UpdateLogic.maxAttempts(false) >= 3);
+        check("stale file cannot clear known update",
+                !UpdateLogic.mayClearKnown(30, 31)
+                && UpdateLogic.mayClearKnown(31, 31)
+                && UpdateLogic.mayClearKnown(30, 0)
+                && UpdateLogic.newerCode(30, 31) == 31);
 
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");
