@@ -575,7 +575,7 @@ public class MainActivity extends Activity {
         previewItem = it;
         previewScheduledKey = it.key();
         ui.removeCallbacks(previewStart);
-        ui.postDelayed(previewStart, 600); // avoid zap storms
+        ui.postDelayed(previewStart, StartLogic.PREVIEW_DELAY_MS); // warm focused channel fast, still anti zap-storm
     }
 
     private void startPreview(Item it) {
@@ -607,11 +607,11 @@ public class MainActivity extends Activity {
                         new androidx.media3.datasource.DefaultHttpDataSource.Factory()
                                 .setUserAgent("EgyMayorStreamMuse/0.1 (Android)")
                                 .setAllowCrossProtocolRedirects(true)
-                                .setConnectTimeoutMs(10000)
-                                .setReadTimeoutMs(20000);
+                                .setConnectTimeoutMs(StartLogic.connectTimeoutMs(true))
+                                .setReadTimeoutMs(StartLogic.readTimeoutMs(true));
                 androidx.media3.exoplayer.DefaultLoadControl load =
                         new androidx.media3.exoplayer.DefaultLoadControl.Builder()
-                                .setBufferDurationsMs(2000, 8000, 800, 1500)
+                                .setBufferDurationsMs(3000, 12000, 400, 1200)
                                 .setPrioritizeTimeOverSizeThresholds(true)
                                 .build();
                 final int gen = ++previewPlayerGen;
@@ -1489,12 +1489,12 @@ public class MainActivity extends Activity {
         int checked = 0;
         for (int i = 0; i < SORTS.length; i++)
             if (SORTS[i].equals(cur)) checked = i;
-        new AlertDialog.Builder(this).setTitle("Sort — " + cur)
+        Ui.showCyclic(new AlertDialog.Builder(this).setTitle("Sort — " + cur)
                 .setSingleChoiceItems(SORTS, checked, (d, w) -> {
                     store.setSetting("sort", SORTS[w]);
                     if (sortBtn != null) sortBtn.setText(sortLabel());
                     refreshItems();
-                }).show();
+                }));
     }
 
     /** Per-surface search hints (Smarters lesson). */
@@ -1864,7 +1864,7 @@ public class MainActivity extends Activity {
         labels[list.size() + 1] = "＋ Add account";
         labels[list.size() + 2] = "Import / export / updates…";
         labels[list.size() + 3] = "Remove an account…";
-        new AlertDialog.Builder(this).setTitle("Switch account")
+        Ui.showCyclic(new AlertDialog.Builder(this).setTitle("Switch account")
                 .setItems(labels, (d, w) -> {
                     if (w == 0) {
                         allMode = true; store.setActiveId("all");
@@ -1880,7 +1880,7 @@ public class MainActivity extends Activity {
                     } else {
                         removeAccountDialog(list);
                     }
-                }).show();
+                }));
     }
 
     private void removeAccountDialog(java.util.List<Account> list) {
@@ -4013,14 +4013,19 @@ public class MainActivity extends Activity {
     }
 
     private void playInternal(Item it, List<Item> siblings) {
-        store.addHistory(it.key(), it.name, it.kind);
+        // Fast click path: decrypt/parse accounts ONCE into a map.
+        // accountFor() re-decrypts the whole account list on every
+        // call, and this loop runs over up to ~300 siblings — that
+        // was pure click-to-player latency on every channel press.
+        java.util.Map<String, Account> byId = new java.util.HashMap<>();
+        for (Account a : store.accounts()) byId.put(a.id, a);
         ArrayList<String> urls = new ArrayList<>(), names = new ArrayList<>(), keys = new ArrayList<>();
         int start = -1;
         List<Item> all = siblings == null ? new ArrayList<>() : siblings;
         for (Item s : all) {
             if (s.kind == 2 && (s.url == null || s.url.isEmpty()))
                 continue; // Xtream series container, not playable
-            Account a = accountFor(s);
+            Account a = byId.containsKey(s.acctId) ? byId.get(s.acctId) : acct;
             String url = s.url != null && s.url.length() > 0 ? s.url
                     : a == null ? "" : new Api(a).streamUrl(s);
             if (url == null || url.isEmpty()) continue;
@@ -4028,7 +4033,7 @@ public class MainActivity extends Activity {
             urls.add(url); names.add(s.name); keys.add(s.key());
         }
         if (start < 0) { // clicked item must always be playable
-            Account a = accountFor(it);
+            Account a = byId.containsKey(it.acctId) ? byId.get(it.acctId) : acct;
             String url = it.url != null && it.url.length() > 0 ? it.url
                     : a == null ? "" : new Api(a).streamUrl(it);
             if (url == null || url.isEmpty()) {
@@ -4062,7 +4067,11 @@ public class MainActivity extends Activity {
             stopPreview(true);
         }
         setItemsLoading(false, null);
-        try { startActivity(i); }
+        try {
+            startActivity(i);
+            // History write after launch: never block channel start.
+            store.addHistory(it.key(), it.name, it.kind);
+        }
         catch (Exception e) {
             // Player never opened: take the preview player back.
             androidx.media3.exoplayer.ExoPlayer back =
@@ -4870,6 +4879,37 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         root.setOnContextClickListener(v -> { handleBack(); return true; });
         setContentView(root);
+        // Cyclic D-pad in the settings menu grid: Down past the last
+        // row wraps to the first row (same column), Up past the
+        // first wraps to the last; Left/Right wrap item to item.
+        list.setOnKeyListener((v, key, ev) -> {
+            if (ev.getAction() != android.view.KeyEvent.ACTION_DOWN)
+                return false;
+            int count = labels.length;
+            int sel = list.getSelectedItemPosition();
+            if (count <= 1 || sel < 0) return false;
+            int row = sel / cols, col = sel % cols;
+            if (key == android.view.KeyEvent.KEYCODE_DPAD_DOWN
+                    && row == rows - 1) {
+                list.setSelection(Math.min(col, count - 1));
+                return true;
+            }
+            if (key == android.view.KeyEvent.KEYCODE_DPAD_UP && row == 0) {
+                list.setSelection(Math.min((rows - 1) * cols + col,
+                        count - 1));
+                return true;
+            }
+            if (key == android.view.KeyEvent.KEYCODE_DPAD_LEFT && sel == 0) {
+                list.setSelection(count - 1);
+                return true;
+            }
+            if (key == android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+                    && sel == count - 1) {
+                list.setSelection(0);
+                return true;
+            }
+            return false;
+        });
         list.requestFocus();
         list.setOnItemClickListener((p, v, w, id) -> {
                     switch (w) {
@@ -5054,11 +5094,11 @@ public class MainActivity extends Activity {
     }
 
     private void sortDialogFromSettings() {
-        new AlertDialog.Builder(this).setTitle("Sort")
+        Ui.showCyclic(new AlertDialog.Builder(this).setTitle("Sort")
                 .setItems(SORTS, (d, w) -> {
                     store.setSetting("sort", SORTS[w]);
                     settingsDialog();
-                }).show();
+                }));
     }
 
     private void playersDialog() {
@@ -5069,10 +5109,10 @@ public class MainActivity extends Activity {
             "Custom external player: " + store.setting("ext_player_label", "not chosen"),
         };
         String[] keys = {"player_live", "player_movie", "player_series"};
-        new AlertDialog.Builder(this).setTitle("Players per content type")
+        Ui.showCyclic(new AlertDialog.Builder(this).setTitle("Players per content type")
                 .setItems(opts, (d, w) -> {
                     if (w == 3) { pickCustomPlayer(this::settingsDialog); return; }
-                    new AlertDialog.Builder(this).setTitle(opts[w])
+                    Ui.showCyclic(new AlertDialog.Builder(this).setTitle(opts[w])
                             .setItems(new String[]{"Internal", "VLC", "MX Player", "Custom"},
                                     (d2, w2) -> {
                                         String[] vals = {"Internal", "VLC", "MX Player", "Custom"};
@@ -5081,8 +5121,8 @@ public class MainActivity extends Activity {
                                                 && store.setting("ext_player_pkg", "").isEmpty())
                                             pickCustomPlayer(this::settingsDialog);
                                         else settingsDialog();
-                                    }).show();
-                }).show();
+                                    }));
+                }));
     }
 
     private void homeLayoutDialog() {
@@ -5091,7 +5131,7 @@ public class MainActivity extends Activity {
             "Movies/Series layout: " + store.setting("layout", "Grid"),
             "Live channel preview: " + (store.settingBool("live_preview", true) ? "On" : "Off"),
         };
-        new AlertDialog.Builder(this).setTitle("Home & layout")
+        Ui.showCyclic(new AlertDialog.Builder(this).setTitle("Home & layout")
                 .setItems(opts, (d, w) -> {
                     if (w == 0) {
                         store.setSettingBool("dashboard",
@@ -5109,7 +5149,7 @@ public class MainActivity extends Activity {
                                 !store.settingBool("live_preview", true));
                         settingsDialog();
                     }
-                }).show();
+                }));
     }
 
     /** Settings: grid columns per section (Auto or 3-8), persisted
@@ -5123,19 +5163,18 @@ public class MainActivity extends Activity {
             opts[t] = names[t] + " grid columns: "
                     + (v == 0 ? "Auto (UI size)" : String.valueOf(v));
         }
-        new AlertDialog.Builder(this).setTitle("Grid columns")
+        Ui.showCyclic(new AlertDialog.Builder(this).setTitle("Grid columns")
                 .setItems(opts, (d, w) -> {
                     String[] vals = {"Auto", "3", "4", "5", "6", "7", "8"};
-                    new AlertDialog.Builder(this)
+                    Ui.showCyclic(new AlertDialog.Builder(this)
                             .setTitle(names[w] + " grid columns")
                             .setItems(vals, (d2, w2) -> {
                                 store.setSetting("grid_cols_" + w,
                                         w2 == 0 ? "0" : vals[w2]);
                                 gridColsDialog();
-                            }).show();
+                            }));
                 })
-                .setNegativeButton("Back", (d, w) -> settingsDialog())
-                .show();
+                .setNegativeButton("Back", (d, w) -> settingsDialog()));
     }
 
     private void backgroundDialog() {
@@ -5145,7 +5184,7 @@ public class MainActivity extends Activity {
             "Start app on boot: "
                     + (store.settingBool("boot_autostart", false) ? "On" : "Off"),
         };
-        new AlertDialog.Builder(this).setTitle("Background")
+        Ui.showCyclic(new AlertDialog.Builder(this).setTitle("Background")
                 .setItems(opts, (d, w) -> {
                     if (w == 0) {
                         boolean on = !store.settingBool("daily_update", false);
@@ -5159,7 +5198,7 @@ public class MainActivity extends Activity {
                                 !store.settingBool("boot_autostart", false));
                     }
                     settingsDialog();
-                }).show();
+                }));
     }
 
     private void speedTestDialog() {
@@ -5184,12 +5223,12 @@ public class MainActivity extends Activity {
     }
 
     private void pickSetting(String title, String key, String[] options) {
-        new AlertDialog.Builder(this).setTitle(title)
+        Ui.showCyclic(new AlertDialog.Builder(this).setTitle(title)
                 .setItems(options, (d, w) -> {
                     store.setSetting(key, options[w]);
                     if ("ui_size".equals(key)) cachedUiSize = null;
                     settingsDialog();
-                }).show();
+                }));
     }
 
 
@@ -5741,7 +5780,7 @@ public class MainActivity extends Activity {
                     && list.get(i).id.equals(acct.id) ? "● " : "")
                     + list.get(i).name;
         labels[list.size() + 1] = "＋ Add account";
-        new AlertDialog.Builder(this).setTitle("Switch account")
+        Ui.showCyclic(new AlertDialog.Builder(this).setTitle("Switch account")
                 .setItems(labels, (d, w) -> {
                     if (w == 0) {
                         allMode = true; store.setActiveId("all");
@@ -5757,7 +5796,7 @@ public class MainActivity extends Activity {
                             "MP3Quran does not need an account — "
                             + "it keeps working as-is.",
                             Toast.LENGTH_SHORT).show();
-                }).show();
+                }));
     }
 
     private boolean quranIsGrid() {
@@ -5801,13 +5840,13 @@ public class MainActivity extends Activity {
         int checked = 0;
         for (int i = 0; i < opts.length; i++)
             if (opts[i].equals(cur)) checked = i;
-        new AlertDialog.Builder(this).setTitle("Sort — " + cur)
+        Ui.showCyclic(new AlertDialog.Builder(this).setTitle("Sort — " + cur)
                 .setSingleChoiceItems(opts, checked, (d, w) -> {
                     store.setSetting("quran_sort", opts[w]);
                     if (quranSortBtn != null)
                         quranSortBtn.setText(quranSortLabel());
                     quranRebuildRows(true);
-                }).show();
+                }));
     }
 
     // ---- catalogue load / refresh ----

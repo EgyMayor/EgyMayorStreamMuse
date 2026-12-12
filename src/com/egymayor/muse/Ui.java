@@ -221,4 +221,43 @@ final class Ui {
     static void pad(View v, Context c, int dp) {
         int p = dp(c, dp); v.setPadding(p, p, p, p);
     }
+
+    /**
+     * Show a menu dialog whose list wraps cyclically on the D-pad:
+     * Down on the last item goes to the first, Up on the first goes
+     * to the last (Ahmed: menus must be cyclic). Mouse/touch/wheel
+     * behaviour is unchanged. Long content lists do NOT use this.
+     */
+    static android.app.AlertDialog showCyclic(
+            android.app.AlertDialog.Builder b) {
+        android.app.AlertDialog d = b.create();
+        d.show();
+        android.widget.ListView lv = d.getListView();
+        if (lv != null) {
+            lv.setOnKeyListener((v, key, ev) -> {
+                if (ev.getAction() != android.view.KeyEvent.ACTION_DOWN)
+                    return false;
+                if (key != android.view.KeyEvent.KEYCODE_DPAD_DOWN
+                        && key != android.view.KeyEvent.KEYCODE_DPAD_UP)
+                    return false;
+                int count = lv.getAdapter() == null ? 0
+                        : lv.getAdapter().getCount();
+                if (count <= 1) return false;
+                int sel = lv.getSelectedItemPosition();
+                if (sel < 0) sel = lv.getCheckedItemPosition();
+                if (sel < 0) return false;
+                int next = StartLogic.cycleIndex(sel,
+                        key == android.view.KeyEvent.KEYCODE_DPAD_DOWN
+                                ? 1 : -1, count);
+                boolean wraps = (key == android.view.KeyEvent.KEYCODE_DPAD_DOWN
+                        && sel == count - 1)
+                        || (key == android.view.KeyEvent.KEYCODE_DPAD_UP
+                        && sel == 0);
+                if (!wraps) return false; // normal step: let ListView do it
+                lv.setSelection(next);
+                return true;
+            });
+        }
+        return d;
+    }
 }

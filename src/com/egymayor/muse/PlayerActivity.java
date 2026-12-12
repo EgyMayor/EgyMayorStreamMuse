@@ -45,6 +45,7 @@ import androidx.media3.exoplayer.audio.TeeAudioProcessor;
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo;
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.extractor.DefaultExtractorsFactory;
 import androidx.media3.extractor.mkv.MatroskaExtractor;
@@ -107,7 +108,9 @@ public class PlayerActivity extends Activity {
     private TextView title, msg, timeCur, timeDur;
     private LinearLayout bar, seekRow;
     private SeekBar seekBar;
-    private Button engineBtn, boostBtn;
+    private Button engineBtn, boostBtn, speedBtn;
+    private int attemptsThisItem;
+    private long readyMs = -1, firstFrameMs = -1;
     private Store store;
     private ArrayList<String> urls, names, keys;
     private int idx, prevIdx = -1, uaIdx, defaultUaIdx, fmtIdx;
@@ -342,7 +345,7 @@ public class PlayerActivity extends Activity {
         engineBtn = addBtn(btnRow, "Engine: Auto", v -> pickEngine());
         addBtn(btnRow, "Audio", v -> pickTrack(C.TRACK_TYPE_AUDIO, "Audio track"));
         addBtn(btnRow, "Subtitles", v -> pickTrack(C.TRACK_TYPE_TEXT, "Subtitles"));
-        addBtn(btnRow, "Speed", v -> cycleSpeed());
+        speedBtn = addBtn(btnRow, speedLabel(), v -> cycleSpeed());
         addBtn(btnRow, "Aspect", v -> toggleAspect());
         boostBtn = addBtn(btnRow, "Boost: Off", v -> pickBoost());
         addBtn(btnRow, "Brightness", v -> pickBrightness());
@@ -350,6 +353,22 @@ public class PlayerActivity extends Activity {
         addBtn(btnRow, "Picture in picture", v -> pip());
         addBtn(btnRow, "Info", v -> diagnostics());
         addBtn(btnRow, "External player", v -> external());
+        // Cyclic D-pad focus in the player menu row: Right on the
+        // last button wraps to the first, Left on the first wraps
+        // to the last (menus must be cyclic — Ahmed).
+        int nb = btnRow.getChildCount();
+        for (int i = 0; i < nb; i++) {
+            View btn = btnRow.getChildAt(i);
+            if (btn.getId() == View.NO_ID)
+                btn.setId(View.generateViewId());
+        }
+        for (int i = 0; i < nb; i++) {
+            View btn = btnRow.getChildAt(i);
+            btn.setNextFocusRightId(
+                    btnRow.getChildAt(StartLogic.cycleIndex(i, 1, nb)).getId());
+            btn.setNextFocusLeftId(
+                    btnRow.getChildAt(StartLogic.cycleIndex(i, -1, nb)).getId());
+        }
         HorizontalScrollView scroll = new HorizontalScrollView(this);
         scroll.setHorizontalScrollBarEnabled(false);
         scroll.addView(btnRow);
@@ -382,6 +401,8 @@ public class PlayerActivity extends Activity {
     // ------------------------------------------------------------------
     private void resetOpenState(int i) {
         idx = i;
+        attemptsThisItem = 0;
+        readyMs = firstFrameMs = -1;
         host = Learn.hostOf(urls.get(idx));
         String acct = getIntent().getStringExtra("acctId");
         acctKey = acct != null && acct.length() > 0 ? acct
@@ -444,6 +465,7 @@ public class PlayerActivity extends Activity {
     /** (Re)start the current item on the current engine/form/UA. */
     private void startEngine() {
         attemptGen++;
+        attemptsThisItem++;
         readyOnce = false;
         renderedFrame = false;
         mpBuffering = false;
@@ -478,6 +500,7 @@ public class PlayerActivity extends Activity {
         readyOnce = true;
         readyAt = System.currentTimeMillis();
         long ms = (System.nanoTime() - zapAt) / 1_000_000;
+        readyMs = ms;
         msg.setText("");
         title.setText((idx + 1) + ". " + names.get(idx) + (live ? "   ● LIVE" : "")
                 + "   · " + engine + " · started in " + ms + " ms");
@@ -526,7 +549,11 @@ public class PlayerActivity extends Activity {
             applyAspect();
             if (store.settingBool("afr", true)) matchRefreshRate();
         }
-        @Override public void onRenderedFirstFrame() { renderedFrame = true; }
+        @Override public void onRenderedFirstFrame() {
+            renderedFrame = true;
+            if (firstFrameMs < 0)
+                firstFrameMs = (System.nanoTime() - zapAt) / 1_000_000;
+        }
         @Override public void onAudioSessionIdChanged(int sessionId) {
             applyBoost(sessionId);
         }
@@ -586,8 +613,8 @@ public class PlayerActivity extends Activity {
         DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
                 .setUserAgent(UAS[uaIdx])
                 .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(15000)
-                .setReadTimeoutMs(30000);
+                .setConnectTimeoutMs(StartLogic.connectTimeoutMs(live))
+                .setReadTimeoutMs(StartLogic.readTimeoutMs(live));
         // PCM tap for silent-audio detection: count decoded bytes + peak.
         // Encoded passthrough buffers carry no peak; those are bytes-only.
         TeeAudioProcessor tee = new TeeAudioProcessor(new TeeAudioProcessor.AudioBufferSink() {
@@ -657,12 +684,12 @@ public class PlayerActivity extends Activity {
                 .setMaxVideoSizeSd()); // cap decode cost on weak boxes; raised below if display is big
         if (getResources().getDisplayMetrics().widthPixels > 1280)
             tracks.setParameters(tracks.buildUponParameters().clearVideoSizeConstraints());
-        int minBuf = "Small".equals(effectiveBuffer) ? 8000
-                : "Large".equals(effectiveBuffer) ? 30000 : 15000;
-        int maxBuf = "Small".equals(effectiveBuffer) ? 30000
-                : "Large".equals(effectiveBuffer) ? 90000 : 50000;
+        // Fast start (v0.9.13): begin on a small startup buffer and
+        // grow the cushion while playing; buffer level still sets
+        // how much is kept / required after a rebuffer.
+        int[] buf = StartLogic.bufferDurationsMs(effectiveBuffer, live, quran);
         DefaultLoadControl load = new DefaultLoadControl.Builder()
-                .setBufferDurationsMs(minBuf, maxBuf, 1200, 3000)
+                .setBufferDurationsMs(buf[0], buf[1], buf[2], buf[3])
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build();
         // TS: AUD / non-IDR keyframes for direct .ts from IPTV panels.
@@ -677,7 +704,10 @@ public class PlayerActivity extends Activity {
             extractors.setMatroskaExtractorFlags(MatroskaExtractor.FLAG_DISABLE_SEEK_FOR_CUES);
         player = new ExoPlayer.Builder(this, renderers)
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(this, extractors)
-                        .setDataSourceFactory(http))
+                        .setDataSourceFactory(http)
+                        .setLoadErrorHandlingPolicy(
+                                new DefaultLoadErrorHandlingPolicy(
+                                        StartLogic.loadRetryCount(live))))
                 .setTrackSelector(tracks)
                 .setLoadControl(load)
                 .setSeekBackIncrementMs(10000)
@@ -803,6 +833,8 @@ public class PlayerActivity extends Activity {
         mp.setOnInfoListener((p, what, extra) -> {
             if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
                 renderedFrame = true;
+                if (firstFrameMs < 0)
+                    firstFrameMs = (System.nanoTime() - zapAt) / 1_000_000;
                 if (readyOnce) msg.setText("");
             } else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) {
                 mpBuffering = true;
@@ -1133,7 +1165,8 @@ public class PlayerActivity extends Activity {
             return;
         }
         // Never became ready.
-        if (!readyOnce && now - startAt > 25000) {
+        if (!readyOnce && now - startAt
+                > StartLogic.startTimeoutMs(live, attemptsThisItem)) {
             ladder("timed out waiting for the stream", KIND_ERROR);
             return;
         }
@@ -1280,11 +1313,14 @@ public class PlayerActivity extends Activity {
         showBar();
     }
 
+    private String speedLabel() {
+        return String.format(Locale.US, "Speed: %.2f×", speed);
+    }
+
     private void cycleSpeed() {
-        float[] speeds = {0.75f, 1f, 1.25f, 1.5f, 2f};
-        int cur = 1;
-        for (int i = 0; i < speeds.length; i++) if (speeds[i] == speed) cur = i;
-        speed = speeds[(cur + 1) % speeds.length];
+        // Cyclic: 0.75 -> 1 -> 1.25 -> 1.5 -> 2 -> back to 0.75.
+        speed = StartLogic.nextSpeed(speed);
+        if (speedBtn != null) speedBtn.setText(speedLabel());
         setSpeedNow();
         Toast.makeText(this, String.format(Locale.US, "Speed %.2f×", speed),
                 Toast.LENGTH_SHORT).show();
@@ -1340,7 +1376,7 @@ public class PlayerActivity extends Activity {
         String cur = store.setting("engine", Learn.ENGINE_AUTO);
         int sel = 0;
         for (int i = 0; i < opts.length; i++) if (opts[i].equals(cur)) sel = i;
-        new AlertDialog.Builder(this).setTitle("Playback engine")
+        Ui.showCyclic(new AlertDialog.Builder(this).setTitle("Playback engine")
                 .setSingleChoiceItems(new String[]{
                         "Auto (live → Built-in, movies/series → Media3, learned per channel)",
                         "Media3", "Built-in (platform player)"}, sel, (d, w) -> {
@@ -1361,7 +1397,7 @@ public class PlayerActivity extends Activity {
                     msg.setText("Switching to " + engine + " engine…");
                     startEngine();
                     showBar();
-                }).show();
+                }));
     }
 
     private void pickTrack(int type, String label) {
@@ -1397,7 +1433,7 @@ public class PlayerActivity extends Activity {
                     + " tracks in this stream", Toast.LENGTH_SHORT).show();
             return;
         }
-        new AlertDialog.Builder(this).setTitle(label)
+        Ui.showCyclic(new AlertDialog.Builder(this).setTitle(label)
                 .setItems(labels.toArray(new String[0]), (d, w) -> {
                     if (!(player.getTrackSelector() instanceof DefaultTrackSelector)) return;
                     DefaultTrackSelector ts = (DefaultTrackSelector) player.getTrackSelector();
@@ -1407,7 +1443,7 @@ public class PlayerActivity extends Activity {
                     if (type == C.TRACK_TYPE_TEXT) b.setTrackTypeDisabled(type, w == 0);
                     ts.setParameters(b);
                     rememberTrackChoice(type, langs.get(w));
-                }).show();
+                }));
     }
 
     private void pickTrackBuiltIn(int type, String label) {
@@ -1449,12 +1485,12 @@ public class PlayerActivity extends Activity {
                     + " tracks in this stream", Toast.LENGTH_SHORT).show();
             return;
         }
-        new AlertDialog.Builder(this).setTitle(label)
+        Ui.showCyclic(new AlertDialog.Builder(this).setTitle(label)
                 .setItems(labels.toArray(new String[0]), (d, w) -> {
                     try { mp.selectTrack(trackIdx.get(w)); }
                     catch (Exception ignored) { }
                     rememberTrackChoice(type, langs.get(w));
-                }).show();
+                }));
     }
 
     private void rememberTrackChoice(int type, String lang) {
@@ -1600,7 +1636,7 @@ public class PlayerActivity extends Activity {
 
     private void sleepTimer() {
         String[] opts = {"Off", "15 minutes", "30 minutes", "60 minutes", "90 minutes"};
-        new AlertDialog.Builder(this).setTitle("Sleep timer")
+        Ui.showCyclic(new AlertDialog.Builder(this).setTitle("Sleep timer")
                 .setItems(opts, (d, w) -> {
                     ui.removeCallbacks(sleepRun);
                     if (w > 0) {
@@ -1609,7 +1645,7 @@ public class PlayerActivity extends Activity {
                         Toast.makeText(this, "Sleep in " + mins + " minutes",
                                 Toast.LENGTH_SHORT).show();
                     } else Toast.makeText(this, "Sleep timer off", Toast.LENGTH_SHORT).show();
-                }).show();
+                }));
     }
 
     private void pip() {
@@ -1676,6 +1712,15 @@ public class PlayerActivity extends Activity {
         sb.append("Passthrough: ")
                 .append(store.settingBool("passthrough", false) ? "On" : "Off (PCM)")
                 .append("\n");
+        sb.append("Start: ready ").append(readyMs < 0 ? "—" : readyMs + " ms")
+                .append(", first frame ")
+                .append(firstFrameMs < 0 ? "—" : firstFrameMs + " ms")
+                .append(", attempts ").append(attemptsThisItem).append("\n");
+        int[] bufD = StartLogic.bufferDurationsMs(effectiveBuffer, live, quran);
+        sb.append("Buffer policy: startup ").append(bufD[2])
+                .append(" ms, rebuffer ").append(bufD[3])
+                .append(" ms, keep ").append(bufD[0] / 1000).append("-")
+                .append(bufD[1] / 1000).append(" s\n");
         sb.append("Buffer: ").append(effectiveBuffer)
                 .append(" (account key: ").append(acctKey).append(")\n");
         sb.append("No-Range safe mode: ")

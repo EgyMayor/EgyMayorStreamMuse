@@ -13,6 +13,7 @@ import java.util.Random;
  *     src/com/egymayor/muse/SearchIndex.java \
  *     src/com/egymayor/muse/QuranLogic.java \
  *     src/com/egymayor/muse/UpdateLogic.java \
+ *     src/com/egymayor/muse/StartLogic.java \
  *     tests/LogicTest.java
  *   java -cp /tmp/muse-test com.egymayor.muse.LogicTest
  * Exits non-zero if any check fails.
@@ -212,6 +213,42 @@ public final class LogicTest {
                 && UpdateLogic.mayClearKnown(31, 31)
                 && UpdateLogic.mayClearKnown(30, 0)
                 && UpdateLogic.newerCode(30, 31) == 31);
+
+        System.out.println("StartLogic cyclic menus + fast start");
+        check("speed cycle wraps max to min",
+                StartLogic.nextSpeed(2f) == 0.75f
+                && StartLogic.nextSpeed(0.75f) == 1f
+                && StartLogic.nextSpeed(1f) == 1.25f
+                && StartLogic.nextSpeed(1.5f) == 2f);
+        check("speed nearest slot for stored values",
+                StartLogic.speedIndex(0.5f) == 0
+                && StartLogic.speedIndex(1.0f) == 1
+                && StartLogic.nextSpeed(1.75f) == 2f);
+        check("menu wrap down/up",
+                StartLogic.cycleIndex(4, 1, 5) == 0
+                && StartLogic.cycleIndex(0, -1, 5) == 4
+                && StartLogic.cycleIndex(2, 1, 5) == 3
+                && StartLogic.cycleIndex(0, 1, 1) == 0
+                && StartLogic.cycleIndex(0, 1, 0) == -1);
+        int[] liveAuto = StartLogic.bufferDurationsMs("Auto", true, false);
+        int[] liveLarge = StartLogic.bufferDurationsMs("Large", true, false);
+        int[] vodAuto = StartLogic.bufferDurationsMs("Auto", false, false);
+        check("live startup buffer small, cushion grows",
+                liveAuto[2] <= 600 && liveAuto[3] <= 1500
+                && liveAuto[1] >= 40000 && liveAuto[0] > liveAuto[2]);
+        check("learned large keeps cushion, startup still fast",
+                liveLarge[2] <= 1000 && liveLarge[1] > liveAuto[1]
+                && liveLarge[3] > liveAuto[3]);
+        check("vod startup faster than old 1200ms",
+                vodAuto[2] < 1200 && vodAuto[1] >= 50000);
+        check("start timeouts bounded, later attempts shorter",
+                StartLogic.startTimeoutMs(true, 1) == 12000
+                && StartLogic.startTimeoutMs(true, 2) < 12000
+                && StartLogic.startTimeoutMs(false, 1) == 20000);
+        check("http timeouts shorter than old 15s/30s",
+                StartLogic.connectTimeoutMs(true) < 15000
+                && StartLogic.readTimeoutMs(true) < 30000
+                && StartLogic.loadRetryCount(true) < StartLogic.loadRetryCount(false));
 
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");
