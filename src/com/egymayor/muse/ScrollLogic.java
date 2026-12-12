@@ -123,7 +123,23 @@ public final class ScrollLogic {
     /** Only ONE highlight: focusing a tab selects it, so the
      *  focused tab IS the selected (red) tab, never two reds. */
     public static boolean tabFocusSelects(int focused, int selected) {
-        return focused >= 0 && focused != selected;
+        return tabFocusSelects(focused, selected, false);
+    }
+    /** Entry focus is programmatic, not user navigation: while a
+     *  screen is being built / entry focus placed, a tab gaining
+     *  focus must NOT select itself. Root cause Ahmed v0.9.27:
+     *  selecting Quran rebuilt the screen, entry focus fell to
+     *  the first tab (Live), and its focus listener clicked it,
+     *  bouncing straight back to Live. Tabs: 0 Live 1 Movies
+     *  2 Series 3 Quran. */
+    public static boolean tabFocusSelects(int focused, int selected,
+            boolean entryFocus) {
+        return !entryFocus && focused >= 0 && focused != selected;
+    }
+    /** Tab that must receive entry focus: the selected tab,
+     *  Quran (3) included, never a Live default. */
+    public static int tabEntryFocusIndex(int selected) {
+        return selected < 0 ? 0 : Math.min(selected, 3);
     }
     /** Account reorder target index, -1 = cannot move. */
     public static int accountMoveTarget(int pos, int dir, int count) {

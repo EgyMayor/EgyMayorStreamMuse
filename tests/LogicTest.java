@@ -606,6 +606,17 @@ public final class LogicTest {
                 ScrollLogic.tabFocusSelects(1, 0)
                 && !ScrollLogic.tabFocusSelects(0, 0)
                 && !ScrollLogic.tabFocusSelects(-1, 0));
+        check("quran entry focus never bounces to live",
+                // Ahmed v0.9.27: select Quran (3), entry focus
+                // falls on Live (0) during build -> no select;
+                // genuine D-pad focus after entry still selects.
+                !ScrollLogic.tabFocusSelects(0, 3, true)
+                && !ScrollLogic.tabFocusSelects(3, 0, true)
+                && ScrollLogic.tabFocusSelects(0, 3, false)
+                && ScrollLogic.tabFocusSelects(3, 0, false)
+                && ScrollLogic.tabEntryFocusIndex(3) == 3
+                && ScrollLogic.tabEntryFocusIndex(0) == 0
+                && ScrollLogic.tabEntryFocusIndex(99) == 3);
 
         check("continue label number once, no 111.111",
                 QuranLogic.dedupeNumberLabel("111. 111. سورة المسد")

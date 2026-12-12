@@ -173,6 +173,10 @@ public class MainActivity extends Activity {
     // Home state preserved across Settings/dashboard/login round-trips.
     private boolean restoreHomeState;
     private boolean focusTabOnEntry; // tab-focus auto-select entry
+    // True while a screen builds / entry focus is placed: tab
+    // focus gained then is programmatic and must not auto-select
+    // (v0.9.27 Quran -> Live bounce). Cleared next frame.
+    private boolean suppressTabFocusSelect;
     private String savedSearch = "", savedCatSearch = "";
     private int savedItemFirst, savedItemTop, savedCatFirst, savedCatTop;
     private int savedBaseOffset, homeFocus; // 1=categories 2=items
@@ -1129,6 +1133,7 @@ public class MainActivity extends Activity {
     // ---------- Home ----------
     private void showHome(boolean load) {
         screen = SCR_HOME;
+        suppressTabFocusSelect = true;
         Posters.setPaused(false); // rebuilt lists get no scroll-end event
         final boolean restore = restoreHomeState;
         restoreHomeState = false;
@@ -1162,6 +1167,7 @@ public class MainActivity extends Activity {
             Button btn = headerBtn(tabs[i]);
             btn.setNextFocusDownId(idCatSearch);
             btn.setOnClickListener(v -> {
+                if (screen != SCR_HOME) return; // stale detached tab
                 tab = t; selCat = null; selSpecial = 0;
                 // Stale category filter must not hide the new
                 // section's categories ("xx" left only All).
@@ -1189,7 +1195,8 @@ public class MainActivity extends Activity {
             // Only ONE highlight (Ahmed): D-pad focus on a tab
             // selects it immediately, so focused == selected.
             btn.setOnFocusChangeListener((v, has) -> {
-                if (has && ScrollLogic.tabFocusSelects(t, tab))
+                if (has && ScrollLogic.tabFocusSelects(t, tab,
+                        suppressTabFocusSelect))
                     v.performClick();
             });
             tabBtns.add(btn);
@@ -1202,9 +1209,13 @@ public class MainActivity extends Activity {
         quranTabBtn = quranTab;
         quranTab.setNextFocusDownId(idCatSearch);
         quranTab.setOnFocusChangeListener((v, has) -> {
-            if (has) v.performClick();
+            if (has && ScrollLogic.tabFocusSelects(3, tab,
+                    suppressTabFocusSelect)
+                    && screen != SCR_QURAN)
+                v.performClick();
         });
         quranTab.setOnClickListener(v -> {
+            if (screen == SCR_QURAN) return; // focus already opened it
             if (catSearch != null && catSearch.getText().length() > 0)
                 catSearch.setText("");
             saveHomeState();
@@ -1749,6 +1760,7 @@ public class MainActivity extends Activity {
             tabBtns.get(tab).requestFocus(); // selected tab, never Live default
         // DB-first always: cached lists show immediately (with the
         // loading badge), background refresh publishes over them.
+        ui.post(() -> suppressTabFocusSelect = false);
         refreshCats();
         refreshItems();
         if (load) loadCatalogue();
@@ -6539,6 +6551,7 @@ public class MainActivity extends Activity {
 
     private void showQuran() {
         screen = SCR_QURAN;
+        suppressTabFocusSelect = true;
         quranScrollState = android.widget.AbsListView.OnScrollListener
                 .SCROLL_STATE_IDLE;
         quranTouchDown = false;
@@ -6571,6 +6584,7 @@ public class MainActivity extends Activity {
                     : android.graphics.Typeface.DEFAULT);
             if (t < 3) {
                 btn.setOnClickListener(v -> {
+                    if (screen != SCR_QURAN) return; // stale tab
                     tab = t; selCat = null; selSpecial = 0;
                     catStateSeq++;
                     clearSavedHomeState();
@@ -6578,8 +6592,19 @@ public class MainActivity extends Activity {
                     showHome(true);
                 });
                 btn.setOnFocusChangeListener((v, has) -> {
-                    if (has) v.performClick();
+                    // Selected tab here is Quran (3); entry focus
+                    // landing on Live must never click it.
+                    if (has && ScrollLogic.tabFocusSelects(t, 3,
+                            suppressTabFocusSelect))
+                        v.performClick();
                 });
+            } else {
+                // Root cause v0.9.27: quranTabBtn still pointed at
+                // the detached home-screen button, so entry
+                // requestFocus() failed and Android defaulted
+                // focus to Live, which auto-selected itself.
+                quranTabBtn = btn;
+                btn.setOnClickListener(v -> { /* already Quran */ });
             }
             bar.addView(btn, barLp(weights[i], i == 0 ? 0 : 6));
         }
@@ -6884,6 +6909,7 @@ public class MainActivity extends Activity {
             focusTabOnEntry = false;
             quranTabBtn.requestFocus();
         } else quranItemList.requestFocus();
+        ui.post(() -> suppressTabFocusSelect = false);
     }
 
     /** Clear search without scheduling a delayed rebuild that would
