@@ -86,6 +86,28 @@ public final class ScrollLogic {
         return Math.max(0, baseOffset) + Math.max(0, windowPos);
     }
 
+    /** A press flag with no UP/CANCEL for this long is stale:
+     *  the UP was consumed by a clickable row child, so the
+     *  AbsListView touch listener never saw it. A stale flag must
+     *  never defer opening/rebuilds forever (Ahmed v0.9.19:
+     *  reciter "Can't open"). */
+    public static final long PRESS_STALE_MS = 1200;
+    public static boolean pressStale(boolean down, long downAt,
+            long now) {
+        return down && (downAt <= 0 || now - downAt > PRESS_STALE_MS);
+    }
+    /** Programmatic category selection may only move the list
+     *  when it has D-pad focus; otherwise setSelection(applied)
+     *  scrolls Favourites/Continue off the top (Ahmed v0.9.19). */
+    public static boolean mayMoveCategorySelection(boolean hasFocus) {
+        return hasFocus;
+    }
+    /** Quran row height (dp, unscaled) that always fits the
+     *  Naskh Arabic title + Latin sub-line without clipping. */
+    public static int quranRowDp(boolean grid) { return grid ? 104 : 78; }
+    public static int quranTitleDp() { return 36; }
+    public static int quranSubDp() { return 24; }
+
     /** Paging should load the next page before the user reaches
      *  the end of the loaded window. */
     public static boolean nearWindowEnd(int first, int visible,

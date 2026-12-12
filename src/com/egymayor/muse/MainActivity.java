@@ -80,6 +80,7 @@ public class MainActivity extends Activity {
     // must never rebind rows mid-scroll (that is the flicker).
     private int itemScrollState, catScrollState;
     private boolean itemTouchDown, catTouchDown, pendingNotify, publishDeferred;
+    private long itemTouchDownAt, catTouchDownAt;
     private long deferredPublishT0; private String deferredPublishNote;
     private boolean searchActive;
     // Last known counts for the status row (updated off-thread in
@@ -547,6 +548,7 @@ public class MainActivity extends Activity {
      * while searching.
      */
     private void selectCategory(int pos, boolean fromFocus) {
+        if (!fromFocus) clearPressFlags();
         if (pos == 0 || pos == 1) {
             applyCategory(null, pos == 0 ? "★ Favourites" : "↺ Continue",
                     pos, pos + 1);
@@ -1523,7 +1525,7 @@ public class MainActivity extends Activity {
             // reset selection to "All" and cancelled the click —
             // "choosing a category does nothing" while updating.
             int a = e.getActionMasked();
-            if (a == MotionEvent.ACTION_DOWN) catTouchDown = true;
+            if (a == MotionEvent.ACTION_DOWN) { catTouchDown = true; catTouchDownAt = System.currentTimeMillis(); }
             else if (a == MotionEvent.ACTION_UP
                     || a == MotionEvent.ACTION_CANCEL) {
                 catTouchDown = false;
@@ -1630,7 +1632,7 @@ public class MainActivity extends Activity {
         // rebind rows under the press (it cancels the click).
         android.view.View.OnTouchListener pressTrack = (v, e) -> {
             int a = e.getActionMasked();
-            if (a == MotionEvent.ACTION_DOWN) itemTouchDown = true;
+            if (a == MotionEvent.ACTION_DOWN) { itemTouchDown = true; itemTouchDownAt = System.currentTimeMillis(); }
             else if (a == MotionEvent.ACTION_UP
                     || a == MotionEvent.ACTION_CANCEL) {
                 itemTouchDown = false;
@@ -2656,6 +2658,14 @@ public class MainActivity extends Activity {
     private String pendingPublishNote;
 
     private boolean uiScrolling() {
+        // Expire stale press flags: a clickable row child consumes
+        // ACTION_UP, so the list touch listener may never clear
+        // the flag — deferring publish/open forever.
+        long now = System.currentTimeMillis();
+        if (ScrollLogic.pressStale(itemTouchDown, itemTouchDownAt, now))
+            itemTouchDown = false;
+        if (ScrollLogic.pressStale(catTouchDown, catTouchDownAt, now))
+            catTouchDown = false;
         return itemScrollState != android.widget.AbsListView
                         .OnScrollListener.SCROLL_STATE_IDLE
                 || catScrollState != android.widget.AbsListView
@@ -2663,9 +2673,32 @@ public class MainActivity extends Activity {
                 || itemTouchDown || catTouchDown;
     }
 
+    /** User navigation is immediate: never let a press/scroll
+     *  deferral flag swallow the open it just asked for. */
+    private void clearPressFlags() {
+        itemTouchDown = false; catTouchDown = false;
+        quranTouchDown = false;
+        itemScrollState = android.widget.AbsListView
+                .OnScrollListener.SCROLL_STATE_IDLE;
+        catScrollState = android.widget.AbsListView
+                .OnScrollListener.SCROLL_STATE_IDLE;
+        quranScrollState = android.widget.AbsListView
+                .OnScrollListener.SCROLL_STATE_IDLE;
+    }
+    private boolean quranPressActive() {
+        if (ScrollLogic.pressStale(quranTouchDown, quranTouchDownAt,
+                System.currentTimeMillis())) quranTouchDown = false;
+        return quranTouchDown;
+    }
+
     /** Apply UI work deferred while scrolling/pressing. */
     private void flushDeferredUi() {
-        if (uiScrolling()) return;
+        if (uiScrolling()) {
+            if (pendingNotify || publishDeferred)
+                ui.postDelayed(this::flushDeferredUi,
+                        ScrollLogic.PRESS_STALE_MS + 100);
+            return;
+        }
         if (pendingNotify) {
             pendingNotify = false;
             int pf = pendingNotifyFirst, pt = pendingNotifyTop;
@@ -4160,6 +4193,7 @@ public class MainActivity extends Activity {
 
     private void onItemClicked(int pos) {
       try {
+        clearPressFlags();
         if (pos < 0 || pos >= shown.size()) {
             // Never a silent no-op press.
             if (status != null)
@@ -6135,6 +6169,8 @@ public class MainActivity extends Activity {
     private int quranSuppressPos = -1;
     private long quranSuppressAt, quranCatInputAt;
     private boolean quranTouchDown; // press in progress: defer publish
+    private long quranTouchDownAt;
+    private long quranCatFocusGainAt; private int quranCatFocusGainPos = -1;
     private int quranScrollState; // non-idle: defer non-reset rebuilds
     private boolean quranPendingRebuild, quranPendingReset;
     private boolean quranPendingBindCats, quranPendingBindRows;
@@ -6423,7 +6459,7 @@ public class MainActivity extends Activity {
         android.view.View.OnTouchListener quranPressTrack = (v, e) -> {
             quranCatInputAt = System.currentTimeMillis();
             int a = e.getActionMasked();
-            if (a == MotionEvent.ACTION_DOWN) quranTouchDown = true;
+            if (a == MotionEvent.ACTION_DOWN) { quranTouchDown = true; quranTouchDownAt = System.currentTimeMillis(); }
             else if (a == MotionEvent.ACTION_UP
                     || a == MotionEvent.ACTION_CANCEL) {
                 quranTouchDown = false;
@@ -6442,12 +6478,26 @@ public class MainActivity extends Activity {
                 quranCatInputAt = System.currentTimeMillis();
             return false;
         });
+        quranCatList.setOnFocusChangeListener((v, has) -> {
+            if (has) {
+                quranCatFocusGainAt = System.currentTimeMillis();
+                quranCatFocusGainPos =
+                        quranCatList.getSelectedItemPosition();
+            }
+        });
         quranCatList.setOnItemSelectedListener(
                 new android.widget.AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(
                     android.widget.AdapterView<?> p, View v, int pos,
                     long id) {
                 if (!quranCatList.hasFocus()) return;
+                // Focus merely arriving must not switch category
+                // (selection sits on Favourites while Reciters is
+                // applied, since we no longer scroll it to top).
+                if (pos == quranCatFocusGainPos
+                        && quranCatInputAt <= quranCatFocusGainAt
+                        && System.currentTimeMillis()
+                                - quranCatFocusGainAt < 600) return;
                 if (pos == quranSuppressPos
                         && quranCatInputAt <= quranSuppressAt
                         && System.currentTimeMillis()
@@ -6491,7 +6541,12 @@ public class MainActivity extends Activity {
     }
 
     private void quranFlushDeferred() {
-        if (screen != SCR_QURAN || quranTouchDown) return;
+        if (screen != SCR_QURAN) return;
+        if (quranPressActive()) {
+            ui.postDelayed(this::quranFlushDeferred,
+                    ScrollLogic.PRESS_STALE_MS + 100);
+            return;
+        }
         if (quranScrollState != android.widget.AbsListView
                 .OnScrollListener.SCROLL_STATE_IDLE) {
             // Safety net if an idle event is ever lost.
@@ -6765,11 +6820,13 @@ public class MainActivity extends Activity {
 
     private void quranBindCats() {
         if (screen != SCR_QURAN || quranCatList == null) return;
-        if (quranTouchDown || quranScrollState
+        if (quranPressActive() || quranScrollState
                 != android.widget.AbsListView.OnScrollListener
                         .SCROLL_STATE_IDLE) {
             quranPendingBindCats = true;
-            if (!quranTouchDown) quranFlushDeferred();
+            if (!quranPressActive()) quranFlushDeferred();
+            else ui.postDelayed(this::quranFlushDeferred,
+                    ScrollLogic.PRESS_STALE_MS + 100);
             return;
         }
         quranBuildCats();
@@ -6864,10 +6921,12 @@ public class MainActivity extends Activity {
             String[] c = shown.get(i);
             if (Integer.parseInt(c[1]) == quranCatKind
                     && c[2].equals(quranCatValue)) {
-                int first = quranCatList.getFirstVisiblePosition();
-                boolean visible = i >= first
-                        && i <= quranCatList.getLastVisiblePosition();
-                if ((visible || first == 0)
+                // Only move selection with D-pad focus: unfocused
+                // setSelection(2) scrolled Reciters to the top and
+                // hid Favourites/Continue (Ahmed v0.9.19). The
+                // applied row is highlighted by state regardless.
+                if (ScrollLogic.mayMoveCategorySelection(
+                                quranCatList.hasFocus())
                         && quranCatList.getSelectedItemPosition() != i) {
                     quranSuppressPos = i;
                     quranSuppressAt = System.currentTimeMillis();
@@ -6879,6 +6938,7 @@ public class MainActivity extends Activity {
     }
 
     private void quranSelectCat(int pos) {
+        clearPressFlags();
         List<String[]> shown = quranShownCats();
         if (pos < 0 || pos >= shown.size()) return;
         String[] c = shown.get(pos);
@@ -6908,7 +6968,7 @@ public class MainActivity extends Activity {
         // NEVER rebind under a press: it cancels the click — the
         // first rows Ahmed tries right after opening a list died
         // when a delayed search/publish rebuild landed mid-press.
-        if (quranTouchDown
+        if (quranPressActive()
                 || (!resetScroll && quranScrollState
                         != android.widget.AbsListView.OnScrollListener
                                 .SCROLL_STATE_IDLE)) {
@@ -6918,7 +6978,9 @@ public class MainActivity extends Activity {
             // to scroll-idle; user navigation (reset) is immediate.
             quranPendingRebuild = true;
             quranPendingReset |= resetScroll;
-            if (!quranTouchDown) quranFlushDeferred();
+            if (!quranPressActive()) quranFlushDeferred();
+            else ui.postDelayed(this::quranFlushDeferred,
+                    ScrollLogic.PRESS_STALE_MS + 100);
             return;
         }
         quranRows.clear();
@@ -7289,7 +7351,7 @@ public class MainActivity extends Activity {
 
     private void quranBindRows(boolean resetScroll) {
         if (screen != SCR_QURAN || quranItemList == null) return;
-        if (quranTouchDown
+        if (quranPressActive()
                 || (!resetScroll && quranScrollState
                         != android.widget.AbsListView.OnScrollListener
                                 .SCROLL_STATE_IDLE)) {
@@ -7298,7 +7360,9 @@ public class MainActivity extends Activity {
                 quranPendingRebuild = true;
                 quranPendingReset = true;
             }
-            if (!quranTouchDown) quranFlushDeferred();
+            if (!quranPressActive()) quranFlushDeferred();
+            else ui.postDelayed(this::quranFlushDeferred,
+                    ScrollLogic.PRESS_STALE_MS + 100);
             return;
         }
         boolean grid = quranIsGrid() && quranLevel == QLV_LIST;
@@ -7371,6 +7435,7 @@ public class MainActivity extends Activity {
         title.setClickable(false); title.setFocusable(false);
         sub.setClickable(false); sub.setFocusable(false);
         row.setClickable(true);
+        row.setFocusable(false);
         final int rowPos = pos;
         row.setOnClickListener(v -> quranRowClicked(rowPos));
         row.setOnContextClickListener(v -> {
@@ -7382,9 +7447,20 @@ public class MainActivity extends Activity {
         // out of the row entirely (Ahmed: Arabic text missing) —
         // only the Latin sub-line showed. Two clear lines now:
         // Arabic name large, Latin/meta below.
+        // Explicit child heights: Naskh line metrics overflowed
+        // 62dp on some recycled rows, pushing the Arabic title
+        // out of the row (only Latin sub showed, inconsistently).
+        title.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                scaledDp(ScrollLogic.quranTitleDp())));
+        title.setGravity(Gravity.CENTER_VERTICAL);
+        sub.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                scaledDp(ScrollLogic.quranSubDp())));
+        sub.setGravity(Gravity.CENTER_VERTICAL);
         row.setLayoutParams(new android.widget.AbsListView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                scaledDp(grid ? 92 : 62)));
+                scaledDp(ScrollLogic.quranRowDp(grid))));
         title.setTypeface(Ui.quranFont(this, true));
         sub.setTypeface(Ui.quranFont(this, false));
         title.setTextSize((grid ? 14.5f : 15.5f) * sc);
@@ -7392,7 +7468,8 @@ public class MainActivity extends Activity {
         // Arabic names render RTL inside the row; numbers stay LTR
         // via bidi. Alignment follows the text direction.
         title.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
-        setTextIfChanged(title, r.title);
+        title.setVisibility(View.VISIBLE);
+        setTextIfChanged(title, r.title.isEmpty() ? r.sub : r.title);
         sub.setTextSize(11.5f * sc);
         sub.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
         setTextIfChanged(sub, r.sub);
@@ -7402,6 +7479,7 @@ public class MainActivity extends Activity {
 
     // ---- actions ----
     private void quranRowClicked(int pos) {
+        clearPressFlags();
         if (pos < 0 || pos >= quranRows.size()) {
             Toast.makeText(this, "List is still loading — try again",
                     Toast.LENGTH_SHORT).show();

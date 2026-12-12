@@ -535,6 +535,22 @@ public final class LogicTest {
                         java.util.Collections.<String>emptyList(), 76)
                         == -1);
 
+        System.out.println("Click regression (v0.9.20)");
+        check("stale press flag expires, fresh press does not",
+                ScrollLogic.pressStale(true, 1000, 1000 + 1201)
+                && !ScrollLogic.pressStale(true, 1000, 1000 + 500)
+                && !ScrollLogic.pressStale(false, 0, 99999)
+                && ScrollLogic.pressStale(true, 0, 5000));
+        check("category selection only moves when focused",
+                ScrollLogic.mayMoveCategorySelection(true)
+                && !ScrollLogic.mayMoveCategorySelection(false));
+        check("quran row fits arabic title + sub, no clipping",
+                ScrollLogic.quranRowDp(false)
+                        >= ScrollLogic.quranTitleDp()
+                                + ScrollLogic.quranSubDp() + 12
+                && ScrollLogic.quranRowDp(true)
+                        > ScrollLogic.quranRowDp(false));
+
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
