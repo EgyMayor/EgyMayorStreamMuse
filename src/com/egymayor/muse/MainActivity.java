@@ -1312,7 +1312,7 @@ public class MainActivity extends Activity {
                 Ui.TXT, true);
         verLabel.setSingleLine(true);
         verLabel.setGravity(Gravity.CENTER);
-        verLabel.setBackground(Ui.round(this, Ui.SURF, Ui.ACCENT, 10));
+        verLabel.setBackground(Ui.round(this, Ui.SURF, Ui.LINE, 10));
         verLabel.setPadding(Ui.dp(this, 10), 0, Ui.dp(this, 10), 0);
         LinearLayout.LayoutParams vlp3 = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38));
@@ -1496,7 +1496,7 @@ public class MainActivity extends Activity {
         itemsLoading = new LinearLayout(this);
         itemsLoading.setOrientation(LinearLayout.HORIZONTAL);
         itemsLoading.setGravity(Gravity.CENTER_VERTICAL);
-        itemsLoading.setBackground(Ui.round(this, Ui.SURF2, Ui.ACCENT, 10));
+        itemsLoading.setBackground(Ui.round(this, Ui.SURF2, Ui.LINE, 10));
         itemsLoading.setPadding(Ui.dp(this, 16), Ui.dp(this, 8),
                 Ui.dp(this, 18), Ui.dp(this, 8));
         android.widget.ProgressBar spin = new android.widget.ProgressBar(
@@ -6656,7 +6656,7 @@ public class MainActivity extends Activity {
                 Ui.TXT, true);
         verLabel.setSingleLine(true);
         verLabel.setGravity(Gravity.CENTER);
-        verLabel.setBackground(Ui.round(this, Ui.SURF, Ui.ACCENT, 10));
+        verLabel.setBackground(Ui.round(this, Ui.SURF, Ui.LINE, 10));
         verLabel.setPadding(Ui.dp(this, 10), 0, Ui.dp(this, 10), 0);
         LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38));

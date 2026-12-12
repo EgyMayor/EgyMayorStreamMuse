@@ -3,7 +3,6 @@ package com.egymayor.muse;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.StateListDrawable;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
@@ -46,7 +45,7 @@ final class Ui {
         ACCENT_D = ThemeLogic.accentDark(i);
         ON_ACCENT = ThemeLogic.onAccent(i);
         SEL_FILL = ThemeLogic.selFill(i);
-        focusTpl = catSelTpl = catTpl = pillSelTpl = pillTpl = null;
+        HighlightDrawable.invalidateAll();
     }
     static final int GOLD   = Color.rgb(245, 197, 66);
     static final int ERR    = Color.rgb(255, 191, 94);
@@ -74,32 +73,211 @@ final class Ui {
         return round(c, fill, stroke, 12);
     }
 
-    // Drawable templates are built ONCE and cloned via ConstantState:
-    // building StateList+Ripple+Gradient drawables per row bind (the
-    // category adapter did it for every visible row, every scroll
-    // frame) is allocation + invalidation churn = visible flicker.
-    private static android.graphics.drawable.Drawable.ConstantState
-            focusTpl, catSelTpl, catTpl, pillSelTpl, pillTpl;
+    // ---- ONE highlight, total, app-wide (Ahmed, repeated) ----
+    // Selected fill + D-pad focus outline + mouse-hover outline
+    // are independent Android states; painting each gave THREE
+    // red highlights at once (v0.9.26: Live fill, Series focus,
+    // Quran hover). Every background below is a HighlightDrawable
+    // arbitrated by HighlightLogic: the view that most recently
+    // gained focus/hover/press owns the ONLY highlight, selected/
+    // checked fill is suppressed while another view owns it, and
+    // releasing falls back to still-focused, else selected fill.
+    static final class HighlightDrawable
+            extends android.graphics.drawable.Drawable {
+        static final int PILL = 0, CAT = 1, ROW = 2, FIELD = 3,
+                DIALOG = 4;
+        private static final HighlightLogic.Arbiter ARBITER =
+                new HighlightLogic.Arbiter();
+        private static final java.util.Set<HighlightDrawable> LIVE =
+                java.util.Collections.newSetFromMap(
+                        new java.util.WeakHashMap<>());
+        private static int nextId = 1;
+        private static long claimSeqCounter;
 
-    private static android.graphics.drawable.Drawable clone(
-            android.graphics.drawable.Drawable.ConstantState cs) {
-        return cs == null ? null : cs.newDrawable();
+        private final int id = nextId++;
+        private final int kind;
+        private final boolean selected;
+        private final float radiusPx, strokePx;
+        private final android.graphics.Paint paint =
+                new android.graphics.Paint(
+                        android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private boolean focused, checked, drawnOnce;
+        private long claimSeq;
+        private int alpha = 255;
+
+        HighlightDrawable(Context c, int kind, boolean selected) {
+            this.kind = kind;
+            this.selected = selected;
+            radiusPx = dp(c, 10);
+            strokePx = Math.max(2f, dp(c, 2));
+            synchronized (LIVE) { LIVE.add(this); }
+        }
+
+        static void invalidateAll() {
+            java.util.List<HighlightDrawable> copy;
+            synchronized (LIVE) { copy = new java.util.ArrayList<>(LIVE); }
+            for (HighlightDrawable d : copy) {
+                d.syncText();
+                d.invalidateSelf();
+            }
+        }
+
+        private View host() {
+            Callback cb = getCallback();
+            return cb instanceof View ? (View) cb : null;
+        }
+
+        private void claim() {
+            claimSeq = ++claimSeqCounter;
+            int prev = ARBITER.owner();
+            if (prev != id) {
+                ARBITER.claim(id);
+                invalidateChanged(prev, id);
+            }
+        }
+
+        /** Repaint only what can change: old/new owner + selected
+         *  fills (suppression toggles). Never every row (scroll). */
+        private static void invalidateChanged(int prev, int now) {
+            java.util.List<HighlightDrawable> copy;
+            synchronized (LIVE) { copy = new java.util.ArrayList<>(LIVE); }
+            for (HighlightDrawable d : copy) {
+                if (d.id == prev || d.id == now || d.isSelected()) {
+                    d.syncText();
+                    d.invalidateSelf();
+                }
+            }
+        }
+
+        private void release() {
+            if (ARBITER.owner() != id) return;
+            // Fall back to a view still holding D-pad focus (mouse
+            // left, focus ring returns), else nobody = selected.
+            int fallback = -1;
+            long best = -1;
+            synchronized (LIVE) {
+                for (HighlightDrawable d : LIVE) {
+                    if (d != this && d.focused && d.host() != null
+                            && d.claimSeq > best) {
+                        best = d.claimSeq;
+                        fallback = d.id;
+                    }
+                }
+            }
+            ARBITER.release(id, fallback);
+            invalidateChanged(id, fallback);
+        }
+
+
+        @Override public boolean isStateful() { return true; }
+
+        @Override protected boolean onStateChange(int[] state) {
+            boolean f = false, active = false;
+            checked = false;
+            for (int st : state) {
+                if (st == android.R.attr.state_focused) {
+                    f = true; active = true;
+                } else if (st == android.R.attr.state_hovered
+                        || st == android.R.attr.state_pressed) {
+                    active = true;
+                } else if (st == android.R.attr.state_checked) {
+                    checked = true;
+                }
+            }
+            focused = f;
+            if (active && host() != null) claim();
+            else release();
+            invalidateSelf();
+            return true;
+        }
+
+        private boolean isSelected() {
+            return kind == DIALOG ? checked : selected;
+        }
+
+        /** Selected pill text must follow its fill: dark on-accent
+         *  text on a suppressed (dark) pill would vanish. */
+        private void syncText() {
+            if (kind != PILL || !selected) return;
+            View v = host();
+            if (!(v instanceof TextView)) return;
+            int want = ARBITER.selectionMayPaint(id)
+                    ? ON_ACCENT : DIM;
+            TextView t = (TextView) v;
+            if (t.getCurrentTextColor() != want) t.setTextColor(want);
+        }
+
+        @Override public void draw(android.graphics.Canvas canvas) {
+            if (!drawnOnce) {
+                // Background assigned to an already focused/hovered
+                // view (paintTabs after tab focus): claim now, as
+                // no state change will follow. Later claims come
+                // only from onStateChange (latest interaction).
+                drawnOnce = true;
+                View v = host();
+                if (v != null) {
+                    focused = v.isFocused();
+                    if (focused || v.isHovered() || v.isPressed())
+                        claim();
+                }
+            }
+            syncText();
+            boolean mine = ARBITER.isHighlighted(id);
+            boolean sel = isSelected();
+            boolean selPaints = sel && ARBITER.selectionMayPaint(id);
+            int fill, stroke;
+            if (mine && kind == PILL && sel) {
+                fill = ACCENT; stroke = ACCENT;
+            } else if (mine && (kind == CAT || kind == DIALOG) && sel) {
+                fill = SEL_FILL; stroke = ACCENT;
+            } else if (mine) {
+                fill = Color.TRANSPARENT; stroke = ACCENT;
+            } else if (selPaints && kind == PILL) {
+                fill = ACCENT; stroke = 0;
+            } else if (selPaints) {
+                fill = SEL_FILL; stroke = ACCENT_D;
+            } else if (kind == CAT || kind == DIALOG) {
+                fill = Color.TRANSPARENT; stroke = 0;
+            } else {
+                fill = SURF; stroke = LINE;
+            }
+            android.graphics.Rect b = getBounds();
+            float inset = stroke == 0 ? 0 : strokePx / 2f;
+            android.graphics.RectF r = new android.graphics.RectF(
+                    b.left + inset, b.top + inset,
+                    b.right - inset, b.bottom - inset);
+            if (fill != Color.TRANSPARENT) {
+                paint.setStyle(android.graphics.Paint.Style.FILL);
+                paint.setColor(fill);
+                paint.setAlpha(alpha);
+                canvas.drawRoundRect(r, radiusPx, radiusPx, paint);
+            }
+            if (stroke != 0) {
+                paint.setStyle(android.graphics.Paint.Style.STROKE);
+                paint.setStrokeWidth(strokePx);
+                paint.setColor(stroke);
+                paint.setAlpha(alpha);
+                canvas.drawRoundRect(r, radiusPx, radiusPx, paint);
+            }
+        }
+
+        @Override public void setAlpha(int a) {
+            alpha = a; invalidateSelf();
+        }
+
+        @Override public void setColorFilter(
+                android.graphics.ColorFilter cf) {
+            paint.setColorFilter(cf); invalidateSelf();
+        }
+
+        @Override public int getOpacity() {
+            return android.graphics.PixelFormat.TRANSLUCENT;
+        }
     }
 
-    /** Row/card background: focus/hover/pressed = accent OUTLINE
-     *  ONLY, transparent fill (Ahmed repeated: focused Movies
-     *  looked selected while Live was selected). Selection fill
-     *  is separate and only on the selected tab/category. */
+    /** Row/card background under the one-highlight arbiter. */
     static android.graphics.drawable.Drawable focusBg(Context c) {
-        if (focusTpl != null) return clone(focusTpl);
-        StateListDrawable s = new StateListDrawable();
-        s.addState(new int[]{android.R.attr.state_focused}, round(c, Color.TRANSPARENT, ACCENT, 10));
-        s.addState(new int[]{android.R.attr.state_hovered}, round(c, Color.TRANSPARENT, ACCENT, 10));
-        s.addState(new int[]{android.R.attr.state_pressed}, round(c, Color.TRANSPARENT, ACCENT, 10));
-        s.addState(new int[]{}, round(c, SURF, LINE, 10));
-        android.graphics.drawable.Drawable d = ripple(c, s, 10);
-        focusTpl = d.getConstantState();
-        return d;
+        return new HighlightDrawable(c, HighlightDrawable.ROW, false);
     }
 
     static android.graphics.drawable.Drawable ripple(
@@ -111,44 +289,12 @@ final class Ui {
 
     /** Pill button background (tabs, top bar, player controls). */
     static android.graphics.drawable.Drawable pillBg(Context c, boolean selected) {
-        if (selected && pillSelTpl != null) return clone(pillSelTpl);
-        if (!selected && pillTpl != null) return clone(pillTpl);
-        StateListDrawable s = new StateListDrawable();
-        if (selected) {
-            s.addState(new int[]{android.R.attr.state_focused}, round(c, ACCENT, ON_ACCENT, 10));
-            s.addState(new int[]{android.R.attr.state_hovered}, round(c, ACCENT, ON_ACCENT, 10));
-            s.addState(new int[]{android.R.attr.state_pressed}, round(c, ACCENT, ON_ACCENT, 10));
-            s.addState(new int[]{}, round(c, ACCENT, 0, 10));
-        } else {
-            s.addState(new int[]{android.R.attr.state_focused}, round(c, Color.TRANSPARENT, ACCENT, 10));
-            s.addState(new int[]{android.R.attr.state_hovered}, round(c, Color.TRANSPARENT, ACCENT, 10));
-            s.addState(new int[]{android.R.attr.state_pressed}, round(c, Color.TRANSPARENT, ACCENT, 10));
-            s.addState(new int[]{}, round(c, SURF, LINE, 10));
-        }
-        android.graphics.drawable.Drawable d = ripple(c, s, 10);
-        if (selected) pillSelTpl = d.getConstantState();
-        else pillTpl = d.getConstantState();
-        return d;
+        return new HighlightDrawable(c, HighlightDrawable.PILL, selected);
     }
 
-    /** Selected category: persistent accent-tinted surface, focus adds ring. */
+    /** Category background; selected fill yields to the one highlight. */
     static android.graphics.drawable.Drawable catBg(Context c, boolean selected) {
-        if (selected && catSelTpl != null) return clone(catSelTpl);
-        if (!selected && catTpl != null) return clone(catTpl);
-        int selFill = SEL_FILL;
-        StateListDrawable s = new StateListDrawable();
-        s.addState(new int[]{android.R.attr.state_focused},
-                round(c, selected ? selFill : Color.TRANSPARENT, ACCENT, 10));
-        s.addState(new int[]{android.R.attr.state_hovered},
-                round(c, selected ? selFill : Color.TRANSPARENT, ACCENT, 10));
-        s.addState(new int[]{android.R.attr.state_pressed},
-                round(c, selected ? selFill : Color.TRANSPARENT, ACCENT, 10));
-        s.addState(new int[]{}, selected ? round(c, selFill, ACCENT_D, 10)
-                : round(c, Color.TRANSPARENT, 0, 10));
-        android.graphics.drawable.Drawable d = ripple(c, s, 10);
-        if (selected) catSelTpl = d.getConstantState();
-        else catTpl = d.getConstantState();
-        return d;
+        return new HighlightDrawable(c, HighlightDrawable.CAT, selected);
     }
 
     /** Slim text-labelled control: fixed 38dp height so every
@@ -178,11 +324,8 @@ final class Ui {
     static EditText field(Context c, String hint, boolean password) {
         EditText e = new EditText(c);
         e.setHint(hint); e.setHintTextColor(FAINT); e.setTextColor(TXT); e.setTextSize(15);
-        StateListDrawable s = new StateListDrawable();
-        s.addState(new int[]{android.R.attr.state_focused}, round(c, Color.TRANSPARENT, ACCENT, 10));
-        s.addState(new int[]{android.R.attr.state_hovered}, round(c, Color.TRANSPARENT, ACCENT, 10));
-        s.addState(new int[]{}, round(c, SURF, LINE, 10));
-        e.setBackground(s);
+        e.setBackground(new HighlightDrawable(c,
+                HighlightDrawable.FIELD, false));
         e.setPadding(dp(c, 16), dp(c, 7), dp(c, 16), dp(c, 7));
         e.setMinHeight(dp(c, 38)); e.setMinimumHeight(dp(c, 38));
         e.setSingleLine(true);
@@ -312,23 +455,10 @@ final class Ui {
         }
     }
 
-    /** Dialog list-row background: checked = accent-tinted fill,
-     *  focus/hover = accent ring, neither changes size. */
+    /** Dialog list-row background under the one-highlight
+     *  arbiter: checked fill yields while focus/hover elsewhere. */
     static android.graphics.drawable.Drawable dialogRowBg(Context c) {
-        StateListDrawable s = new StateListDrawable();
-        s.addState(new int[]{android.R.attr.state_checked,
-                android.R.attr.state_focused},
-                round(c, SEL_FILL, ACCENT, 10));
-        s.addState(new int[]{android.R.attr.state_checked},
-                round(c, SEL_FILL, ACCENT_D, 10));
-        s.addState(new int[]{android.R.attr.state_focused},
-                round(c, Color.TRANSPARENT, ACCENT, 10));
-        s.addState(new int[]{android.R.attr.state_hovered},
-                round(c, Color.TRANSPARENT, ACCENT, 10));
-        s.addState(new int[]{android.R.attr.state_pressed},
-                round(c, Color.TRANSPARENT, ACCENT, 10));
-        s.addState(new int[]{}, round(c, Color.TRANSPARENT, 0, 10));
-        return ripple(c, s, 10);
+        return new HighlightDrawable(c, HighlightDrawable.DIALOG, false);
     }
 
     /**

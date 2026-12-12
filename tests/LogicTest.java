@@ -15,6 +15,8 @@ import java.util.Random;
  *     src/com/egymayor/muse/UpdateLogic.java \
  *     src/com/egymayor/muse/StartLogic.java \
  *     src/com/egymayor/muse/ThemeLogic.java \
+ *     src/com/egymayor/muse/ScrollLogic.java \
+ *     src/com/egymayor/muse/HighlightLogic.java \
  *     tests/LogicTest.java
  *   java -cp /tmp/muse-test com.egymayor.muse.LogicTest
  * Exits non-zero if any check fails.
@@ -620,6 +622,38 @@ public final class LogicTest {
                 && ScrollLogic.accountMoveTarget(2, 1, 3) == -1);
         check("focus outline only, transparent fill everywhere",
                 ThemeLogic.focusFillAlpha() == 0);
+
+        System.out.println("One highlight total (v0.9.27)");
+        // Ahmed screenshot: Live=0 selected fill, Series=2 focus
+        // outline, Quran=3 mouse-hover outline = three highlights.
+        HighlightLogic.Arbiter arb = new HighlightLogic.Arbiter();
+        check("selected alone paints (one)",
+                HighlightLogic.visibleCount(arb, 0, -1, -1) == 1);
+        arb.claim(2); // D-pad focus Series
+        check("focus suppresses selected fill (one)",
+                HighlightLogic.visibleCount(arb, 0, 2, -1) == 1
+                && arb.isHighlighted(2)
+                && !arb.selectionMayPaint(0));
+        arb.claim(3); // mouse hovers Quran (latest wins)
+        check("hover suppresses focus+selected (one, screenshot)",
+                HighlightLogic.visibleCount(arb, 0, 2, 3) == 1
+                && arb.isHighlighted(3));
+        arb.release(3, 2); // mouse leaves: focus ring returns
+        check("hover release falls back to focus (one)",
+                HighlightLogic.visibleCount(arb, 0, 2, -1) == 1
+                && arb.isHighlighted(2));
+        arb.release(2, -1); // focus leaves: selected fill returns
+        check("focus release falls back to selected (one)",
+                HighlightLogic.visibleCount(arb, 0, -1, -1) == 1
+                && arb.selectionMayPaint(0));
+        arb.claim(0); // focus on selected tab itself
+        check("focused selected tab is one highlight",
+                HighlightLogic.visibleCount(arb, 0, 0, -1) == 1
+                && arb.selectionMayPaint(0));
+        arb.claim(5); arb.release(2, -1); // non-owner release: no-op
+        check("non-owner release keeps owner (one)",
+                arb.isHighlighted(5)
+                && HighlightLogic.visibleCount(arb, 0, -1, 5) == 1);
 
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");
