@@ -674,6 +674,7 @@ public class MainActivity extends Activity {
     private String previewScheduledKey = ""; // hover/focus preview pending
     private boolean previewMuted = true;
     private int previewFmt;
+    private int previewVideoW, previewVideoH;
     private int previewRetries;
     private int previewAttempt;
     private final Runnable previewStart = () -> {
@@ -765,6 +766,12 @@ public class MainActivity extends Activity {
                                 && state == androidx.media3.common.Player.STATE_READY)
                             ui.removeCallbacks(previewTimeout);
                     }
+                    @Override public void onVideoSizeChanged(
+                            androidx.media3.common.VideoSize vs) {
+                        if (gen != previewPlayerGen) return;
+                        previewVideoW = vs.width; previewVideoH = vs.height;
+                        applyPreviewAspect();
+                    }
                     @Override public void onPlayerError(
                             androidx.media3.common.PlaybackException e) {
                         // Handed over to fullscreen: not ours any more.
@@ -775,6 +782,8 @@ public class MainActivity extends Activity {
                     }
                 });
             }
+            previewVideoW = previewVideoH = 0;
+            applyPreviewAspect();
             if (previewSurface != null)
                 previewPlayer.setVideoSurfaceView(previewSurface);
             previewPlayer.setVolume(previewMuted ? 0f : 1f);
@@ -799,6 +808,34 @@ public class MainActivity extends Activity {
 
     /** Preview error/hang fallback: HLS -> TS, then bounded
      *  auto-reconnect with backoff, then an honest unavailable. */
+    /**
+     * Preview uses the same aspect policy as fullscreen
+     * (default Fill): Fill stretches to the whole preview box,
+     * Fit letterboxes inside it. Per-item Aspect choice wins.
+     */
+    private void applyPreviewAspect() {
+        if (previewSurface == null || previewBox == null) return;
+        boolean fill = previewItem != null && AspectLogic.isFill(
+                Learn.learnedAspect(store, previewItem.key()),
+                store.setting("aspect", AspectLogic.DEFAULT));
+        int pw = previewBox.getWidth(), ph = previewBox.getHeight();
+        if (pw == 0 || ph == 0) {
+            previewSurface.setLayoutParams(
+                    new android.widget.FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            Gravity.CENTER));
+            if (fill) return;
+            previewBox.post(this::applyPreviewAspect);
+            return;
+        }
+        int[] s = AspectLogic.surfaceSize(fill,
+                previewVideoW, previewVideoH, pw, ph);
+        previewSurface.setLayoutParams(
+                new android.widget.FrameLayout.LayoutParams(
+                        s[0], s[1], Gravity.CENTER));
+    }
+
     private void previewFailed() {
         if (previewItem == null
                 || !previewItem.key().equals(previewKey)) return;
@@ -5889,7 +5926,7 @@ public class MainActivity extends Activity {
             "Preferred audio language: " + store.setting("audio_lang", "ar"),
             "Preferred subtitle language: " + store.setting("text_lang", "ar"),
             "Default playback speed: " + store.setting("speed", "1.0") + "x",
-            "Default aspect: " + store.setting("aspect", "Fit"),
+            "Default aspect: " + AspectLogic.normalize(store.setting("aspect", AspectLogic.DEFAULT)),
             "Player name (User-Agent): " + store.setting("ua", "EgyMayorStreamMuse"),
             "Sort channels/movies: " + store.setting("sort", "Provider order"),
             "Decoder (audio): " + store.setting("decoder", "Software (FFmpeg audio)"),
@@ -6075,7 +6112,7 @@ public class MainActivity extends Activity {
                         case 6: pickSetting("Default playback speed", "speed",
                                 new String[]{"0.75", "1.0", "1.25", "1.5", "2.0"}); break;
                         case 7: pickSetting("Default aspect", "aspect",
-                                new String[]{"Fit", "Fill"}); break;
+                                new String[]{"Fill", "Fit"}); break;
                         case 8: pickSetting("Player name (User-Agent)", "ua",
                                 new String[]{"EgyMayorStreamMuse", "ExoPlayer", "VLC", "Browser"}); break;
                         case 9: sortDialogFromSettings(); break;

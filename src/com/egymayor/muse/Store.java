@@ -37,6 +37,15 @@ final class Store {
 
     Store(Context ctx) {
         sp = ctx.getSharedPreferences("muse", Context.MODE_PRIVATE);
+        // v0.9.33: default aspect is Fill (Ahmed). One-time: set
+        // the stored default to Fill on first run of this version
+        // so existing installs switch too; afterwards any Fit
+        // picked in Settings/player persists untouched.
+        if (AspectLogic.migrateToFill(
+                sp.getBoolean("set_aspect_fill_v33", false))) {
+            sp.edit().putString("set_aspect", AspectLogic.FILL)
+                    .putBoolean("set_aspect_fill_v33", true).apply();
+        }
         loadSet("favs", favs);
         loadSet("watched", watched);
     }

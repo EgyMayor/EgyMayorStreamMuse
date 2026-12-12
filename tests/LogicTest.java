@@ -17,6 +17,7 @@ import java.util.Random;
  *     src/com/egymayor/muse/ThemeLogic.java \
  *     src/com/egymayor/muse/ScrollLogic.java \
  *     src/com/egymayor/muse/HighlightLogic.java \
+     src/com/egymayor/muse/AspectLogic.java \
  *     tests/LogicTest.java
  *   java -cp /tmp/muse-test com.egymayor.muse.LogicTest
  * Exits non-zero if any check fails.
@@ -728,6 +729,35 @@ public final class LogicTest {
         check("no badge unknown/blank name",
                 ScrollLogic.serverBadge(true, false, null).isEmpty()
                 && ScrollLogic.serverBadge(true, false, "  ").isEmpty());
+
+        System.out.println("Default aspect Fill (v0.9.33)");
+        check("unset default is Fill",
+                AspectLogic.isFill("", null)
+                && AspectLogic.isFill(null, "")
+                && AspectLogic.DEFAULT.equals("Fill")
+                && AspectLogic.normalize(null).equals("Fill")
+                && AspectLogic.normalize("junk").equals("Fill"));
+        check("stored Fit persists, stored Fill persists",
+                !AspectLogic.isFill("", "Fit")
+                && AspectLogic.isFill("", "Fill"));
+        check("per-item choice wins over default",
+                !AspectLogic.isFill("Fit", "Fill")
+                && AspectLogic.isFill("Fill", "Fit"));
+        check("one-time migration to Fill only once",
+                AspectLogic.migrateToFill(false)
+                && !AspectLogic.migrateToFill(true));
+        check("button label is the value, not Aspect",
+                AspectLogic.label(true).equals("Fill")
+                && AspectLogic.label(false).equals("Fit"));
+        int[] fillS = AspectLogic.surfaceSize(true, 640, 480, 1920, 1080);
+        int[] fitS = AspectLogic.surfaceSize(false, 640, 480, 1920, 1080);
+        int[] wideFit = AspectLogic.surfaceSize(false, 2560, 1080, 1920, 1080);
+        int[] unknown = AspectLogic.surfaceSize(true, 0, 0, 1920, 1080);
+        check("Fill = whole surface, Fit letterboxes",
+                fillS[0] == 1920 && fillS[1] == 1080
+                && fitS[0] == 1440 && fitS[1] == 1080
+                && wideFit[0] == 1920 && wideFit[1] == 810
+                && unknown[0] == 1920 && unknown[1] == 1080);
 
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");

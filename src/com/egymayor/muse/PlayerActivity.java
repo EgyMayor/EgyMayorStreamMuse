@@ -112,7 +112,7 @@ public class PlayerActivity extends Activity {
     private TextView bigGlyph, speakerBtn;
     private View dimView, volFade, brightFade, edgeL, edgeR;
     private EdgeSlider volumeBar, brightnessBar;
-    private Button engineBtn, boostBtn, speedBtn, playBtn;
+    private Button engineBtn, boostBtn, speedBtn, playBtn, aspectBtn;
     private long seekAccumMs;
     private int preMuteVol = -1;
     private int attemptsThisItem;
@@ -120,7 +120,7 @@ public class PlayerActivity extends Activity {
     private Store store;
     private ArrayList<String> urls, names, keys, cats;
     private int idx, prevIdx = -1, uaIdx, defaultUaIdx, fmtIdx;
-    private boolean live, fill, readyOnce, renderedFrame, userPaused, gaveUp;
+    private boolean live, fill = true, readyOnce, renderedFrame, userPaused, gaveUp;
     private boolean quran;
     private int repeatMode = StartLogic.REPEAT_OFF;
     private Button repeatBtn;
@@ -581,7 +581,7 @@ public class PlayerActivity extends Activity {
             skipSeek(300000); showBar(); return true; });
         addBtn(btnRow, "Next", v -> zap(1));
         speedBtn = addBtn(btnRow, speedLabel(), v -> speedDialog());
-        addBtn(btnRow, "Aspect", v -> toggleAspect());
+        aspectBtn = addBtn(btnRow, AspectLogic.label(fill), v -> toggleAspect());
         addBtn(btnRow, "Audio", v -> pickTrack(C.TRACK_TYPE_AUDIO, "Audio track"));
         addBtn(btnRow, "Subtitles", v -> pickTrack(C.TRACK_TYPE_TEXT, "Subtitles"));
         addBtn(btnRow, "MENU", v -> actionMenu());
@@ -658,9 +658,10 @@ public class PlayerActivity extends Activity {
         String lb = Learn.learnedBuffer(store, acctKey);
         effectiveBuffer = lb.length() > 0 ? lb : bufferLevel(store.setting("buffer", "Auto"));
         swAudio = !"Hardware".equals(store.setting("decoder", "Software (FFmpeg audio)"));
-        String aspect = Learn.learnedAspect(store, keys.get(idx));
-        fill = aspect.length() > 0 ? "Fill".equals(aspect)
-                : "Fill".equals(store.setting("aspect", "Fit"));
+        fill = AspectLogic.isFill(
+                Learn.learnedAspect(store, keys.get(idx)),
+                store.setting("aspect", AspectLogic.DEFAULT));
+        if (aspectBtn != null) aspectBtn.setText(AspectLogic.label(fill));
         String tracks = Learn.learnedTracks(store, keys.get(idx));
         String[] parts = tracks.split("\\|", -1);
         curAudioLang = parts.length > 0 && parts[0].length() > 0
@@ -1648,23 +1649,27 @@ public class PlayerActivity extends Activity {
     private void toggleAspect() {
         fill = !fill;
         Learn.rememberAspect(store, keys.get(idx), fill);
+        // Persist as the default too, so the next channel/movie
+        // opens the same way instead of reverting.
+        store.setSetting("aspect", AspectLogic.label(fill));
+        if (aspectBtn != null) aspectBtn.setText(AspectLogic.label(fill));
         applyAspect();
-        Toast.makeText(this, fill ? "Aspect: Fill" : "Aspect: Fit",
+        Toast.makeText(this, AspectLogic.label(fill),
                 Toast.LENGTH_SHORT).show();
         showBar();
     }
 
     private void applyAspect() {
-        if (videoW <= 0 || videoH <= 0 || surface.getParent() == null) return;
+        if (surface.getParent() == null) return;
         FrameLayout parent = (FrameLayout) surface.getParent();
         int pw = parent.getWidth(), ph = parent.getHeight();
         if (pw == 0 || ph == 0) { ui.post(this::applyAspect); return; }
-        float va = (float) videoW / videoH, pa = (float) pw / ph;
-        int w, h;
-        if (fill) { w = pw; h = ph; }
-        else if (va > pa) { w = pw; h = (int) (pw / va); }
-        else { h = ph; w = (int) (ph * va); }
-        surface.setLayoutParams(new FrameLayout.LayoutParams(w, h, Gravity.CENTER));
+        // Fill sizes to the whole screen even before the video
+        // size is known, so a zap never shows the last item's
+        // Fit box while buffering.
+        int[] s = AspectLogic.surfaceSize(fill, videoW, videoH, pw, ph);
+        surface.setLayoutParams(new FrameLayout.LayoutParams(
+                s[0], s[1], Gravity.CENTER));
     }
 
     private void savePos() {
