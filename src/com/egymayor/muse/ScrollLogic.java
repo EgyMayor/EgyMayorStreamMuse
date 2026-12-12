@@ -1,0 +1,96 @@
+package com.egymayor.muse;
+
+import java.util.List;
+
+/**
+ * Pure scroll-preservation decisions for every AbsListView surface
+ * (home items/grid/categories, Quran rows/grid/categories).
+ *
+ * Root cause of "scroll after about 76 items goes back to the
+ * beginning" (Ahmed, v0.9.18): mouse-wheel / touch scrolling moves
+ * the first visible row but NOT the AbsListView selection, which
+ * stays where D-pad last left it (usually 0). On
+ * notifyDataSetChanged(), AbsListView remembers its sync position
+ * as the SELECTED position when the list has focus, then lays out
+ * from there — so any rebind landing while scrolled deep (paging
+ * append at first+visible >= count-100, background publish, Quran
+ * catalogue publish, favourite toggle, size change, onResume)
+ * snapped the list back to the stale selection at the top.
+ *
+ * Fix contract: capture first/last/selected/top before a notify;
+ * if the selection is outside the visible window, restore
+ * first/top after the notify (which also re-syncs selection to
+ * the visible window). If the selection is visible (D-pad
+ * scrolling), notify alone already preserves position — touch
+ * nothing.
+ */
+public final class ScrollLogic {
+    private ScrollLogic() { }
+
+    /** Selection outside the visible window while scrolled deep:
+     *  a notify would sync-layout from the stale selection. */
+    public static boolean needsRestore(int first, int last,
+            int selected, int count) {
+        if (count <= 0 || first <= 0) return false;
+        return selected < first || selected > last;
+    }
+
+    /** First-visible row to restore, clamped into the new data. */
+    public static int restoreFirst(int first, int count) {
+        if (count <= 0) return 0;
+        return Math.max(0, Math.min(first, count - 1));
+    }
+
+    /**
+     * Anchor row after a rebuild whose rows may have been
+     * reordered/filtered: follow the same key if it still exists,
+     * else keep the same index clamped. -1 when there is nothing
+     * to restore (was at top, or new list empty).
+     */
+    public static int anchorAfterRebuild(List<String> oldKeys,
+            List<String> newKeys, int oldFirst) {
+        if (newKeys == null || newKeys.isEmpty() || oldFirst <= 0)
+            return -1;
+        if (oldKeys != null && oldFirst < oldKeys.size()) {
+            String key = oldKeys.get(oldFirst);
+            if (key != null && !key.isEmpty()) {
+                int idx = newKeys.indexOf(key);
+                if (idx >= 0) return idx;
+            }
+        }
+        return restoreFirst(oldFirst, newKeys.size());
+    }
+
+    /** Sliding-window trim for paging append: rows to drop from
+     *  the front (one page) once the window is over cap and the
+     *  user is well past the dropped chunk. */
+    public static int trimDrop(int first, int shownSize, int page,
+            int cap) {
+        if (page <= 0) return 0;
+        return shownSize > cap && first > page + 50 ? page : 0;
+    }
+
+    /** First-visible index after dropping {@code drop} front rows
+     *  or prepending {@code added} rows (added may be negative
+     *  drop expressed as -drop by callers using prependFirst). */
+    public static int firstAfterDrop(int first, int drop) {
+        return Math.max(0, first - Math.max(0, drop));
+    }
+
+    public static int firstAfterPrepend(int first, int added) {
+        return Math.max(0, first) + Math.max(0, added);
+    }
+
+    /** Absolute catalogue index of a window row. */
+    public static int absoluteIndex(int baseOffset, int windowPos) {
+        return Math.max(0, baseOffset) + Math.max(0, windowPos);
+    }
+
+    /** Paging should load the next page before the user reaches
+     *  the end of the loaded window. */
+    public static boolean nearWindowEnd(int first, int visible,
+            int windowCount, int margin) {
+        return windowCount > 0
+                && first + Math.max(0, visible) >= windowCount - margin;
+    }
+}

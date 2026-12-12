@@ -445,34 +445,27 @@ public class PlayerActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.RIGHT | Gravity.CENTER_VERTICAL));
 
-        // Left pill column (Ahmed): Previous / -10s / Next, same
-        // pill style as +10s on the right. Offset 90dp so it never
-        // crowds the brightness slider flush to the left edge.
+        // Left pill column (Ahmed): Previous / Next only, equal
+        // fixed width and left-aligned (wrap-content widths made
+        // them misaligned/unequal). Margin clears the brightness
+        // slider flush to the left edge (58dp wrap + 18dp gap).
         LinearLayout leftCol = new LinearLayout(this);
         leftCol.setOrientation(LinearLayout.VERTICAL);
-        leftCol.setGravity(Gravity.CENTER_HORIZONTAL);
-        Button prevPill = Ui.button(this, "‹ Previous");
+        leftCol.setGravity(Gravity.START);
+        Button prevPill = Ui.button(this, "\u2039 Previous");
         prevPill.setContentDescription(live ? "Previous channel"
                 : quran ? "Previous surah" : "Previous");
         prevPill.setOnClickListener(v -> { zap(-1); showBar(); });
         leftCol.addView(prevPill, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 44)));
-        Button skL = Ui.button(this, "-10s");
-        skL.setOnClickListener(v -> { skipSeek(-10000); showBar(); });
-        skL.setOnLongClickListener(v -> {
-            skipSeek(-30000); showBar(); return true; });
-        edgeL = skL;
-        LinearLayout.LayoutParams skLLp2 = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 44));
-        skLLp2.topMargin = Ui.dp(this, 14);
-        skLLp2.bottomMargin = Ui.dp(this, 14);
-        leftCol.addView(skL, skLLp2);
-        Button nextPill = Ui.button(this, "Next ›");
+                Ui.dp(this, 132), Ui.dp(this, 44)));
+        Button nextPill = Ui.button(this, "Next \u203a");
         nextPill.setContentDescription(live ? "Next channel"
                 : quran ? "Next surah" : "Next");
         nextPill.setOnClickListener(v -> { zap(1); showBar(); });
-        leftCol.addView(nextPill, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 44)));
+        LinearLayout.LayoutParams nextLp = new LinearLayout.LayoutParams(
+                Ui.dp(this, 132), Ui.dp(this, 44));
+        nextLp.topMargin = Ui.dp(this, 14);
+        leftCol.addView(nextPill, nextLp);
         chevCol = leftCol;
         FrameLayout.LayoutParams leftLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -480,16 +473,55 @@ public class PlayerActivity extends Activity {
                 Gravity.LEFT | Gravity.CENTER_VERTICAL);
         leftLp.leftMargin = Ui.dp(this, 76);
         root.addView(leftCol, leftLp);
+
+        // Right pill column (Ahmed: "Seek to right"): -10s / +10s
+        // together on the right, NEXT TO the volume slider — right
+        // margin clears the volume wrap (58dp) with an 18dp gap,
+        // never overlapping it. Equal fixed width, right-aligned.
+        // Hidden in Live/radio (live flag) via updateSeekRow;
+        // shown for VOD and Quran surahs.
+        LinearLayout seekCol = new LinearLayout(this);
+        seekCol.setOrientation(LinearLayout.VERTICAL);
+        seekCol.setGravity(Gravity.END);
+        Button skL = Ui.button(this, "-10s");
+        skL.setContentDescription("Seek back 10 seconds");
+        skL.setOnClickListener(v -> { skipSeek(-10000); showBar(); });
+        skL.setOnLongClickListener(v -> {
+            skipSeek(-30000); showBar(); return true; });
+        seekCol.addView(skL, new LinearLayout.LayoutParams(
+                Ui.dp(this, 84), Ui.dp(this, 44)));
         Button skR = Ui.button(this, "+10s");
+        skR.setContentDescription("Seek forward 10 seconds");
         skR.setOnClickListener(v -> { skipSeek(10000); showBar(); });
         skR.setOnLongClickListener(v -> {
             skipSeek(30000); showBar(); return true; });
-        edgeR = skR;
-        FrameLayout.LayoutParams skRLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 44),
+        LinearLayout.LayoutParams skRLp2 = new LinearLayout.LayoutParams(
+                Ui.dp(this, 84), Ui.dp(this, 44));
+        skRLp2.topMargin = Ui.dp(this, 14);
+        seekCol.addView(skR, skRLp2);
+        edgeL = seekCol;
+        edgeR = seekCol;
+        FrameLayout.LayoutParams seekLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        skRLp.rightMargin = Ui.dp(this, 84);
-        root.addView(skR, skRLp);
+        seekLp.rightMargin = Ui.dp(this, 76);
+        root.addView(seekCol, seekLp);
+
+        // D-pad focus between the pill columns: Up/Down within a
+        // column, Left/Right across to the other column.
+        prevPill.setId(View.generateViewId());
+        nextPill.setId(View.generateViewId());
+        skL.setId(View.generateViewId());
+        skR.setId(View.generateViewId());
+        prevPill.setNextFocusDownId(nextPill.getId());
+        nextPill.setNextFocusUpId(prevPill.getId());
+        prevPill.setNextFocusRightId(skL.getId());
+        nextPill.setNextFocusRightId(skR.getId());
+        skL.setNextFocusDownId(skR.getId());
+        skR.setNextFocusUpId(skL.getId());
+        skL.setNextFocusLeftId(prevPill.getId());
+        skR.setNextFocusLeftId(nextPill.getId());
 
         // Big centre play/pause glyph, no circle.
         bigGlyph = Ui.text(this, "❚❚", 64, Ui.TXT, true);
@@ -1661,7 +1693,7 @@ public class PlayerActivity extends Activity {
         String cur = store.setting("engine", Learn.ENGINE_AUTO);
         int sel = 0;
         for (int i = 0; i < opts.length; i++) if (opts[i].equals(cur)) sel = i;
-        Ui.showCyclic(new AlertDialog.Builder(this).setTitle("Playback engine")
+        Ui.showCyclic(Ui.dialog(this).setTitle("Playback engine")
                 .setSingleChoiceItems(new String[]{
                         "Auto (live → Built-in, movies/series → Media3, learned per channel)",
                         "Media3", "Built-in (platform player)"}, sel, (d, w) -> {
@@ -1718,7 +1750,7 @@ public class PlayerActivity extends Activity {
                     + " tracks in this stream", Toast.LENGTH_SHORT).show();
             return;
         }
-        Ui.showCyclic(new AlertDialog.Builder(this).setTitle(label)
+        Ui.showCyclic(Ui.dialog(this).setTitle(label)
                 .setItems(labels.toArray(new String[0]), (d, w) -> {
                     if (!(player.getTrackSelector() instanceof DefaultTrackSelector)) return;
                     DefaultTrackSelector ts = (DefaultTrackSelector) player.getTrackSelector();
@@ -1770,7 +1802,7 @@ public class PlayerActivity extends Activity {
                     + " tracks in this stream", Toast.LENGTH_SHORT).show();
             return;
         }
-        Ui.showCyclic(new AlertDialog.Builder(this).setTitle(label)
+        Ui.showCyclic(Ui.dialog(this).setTitle(label)
                 .setItems(labels.toArray(new String[0]), (d, w) -> {
                     try { mp.selectTrack(trackIdx.get(w)); }
                     catch (Exception ignored) { }
@@ -1834,7 +1866,7 @@ public class PlayerActivity extends Activity {
         sb.setProgress(boostDb);
         int pad = Ui.dp(this, 24);
         sb.setPadding(pad, pad, pad, pad);
-        new AlertDialog.Builder(this).setTitle("Volume boost (dB past max)")
+        Ui.dialog(this).setTitle("Volume boost (dB past max)")
                 .setView(sb)
                 .setPositiveButton("OK", (d, w) -> setBoost(sb.getProgress()))
                 .setNegativeButton("Cancel", null).show();
@@ -2046,7 +2078,7 @@ public class PlayerActivity extends Activity {
     private void channelListDialog() {
         if (names == null || names.isEmpty()) return;
         String[] opts = names.toArray(new String[0]);
-        Ui.showCyclic(new AlertDialog.Builder(this)
+        Ui.showCyclic(Ui.dialog(this)
                 .setTitle(live ? "Channels" : quran ? "Surahs" : "List")
                 .setSingleChoiceItems(opts, idx, (d, w) -> {
                     d.dismiss();
@@ -2064,7 +2096,7 @@ public class PlayerActivity extends Activity {
             "Sleep timer", "Picture in picture", "Info",
             "External player", "Retry", "Mute / Unmute", "Back to list",
         };
-        Ui.showCyclic(new AlertDialog.Builder(this).setTitle("MENU")
+        Ui.showCyclic(Ui.dialog(this).setTitle("MENU")
                 .setItems(opts, (d, w) -> {
                     switch (w) {
                         case 0: Toast.makeText(this,
@@ -2145,7 +2177,7 @@ public class PlayerActivity extends Activity {
 
     private void sleepTimer() {
         String[] opts = {"Off", "15 minutes", "30 minutes", "60 minutes", "90 minutes"};
-        Ui.showCyclic(new AlertDialog.Builder(this).setTitle("Sleep timer")
+        Ui.showCyclic(Ui.dialog(this).setTitle("Sleep timer")
                 .setItems(opts, (d, w) -> {
                     ui.removeCallbacks(sleepRun);
                     if (w > 0) {
@@ -2238,7 +2270,7 @@ public class PlayerActivity extends Activity {
                 .append(Learn.isDead(store, keys.get(idx)) ? "YES" : "No")
                 .append(" (").append(Learn.deadCount(store)).append(" total)\n");
         sb.append("Volume boost: +").append(boostDb).append(" dB");
-        new AlertDialog.Builder(this).setTitle("Stream info")
+        Ui.dialog(this).setTitle("Stream info")
                 .setMessage(sb.toString()).setPositiveButton("OK", null).show();
     }
 

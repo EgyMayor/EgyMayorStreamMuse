@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Every dialog/menu in the app: near-black surface, light
+         text, EgyMayor accent — never platform blue/white.
+         Ui.styleDialog re-tints accent parts at show time to the
+         user's chosen Theme colour. -->
+    <style name="AppDialog" parent="@android:style/Theme.Material.Dialog.NoActionBar">
+        <item name="android:windowBackground">#FF14161B</item>
+        <item name="android:colorBackground">#FF14161B</item>
+        <item name="android:textColorPrimary">#FFF3F4F6</item>
+        <item name="android:textColorSecondary">#FFA6AAB3</item>
+        <item name="android:textColorHint">#FF747984</item>
+        <item name="android:colorAccent">#FFD92D3E</item>
+        <item name="android:colorControlNormal">#FFA6AAB3</item>
+        <item name="android:colorControlActivated">#FFD92D3E</item>
+        <item name="android:colorControlHighlight">#33D92D3E</item>
+        <item name="android:windowMinWidthMajor">520dp</item>
+        <item name="android:windowMinWidthMinor">420dp</item>
+    </style>
+</resources>

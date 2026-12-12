@@ -231,7 +231,7 @@ public class MainActivity extends Activity {
      * favourites, history and settings are never touched.
      */
     private void showRecoveryDialog() {
-        new AlertDialog.Builder(this)
+        Ui.dialog(this)
                 .setTitle("The app didn't start cleanly last time")
                 .setMessage("Clearing the saved lists usually fixes a "
                         + "crash loop. Your accounts, favourites and "
@@ -432,6 +432,107 @@ public class MainActivity extends Activity {
     }
 
     /**
+     * Notify an adapter WITHOUT losing scroll position. Wheel/touch
+     * scrolling moves first-visible but not selection (stays at 0);
+     * AbsListView sync-layouts from the stale selection on notify,
+     * snapping a deep-scrolled list back to the beginning — Ahmed:
+     * "scroll after about 76 items go back to beginning" (paging
+     * append / publish / Quran rebuild notify landing mid-scroll).
+     * Capture first/top first; restore after notify when selection
+     * is outside the visible window. D-pad scrolling (selection
+     * visible) is left untouched. explicitFirst >= 0 forces that
+     * row (paging trim/prepend, where indices just shifted).
+     * Category lists pass a restore runnable so the selection echo
+     * stays suppressed (restoring must never re-select a category).
+     */
+    private void notifyPreserving(android.widget.AbsListView lv,
+            ArrayAdapter<?> adapter) {
+        notifyPreserving(lv, adapter, -1, 0, null);
+    }
+
+    private void notifyPreserving(android.widget.AbsListView lv,
+            ArrayAdapter<?> adapter, int explicitFirst, int explicitTop,
+            Runnable restoreSelection) {
+        if (adapter == null) return;
+        if (lv == null) { adapter.notifyDataSetChanged(); return; }
+        int first = lv.getFirstVisiblePosition();
+        int last = lv.getLastVisiblePosition();
+        int sel = lv.getSelectedItemPosition();
+        View child = lv.getChildAt(0);
+        int top = child == null ? 0
+                : child.getTop() - lv.getPaddingTop();
+        adapter.notifyDataSetChanged();
+        int count = adapter.getCount();
+        if (explicitFirst >= 0) {
+            if (count > 0) {
+                int target = ScrollLogic.restoreFirst(explicitFirst,
+                        count);
+                if (restoreSelection != null) restoreSelection.run();
+                else lv.setSelectionFromTop(target, explicitTop);
+            }
+        } else if (ScrollLogic.needsRestore(first, last, sel, count)) {
+            int target = ScrollLogic.restoreFirst(first, count);
+            if (restoreSelection != null) restoreSelection.run();
+            else lv.setSelectionFromTop(target, top);
+        }
+    }
+
+    /** Category-list notify: restore scroll with echo suppressed. */
+    private void notifyCatsPreserving() {
+        if (catAdapterInst == null) return;
+        final int first = catList == null ? 0
+                : catList.getFirstVisiblePosition();
+        View child = catList == null ? null : catList.getChildAt(0);
+        final int top = child == null ? 0
+                : child.getTop() - catList.getPaddingTop();
+        notifyPreserving(catList, catAdapterInst, -1, 0,
+                () -> programmaticCatSelection(
+                        ScrollLogic.restoreFirst(first,
+                                catAdapterInst.getCount()), true, top));
+    }
+
+    /** Quran category-list notify: same, Quran echo suppression. */
+    private void notifyQuranCatsPreserving() {
+        if (quranCatAdapter == null) return;
+        final int first = quranCatList == null ? 0
+                : quranCatList.getFirstVisiblePosition();
+        View child = quranCatList == null ? null
+                : quranCatList.getChildAt(0);
+        final int top = child == null ? 0
+                : child.getTop() - quranCatList.getPaddingTop();
+        notifyPreserving(quranCatList, quranCatAdapter, -1, 0, () -> {
+            int target = ScrollLogic.restoreFirst(first,
+                    quranCatAdapter.getCount());
+            quranSuppressPos = target;
+            quranSuppressAt = System.currentTimeMillis();
+            quranCatList.setSelectionFromTop(target, top);
+        });
+    }
+
+    /**
+     * Scroll came to rest wheel/touch-scrolled away from the
+     * selection: sync selection to the first visible row so D-pad
+     * continues from what is on screen and the next notify syncs
+     * here, not at the top. Item/Quran lists only — category
+     * selection means "applied category", never sync it to scroll.
+     */
+    private void syncSelectionToVisible(
+            android.widget.AbsListView lv) {
+        if (lv == null || lv.getAdapter() == null) return;
+        int first = lv.getFirstVisiblePosition();
+        int last = lv.getLastVisiblePosition();
+        int sel = lv.getSelectedItemPosition();
+        if (!ScrollLogic.needsRestore(first, last, sel,
+                lv.getAdapter().getCount())) return;
+        View child = lv.getChildAt(0);
+        int top = child == null ? 0
+                : child.getTop() - lv.getPaddingTop();
+        lv.setSelectionFromTop(
+                ScrollLogic.restoreFirst(first,
+                        lv.getAdapter().getCount()), top);
+    }
+
+    /**
      * Select a category row (0 Favourites, 1 Continue, 2 All, 3+
      * categories) and update items IMMEDIATELY and synchronously:
      * state changes first, then one latest-wins query. No debounce:
@@ -537,7 +638,7 @@ public class MainActivity extends Activity {
         // red highlight moves on the click itself. Before, nothing
         // notified the adapter, so "All" stayed red until an unrelated
         // background rebind — the click looked dead.
-        if (catAdapterInst != null) catAdapterInst.notifyDataSetChanged();
+        notifyCatsPreserving();
         if (status != null && label != null)
             status.setText("Loading " + label.trim() + "…");
         refreshItems(); // re-select also refreshes
@@ -842,12 +943,9 @@ public class MainActivity extends Activity {
         Posters.setPaused(false);
         if (screen == SCR_HOME) {
             // Favourite/resume/continue may have changed in player.
-            if (catAdapterInst != null)
-                catAdapterInst.notifyDataSetChanged();
-            if (itemAdapterInst != null)
-                itemAdapterInst.notifyDataSetChanged();
-            if (gridAdapterInst != null)
-                gridAdapterInst.notifyDataSetChanged();
+            notifyCatsPreserving();
+            notifyPreserving(itemList, itemAdapterInst);
+            notifyPreserving(itemGrid, gridAdapterInst);
             refreshStatusLine(null, progressSummary());
         }
         Updater.onResume(this); // restore blocking update box if needed
@@ -1479,6 +1577,7 @@ public class MainActivity extends Activity {
                     // No invalidateViews(): parked poster resolves wake
                     // on their own; a full visible-row rebind here was
                     // a visible flicker at every scroll stop.
+                    syncSelectionToVisible(itemList);
                     flushDeferredUi();
                     int sel = itemList.getSelectedItemPosition();
                     if (tab == 0 && sel >= 0 && sel < shown.size())
@@ -1486,7 +1585,8 @@ public class MainActivity extends Activity {
                 }
             }
             @Override public void onScroll(android.widget.AbsListView v, int first, int visible, int total) {
-                if (total > 0 && first + visible >= total - 100) loadNextPage();
+                if (ScrollLogic.nearWindowEnd(first, visible, total, 100))
+                    loadNextPage();
                 if (first < 20 && baseOffset > 0) loadPrevPage();
             }
         });
@@ -1501,10 +1601,14 @@ public class MainActivity extends Activity {
                 Posters.setPaused(!"Always".equals(posterMode)
                         && st != SCROLL_STATE_IDLE);
                 itemFlinging = st == SCROLL_STATE_FLING;
-                if (st == SCROLL_STATE_IDLE) flushDeferredUi();
+                if (st == SCROLL_STATE_IDLE) {
+                    syncSelectionToVisible(itemGrid);
+                    flushDeferredUi();
+                }
             }
             @Override public void onScroll(android.widget.AbsListView v, int first, int visible, int total) {
-                if (total > 0 && first + visible >= total - 100) loadNextPage();
+                if (ScrollLogic.nearWindowEnd(first, visible, total, 100))
+                    loadNextPage();
                 if (first < 20 && baseOffset > 0) loadPrevPage();
             }
         });
@@ -1610,7 +1714,7 @@ public class MainActivity extends Activity {
         int checked = 0;
         for (int i = 0; i < SORTS.length; i++)
             if (SORTS[i].equals(cur)) checked = i;
-        Ui.showCyclic(new AlertDialog.Builder(this).setTitle("Sort — " + cur)
+        Ui.showCyclic(Ui.dialog(this).setTitle("Sort — " + cur)
                 .setSingleChoiceItems(SORTS, checked, (d, w) -> {
                     store.setSetting("sort", SORTS[w]);
                     if (sortBtn != null) sortBtn.setText(sortLabel());
@@ -1797,18 +1901,14 @@ public class MainActivity extends Activity {
                 if (quran) {
                     if (quranColsBtn != null)
                         quranColsBtn.setText(quranSizeColsLabel());
-                    if (quranAdapter != null)
-                        quranAdapter.notifyDataSetChanged();
-                    if (quranGridAdapter != null)
-                        quranGridAdapter.notifyDataSetChanged();
-                    if (quranCatAdapter != null)
-                        quranCatAdapter.notifyDataSetChanged();
+                    notifyPreserving(quranItemList, quranAdapter);
+                    notifyPreserving(quranGrid, quranGridAdapter);
+                    notifyQuranCatsPreserving();
                 } else {
                     if (gridBtn != null)
                         gridBtn.setText(sizeColsLabel());
                     bindItems(true, false);
-                    if (catList != null && catAdapterInst != null)
-                        catAdapterInst.notifyDataSetChanged();
+                    notifyCatsPreserving();
                 }
                 refresh[0].run();
             });
@@ -1903,7 +2003,7 @@ public class MainActivity extends Activity {
                 new android.widget.ScrollView(this);
         scroll.setBackgroundColor(Ui.BG);
         scroll.addView(root);
-        AlertDialog d = new AlertDialog.Builder(this)
+        AlertDialog d = Ui.dialog(this)
                 .setTitle("Size \u00b7 Columns")
                 .setView(scroll)
                 .setPositiveButton("Close", null)
@@ -2027,7 +2127,7 @@ public class MainActivity extends Activity {
     }
 
     private void catMenu(Cat c) {
-        new AlertDialog.Builder(this).setTitle(c.name)
+        Ui.dialog(this).setTitle(c.name)
                 .setItems(new String[]{"Hide this category", "Lock with PIN"}, (d, w) -> {
                     if (w == 0) {
                         store.setCatHidden(c.id, true); catsCache.clear();
@@ -2080,7 +2180,7 @@ public class MainActivity extends Activity {
                 "Import accounts from file", "Import local M3U file",
                 "Export history + favourites",
                 "Import history + favourites", "Remove account"};
-        new AlertDialog.Builder(this)
+        Ui.dialog(this)
                 .setTitle("Account").setMessage(info)
                 .setItems(actions, (d, w) -> {
                     if (w == 0) new Updater(this).check(true);
@@ -2142,7 +2242,7 @@ public class MainActivity extends Activity {
         labels[list.size() + 1] = "＋ Add account";
         labels[list.size() + 2] = "Import / export / updates…";
         labels[list.size() + 3] = "Remove an account…";
-        Ui.showCyclic(new AlertDialog.Builder(this).setTitle("Switch account")
+        Ui.showCyclic(Ui.dialog(this).setTitle("Switch account")
                 .setItems(labels, (d, w) -> {
                     if (w == 0) {
                         allMode = true; store.setActiveId("all");
@@ -2164,10 +2264,10 @@ public class MainActivity extends Activity {
     private void removeAccountDialog(java.util.List<Account> list) {
         String[] labels = new String[list.size()];
         for (int i = 0; i < list.size(); i++) labels[i] = list.get(i).name;
-        new AlertDialog.Builder(this).setTitle("Remove which account?")
+        Ui.dialog(this).setTitle("Remove which account?")
                 .setItems(labels, (d, w) -> {
                     Account victim = list.get(w);
-                    new AlertDialog.Builder(this)
+                    Ui.dialog(this)
                             .setTitle("Remove " + victim.name + "?")
                             .setMessage("Its saved lists are deleted. "
                                     + "Favourites/history keys are kept.")
@@ -2568,11 +2668,14 @@ public class MainActivity extends Activity {
         if (uiScrolling()) return;
         if (pendingNotify) {
             pendingNotify = false;
+            int pf = pendingNotifyFirst, pt = pendingNotifyTop;
+            pendingNotifyFirst = -1;
             android.widget.AbsListView active = activeList();
             if (active != null
                     && active.getAdapter() instanceof ArrayAdapter)
-                ((ArrayAdapter<?>) active.getAdapter())
-                        .notifyDataSetChanged();
+                notifyPreserving(active,
+                        (ArrayAdapter<?>) active.getAdapter(),
+                        pf, pt, null);
         }
         if (publishDeferred) {
             publishDeferred = false;
@@ -2932,6 +3035,14 @@ public class MainActivity extends Activity {
                 if (restore) {
                     // Back from Settings/dashboard: scroll + selection.
                     programmaticCatSelection(sel, true, top);
+                } else if (first > 0
+                        && (sel < first
+                            || sel > catList.getLastVisiblePosition())) {
+                    // Wheel/touch-scrolled deep away from the applied
+                    // category: a publish must preserve scroll, never
+                    // snap back to the applied row at the top.
+                    programmaticCatSelection(
+                            Math.min(first, count - 1), true, top);
                 } else if (catList.hasFocus()) {
                     // Focused: selection must sit on the applied
                     // category. One programmatic move only — a second
@@ -3187,13 +3298,16 @@ public class MainActivity extends Activity {
                         : child.getTop() - active.getPaddingTop();
                 shown.addAll(result);
                 // Sliding window: cap memory, drop in one PAGE chunk
-                // and restore the exact visual position.
-                if (shown.size() > 1500 && first > PAGE + 50) {
-                    shown.subList(0, PAGE).clear();
-                    baseOffset += PAGE;
-                    first -= PAGE;
-                    notifyItems();
-                    active.setSelectionFromTop(Math.max(0, first), top);
+                // and restore the exact visual position. The notify
+                // itself must restore the shifted index — a plain
+                // notify syncs from the stale selection (top).
+                int drop = ScrollLogic.trimDrop(first, shown.size(),
+                        PAGE, 1500);
+                if (drop > 0) {
+                    shown.subList(0, drop).clear();
+                    baseOffset += drop;
+                    notifyItems(ScrollLogic.firstAfterDrop(first, drop),
+                            top);
                 } else {
                     notifyItems();
                 }
@@ -3234,22 +3348,35 @@ public class MainActivity extends Activity {
                 baseOffset = offset;
                 if (shown.size() > 1500)
                     shown.subList(1200, shown.size()).clear();
-                notifyItems();
-                // Keep the same rows on screen after prepending.
-                active.setSelectionFromTop(first + added, top);
+                // Keep the same rows on screen after prepending:
+                // restore through the notify, not after it.
+                notifyItems(ScrollLogic.firstAfterPrepend(first, added),
+                        top);
             });
         }, "page-prev").start();
     }
 
-    private void notifyItems() {
+    private int pendingNotifyFirst = -1;
+    private int pendingNotifyTop;
+
+    private void notifyItems() { notifyItems(-1, 0); }
+
+    private void notifyItems(int explicitFirst, int explicitTop) {
         android.widget.AbsListView active = activeList();
         if (itemTouchDown) {
             // Rebinding under a press cancels the click (channel
             // press sometimes did nothing). Data is already appended;
-            // the notify flushes on release/idle.
+            // the notify flushes on release/idle, with its restore
+            // target remembered.
             pendingNotify = true;
+            if (explicitFirst >= 0) {
+                pendingNotifyFirst = explicitFirst;
+                pendingNotifyTop = explicitTop;
+            }
         } else if (active.getAdapter() instanceof ArrayAdapter) {
-            ((ArrayAdapter<?>) active.getAdapter()).notifyDataSetChanged();
+            notifyPreserving(active,
+                    (ArrayAdapter<?>) active.getAdapter(),
+                    explicitFirst, explicitTop, null);
         }
         if (!itemFlinging)
             prefetchPostersAround(active.getFirstVisiblePosition());
@@ -3463,6 +3590,8 @@ public class MainActivity extends Activity {
                         ? itemGrid : itemList;
         int first = restore ? savedItemFirst
                 : preserve ? visibleList.getFirstVisiblePosition() : 0;
+        int lastVisible = visibleList.getLastVisiblePosition();
+        int selVisible = visibleList.getSelectedItemPosition();
         View firstChild = preserve ? visibleList.getChildAt(0) : null;
         int top = restore ? savedItemTop
                 : firstChild == null ? 0
@@ -3495,20 +3624,21 @@ public class MainActivity extends Activity {
         else if (status != null && lastTotals[tab] > 0)
             refreshStatusLine(null, progressSummary());
         if ((restore || preserve) && !shown.isEmpty()) {
-            // Same list staying visible: notify alone keeps exact
-            // scroll + D-pad selection — moving selection here was
-            // part of the jump-to-beginning. Only a list<->grid
-            // switch or a restore repositions, exactly.
-            if (restore || visibleList != active) {
-                int clamped = Math.min(Math.max(0, first),
-                        shown.size() - 1);
+            // Same list staying visible: notify keeps exact scroll
+            // ONLY when selection is visible (D-pad). Wheel-scrolled
+            // deep with selection still at the top, the adapter
+            // notify above sync-layouts from that stale selection —
+            // restore first/top explicitly (the ~76-item jump).
+            if (restore || visibleList != active
+                    || ScrollLogic.needsRestore(first, lastVisible,
+                            selVisible, shown.size())) {
+                int clamped = ScrollLogic.restoreFirst(first,
+                        shown.size());
                 active.setSelectionFromTop(clamped, top);
             }
-        } else if (!shown.isEmpty()
-                && active.getFirstVisiblePosition() > 0
-                && baseOffset == 0) {
+        } else if (!shown.isEmpty() && baseOffset == 0) {
             // Fresh category/search: start at the top, not wherever
-            // the previous list was scrolled to.
+            // the previous list was scrolled/selected to.
             active.setSelectionFromTop(0, 0);
         }
         // Same-view background publish: notify keeps scroll/focus;
@@ -3518,7 +3648,7 @@ public class MainActivity extends Activity {
     /** Poster grid for movies/series: poster + title, same paging data. */
     private ArrayAdapter<Item> gridAdapter() {
         if (gridAdapterInst != null) {
-            gridAdapterInst.notifyDataSetChanged();
+            notifyPreserving(itemGrid, gridAdapterInst);
             return gridAdapterInst;
         }
         gridAdapterInst = new ArrayAdapter<Item>(this, android.R.layout.simple_list_item_1, shown) {
@@ -3577,6 +3707,7 @@ public class MainActivity extends Activity {
                     // can swallow it — "press does nothing").
                     // onItemClicked debounces the double-fire.
                     h.cell.setOnClickListener(v -> onItemClicked(h.pos));
+                    h.cell.setFocusable(false);
                     h.cell.setOnContextClickListener(v -> {
                         if (h.current != null) itemMenu(h.current);
                         return true;
@@ -3744,7 +3875,7 @@ public class MainActivity extends Activity {
             catRows.add(none);
         }
         if (catAdapterInst != null) {
-            catAdapterInst.notifyDataSetChanged();
+            notifyCatsPreserving();
             return catAdapterInst;
         }
         catAdapterInst = new ArrayAdapter<Cat>(this, android.R.layout.simple_list_item_1, catRows) {
@@ -3786,6 +3917,7 @@ public class MainActivity extends Activity {
                         catUserInputAt = System.currentTimeMillis();
                         selectCategory(h.pos, false);
                     });
+                    h.row.setFocusable(false);
                     h.row.setOnContextClickListener(v -> {
                         Cat c = h.current;
                         if (c != null && c.id != null
@@ -3853,7 +3985,7 @@ public class MainActivity extends Activity {
     /** Item rows: poster thumb, title + meta, favourite star. Compact. */
     private ArrayAdapter<Item> itemAdapter() {
         if (itemAdapterInst != null) {
-            itemAdapterInst.notifyDataSetChanged();
+            notifyPreserving(itemList, itemAdapterInst);
             return itemAdapterInst;
         }
         itemAdapterInst = new ArrayAdapter<Item>(this, android.R.layout.simple_list_item_1, shown) {
@@ -3942,6 +4074,7 @@ public class MainActivity extends Activity {
                         return false;
                     });
                     h.row.setOnClickListener(v -> onItemClicked(h.pos));
+                    h.row.setFocusable(false);
                     h.row.setOnContextClickListener(v -> {
                         if (h.current != null) itemMenu(h.current);
                         return true;
@@ -4223,64 +4356,224 @@ public class MainActivity extends Activity {
                     && !store.watched.contains(ep.key())) {
                 target = ep; break;
             }
-        if (bySeason.size() <= 1) {
-            int season = bySeason.isEmpty() ? 0 : bySeason.firstKey();
-            showEpisodes(series, eps, eps, season, target);
-            return;
-        }
-        List<Integer> seasons = new ArrayList<>(bySeason.keySet());
-        String[] labels = new String[seasons.size()];
-        int checked = -1;
-        for (int i = 0; i < seasons.size(); i++) {
-            int sn = seasons.get(i);
-            List<Item> list = bySeason.get(sn);
-            int watched = 0;
-            for (Item ep : list)
-                if (store.watched.contains(ep.key())) watched++;
-            labels[i] = (sn == 0 ? "Episodes" : "Season " + sn)
-                    + "  ·  " + list.size() + " episode(s)"
-                    + (watched > 0 ? "  ·  ✓ " + watched : "");
-            if (target != null && seasonOf(target.name) == sn) {
-                checked = i;
-                labels[i] = "▶ " + labels[i] + "  ·  continue";
-            }
-        }
-        final Item tgt = target;
-        new AlertDialog.Builder(this).setTitle(series.name)
-                .setSingleChoiceItems(labels, checked, (d, w) -> {
-                    d.dismiss();
-                    int sn = seasons.get(w);
-                    showEpisodes(series, eps, bySeason.get(sn), sn, tgt);
-                }).show();
+        int initial = target != null ? seasonOf(target.name)
+                : bySeason.isEmpty() ? 0 : bySeason.firstKey();
+        showSeasonEpisodeScreen(series, eps, bySeason, initial,
+                target);
     }
 
-    private void showEpisodes(Item series, List<Item> all,
-            List<Item> epsIn, int season, Item target) {
-        List<Item> eps = dedupePage(epsIn);
-        String[] labels = new String[eps.size()];
-        int checked = -1;
-        for (int i = 0; i < eps.size(); i++) {
-            Item ep = eps.get(i);
-            long resume = store.resume(ep.key());
-            labels[i] = (store.watched.contains(ep.key()) ? "✓ " : "")
-                    + ep.name
-                    + (resume > 0 ? "  ·  ▶ " + String.format(
-                            java.util.Locale.US, "%d:%02d",
-                            resume / 60000, (resume / 1000) % 60) : "");
-            if (target != null && ep.key().equals(target.key())) {
-                checked = i;
-                labels[i] = "▶ " + labels[i];
-            }
+    /**
+     * Seasons-left / episodes-right screen (layout Ahmed asked to
+     * learn/keep), in OUR theme: near-black surfaces + the user's
+     * selected Theme colour accent, title + counts header, playing
+     * (continue) marker. Opens scrolled to the TOP so the first
+     * episode is always fully visible and clickable (the old
+     * single-choice dialog selected the continue episode and
+     * clipped E1 above the fold).
+     */
+    private void showSeasonEpisodeScreen(Item series, List<Item> all,
+            java.util.TreeMap<Integer, List<Item>> bySeason,
+            int initialSeason, Item target) {
+        List<Integer> seasons = new ArrayList<>(bySeason.keySet());
+        if (seasons.isEmpty()) seasons.add(0);
+        int watchedCount = 0;
+        for (Item ep : all)
+            if (store.watched.contains(ep.key())) watchedCount++;
+        final int watchedTotal = watchedCount;
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Ui.SURF);
+        root.setPadding(Ui.dp(this, 22), Ui.dp(this, 18),
+                Ui.dp(this, 22), Ui.dp(this, 18));
+        TextView title = Ui.text(this, series.name, 20, Ui.TXT, true);
+        title.setSingleLine(true);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        root.addView(title);
+        TextView counts = Ui.text(this, "", 13.5f, Ui.DIM, false);
+        counts.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 14));
+        root.addView(counts);
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.HORIZONTAL);
+        ListView seasonList = new ListView(this);
+        ListView episodeList = new ListView(this);
+        for (ListView lv : new ListView[]{seasonList, episodeList}) {
+            lv.setDivider(null);
+            lv.setDividerHeight(0);
+            lv.setSelector(new android.graphics.drawable
+                    .ColorDrawable(0));
+            lv.setVerticalScrollBarEnabled(false);
+            lv.setClipToPadding(false);
+            lv.setCacheColorHint(Ui.SURF);
+            lv.setScrollingCacheEnabled(false);
+            lv.setBackgroundColor(0);
+            lv.setPadding(0, Ui.dp(this, 2), 0, Ui.dp(this, 8));
+            lv.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
+            lv.setOnGenericMotionListener((v, e) -> {
+                if (e.getAction() == MotionEvent.ACTION_SCROLL) {
+                    float dy = e.getAxisValue(
+                            MotionEvent.AXIS_VSCROLL);
+                    if (dy != 0) {
+                        lv.smoothScrollBy(
+                                (int) (-dy * Ui.dp(this, 120)), 120);
+                        return true;
+                    }
+                }
+                return false;
+            });
         }
-        String title = series.name
-                + (season > 0 ? " — Season " + season : "");
-        new AlertDialog.Builder(this).setTitle(title)
-                .setSingleChoiceItems(labels, checked, (d, w) -> {
-                    d.dismiss();
-                    // Siblings = full episode list, so next-episode
-                    // crosses season boundaries.
-                    play(eps.get(w), all);
-                }).show();
+        seasonList.setPadding(0, Ui.dp(this, 2), Ui.dp(this, 12),
+                Ui.dp(this, 8));
+        int screenH = getResources().getDisplayMetrics().heightPixels;
+        int bodyH = Math.min(Ui.dp(this, 520),
+                (int) (screenH * 0.68f));
+        body.addView(seasonList, new LinearLayout.LayoutParams(
+                Ui.dp(this, 248), bodyH));
+        body.addView(episodeList, new LinearLayout.LayoutParams(
+                0, bodyH, 1f));
+        root.addView(body);
+
+        final int[] currentSeason = {initialSeason};
+        final List<Item> shownEps = new ArrayList<>();
+        ArrayAdapter<String> seasonAdapter =
+                new ArrayAdapter<String>(this,
+                        android.R.layout.simple_list_item_1,
+                        new ArrayList<>()) {
+            @Override public View getView(int pos, View convert,
+                    ViewGroup parent) {
+                android.widget.CheckedTextView row =
+                        episodeRowView(convert);
+                int sn = seasons.get(pos);
+                List<Item> list = bySeason.getOrDefault(sn,
+                        new ArrayList<>());
+                int watched = 0;
+                for (Item ep : list)
+                    if (store.watched.contains(ep.key())) watched++;
+                boolean playing = target != null
+                        && seasonOf(target.name) == sn;
+                row.setText((playing ? "▶ " : "")
+                        + (sn == 0 ? "Episodes" : "Season " + sn)
+                        + "  ·  " + list.size()
+                        + (watched > 0 ? "  ·  ✓ " + watched : ""));
+                row.setChecked(sn == currentSeason[0]);
+                return row;
+            }
+        };
+        for (int sn : seasons) seasonAdapter.add(String.valueOf(sn));
+        seasonList.setAdapter(seasonAdapter);
+
+        ArrayAdapter<Item> episodeAdapter =
+                new ArrayAdapter<Item>(this,
+                        android.R.layout.simple_list_item_1, shownEps) {
+            @Override public View getView(int pos, View convert,
+                    ViewGroup parent) {
+                android.widget.CheckedTextView row =
+                        episodeRowView(convert);
+                Item ep = getItem(pos);
+                long resume = store.resume(ep.key());
+                boolean playing = target != null
+                        && ep.key().equals(target.key());
+                row.setText((playing ? "▶ " : "")
+                        + (store.watched.contains(ep.key())
+                                ? "✓ " : "")
+                        + ep.name
+                        + (resume > 0 ? "  ·  ▶ " + String.format(
+                                java.util.Locale.US, "%d:%02d",
+                                resume / 60000,
+                                (resume / 1000) % 60) : "")
+                        + (playing ? "  ·  continue" : ""));
+                row.setChecked(playing);
+                return row;
+            }
+        };
+        episodeList.setAdapter(episodeAdapter);
+
+        AlertDialog dialog = Ui.dialog(this).setView(root)
+                .setNegativeButton("Close", null).create();
+
+        Runnable[] bindEpisodes = new Runnable[1];
+        bindEpisodes[0] = () -> {
+            int sn = currentSeason[0];
+            List<Item> list = dedupePage(bySeason.getOrDefault(sn,
+                    new ArrayList<>()));
+            shownEps.clear();
+            shownEps.addAll(list);
+            episodeAdapter.notifyDataSetChanged();
+            seasonAdapter.notifyDataSetChanged();
+            counts.setText(seasons.size() + " season(s)  ·  "
+                    + all.size() + " episode(s)  ·  ✓ "
+                    + watchedTotal + " watched     "
+                    + (sn == 0 ? "Episodes" : "Season " + sn)
+                    + "  ·  " + list.size() + " episode(s)");
+            // First episode fully visible/clickable: always open
+            // a season at the top, never scrolled to the continue
+            // episode with E1 clipped above.
+            episodeList.setSelectionFromTop(0, 0);
+            episodeList.post(() ->
+                    episodeList.setSelectionFromTop(0, 0));
+        };
+        seasonList.setOnItemClickListener((p, v, pos, id) -> {
+            currentSeason[0] = seasons.get(pos);
+            bindEpisodes[0].run();
+        });
+        seasonList.setOnItemSelectedListener(
+                new android.widget.AdapterView
+                        .OnItemSelectedListener() {
+            @Override public void onItemSelected(
+                    android.widget.AdapterView<?> p, View v, int pos,
+                    long id) {
+                if (!seasonList.hasFocus()) return;
+                if (seasons.get(pos) != currentSeason[0]) {
+                    currentSeason[0] = seasons.get(pos);
+                    bindEpisodes[0].run();
+                }
+            }
+            @Override public void onNothingSelected(
+                    android.widget.AdapterView<?> p) { }
+        });
+        episodeList.setOnItemClickListener((p, v, pos, id) -> {
+            if (pos < 0 || pos >= shownEps.size()) return;
+            dialog.dismiss();
+            // Siblings = full episode list, so next-episode
+            // crosses season boundaries.
+            play(shownEps.get(pos), all);
+        });
+        int seasonPos = Math.max(0, seasons.indexOf(initialSeason));
+        seasonList.setSelection(seasonPos);
+        bindEpisodes[0].run();
+        dialog.show();
+        // Focus episodes at the first row; Left returns to seasons.
+        episodeList.post(() -> {
+            episodeList.setSelectionFromTop(0, 0);
+            episodeList.requestFocus();
+        });
+    }
+
+    /** Themed season/episode row: clear text, accent checked fill
+     *  + ring, 48dp clickable target, never focusable itself. */
+    private android.widget.CheckedTextView episodeRowView(
+            View convert) {
+        android.widget.CheckedTextView row;
+        if (convert instanceof android.widget.CheckedTextView) {
+            row = (android.widget.CheckedTextView) convert;
+        } else {
+            row = new android.widget.CheckedTextView(this);
+            row.setTextColor(Ui.TXT);
+            row.setTextSize(15.5f);
+            row.setSingleLine(true);
+            row.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setMinHeight(Ui.dp(this, 48));
+            row.setPadding(Ui.dp(this, 18), Ui.dp(this, 10),
+                    Ui.dp(this, 18), Ui.dp(this, 10));
+            row.setCheckMarkTintList(android.content.res
+                    .ColorStateList.valueOf(Ui.ACCENT));
+            row.setBackground(Ui.dialogRowBg(this));
+            row.setClickable(true);
+            row.setFocusable(false);
+        }
+        return row;
     }
 
     private void play(Item it, List<Item> siblings) {
@@ -4303,7 +4596,7 @@ public class MainActivity extends Activity {
             setItemsLoading(false, null);
             String at = String.format(java.util.Locale.US, "%d:%02d",
                     resume / 60000, (resume / 1000) % 60);
-            new AlertDialog.Builder(this).setTitle(it.name)
+            Ui.dialog(this).setTitle(it.name)
                     .setItems(new String[]{"▶ Continue from " + at, "↺ Start over"},
                             (d, w) -> {
                                 if (w == 1) store.setResume(it.key(), 0, 0);
@@ -4447,7 +4740,7 @@ public class MainActivity extends Activity {
                     Toast.LENGTH_SHORT).show();
             return;
         }
-        new AlertDialog.Builder(this).setTitle("Export accounts")
+        Ui.dialog(this).setTitle("Export accounts")
                 .setItems(new String[]{
                         "🔒 Password-encrypted export (recommended)",
                         "Plain export (passwords readable in file)"},
@@ -4460,7 +4753,7 @@ public class MainActivity extends Activity {
                                     });
                             else {
                                 pendingExportPass = null;
-                                new AlertDialog.Builder(this)
+                                Ui.dialog(this)
                                         .setTitle("Plain export")
                                         .setMessage("The file contains "
                                                 + "plain-text passwords. "
@@ -4487,7 +4780,7 @@ public class MainActivity extends Activity {
     private void promptPassword(String title,
             java.util.function.Consumer<char[]> ok) {
         EditText in = Ui.field(this, "Password", true);
-        new AlertDialog.Builder(this).setTitle(title).setView(in)
+        Ui.dialog(this).setTitle(title).setView(in)
                 .setPositiveButton("OK", (d, w) -> {
                     String pw = in.getText().toString();
                     if (pw.length() < 4) {
@@ -4502,7 +4795,7 @@ public class MainActivity extends Activity {
     }
 
     private void importAccounts() {
-        new AlertDialog.Builder(this).setTitle("Import")
+        Ui.dialog(this).setTitle("Import")
                 .setItems(new String[]{"Accounts file (JSON, "
                                 + "plain or encrypted)",
                                 "Local M3U playlist file"},
@@ -4768,7 +5061,7 @@ public class MainActivity extends Activity {
         for (int i = 0; i < saved.size(); i++)
             labels[i + 1] = saved.get(i).name + "  ·  "
                     + (saved.get(i).isM3u() ? "M3U" : saved.get(i).server);
-        new AlertDialog.Builder(this)
+        Ui.dialog(this)
                 .setTitle("Imported " + saved.size() + " accounts — open which?")
                 .setItems(labels, (d, w) -> {
                     if (w == 0) {
@@ -4913,7 +5206,7 @@ public class MainActivity extends Activity {
             for (int i = 0; i < list.size(); i++)
                 labels[i] = "Use account: " + list.get(i).name;
             labels[list.size()] = "Skip those entries";
-            ui.post(() -> new AlertDialog.Builder(this)
+            ui.post(() -> Ui.dialog(this)
                     .setTitle("Backup is from an unknown account")
                     .setMessage("Which account on this box should its "
                             + "favourites/history belong to?")
@@ -5314,7 +5607,7 @@ public class MainActivity extends Activity {
                                     !store.settingBool("dedupe_titles", false));
                             settingsDialog(); break;
                         case 27:
-                            new AlertDialog.Builder(this)
+                            Ui.dialog(this)
                                     .setTitle("Poster mode")
                                     .setItems(new String[]{"Off", "Idle",
                                             "Always"}, (d2, w2) -> {
@@ -5337,7 +5630,7 @@ public class MainActivity extends Activity {
                                     Toast.LENGTH_SHORT).show();
                             settingsDialog(); break;
                         default:
-                            new AlertDialog.Builder(this).setTitle("EgyMayorStreamMuse")
+                            Ui.dialog(this).setTitle("EgyMayorStreamMuse")
                                     .setMessage("Performance-first IPTV player.\n"
                                             + "Bring your own Xtream Codes or M3U playlist.\n"
                                             + "Accounts: " + store.accounts().size()
@@ -5387,7 +5680,7 @@ public class MainActivity extends Activity {
                     + " · Dashboard: "
                     + (store.settingBool("dashboard", false)
                             ? "On" : "Off");
-            ui.post(() -> new AlertDialog.Builder(this)
+            ui.post(() -> Ui.dialog(this)
                     .setTitle("Diagnostics").setMessage(text)
                     .setPositiveButton("Copy", (d, w) ->
                             copyText("diagnostics", text))
@@ -5400,13 +5693,13 @@ public class MainActivity extends Activity {
             String report = Crash.lastCrashReport(this);
             ui.post(() -> {
                 if (report == null || report.trim().isEmpty()) {
-                    new AlertDialog.Builder(this)
+                    Ui.dialog(this)
                             .setTitle("Crash report")
                             .setMessage("No crash report on this device.")
                             .setPositiveButton("OK", null).show();
                     return;
                 }
-                new AlertDialog.Builder(this)
+                Ui.dialog(this)
                         .setTitle("Crash report").setMessage(report)
                         .setPositiveButton("Copy", (d, w) ->
                                 copyText("crash report", report))
@@ -5430,7 +5723,7 @@ public class MainActivity extends Activity {
     }
 
     private void sortDialogFromSettings() {
-        Ui.showCyclic(new AlertDialog.Builder(this).setTitle("Sort")
+        Ui.showCyclic(Ui.dialog(this).setTitle("Sort")
                 .setItems(SORTS, (d, w) -> {
                     store.setSetting("sort", SORTS[w]);
                     settingsDialog();
@@ -5445,10 +5738,10 @@ public class MainActivity extends Activity {
             "Custom external player: " + store.setting("ext_player_label", "not chosen"),
         };
         String[] keys = {"player_live", "player_movie", "player_series"};
-        Ui.showCyclic(new AlertDialog.Builder(this).setTitle("Players per content type")
+        Ui.showCyclic(Ui.dialog(this).setTitle("Players per content type")
                 .setItems(opts, (d, w) -> {
                     if (w == 3) { pickCustomPlayer(this::settingsDialog); return; }
-                    Ui.showCyclic(new AlertDialog.Builder(this).setTitle(opts[w])
+                    Ui.showCyclic(Ui.dialog(this).setTitle(opts[w])
                             .setItems(new String[]{"Internal", "VLC", "MX Player", "Custom"},
                                     (d2, w2) -> {
                                         String[] vals = {"Internal", "VLC", "MX Player", "Custom"};
@@ -5467,7 +5760,7 @@ public class MainActivity extends Activity {
             "Movies/Series layout: " + store.setting("layout", "Grid"),
             "Live channel preview: " + (store.settingBool("live_preview", true) ? "On" : "Off"),
         };
-        Ui.showCyclic(new AlertDialog.Builder(this).setTitle("Home & layout")
+        Ui.showCyclic(Ui.dialog(this).setTitle("Home & layout")
                 .setItems(opts, (d, w) -> {
                     if (w == 0) {
                         store.setSettingBool("dashboard",
@@ -5497,13 +5790,13 @@ public class MainActivity extends Activity {
         String[] opts = new String[3];
         for (int t = 0; t < 3; t++)
             opts[t] = names[t] + " grid columns: " + gridColsFor(t);
-        Ui.showCyclic(new AlertDialog.Builder(this).setTitle("Grid columns")
+        Ui.showCyclic(Ui.dialog(this).setTitle("Grid columns")
                 .setItems(opts, (d, w) -> {
                     String[] vals = new String[10];
                     for (int c = 1; c <= 10; c++)
                         vals[c - 1] = "Columns: " + c;
                     // Plain show(), not showCyclic: 1..10 stops at ends.
-                    new AlertDialog.Builder(this)
+                    Ui.dialog(this)
                             .setTitle(names[w] + " grid columns (1 to 10)")
                             .setSingleChoiceItems(vals,
                                     gridColsFor(w) - 1, (d2, w2) -> {
@@ -5527,7 +5820,7 @@ public class MainActivity extends Activity {
             "Start app on boot: "
                     + (store.settingBool("boot_autostart", false) ? "On" : "Off"),
         };
-        Ui.showCyclic(new AlertDialog.Builder(this).setTitle("Background")
+        Ui.showCyclic(Ui.dialog(this).setTitle("Background")
                 .setItems(opts, (d, w) -> {
                     if (w == 0) {
                         boolean on = !store.settingBool("daily_update", false);
@@ -5558,7 +5851,7 @@ public class MainActivity extends Activity {
         final Account a = chosen;
         new Thread(() -> {
             String result = new Api(a).speedTest();
-            ui.post(() -> new AlertDialog.Builder(this)
+            ui.post(() -> Ui.dialog(this)
                     .setTitle("Speed test — " + a.name)
                     .setMessage(result)
                     .setPositiveButton("OK", (d, w) -> settingsDialog()).show());
@@ -5574,7 +5867,7 @@ public class MainActivity extends Activity {
         for (int i = 0; i < opts.length; i++)
             opts[i] = ThemeLogic.name(i)
                     + (ThemeLogic.name(i).equals(Ui.themeName) ? "  ●" : "");
-        Ui.showCyclic(new AlertDialog.Builder(this)
+        Ui.showCyclic(Ui.dialog(this)
                 .setTitle("Theme colour")
                 .setItems(opts, (d, w) -> {
                     store.setSetting("theme_colour", ThemeLogic.name(w));
@@ -5586,7 +5879,7 @@ public class MainActivity extends Activity {
     }
 
     private void pickSetting(String title, String key, String[] options) {
-        Ui.showCyclic(new AlertDialog.Builder(this).setTitle(title)
+        Ui.showCyclic(Ui.dialog(this).setTitle(title)
                 .setItems(options, (d, w) -> {
                     store.setSetting(key, options[w]);
                     if ("ui_size".equals(key)) cachedUiSize = null;
@@ -5605,7 +5898,7 @@ public class MainActivity extends Activity {
                     ? "Clear dead mark" : "Mark as dead");
         if (it.kind == 0 && it.archiveDays > 0) opts.add("Catch-up ⟲ " + it.archiveDays + " days");
         opts.add("Play in external player (VLC/MX)");
-        new AlertDialog.Builder(this).setTitle(it.name)
+        Ui.dialog(this).setTitle(it.name)
                 .setItems(opts.toArray(new String[0]), (d, w) -> {
                     String o = opts.get(w);
                     if (o.startsWith("▶")) {
@@ -5660,7 +5953,7 @@ public class MainActivity extends Activity {
         String[] labels = new String[apps.size()];
         for (int i = 0; i < apps.size(); i++)
             labels[i] = apps.get(i).loadLabel(getPackageManager()).toString();
-        new AlertDialog.Builder(this).setTitle("Custom external player")
+        Ui.dialog(this).setTitle("Custom external player")
                 .setItems(labels, (d, w) -> {
                     store.setSetting("ext_player_pkg", apps.get(w).activityInfo.packageName);
                     store.setSetting("ext_player_label", labels[w]);
@@ -5680,7 +5973,7 @@ public class MainActivity extends Activity {
             opts[i] = new java.text.SimpleDateFormat("EEE dd MMM HH:mm", java.util.Locale.US)
                     .format(new java.util.Date(t));
         }
-        new AlertDialog.Builder(this).setTitle(it.name + " — catch-up from")
+        Ui.dialog(this).setTitle(it.name + " — catch-up from")
                 .setItems(opts, (d, w) -> {
                     long start = System.currentTimeMillis() - (w + 1) * 12L * 3600_000L;
                     String url = new Api(accountFor(it)).catchupUrl(it, start, 12 * 60);
@@ -5735,7 +6028,7 @@ public class MainActivity extends Activity {
         android.widget.EditText in = Ui.field(this, "Enter PIN", true);
         in.setInputType(android.text.InputType.TYPE_CLASS_NUMBER
                 | android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        new AlertDialog.Builder(this).setTitle("Parental PIN").setView(in)
+        Ui.dialog(this).setTitle("Parental PIN").setView(in)
                 .setPositiveButton("Unlock", (d, w) -> {
                     if (store.checkPin(in.getText().toString())) {
                         pinFailures = 0;
@@ -5774,7 +6067,7 @@ public class MainActivity extends Activity {
                 store.hasPin() ? "New PIN (empty = remove)" : "Choose a PIN (4+ digits)", true);
         in.setInputType(android.text.InputType.TYPE_CLASS_NUMBER
                 | android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        new AlertDialog.Builder(this).setTitle("Parental PIN").setView(in)
+        Ui.dialog(this).setTitle("Parental PIN").setView(in)
                 .setPositiveButton("Save", (d, w) -> {
                     String pin = in.getText().toString().trim();
                     if (pin.isEmpty()) { store.setPin(null);
@@ -5842,6 +6135,7 @@ public class MainActivity extends Activity {
     private int quranSuppressPos = -1;
     private long quranSuppressAt, quranCatInputAt;
     private boolean quranTouchDown; // press in progress: defer publish
+    private int quranScrollState; // non-idle: defer non-reset rebuilds
     private boolean quranPendingRebuild, quranPendingReset;
     private boolean quranPendingBindCats, quranPendingBindRows;
     private boolean quranSuppressSearch; // programmatic clear
@@ -5850,6 +6144,9 @@ public class MainActivity extends Activity {
 
     private void showQuran() {
         screen = SCR_QURAN;
+        quranScrollState = android.widget.AbsListView.OnScrollListener
+                .SCROLL_STATE_IDLE;
+        quranTouchDown = false;
         stopPreview(true);
         // No preview/mute view may linger over the Quran screen.
         if (previewCol != null) previewCol.setVisibility(View.GONE);
@@ -6077,6 +6374,23 @@ public class MainActivity extends Activity {
                 return false;
             });
         }
+        android.widget.AbsListView.OnScrollListener quranScroll =
+                new android.widget.AbsListView.OnScrollListener() {
+            @Override public void onScrollStateChanged(
+                    android.widget.AbsListView v, int st) {
+                quranScrollState = st;
+                if (st == SCROLL_STATE_IDLE) {
+                    if (v != quranCatList) syncSelectionToVisible(v);
+                    quranFlushDeferred();
+                }
+            }
+            @Override public void onScroll(
+                    android.widget.AbsListView v, int first,
+                    int visible, int total) { }
+        };
+        quranCatList.setOnScrollListener(quranScroll);
+        quranItemList.setOnScrollListener(quranScroll);
+        quranGrid.setOnScrollListener(quranScroll);
         quranCatSearch.addTextChangedListener(new TextWatcher() {
             @Override public void afterTextChanged(Editable e) {
                 quranBindCats();
@@ -6178,6 +6492,19 @@ public class MainActivity extends Activity {
 
     private void quranFlushDeferred() {
         if (screen != SCR_QURAN || quranTouchDown) return;
+        if (quranScrollState != android.widget.AbsListView
+                .OnScrollListener.SCROLL_STATE_IDLE) {
+            // Safety net if an idle event is ever lost.
+            ui.postDelayed(() -> {
+                if (quranPendingRebuild || quranPendingBindCats
+                        || quranPendingBindRows) {
+                    quranScrollState = android.widget.AbsListView
+                            .OnScrollListener.SCROLL_STATE_IDLE;
+                    quranFlushDeferred();
+                }
+            }, 900);
+            return;
+        }
         if (quranPendingBindCats) {
             quranPendingBindCats = false;
             quranBindCats();
@@ -6204,7 +6531,7 @@ public class MainActivity extends Activity {
                     && list.get(i).id.equals(acct.id) ? "● " : "")
                     + list.get(i).name;
         labels[list.size() + 1] = "＋ Add account";
-        Ui.showCyclic(new AlertDialog.Builder(this).setTitle("Switch account")
+        Ui.showCyclic(Ui.dialog(this).setTitle("Switch account")
                 .setItems(labels, (d, w) -> {
                     if (w == 0) {
                         allMode = true; store.setActiveId("all");
@@ -6261,7 +6588,7 @@ public class MainActivity extends Activity {
         int checked = 0;
         for (int i = 0; i < opts.length; i++)
             if (opts[i].equals(cur)) checked = i;
-        Ui.showCyclic(new AlertDialog.Builder(this).setTitle("Sort — " + cur)
+        Ui.showCyclic(Ui.dialog(this).setTitle("Sort — " + cur)
                 .setSingleChoiceItems(opts, checked, (d, w) -> {
                     store.setSetting("quran_sort", opts[w]);
                     if (quranSortBtn != null)
@@ -6438,7 +6765,13 @@ public class MainActivity extends Activity {
 
     private void quranBindCats() {
         if (screen != SCR_QURAN || quranCatList == null) return;
-        if (quranTouchDown) { quranPendingBindCats = true; return; }
+        if (quranTouchDown || quranScrollState
+                != android.widget.AbsListView.OnScrollListener
+                        .SCROLL_STATE_IDLE) {
+            quranPendingBindCats = true;
+            if (!quranTouchDown) quranFlushDeferred();
+            return;
+        }
         quranBuildCats();
         final List<String[]> shown = quranShownCats();
         if (quranCatAdapter == null) {
@@ -6487,6 +6820,8 @@ public class MainActivity extends Activity {
                     name.setClickable(false); name.setFocusable(false);
                     count.setClickable(false); count.setFocusable(false);
                     row.setClickable(true);
+        row.setFocusable(false);
+                    row.setFocusable(false);
                     row.setOnClickListener(v -> {
                         quranCatInputAt = System.currentTimeMillis();
                         quranSelectCat(rowPos);
@@ -6518,14 +6853,22 @@ public class MainActivity extends Activity {
         } else {
             quranCatAdapter.clear();
             quranCatAdapter.addAll(shown);
-            quranCatAdapter.notifyDataSetChanged();
+            notifyQuranCatsPreserving();
         }
-        // Selection follows state; suppress its echo.
+        // Selection follows state; suppress its echo. Never move
+        // it (and scroll) to a row outside the visible window: a
+        // publish while wheel-scrolled deep in categories must
+        // preserve scroll; the applied row stays highlighted by
+        // state whenever it scrolls back into view.
         for (int i = 0; i < shown.size(); i++) {
             String[] c = shown.get(i);
             if (Integer.parseInt(c[1]) == quranCatKind
                     && c[2].equals(quranCatValue)) {
-                if (quranCatList.getSelectedItemPosition() != i) {
+                int first = quranCatList.getFirstVisiblePosition();
+                boolean visible = i >= first
+                        && i <= quranCatList.getLastVisiblePosition();
+                if ((visible || first == 0)
+                        && quranCatList.getSelectedItemPosition() != i) {
                     quranSuppressPos = i;
                     quranSuppressAt = System.currentTimeMillis();
                     quranCatList.setSelection(i);
@@ -6565,9 +6908,17 @@ public class MainActivity extends Activity {
         // NEVER rebind under a press: it cancels the click — the
         // first rows Ahmed tries right after opening a list died
         // when a delayed search/publish rebuild landed mid-press.
-        if (quranTouchDown) {
+        if (quranTouchDown
+                || (!resetScroll && quranScrollState
+                        != android.widget.AbsListView.OnScrollListener
+                                .SCROLL_STATE_IDLE)) {
+            // Publish/favourite/API rebuild landing mid-scroll
+            // rebinds rows and sync-layouts from the stale
+            // selection at the top — the deep-scroll jump. Defer
+            // to scroll-idle; user navigation (reset) is immediate.
             quranPendingRebuild = true;
             quranPendingReset |= resetScroll;
+            if (!quranTouchDown) quranFlushDeferred();
             return;
         }
         quranRows.clear();
@@ -6938,12 +7289,16 @@ public class MainActivity extends Activity {
 
     private void quranBindRows(boolean resetScroll) {
         if (screen != SCR_QURAN || quranItemList == null) return;
-        if (quranTouchDown) {
+        if (quranTouchDown
+                || (!resetScroll && quranScrollState
+                        != android.widget.AbsListView.OnScrollListener
+                                .SCROLL_STATE_IDLE)) {
             quranPendingBindRows = true;
             if (resetScroll) {
                 quranPendingRebuild = true;
                 quranPendingReset = true;
             }
+            if (!quranTouchDown) quranFlushDeferred();
             return;
         }
         boolean grid = quranIsGrid() && quranLevel == QLV_LIST;
@@ -6960,7 +7315,7 @@ public class MainActivity extends Activity {
                 }
             };
             quranItemList.setAdapter(quranAdapter);
-        } else quranAdapter.notifyDataSetChanged();
+        } else notifyPreserving(quranItemList, quranAdapter);
         if (quranGridAdapter == null) {
             quranGridAdapter = new ArrayAdapter<QRow>(this,
                     android.R.layout.simple_list_item_1, quranRows) {
@@ -6970,7 +7325,7 @@ public class MainActivity extends Activity {
                 }
             };
             quranGrid.setAdapter(quranGridAdapter);
-        } else quranGridAdapter.notifyDataSetChanged();
+        } else notifyPreserving(quranGrid, quranGridAdapter);
         if (resetScroll && !quranRows.isEmpty()) {
             quranItemList.setSelectionFromTop(0, 0);
             quranGrid.setSelection(0);
@@ -7136,7 +7491,7 @@ public class MainActivity extends Activity {
         String key = QuranLogic.surahKey(rc.code, surah);
         long resume = store.resume(key);
         if (resume > 0 && store.settingBool("resume_prompt", true)) {
-            new AlertDialog.Builder(this)
+            Ui.dialog(this)
                     .setTitle(quranSurahName(rc, surah))
                     .setItems(new String[]{
                             "▶ Continue from " + fmtClock(resume),
@@ -7293,7 +7648,7 @@ public class MainActivity extends Activity {
         if (r.action == 2 && store.resume(r.key) > 0)
             items.add("↺ Play from start");
         if (items.isEmpty()) return;
-        new AlertDialog.Builder(this).setTitle(r.title)
+        Ui.dialog(this).setTitle(r.title)
                 .setItems(items.toArray(new String[0]), (d, w) -> {
                     String it = items.get(w);
                     if (it.contains("favourite")) {

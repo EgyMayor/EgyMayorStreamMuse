@@ -259,6 +259,155 @@ final class Ui {
     }
 
     /**
+     * Every dialog/menu builder in the app (season/episode, sort,
+     * account, settings pickers, player MENU, updater...): themed
+     * near-black + accent via R.style.AppDialog, then re-tinted at
+     * show time to the user's chosen Theme colour. No platform
+     * blue/white dialog anywhere.
+     */
+    static android.app.AlertDialog.Builder dialog(Context c) {
+        return new ThemedBuilder(c);
+    }
+
+    private static final class ThemedBuilder
+            extends android.app.AlertDialog.Builder {
+        ThemedBuilder(Context c) { super(c, R.style.AppDialog); }
+
+        @Override public android.app.AlertDialog show() {
+            android.app.AlertDialog d = super.show();
+            styleDialog(d);
+            return d;
+        }
+
+        @Override public android.app.AlertDialog create() {
+            android.app.AlertDialog d = super.create();
+            d.setOnShowListener(x -> styleDialog(d));
+            return d;
+        }
+    }
+
+    /** Dialog list-row background: checked = accent-tinted fill,
+     *  focus/hover = accent ring, neither changes size. */
+    static android.graphics.drawable.Drawable dialogRowBg(Context c) {
+        StateListDrawable s = new StateListDrawable();
+        s.addState(new int[]{android.R.attr.state_checked,
+                android.R.attr.state_focused},
+                round(c, SEL_FILL, ACCENT, 10));
+        s.addState(new int[]{android.R.attr.state_checked},
+                round(c, SEL_FILL, ACCENT_D, 10));
+        s.addState(new int[]{android.R.attr.state_focused},
+                round(c, SURF2, ACCENT, 10));
+        s.addState(new int[]{android.R.attr.state_hovered},
+                round(c, SURF2, ACCENT, 10));
+        s.addState(new int[]{android.R.attr.state_pressed},
+                round(c, SURF3, ACCENT, 10));
+        s.addState(new int[]{}, round(c, SURF, 0, 10));
+        return ripple(c, s, 10);
+    }
+
+    /**
+     * Restyle a shown dialog to the app theme: near-black rounded
+     * window, clear title/message text, accent buttons, themed
+     * list selector/divider, accent-tinted radio/check indicators
+     * with clear 16sp rows (mouse/remote/touch all clickable,
+     * 48dp targets). Custom-view dialogs keep their own themed
+     * content; only platform parts (title/message/buttons/list/
+     * checked rows) are touched.
+     */
+    static void styleDialog(android.app.AlertDialog d) {
+        if (d == null) return;
+        Context c = d.getContext();
+        try {
+            android.view.Window w = d.getWindow();
+            if (w != null) {
+                android.graphics.drawable.Drawable bg =
+                        w.getDecorView().getBackground();
+                boolean transparent = bg instanceof
+                        android.graphics.drawable.ColorDrawable
+                        && ((android.graphics.drawable.ColorDrawable) bg)
+                                .getAlpha() == 0;
+                if (!transparent)
+                    w.setBackgroundDrawable(round(c, SURF, LINE, 16));
+                int screenW = c.getResources().getDisplayMetrics()
+                        .widthPixels;
+                int want = Math.min(dp(c, 640),
+                        (int) (screenW * 0.92f));
+                w.setLayout(want,
+                        android.view.ViewGroup.LayoutParams
+                                .WRAP_CONTENT);
+            }
+        } catch (Exception ignored) { }
+        android.view.View decor = d.getWindow() == null ? null
+                : d.getWindow().getDecorView();
+        if (decor != null) styleDialogTree(c, decor);
+        // List rows may bind after show; restyle once laid out so
+        // recycled checked rows carry the accent tint too.
+        android.widget.ListView lv = d.getListView();
+        if (lv != null) {
+            lv.setSelector(dialogRowBg(c));
+            lv.setDivider(new android.graphics.drawable
+                    .ColorDrawable(LINE));
+            lv.setDividerHeight(Math.max(1, dp(c, 1)));
+            lv.setCacheColorHint(SURF);
+            lv.setBackgroundColor(SURF);
+            lv.post(() -> styleDialogTree(c, lv));
+        }
+    }
+
+    private static void styleDialogTree(Context c, android.view.View v) {
+        int id = v.getId();
+        if (v instanceof android.widget.CheckedTextView) {
+            android.widget.CheckedTextView ct =
+                    (android.widget.CheckedTextView) v;
+            ct.setTextColor(TXT);
+            ct.setTextSize(16);
+            ct.setMinHeight(dp(c, 48));
+            ct.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            ct.setPadding(dp(c, 20), dp(c, 10), dp(c, 20),
+                    dp(c, 10));
+            ct.setCheckMarkTintList(
+                    android.content.res.ColorStateList.valueOf(ACCENT));
+            ct.setBackground(dialogRowBg(c));
+            ct.setClickable(true);
+        } else if (id == android.R.id.title
+                && v instanceof TextView) {
+            TextView t = (TextView) v;
+            t.setTextColor(TXT);
+            t.setTextSize(18);
+            t.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            t.setSingleLine(false);
+            t.setMaxLines(2);
+        } else if (id == android.R.id.message
+                && v instanceof TextView) {
+            TextView t = (TextView) v;
+            t.setTextColor(DIM);
+            t.setTextSize(15);
+        } else if ((id == android.R.id.button1
+                || id == android.R.id.button2
+                || id == android.R.id.button3)
+                && v instanceof Button) {
+            Button b = (Button) v;
+            b.setTextColor(ACCENT);
+            b.setTextSize(15);
+            b.setAllCaps(false);
+            b.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            b.setBackground(pillBg(c, false));
+            b.setMinHeight(dp(c, 44));
+            b.setMinimumHeight(dp(c, 44));
+            b.setPadding(dp(c, 18), dp(c, 6), dp(c, 18), dp(c, 6));
+        } else if (v instanceof android.widget.SeekBar) {
+            tintBar((android.widget.SeekBar) v);
+        } else if (v instanceof android.widget.ProgressBar) {
+            tintBar((android.widget.ProgressBar) v);
+        }
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++)
+                styleDialogTree(c, g.getChildAt(i));
+        }
+    }
+
+    /**
      * Show a menu dialog whose list wraps cyclically on the D-pad:
      * Down on the last item goes to the first, Up on the first goes
      * to the last (Ahmed: menus must be cyclic). Mouse/touch/wheel

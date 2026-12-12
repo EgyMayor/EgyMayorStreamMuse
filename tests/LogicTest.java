@@ -446,6 +446,95 @@ public final class LogicTest {
                 && ThemeLogic.contrast(ThemeLogic.onAccent(1),
                         ThemeLogic.rgb(255, 255, 255)) < 1.5);
 
+        System.out.println("ScrollLogic deep-scroll preservation (v0.9.19)");
+        // Ahmed: wheel-scrolled to ~76 of 245 reciters, selection
+        // still 0; a publish/paging notify must restore 76, not 0.
+        check("wheel deep + stale selection needs restore",
+                ScrollLogic.needsRestore(76, 87, 0, 245)
+                && ScrollLogic.restoreFirst(76, 245) == 76);
+        check("dpad selection visible: notify alone preserves",
+                !ScrollLogic.needsRestore(76, 87, 80, 245)
+                && !ScrollLogic.needsRestore(76, 87, 76, 245)
+                && !ScrollLogic.needsRestore(76, 87, 87, 245));
+        check("at top / empty never restores",
+                !ScrollLogic.needsRestore(0, 11, 0, 245)
+                && !ScrollLogic.needsRestore(76, 87, 0, 0)
+                && ScrollLogic.restoreFirst(76, 0) == 0);
+        check("restore clamps when list shrank",
+                ScrollLogic.restoreFirst(240, 114) == 113
+                && ScrollLogic.restoreFirst(-5, 114) == 0);
+        // Simulate wheel scrolling 0 -> 240 in steps, with a
+        // publish notify (selection stale at 0) at every step:
+        // position must never reset.
+        boolean simOk = true;
+        int first = 0;
+        for (int step = 0; step < 120; step++) {
+            first = Math.min(240, first + 2);
+            int last = Math.min(244, first + 11);
+            if (ScrollLogic.needsRestore(first, last, 0, 245))
+                first = ScrollLogic.restoreFirst(first, 245);
+            if (first != Math.min(240, (step + 1) * 2)) simOk = false;
+        }
+        check("simulated wheel scroll to 240 with publish notifies",
+                simOk && first == 240);
+        // Paging: window 200, trigger near end, append, trim.
+        check("paging trigger near window end",
+                ScrollLogic.nearWindowEnd(76, 24, 200, 100)
+                && ScrollLogic.nearWindowEnd(88, 12, 200, 100)
+                && !ScrollLogic.nearWindowEnd(50, 12, 200, 100)
+                && !ScrollLogic.nearWindowEnd(0, 12, 0, 100));
+        check("trim only over cap and past dropped chunk",
+                ScrollLogic.trimDrop(300, 1600, 200, 1500) == 200
+                && ScrollLogic.trimDrop(100, 1600, 200, 1500) == 0
+                && ScrollLogic.trimDrop(300, 1400, 200, 1500) == 0
+                && ScrollLogic.firstAfterDrop(300, 200) == 100
+                && ScrollLogic.absoluteIndex(200, 100) == 300);
+        check("prepend shifts first by added, absolute index kept",
+                ScrollLogic.firstAfterPrepend(10, 200) == 210
+                && ScrollLogic.absoluteIndex(0, 210) == 210
+                && ScrollLogic.firstAfterPrepend(0, 0) == 0);
+        // Simulate paging through 100k catalogue: absolute index
+        // of the top visible row only ever moves forward by the
+        // scroll step, across appends and trims.
+        boolean pageOk = true;
+        int base = 0, win = 200, winFirst = 0, abs = 0;
+        for (int step = 0; step < 2000 && abs < 5000; step++) {
+            winFirst += 3; abs += 3;
+            if (ScrollLogic.nearWindowEnd(winFirst, 12, win, 100)) {
+                win += 200; // append next page
+                int drop = ScrollLogic.trimDrop(winFirst, win, 200,
+                        1500);
+                if (drop > 0) {
+                    win -= drop; base += drop;
+                    winFirst = ScrollLogic.firstAfterDrop(winFirst,
+                            drop);
+                }
+            }
+            if (ScrollLogic.absoluteIndex(base, winFirst) != abs)
+                pageOk = false;
+        }
+        check("simulated paging to 5000 keeps absolute position",
+                pageOk && abs >= 5000);
+        // Rebuild anchor by key (publish/search-clear/refresh).
+        java.util.List<String> oldKeys = new java.util.ArrayList<>();
+        java.util.List<String> newKeys = new java.util.ArrayList<>();
+        for (int i = 0; i < 245; i++) oldKeys.add("reciter" + i);
+        for (int i = 0; i < 245; i++)
+            if (i != 10) newKeys.add("reciter" + i); // one removed
+        check("anchor follows same key after rebuild",
+                ScrollLogic.anchorAfterRebuild(oldKeys, newKeys, 76)
+                        == 75
+                && ScrollLogic.anchorAfterRebuild(oldKeys, oldKeys, 76)
+                        == 76);
+        check("anchor falls back clamped / none at top",
+                ScrollLogic.anchorAfterRebuild(oldKeys,
+                        java.util.Arrays.asList("a", "b"), 76) == 1
+                && ScrollLogic.anchorAfterRebuild(oldKeys, newKeys, 0)
+                        == -1
+                && ScrollLogic.anchorAfterRebuild(oldKeys,
+                        java.util.Collections.<String>emptyList(), 76)
+                        == -1);
+
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);

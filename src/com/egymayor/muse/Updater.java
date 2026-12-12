@@ -623,7 +623,7 @@ final class Updater {
                     LinearLayout.LayoutParams.WRAP_CONTENT));
             root.addView(row);
 
-            dialog = new AlertDialog.Builder(act).setView(root).create();
+            dialog = Ui.dialog(act).setView(root).create();
             dialog.setCancelable(false);            // Back does nothing
             dialog.setCanceledOnTouchOutside(false); // touch outside does nothing
             dialog.getWindow().setBackgroundDrawable(
