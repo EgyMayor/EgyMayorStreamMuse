@@ -1,0 +1,450 @@
+package com.egymayor.muse;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+
+import androidx.core.content.FileProvider;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.ArrayDeque;
+import java.util.Date;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * Hang watchdog + breadcrumbs + one shareable bug report.
+ *
+ * Watchdog: a daemon thread posts a heartbeat to the main looper
+ * every second. If the main thread does not answer for
+ * HangLogic.HANG_MS, the watchdog (not the wedged thread) captures
+ * every thread's stack to hang.txt, so the report exists even if
+ * the app then has to be force-stopped. When the main thread
+ * recovers, the foreground activity is told and shows the report
+ * screen automatically; if it never recovers, the next launch
+ * shows it (unseen flag). Same for a crash report.
+ *
+ * Breadcrumbs: short, credential-free notes (screen/tab/kind/
+ * counts only — never names, servers or URLs) kept in a ring and
+ * appended to a file on a background thread, rotated per process
+ * so the previous session's last actions survive a hang/kill.
+ *
+ * Privacy: HangLogic.sanitize() runs over every breadcrumb and
+ * the assembled report; stack frames carry class/method/line
+ * only, exception messages are never included (see Crash).
+ */
+final class BugReport {
+    private BugReport() { }
+
+    interface Listener { void onHangRecovered(String summary); }
+
+    private static Context app;
+    private static volatile long lastAckMs;
+    private static volatile long lastCaptureAtMs;
+    private static volatile boolean capturePendingNotify;
+    private static volatile String lastSummary = "";
+    private static volatile Listener listener;
+    private static boolean installed;
+
+    private static final ArrayDeque<String> crumbs = new ArrayDeque<>();
+    private static final java.util.concurrent.ExecutorService crumbIo =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "breadcrumbs");
+                t.setDaemon(true);
+                return t;
+            });
+
+    // ---- Install / watchdog ----
+
+    static synchronized void install(Context ctx) {
+        if (installed || ctx == null) return;
+        installed = true;
+        app = ctx.getApplicationContext();
+        rotateCrumbs();
+        lastAckMs = System.currentTimeMillis();
+        Handler main = new Handler(Looper.getMainLooper());
+        Runnable ack = () -> lastAckMs = System.currentTimeMillis();
+        Thread watchdog = new Thread(() -> {
+            while (true) {
+                try { Thread.sleep(HangLogic.TICK_MS); }
+                catch (InterruptedException e) { return; }
+                main.post(ack);
+                long now = System.currentTimeMillis();
+                long elapsed = now - lastAckMs;
+                if (HangLogic.shouldCapture(elapsed, now,
+                        lastCaptureAtMs)) {
+                    lastCaptureAtMs = now;
+                    captureHang(elapsed);
+                    capturePendingNotify = true;
+                } else if (capturePendingNotify
+                        && elapsed < HangLogic.TICK_MS * 2) {
+                    // Main thread answered again: show the report
+                    // automatically, once, on the foreground screen.
+                    capturePendingNotify = false;
+                    Listener l = listener;
+                    if (l != null) {
+                        String summary = lastSummary;
+                        main.post(() -> l.onHangRecovered(summary));
+                    }
+                }
+            }
+        }, "hang-watchdog");
+        watchdog.setDaemon(true);
+        watchdog.start();
+        note("app start");
+    }
+
+    static void setListener(Listener l) { listener = l; }
+    static void clearListener(Listener l) {
+        if (listener == l) listener = null;
+    }
+
+    private static void captureHang(long elapsedMs) {
+        try {
+            Thread mainThread = Looper.getMainLooper().getThread();
+            Map<Thread, StackTraceElement[]> all =
+                    Thread.getAllStackTraces();
+            StackTraceElement[] mainStack = all.get(mainThread);
+            String top = topFrame(mainStack);
+            String code = codeFor(mainStack);
+            String stamp = stamp();
+            lastSummary = "HANG " + code + " "
+                    + HangLogic.formatHang(elapsedMs) + " · " + stamp
+                    + "\n" + top;
+            StringBuilder sb = new StringBuilder(8192);
+            sb.append("EgyMayorStreamMuse hang report\n");
+            sb.append("code: ").append(code).append('\n');
+            sb.append("time: ").append(stamp).append('\n');
+            sb.append("main thread unresponsive: ")
+              .append(HangLogic.formatHang(elapsedMs)).append('\n');
+            sb.append("top: ").append(top).append('\n');
+            sb.append("\n-- main thread --\n");
+            appendStack(sb, mainStack);
+            int others = 0;
+            for (Map.Entry<Thread, StackTraceElement[]> e
+                    : all.entrySet()) {
+                if (e.getKey() == mainThread || others >= 24) continue;
+                others++;
+                sb.append("\n-- ").append(e.getKey().getName())
+                  .append(" (").append(e.getKey().getState())
+                  .append(") --\n");
+                appendStack(sb, e.getValue());
+            }
+            sb.append("\n-- last actions --\n")
+              .append(crumbLog());
+            writeFile(new File(app.getFilesDir(), "hang.txt"),
+                    HangLogic.sanitize(sb.toString()));
+            prefs().edit()
+                    .putBoolean("hang_unseen", true)
+                    .putString("hang_summary", lastSummary)
+                    .putInt("hang_count",
+                            prefs().getInt("hang_count", 0) + 1)
+                    .apply();
+            note("hang captured " + code);
+        } catch (Throwable ignored) {
+            // The watchdog must never die or worsen a hang.
+        }
+    }
+
+    private static void appendStack(StringBuilder sb,
+                                    StackTraceElement[] frames) {
+        if (frames == null) { sb.append("  (no stack)\n"); return; }
+        int n = Math.min(frames.length, 40);
+        for (int i = 0; i < n; i++) {
+            StackTraceElement f = frames[i];
+            sb.append("  at ").append(f.getClassName()).append('.')
+              .append(f.getMethodName()).append('(')
+              .append(f.getFileName() == null ? "?" : f.getFileName())
+              .append(':').append(f.getLineNumber()).append(")\n");
+        }
+        if (frames.length > n)
+            sb.append("  ... ").append(frames.length - n).append(" more\n");
+    }
+
+    /** First frame in our own code, short form for the photo screen. */
+    static String topFrame(StackTraceElement[] frames) {
+        if (frames != null)
+            for (StackTraceElement f : frames)
+                if (f.getClassName().startsWith("com.egymayor.muse."))
+                    return f.getClassName().substring(
+                            "com.egymayor.muse.".length())
+                            + "." + f.getMethodName()
+                            + ":" + f.getLineNumber();
+        return frames != null && frames.length > 0
+                ? frames[0].getClassName() + "."
+                        + frames[0].getMethodName()
+                : "unknown";
+    }
+
+    /** Short stable code for a hang site: same stack = same code,
+     *  so Ahmed can read it off a photo and we can match reports. */
+    static String codeFor(StackTraceElement[] frames) {
+        int h = 0;
+        if (frames != null) {
+            int n = 0;
+            for (StackTraceElement f : frames) {
+                if (!f.getClassName().startsWith("com.egymayor.muse."))
+                    continue;
+                h = h * 31 + f.getClassName().hashCode();
+                h = h * 31 + f.getMethodName().hashCode();
+                h = h * 31 + f.getLineNumber();
+                if (++n >= 4) break;
+            }
+        }
+        String s = Integer.toString(h & 0x7fffffff, 36)
+                .toUpperCase(Locale.US);
+        while (s.length() < 6) s = "0" + s;
+        return "H-" + s.substring(s.length() - 6);
+    }
+
+    // ---- Breadcrumbs ----
+
+    /** Record a credential-free action note. Cheap, never blocks:
+     *  memory ring now, file append on a background thread. */
+    static void note(String what) {
+        String line = new SimpleDateFormat("HH:mm:ss", Locale.US)
+                .format(new Date()) + " " + HangLogic.crumb(what);
+        synchronized (crumbs) {
+            crumbs.addLast(line);
+            while (crumbs.size() > HangLogic.MAX_CRUMBS)
+                crumbs.removeFirst();
+        }
+        if (app == null) return;
+        crumbIo.execute(() -> {
+            try {
+                File f = new File(app.getFilesDir(), "breadcrumbs.txt");
+                try (FileOutputStream out =
+                             new FileOutputStream(f, true)) {
+                    out.write((line + "\n")
+                            .getBytes(StandardCharsets.UTF_8));
+                }
+                if (f.length() > 32 * 1024)
+                    writeFile(f, HangLogic.trimCrumbs(readFile(f)));
+            } catch (Exception ignored) { }
+        });
+    }
+
+    private static void rotateCrumbs() {
+        try {
+            File cur = new File(app.getFilesDir(), "breadcrumbs.txt");
+            File prev = new File(app.getFilesDir(),
+                    "breadcrumbs.prev.txt");
+            if (prev.exists()) prev.delete();
+            if (cur.exists()) cur.renameTo(prev);
+        } catch (Exception ignored) { }
+    }
+
+    static String crumbLog() {
+        StringBuilder sb = new StringBuilder();
+        synchronized (crumbs) {
+            for (String c : crumbs) sb.append(c).append('\n');
+        }
+        return sb.toString();
+    }
+
+    // ---- Unseen hang/crash (auto-show on next launch) ----
+
+    static boolean hasUnseenHang(Context ctx) {
+        return ctx.getSharedPreferences("bugreport",
+                Context.MODE_PRIVATE).getBoolean("hang_unseen", false);
+    }
+
+    static boolean hasUnseenCrash(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences("bugreport",
+                Context.MODE_PRIVATE);
+        File f = new File(ctx.getFilesDir(), "crash.txt");
+        return f.isFile()
+                && f.lastModified() > sp.getLong("crash_seen_at", 0);
+    }
+
+    static void markSeen(Context ctx) {
+        ctx.getSharedPreferences("bugreport", Context.MODE_PRIVATE)
+                .edit().putBoolean("hang_unseen", false)
+                .putLong("crash_seen_at", System.currentTimeMillis())
+                .apply();
+    }
+
+    static String hangSummary(Context ctx) {
+        String s = ctx.getSharedPreferences("bugreport",
+                Context.MODE_PRIVATE).getString("hang_summary", "");
+        return s == null ? "" : s;
+    }
+
+    static int hangCount(Context ctx) {
+        return ctx.getSharedPreferences("bugreport",
+                Context.MODE_PRIVATE).getInt("hang_count", 0);
+    }
+
+    static String lastHangReport(Context ctx) {
+        return readFile(new File(ctx.getFilesDir(), "hang.txt"));
+    }
+
+    static void clearHangReport(Context ctx) {
+        try { new File(ctx.getFilesDir(), "hang.txt").delete(); }
+        catch (Exception ignored) { }
+        markSeen(ctx);
+    }
+
+    private static SharedPreferences prefs() {
+        return app.getSharedPreferences("bugreport",
+                Context.MODE_PRIVATE);
+    }
+
+    // ---- Full shareable report ----
+
+    /**
+     * One short summary (photo/QR) + the full report text.
+     * extra = caller diagnostics lines (catalogue/storage counts).
+     * Call off the UI thread (reads files, counts accounts).
+     */
+    static String summary(Context ctx, Store store) {
+        String hang = hangSummary(ctx);
+        StringBuilder sb = new StringBuilder();
+        sb.append("EgyMayorStreamMuse v").append(versionName(ctx));
+        if (!hang.isEmpty()) sb.append('\n').append(hang);
+        else if (hasUnseenCrash(ctx)
+                || !Crash.lastCrashReport(ctx).isEmpty())
+            sb.append("\nCRASH report saved");
+        else sb.append("\nNo hang/crash captured");
+        sb.append('\n').append(Build.MANUFACTURER).append(' ')
+          .append(Build.MODEL).append(" · Android ")
+          .append(Build.VERSION.RELEASE);
+        if (store != null) {
+            try {
+                sb.append(" · ").append(store.accounts().size())
+                  .append(" accounts");
+            } catch (Exception ignored) { }
+        }
+        sb.append("\nShare: Settings > Bug report");
+        return HangLogic.sanitize(sb.toString());
+    }
+
+    static String fullReport(Context ctx, Store store, String extra) {
+        StringBuilder sb = new StringBuilder(8192);
+        sb.append("EgyMayorStreamMuse bug report\n");
+        sb.append("time: ").append(stamp()).append('\n');
+        sb.append(summary(ctx, store)).append("\n\n");
+        sb.append("-- diagnostics --\n");
+        sb.append(Crash.diagnostics(ctx, store));
+        if (extra != null && !extra.isEmpty())
+            sb.append(extra).append('\n');
+        sb.append("Hangs captured: ").append(hangCount(ctx))
+          .append('\n');
+        String hang = lastHangReport(ctx);
+        if (!hang.isEmpty())
+            sb.append("\n-- hang --\n").append(hang);
+        String crash = Crash.lastCrashReport(ctx);
+        if (!crash.isEmpty())
+            sb.append("\n-- crash --\n").append(crash);
+        sb.append("\n-- last actions (this session) --\n")
+          .append(crumbLog());
+        String prev = readFile(new File(ctx.getFilesDir(),
+                "breadcrumbs.prev.txt"));
+        if (!prev.isEmpty())
+            sb.append("\n-- last actions (previous session) --\n")
+              .append(HangLogic.trimCrumbs(prev));
+        sb.append("\nNo server, username, password or stream URL "
+                + "is included in this report.\n");
+        return HangLogic.capReport(HangLogic.sanitize(sb.toString()));
+    }
+
+    /** Share the report as a .txt file (WhatsApp/email friendly),
+     *  falling back to plain text when no file provider/app. */
+    static void share(Activity act, String report, String summary) {
+        Intent i = new Intent(Intent.ACTION_SEND);
+        i.setType("text/plain");
+        i.putExtra(Intent.EXTRA_SUBJECT,
+                "EgyMayorStreamMuse bug report");
+        i.putExtra(Intent.EXTRA_TEXT, summary);
+        try {
+            File dir = new File(act.getCacheDir(), "bugreport");
+            dir.mkdirs();
+            File f = new File(dir,
+                    HangLogic.reportFileName(stamp()));
+            writeFile(f, report);
+            Uri uri = FileProvider.getUriForFile(act,
+                    act.getPackageName() + ".files", f);
+            i.putExtra(Intent.EXTRA_STREAM, uri);
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (Exception ignored) {
+            i.putExtra(Intent.EXTRA_TEXT, report);
+        }
+        try {
+            act.startActivity(Intent.createChooser(i,
+                    "Share bug report"));
+        } catch (Exception e) {
+            android.widget.Toast.makeText(act, "No app to share with",
+                    android.widget.Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /** QR bitmap of the short summary, white quiet zone included.
+     *  Null when the summary somehow exceeds QR capacity. */
+    static Bitmap qrBitmap(String summary, int px) {
+        boolean[][] m = Qr.encode(summary);
+        if (m == null) return null;
+        int quiet = 4;
+        int modules = m.length + quiet * 2;
+        int scale = Math.max(1, px / modules);
+        int size = modules * scale;
+        Bitmap bmp = Bitmap.createBitmap(size, size,
+                Bitmap.Config.ARGB_8888);
+        bmp.eraseColor(Color.WHITE);
+        for (int y = 0; y < m.length; y++)
+            for (int x = 0; x < m.length; x++)
+                if (m[y][x])
+                    for (int dy = 0; dy < scale; dy++)
+                        for (int dx = 0; dx < scale; dx++)
+                            bmp.setPixel((x + quiet) * scale + dx,
+                                    (y + quiet) * scale + dy,
+                                    Color.BLACK);
+        return bmp;
+    }
+
+    // ---- Small helpers ----
+
+    private static String stamp() {
+        return new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+                .format(new Date());
+    }
+
+    private static String versionName(Context ctx) {
+        try {
+            return ctx.getPackageManager()
+                    .getPackageInfo(ctx.getPackageName(), 0).versionName;
+        } catch (Exception e) { return "?"; }
+    }
+
+    private static String readFile(File f) {
+        try {
+            if (!f.isFile()) return "";
+            byte[] data = new byte[(int) Math.min(f.length(),
+                    64 * 1024)];
+            try (FileInputStream in = new FileInputStream(f)) {
+                int off = 0, n;
+                while (off < data.length
+                        && (n = in.read(data, off,
+                                data.length - off)) > 0) off += n;
+                return new String(data, 0, off,
+                        StandardCharsets.UTF_8);
+            }
+        } catch (Exception e) { return ""; }
+    }
+
+    private static void writeFile(File f, String text) {
+        try (FileOutputStream out = new FileOutputStream(f)) {
+            out.write(text.getBytes(StandardCharsets.UTF_8));
+        } catch (Exception ignored) { }
+    }
+}

@@ -124,6 +124,36 @@ final class StorageLogic {
         return stored > 10 ? stored / 10.0 : stored;
     }
 
+    // ---- catalogue recovery (Ahmed 2026-12-12: "no such table
+    // main.items", Loading All forever after the storage
+    // migration). The migration's DROP items / RENAME items_new
+    // was not transactional: an interruption between them left
+    // items missing and items_new holding the whole catalogue,
+    // and onOpen created indexes on items before anything else,
+    // so every DB touch threw. Recovery runs first on open.
+    static final int RECOVER_NONE = 0;
+    static final int RECOVER_RENAME_NEW = 1;
+    static final int RECOVER_CREATE_EMPTY = 2;
+    static final int RECOVER_DROP_NEW = 3;
+
+    /** Decide from table existence/row counts (-1 = unknown).
+     *  Accounts/favourites/history live in Store prefs, never in
+     *  this DB, so even CREATE_EMPTY loses only the re-downloadable
+     *  catalogue, which then refreshes in the background. */
+    static int recoveryAction(boolean itemsExists, long itemsRows,
+            boolean itemsNewExists, long itemsNewRows) {
+        if (!itemsExists)
+            return itemsNewExists ? RECOVER_RENAME_NEW
+                    : RECOVER_CREATE_EMPTY;
+        if (!itemsNewExists) return RECOVER_NONE;
+        // Both present: items_new is the recovered catalogue only
+        // when items itself is empty; otherwise it is a leftover
+        // partial copy and items is authoritative.
+        if (itemsRows == 0 && itemsNewRows > 0)
+            return RECOVER_RENAME_NEW;
+        return RECOVER_DROP_NEW;
+    }
+
     /** Human size for Diagnostics, e.g. 206 MB -> "206 MB". */
     static String formatBytes(long bytes) {
         if (bytes < 0) return "?";

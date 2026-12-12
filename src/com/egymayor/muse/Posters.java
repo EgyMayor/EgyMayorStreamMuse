@@ -76,7 +76,14 @@ final class Posters {
             new LruCache<String, Bitmap>(memCacheBytes()) {
                 @Override protected int sizeOf(String k, Bitmap b) { return b.getByteCount(); }
             };
-    private static final ExecutorService POOL = Executors.newFixedThreadPool(4);
+    // Bounded + drop-oldest: fast scrolling used to enqueue
+    // thousands of stale fetches ahead of visible posters.
+    private static final ExecutorService POOL =
+            new java.util.concurrent.ThreadPoolExecutor(4, 4, 0L,
+                    java.util.concurrent.TimeUnit.MILLISECONDS,
+                    new java.util.concurrent.ArrayBlockingQueue<>(96),
+                    new java.util.concurrent.ThreadPoolExecutor
+                            .DiscardOldestPolicy());
     /** Prefetch runs on its own single thread so it can never starve binds. */
     private static final ExecutorService PREFETCH = Executors.newSingleThreadExecutor();
     private static final Handler UI = new Handler(Looper.getMainLooper());

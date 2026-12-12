@@ -99,7 +99,7 @@ final class Db extends SQLiteOpenHelper {
      *  Query args are built by MainActivity with real ids; search
      *  tokens/category ids never equal an 11-char account id. */
     private java.util.List<String> translateArgs(java.util.List<String> args) {
-        loadCodes(getReadableDatabase());
+        if (!codesLoaded) loadCodes(getReadableDatabase());
         java.util.List<String> out = new ArrayList<>(args.size());
         synchronized (this) {
             for (String a : args) {
@@ -134,7 +134,10 @@ final class Db extends SQLiteOpenHelper {
                     "PRAGMA freelist_count", null)) {
                 if (c.moveToFirst()) free = c.getLong(0);
             }
-            if (free > 512) pragma(db, "PRAGMA incremental_vacuum");
+            // Bounded: unbounded vacuum of a whole stage's freelist
+            // monopolised writers for seconds (hang audit).
+            if (free > 512)
+                pragma(db, "PRAGMA incremental_vacuum(256)");
             pragma(db, "PRAGMA wal_checkpoint(PASSIVE)");
         } catch (Exception ignored) { }
     }
@@ -146,7 +149,7 @@ final class Db extends SQLiteOpenHelper {
         pragma(db, "PRAGMA temp_store=MEMORY");
         pragma(db, "PRAGMA cache_size=-8000"); // ~8 MB page cache
         pragma(db, "PRAGMA mmap_size=67108864");
-        pragma(db, "PRAGMA busy_timeout=30000");
+        pragma(db, "PRAGMA busy_timeout=8000"); // 30s turned contention into freezes
         // Freed pages must be returnable (see reclaim()); on an
         // existing DB this only takes effect after the one-time
         // VACUUM in the storage migration below.
@@ -199,10 +202,133 @@ final class Db extends SQLiteOpenHelper {
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_cats ON cats(acctId,kind,seq)");
     }
 
+    private static boolean tableExists(SQLiteDatabase db, String name) {
+        try (Cursor c = db.rawQuery("SELECT 1 FROM sqlite_master"
+                + " WHERE type='table' AND name=?",
+                new String[]{name})) {
+            return c.moveToFirst();
+        } catch (Exception e) { return false; }
+    }
+
+    private static long rowCount(SQLiteDatabase db, String tbl) {
+        try (Cursor c = db.rawQuery(
+                "SELECT COUNT(*) FROM " + tbl, null)) {
+            return c.moveToFirst() ? c.getLong(0) : -1;
+        } catch (Exception e) { return -1; }
+    }
+
+    private static boolean hasCols(SQLiteDatabase db, String tbl,
+            String... cols) {
+        java.util.Set<String> have = new java.util.HashSet<>();
+        try (Cursor c = db.rawQuery("PRAGMA table_info(" + tbl + ")",
+                null)) {
+            while (c.moveToNext()) have.add(c.getString(1));
+        } catch (Exception e) { return false; }
+        for (String col : cols) if (!have.contains(col)) return false;
+        return true;
+    }
+
+    private static final String ITEMS_DDL =
+            "CREATE TABLE items(acctId TEXT NOT NULL,kind INT NOT NULL,"
+            + "id TEXT,name TEXT,img TEXT,cat TEXT,ext TEXT,url TEXT,"
+            + "archive INT,rating INT,nameNorm TEXT,seq INT NOT NULL,"
+            + "PRIMARY KEY(acctId,kind,seq,id)) WITHOUT ROWID";
+
+    /**
+     * Make the catalogue schema whole again, fast, whatever state
+     * an interrupted migration/refresh left it in:
+     *  - items missing, items_new present -> rename it back
+     *    (the whole migrated catalogue is in there);
+     *  - items empty, items_new full -> same swap;
+     *  - both present, items authoritative -> drop leftover new;
+     *  - neither -> create empty items, clear freshness + cats so
+     *    every account refreshes in the background at once
+     *    (loadCatalogue also requires hasData, so no 6h wait);
+     *  - items present but missing essential columns -> rebuild
+     *    empty the same way.
+     * kv (account codes/flags), meta and cats are created if
+     * missing but never wiped when items was recovered.
+     */
+    private void ensureSchema(SQLiteDatabase db) {
+        try {
+            db.execSQL("CREATE TABLE IF NOT EXISTS kv"
+                    + "(k TEXT PRIMARY KEY,v TEXT)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS cats(acctId TEXT,"
+                    + "kind INT,id TEXT,name TEXT,count INT,seq INT,"
+                    + "parent TEXT)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS meta"
+                    + "(acctId TEXT PRIMARY KEY,expiry TEXT,"
+                    + "connections TEXT,updatedAt INT DEFAULT 0)");
+            boolean items = tableExists(db, "items");
+            boolean itemsNew = tableExists(db, "items_new");
+            boolean itemsOk = items && hasCols(db, "items",
+                    "acctId", "kind", "id", "seq");
+            boolean newOk = itemsNew && hasCols(db, "items_new",
+                    "acctId", "kind", "id", "seq");
+            if (items && !itemsOk) {
+                // Broken shape: only a good items_new can save it.
+                db.execSQL("DROP TABLE IF EXISTS items");
+                items = false;
+            }
+            if (itemsNew && !newOk) {
+                db.execSQL("DROP TABLE IF EXISTS items_new");
+                itemsNew = false;
+            }
+            long itemsRows = items ? rowCount(db, "items") : -1;
+            long newRows = itemsNew ? rowCount(db, "items_new") : -1;
+            int action = StorageLogic.recoveryAction(
+                    items, itemsRows, itemsNew, newRows);
+            if (action == StorageLogic.RECOVER_RENAME_NEW) {
+                db.beginTransaction();
+                try {
+                    if (items) db.execSQL("DROP TABLE items");
+                    db.execSQL("ALTER TABLE items_new RENAME TO items");
+                    db.setTransactionSuccessful();
+                } finally { db.endTransaction(); }
+                BugReport.note("catalogue recovered from items_new rows="
+                        + newRows);
+            } else if (action == StorageLogic.RECOVER_DROP_NEW) {
+                db.execSQL("DROP TABLE IF EXISTS items_new");
+            } else if (action == StorageLogic.RECOVER_CREATE_EMPTY) {
+                db.beginTransaction();
+                try {
+                    db.execSQL(ITEMS_DDL);
+                    // Stale counts/freshness would show categories
+                    // with no items and could delay refresh.
+                    try { db.execSQL("DELETE FROM cats"); }
+                    catch (Exception ignored) { }
+                    try { db.execSQL("UPDATE meta SET updatedAt=0"); }
+                    catch (Exception ignored) { }
+                    db.execSQL("INSERT OR REPLACE INTO kv(k,v)"
+                            + " VALUES('catalogue_rebuilt_037','1')");
+                    db.setTransactionSuccessful();
+                } finally { db.endTransaction(); }
+                BugReport.note("catalogue rebuilt empty, refresh forced");
+            }
+            createStaging(db);
+        } catch (Exception e) {
+            // Last resort: an empty items table beats a DB that
+            // throws on every touch (Loading All forever).
+            try {
+                if (!tableExists(db, "items")) db.execSQL(ITEMS_DDL);
+            } catch (Exception ignored) { }
+            BugReport.note("catalogue recovery error "
+                    + e.getClass().getSimpleName());
+        }
+    }
+
     @Override public void onOpen(SQLiteDatabase db) {
+        // Recovery FIRST (Ahmed: "no such table main.items",
+        // Loading All forever): a storage migration interrupted
+        // between DROP items and RENAME items_new left items
+        // missing, and creating indexes on it here threw on
+        // every DB touch. Accounts/favourites/history are in
+        // Store prefs, not this DB, so recovery can never lose
+        // them; worst case the catalogue re-downloads.
+        ensureSchema(db);
         // Migrate pre-0.9.2 databases (runs once, on a background thread:
         // first DB touch is never on the main thread any more).
-        createIndexes(db);
+        try { createIndexes(db); } catch (Exception ignored) { }
         boolean hasUpdatedAt = false;
         try (Cursor c = db.rawQuery("PRAGMA table_info(meta)", null)) {
             while (c.moveToNext())
@@ -299,6 +425,14 @@ final class Db extends SQLiteOpenHelper {
                 done = c.moveToFirst();
             }
             if (done) { reclaim(db); return; }
+            // ONE transaction for every mutation + the done flag:
+            // an interruption rolls back to the old usable DB
+            // instead of leaving items dropped / half-compacted
+            // (Ahmed: "no such table main.items"). VACUUM runs
+            // after commit; if it fails the file just stays big
+            // and reclaim() shrinks it later.
+            db.beginTransaction();
+            try {
             // 1) Short account codes everywhere acctId is stored.
             java.util.Set<String> reals = new java.util.HashSet<>();
             for (String tbl : new String[]{"items", "cats", "meta",
@@ -373,14 +507,16 @@ final class Db extends SQLiteOpenHelper {
                 db.execSQL("ALTER TABLE items_new RENAME TO items");
             }
             createIndexes(db);
-            // 4) Convert to incremental auto-vacuum + shrink file.
-            pragma(db, "PRAGMA auto_vacuum=INCREMENTAL");
-            db.execSQL("VACUUM");
-            pragma(db, "PRAGMA wal_checkpoint(TRUNCATE)");
             db.execSQL("INSERT OR REPLACE INTO kv(k,v)"
                     + " VALUES('storage_slim_036','1')");
+            db.setTransactionSuccessful();
+            } finally { db.endTransaction(); }
+            // 4) Convert to incremental auto-vacuum + shrink file.
+            pragma(db, "PRAGMA auto_vacuum=INCREMENTAL");
+            try { db.execSQL("VACUUM"); } catch (Exception ignored) { }
+            pragma(db, "PRAGMA wal_checkpoint(TRUNCATE)");
         } catch (Exception ignored) {
-            // Old DB stays usable; retry on next launch.
+            // Rolled back: old DB stays usable; retry next launch.
         }
     }
 
@@ -403,6 +539,10 @@ final class Db extends SQLiteOpenHelper {
                 done = c.moveToFirst();
             }
             if (done) return;
+            // One transaction + flag inside (see migration 1):
+            // rating tenths in particular must never run twice.
+            db.beginTransaction();
+            try {
             for (String tbl : new String[]{"items", "items_stage"}) {
                 // Sparse norm: clear ASCII, apostrophe-free names.
                 try {
@@ -453,11 +593,13 @@ final class Db extends SQLiteOpenHelper {
             db.execSQL("DROP TABLE IF EXISTS items_stage");
             createStaging(db);
             createIndexes(db); // drops category index, keeps byKey
-            pragma(db, "PRAGMA auto_vacuum=INCREMENTAL");
-            db.execSQL("VACUUM");
-            pragma(db, "PRAGMA wal_checkpoint(TRUNCATE)");
             db.execSQL("INSERT OR REPLACE INTO kv(k,v)"
                     + " VALUES('storage_slim2_036','1')");
+            db.setTransactionSuccessful();
+            } finally { db.endTransaction(); }
+            pragma(db, "PRAGMA auto_vacuum=INCREMENTAL");
+            try { db.execSQL("VACUUM"); } catch (Exception ignored) { }
+            pragma(db, "PRAGMA wal_checkpoint(TRUNCATE)");
         } catch (Exception ignored) {
             // Old DB stays usable; retry next launch. Readers
             // tolerate both forms (rating/ext/img/norm).
@@ -697,8 +839,8 @@ final class Db extends SQLiteOpenHelper {
                 db.delete("kv", "k LIKE ?",
                         new String[]{"stage_" + realAcctId + "_%"});
             } catch (Exception ignored) { }
-            reclaim(db);
         }
+        reclaim(getWritableDatabase()); // outside WRITE_LOCK
     }
 
     /** Per-stage freshness: a stage that succeeded within the TTL

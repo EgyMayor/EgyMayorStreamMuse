@@ -19,6 +19,8 @@ import java.util.Random;
  *     src/com/egymayor/muse/HighlightLogic.java \
      src/com/egymayor/muse/AspectLogic.java \
      src/com/egymayor/muse/StorageLogic.java \
+     src/com/egymayor/muse/HangLogic.java \
+     src/com/egymayor/muse/Qr.java \
  *     tests/LogicTest.java
  *   java -cp /tmp/muse-test com.egymayor.muse.LogicTest
  * Exits non-zero if any check fails.
@@ -923,6 +925,56 @@ public final class LogicTest {
                 && !StartLogic.shouldSwitchEngine(true, true)
                 && StartLogic.shouldSwitchEngine(false, false)
                 && !StartLogic.shouldSwitchEngine(false, true));
+        System.out.println("Quran runtime-check recovery, no reconnect loop");
+        check("runtime check recognised by code and name",
+                StartLogic.isRuntimeCheck(1004, "x")
+                && StartLogic.isRuntimeCheck(0,
+                        "ERROR_CODE_FAILED_RUNTIME_CHECK")
+                && !StartLogic.isRuntimeCheck(2001,
+                        "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED"));
+        check("runtime recovery changes something each step, then stops",
+                StartLogic.runtimeRecoveryStep(false, false, false, true)
+                        == StartLogic.RUNTIME_FLIP_DECODER
+                && StartLogic.runtimeRecoveryStep(true, false, false, true)
+                        == StartLogic.RUNTIME_SAFE_PLAYER
+                && StartLogic.runtimeRecoveryStep(true, true, false, true)
+                        == StartLogic.RUNTIME_ALT_URL
+                && StartLogic.runtimeRecoveryStep(true, true, true, true)
+                        == StartLogic.RUNTIME_GIVE_UP
+                && StartLogic.runtimeRecoveryStep(true, true, false, false)
+                        == StartLogic.RUNTIME_GIVE_UP);
+        check("quran platform audio first, IPTV keeps decoder setting",
+                !StartLogic.swAudioFor(true, "Software (FFmpeg audio)")
+                && !StartLogic.swAudioFor(true, "Hardware")
+                && StartLogic.swAudioFor(false, "Software (FFmpeg audio)")
+                && !StartLogic.swAudioFor(false, "Hardware"));
+        check("only absolute http(s) audio links launch",
+                StartLogic.playableAudioUrl(
+                        "https://server8.mp3quran.net/x/001.mp3")
+                && !StartLogic.playableAudioUrl("001.mp3")
+                && !StartLogic.playableAudioUrl("")
+                && !StartLogic.playableAudioUrl(null));
+        check("missing quran base yields no link, not relative",
+                QuranLogic.audioUrl("", "{surah:03d}.mp3",
+                        "a/b", 1, "Original").equals(""));
+
+        System.out.println("Catalogue recovery (no such table items)");
+        check("items missing + items_new present renames it back",
+                StorageLogic.recoveryAction(false, -1, true, 402097)
+                        == StorageLogic.RECOVER_RENAME_NEW
+                && StorageLogic.recoveryAction(false, -1, true, 0)
+                        == StorageLogic.RECOVER_RENAME_NEW);
+        check("neither table creates empty + forced refresh",
+                StorageLogic.recoveryAction(false, -1, false, -1)
+                        == StorageLogic.RECOVER_CREATE_EMPTY);
+        check("empty items + full items_new swaps, else drop leftover",
+                StorageLogic.recoveryAction(true, 0, true, 100)
+                        == StorageLogic.RECOVER_RENAME_NEW
+                && StorageLogic.recoveryAction(true, 100, true, 50)
+                        == StorageLogic.RECOVER_DROP_NEW
+                && StorageLogic.recoveryAction(true, 100, false, -1)
+                        == StorageLogic.RECOVER_NONE);
+
         check("quran radio timeouts patient, live IPTV stays fast",
                 StartLogic.startTimeoutMs(true, 1, true) == 12000
                 && StartLogic.startTimeoutMs(true, 2, true) == 8000
@@ -998,6 +1050,66 @@ public final class LogicTest {
                 && ScrollLogic.formatGrouped(1000).equals("1,000")
                 && ScrollLogic.formatGrouped(12345678).equals("12,345,678")
                 && ScrollLogic.formatGrouped(-1234).equals("-1,234"));
+
+        System.out.println("Hang watchdog + bug report");
+        check("capture only at/after hang threshold",
+                !HangLogic.shouldCapture(2999, 100000, 0)
+                && HangLogic.shouldCapture(3000, 100000, 0)
+                && HangLogic.shouldCapture(30000, 100000, 0));
+        check("capture cooldown stops wedge spam, then re-arms",
+                !HangLogic.shouldCapture(9000, 100000, 90000)
+                && HangLogic.shouldCapture(9000, 150000, 90000));
+        check("sanitize strips urls and secrets whole",
+                HangLogic.sanitize("open http://h:8080/live/u/p/1.ts ok")
+                        .equals("open [url] ok")
+                && !HangLogic.sanitize("password=secret user=bob")
+                        .contains("secret")
+                && !HangLogic.sanitize("password=secret user=bob")
+                        .contains("bob")
+                && HangLogic.sanitize(null).equals(""));
+        check("crumb single line capped",
+                HangLogic.crumb("a\nb").equals("a b")
+                && HangLogic.crumb("x".repeat(500)).length()
+                        == HangLogic.MAX_CRUMB_CHARS);
+        StringBuilder many = new StringBuilder();
+        for (int i = 0; i < 200; i++) {
+            if (i > 0) many.append('\n');
+            many.append("line").append(i);
+        }
+        check("crumbs trimmed to newest ring",
+                HangLogic.trimCrumbs(many.toString())
+                        .split("\n").length == HangLogic.MAX_CRUMBS
+                && HangLogic.trimCrumbs(many.toString())
+                        .endsWith("line199"));
+        check("report capped, filename safe, hang seconds",
+                HangLogic.capReport("x".repeat(60000)).length()
+                        < 60000
+                && HangLogic.reportFileName("2026-12-12 21:30:05")
+                        .equals("EgyMayorStreamMuse-bug-report"
+                                + "-2026-12-12-21-30-05.txt")
+                && HangLogic.formatHang(4200).equals("4.2s")
+                && HangLogic.formatHang(0).equals("0.0s"));
+
+        System.out.println("QR summary (photo screen)");
+        boolean[][] qr1 = Qr.encode("HELLO WORLD");
+        boolean[][] qrBig = Qr.encode("x".repeat(200));
+        check("qr sizes by version, too long refused",
+                qr1 != null && qr1.length == 21
+                && qrBig != null && qrBig.length == 57
+                && Qr.encode("x".repeat(300)) == null
+                && Qr.encode(null) == null);
+        check("qr finder + timing + dark module",
+                qr1[0][0] && qr1[0][6] && !qr1[0][7] && qr1[3][3]
+                && qr1[6][8] && !qr1[6][9]
+                && qr1[qr1.length - 8][8]);
+        boolean[][] qr1b = Qr.encode("HELLO WORLD");
+        boolean same = qr1b != null && qr1b.length == qr1.length;
+        if (same) for (int y = 0; y < qr1.length && same; y++)
+            same = Arrays.equals(qr1[y], qr1b[y]);
+        check("qr deterministic", same);
+        check("qr data codewords v1/v10 M",
+                Qr.numDataCodewords(1) == 16
+                && Qr.numDataCodewords(10) == 216);
 
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");

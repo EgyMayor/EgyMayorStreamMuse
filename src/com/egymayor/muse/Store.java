@@ -87,9 +87,9 @@ final class Store {
     // Blob-keyed cache (other app lesson): accounts() was
     // decrypting AES-GCM + re-opening KeyStore + JSON-parsing on
     // EVERY call (~40 sites, incl. twice per status refresh).
-    private String acctsCacheBlob;
-    private java.util.List<Account> acctsCache;
-    java.util.List<Account> accounts() {
+    private volatile String acctsCacheBlob;
+    private volatile java.util.List<Account> acctsCache;
+    synchronized java.util.List<Account> accounts() {
         java.util.List<Account> out = new java.util.ArrayList<>();
         String enc = sp.getString("accts", null);
         if (enc != null && enc.equals(acctsCacheBlob)
@@ -109,7 +109,7 @@ final class Store {
         return out;
     }
 
-    void saveAccounts(java.util.List<Account> list) {
+    synchronized void saveAccounts(java.util.List<Account> list) {
         try {
             // If the stored blob no longer decrypts (keystore reset),
             // keep a copy before overwriting it, never silently
@@ -383,6 +383,15 @@ final class Store {
         Posters.setMode(v);
     }
     void setSetting(String k, String v) { sp.edit().putString("set_" + k, v).apply(); }
+    /** Many settings, ONE apply (saveUiState did ~20 separate
+     *  applies in onPause, each rewriting the whole prefs file;
+     *  QueuedWork could stall the pause transition). */
+    void setSettings(java.util.Map<String, String> kv) {
+        SharedPreferences.Editor e = sp.edit();
+        for (java.util.Map.Entry<String, String> en : kv.entrySet())
+            e.putString("set_" + en.getKey(), en.getValue());
+        e.apply();
+    }
     /** Remove every setting whose key starts with prefix (migration). */
     void removeSettingsWithPrefix(String prefix) {
         android.content.SharedPreferences.Editor e = sp.edit();

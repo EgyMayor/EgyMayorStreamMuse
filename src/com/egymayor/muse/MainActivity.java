@@ -164,9 +164,11 @@ public class MainActivity extends Activity {
     // Screen tracking for proper Back navigation (content views are
     // swapped manually, so the framework back stack knows nothing).
     private static final int SCR_HOME = 0, SCR_DASH = 1,
-            SCR_SETTINGS = 2, SCR_LOGIN = 3, SCR_QURAN = 4;
+            SCR_SETTINGS = 2, SCR_LOGIN = 3, SCR_QURAN = 4, SCR_BUG = 5;
     private int screen = SCR_HOME;
     private int settingsReturn = SCR_HOME; // screen Settings was opened from
+    private int bugReturn = SCR_HOME;
+    private boolean bugReportShowing;
     private int loginReturn = SCR_HOME;
     private boolean dashFromHome;          // dashboard opened via ⌂ from lists
     private long lastBackAt;               // double-press-to-exit window
@@ -202,6 +204,7 @@ public class MainActivity extends Activity {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         Crash.install(this);
+        BugReport.install(this); // hang watchdog + breadcrumbs
         Crash.noteStart(this);
         boolean recover = Crash.shouldRecover(this);
         store = new Store(this);
@@ -225,6 +228,14 @@ public class MainActivity extends Activity {
                 && !uiStateRestored) showDashboard(false);
         else showHome(true);
         if (recover) showRecoveryDialog();
+        // Hang/crash last session: show the report automatically
+        // (photo-readable code + QR, Share/Copy), once.
+        else if (BugReport.hasUnseenHang(this)
+                || BugReport.hasUnseenCrash(this))
+            ui.postDelayed(() -> {
+                if (!isFinishing() && screen != SCR_BUG)
+                    showBugReport();
+            }, 700);
         // Re-arm the daily alarm (lost on app update / OEM cleanup).
         if (store.settingBool("daily_update", false))
             Receivers.schedule(this, true);
@@ -355,6 +366,10 @@ public class MainActivity extends Activity {
         // Blocking update dialog is non-cancelable and sits above this:
         // Back never reaches here while it is showing.
         switch (screen) {
+            case SCR_BUG:
+                lastBackAt = 0;
+                leaveBugReport();
+                return;
             case SCR_SETTINGS:
                 lastBackAt = 0;
                 leaveSettings();
@@ -902,6 +917,12 @@ public class MainActivity extends Activity {
      * only leaving Live / disabling preview gives the width back.
      */
     private void stopPreview(boolean release) {
+        // No-op guard: this runs on every search keystroke; with
+        // nothing previewing/scheduled it must not touch the
+        // player, title or column (native stop can block).
+        if (previewPlayer == null && previewKey.isEmpty()
+                && previewScheduledKey.isEmpty() && !release)
+            return;
         ui.removeCallbacks(previewStart);
         ui.removeCallbacks(previewTimeout);
         previewScheduledKey = "";
@@ -942,6 +963,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onPause() {
         super.onPause();
+        BugReport.clearListener(bugListener);
         saveUiState();
         stopPreview(false); // backgrounded: no preview playback
     }
@@ -954,33 +976,32 @@ public class MainActivity extends Activity {
     private void saveUiState() {
         try {
             if (screen == SCR_HOME) saveHomeState();
-            store.setSetting("ui_screen", String.valueOf(screen));
-            store.setSetting("ui_tab", String.valueOf(tab));
-            store.setSetting("ui_selcat", selCat == null ? "" : selCat);
-            store.setSetting("ui_selspecial",
-                    String.valueOf(selSpecial));
-            store.setSetting("ui_search", savedSearch);
-            store.setSetting("ui_catsearch", savedCatSearch);
-            store.setSetting("ui_itemfirst",
-                    String.valueOf(savedItemFirst));
-            store.setSetting("ui_itemtop", String.valueOf(savedItemTop));
-            store.setSetting("ui_catfirst",
-                    String.valueOf(savedCatFirst));
-            store.setSetting("ui_cattop", String.valueOf(savedCatTop));
-            store.setSetting("ui_baseoffset",
-                    String.valueOf(savedBaseOffset));
-            store.setSetting("ui_qlevel", String.valueOf(quranLevel));
-            store.setSetting("ui_qcatkind",
-                    String.valueOf(quranCatKind));
-            store.setSetting("ui_qcatvalue", quranCatValue);
-            store.setSetting("ui_qcatlabel", quranCatLabel);
-            store.setSetting("ui_qreciter",
+            // One batched apply, not ~20 (hang audit: each apply
+            // rewrites the whole prefs file in onPause).
+            java.util.Map<String, String> kv =
+                    new java.util.HashMap<>();
+            kv.put("ui_screen", String.valueOf(screen));
+            kv.put("ui_tab", String.valueOf(tab));
+            kv.put("ui_selcat", selCat == null ? "" : selCat);
+            kv.put("ui_selspecial", String.valueOf(selSpecial));
+            kv.put("ui_search", savedSearch);
+            kv.put("ui_catsearch", savedCatSearch);
+            kv.put("ui_itemfirst", String.valueOf(savedItemFirst));
+            kv.put("ui_itemtop", String.valueOf(savedItemTop));
+            kv.put("ui_catfirst", String.valueOf(savedCatFirst));
+            kv.put("ui_cattop", String.valueOf(savedCatTop));
+            kv.put("ui_baseoffset", String.valueOf(savedBaseOffset));
+            kv.put("ui_qlevel", String.valueOf(quranLevel));
+            kv.put("ui_qcatkind", String.valueOf(quranCatKind));
+            kv.put("ui_qcatvalue", quranCatValue);
+            kv.put("ui_qcatlabel", quranCatLabel);
+            kv.put("ui_qreciter",
                     quranReciter == null ? "" : quranReciter.code);
-            store.setSetting("ui_qrecitation",
+            kv.put("ui_qrecitation",
                     quranRecitation == null ? "" : quranRecitation.code);
-            store.setSetting("ui_qsearch",
-                    quranSearch == null ? ""
-                            : quranSearch.getText().toString());
+            kv.put("ui_qsearch", quranSearch == null ? ""
+                    : quranSearch.getText().toString());
+            store.setSettings(kv);
         } catch (Exception ignored) { }
     }
 
@@ -1049,8 +1070,14 @@ public class MainActivity extends Activity {
         quranRebuildRows(false);
     }
 
+    private final BugReport.Listener bugListener = summary -> {
+        // Hang recovered: report appears automatically on screen.
+        if (!isFinishing() && screen != SCR_BUG) showBugReport();
+    };
+
     @Override protected void onResume() {
         super.onResume();
+        BugReport.setListener(bugListener);
         Posters.setPaused(false);
         if (screen == SCR_HOME) {
             // Favourite/resume/continue may have changed in player.
@@ -1237,6 +1264,7 @@ public class MainActivity extends Activity {
     // ---------- Home ----------
     private void showHome(boolean load) {
         screen = SCR_HOME;
+        BugReport.note("home tab=" + tab + " all=" + allMode);
         suppressTabFocusSelect = true;
         Posters.setPaused(false); // rebuilt lists get no scroll-end event
         final boolean restore = restoreHomeState;
@@ -1988,7 +2016,11 @@ public class MainActivity extends Activity {
 
     private int favCountFor(int t) {
         int n = 0;
-        for (String k : store.favs) {
+        java.util.List<String> favs;
+        synchronized (store.favs) {
+            favs = new ArrayList<>(store.favs);
+        }
+        for (String k : favs) {
             int kind = keyKind(k);
             if (kind == t || (t == 2 && kind == 3)) n++;
         }
@@ -2802,8 +2834,17 @@ public class MainActivity extends Activity {
                             return null;
                         });
                     }
-                    try { done.await(); }
-                    catch (InterruptedException e) {
+                    try {
+                        // Bounded: a wedged stage must not hang the
+                        // phase (and leak the account claim) forever.
+                        if (!done.await(20,
+                                java.util.concurrent.TimeUnit.MINUTES)) {
+                            BugReport.note("refresh phase timeout kind="
+                                    + kind);
+                            pool.shutdownNow();
+                            break;
+                        }
+                    } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                         break;
                     }
@@ -2817,18 +2858,27 @@ public class MainActivity extends Activity {
             }
             int ready = 0;
             for (Account a : claimed) {
-                boolean ok = Boolean.TRUE.equals(okById.get(a.id))
-                        && accountExists(a.id);
-                if (ok) {
-                    db.markRefreshed(a.id); // only its own stamp
-                    synchronized (failedAccts) { failedAccts.remove(a.id); }
-                    setProgress(a, "ready · updated just now");
-                    ready++;
-                } else {
-                    setProgress(a, "failed — showing saved lists");
+                try {
+                    boolean ok = Boolean.TRUE.equals(okById.get(a.id))
+                            && accountExists(a.id);
+                    if (ok) {
+                        db.markRefreshed(a.id); // only its own stamp
+                        synchronized (failedAccts) {
+                            failedAccts.remove(a.id);
+                        }
+                        setProgress(a, "ready · updated just now");
+                        ready++;
+                    } else {
+                        setProgress(a, "failed — showing saved lists");
+                    }
+                } finally {
+                    // Claim always released, even on Error: a leaked
+                    // claim meant that server never refreshed again.
+                    refreshing.remove(a.id);
                 }
-                refreshing.remove(a.id);
             }
+            BugReport.note("refresh done ready=" + ready + "/"
+                    + claimed.size());
             ui.post(this::refreshBanner);
             publishCurrent(t0, errors.isEmpty()
                     ? "Lists ready · " + ready + "/" + claimed.size()
@@ -2892,9 +2942,11 @@ public class MainActivity extends Activity {
             // stage): its channels appear without waiting for others.
             publishCurrent(t0, a.name + ": " + STAGE_NAMES[kind]
                     + " ready");
-        } catch (Exception e) {
+        } catch (Throwable e) {
             okById.put(a.id, false);
-            String msg = friendly(e);
+            String msg = e instanceof Exception
+                    ? friendly((Exception) e)
+                    : e.getClass().getSimpleName();
             errors.add(a.name + " " + STAGE_NAMES[kind] + ": " + msg);
             announceFailure(gen, a, STAGE_NAMES[kind] + ": " + msg);
             setProgress(a, STAGE_NAMES[kind] + " failed");
@@ -3707,13 +3759,18 @@ public class MainActivity extends Activity {
                     setTextIfChanged(status, String.format(
                             java.util.Locale.US, statusTemplate, total));
             });
-          } catch (Exception e) {
+          } catch (Throwable e) {
+            // Throwable, not just Exception: an OOM here used to
+            // leave pendingUserItemsToken set forever, silently
+            // stopping every later publish from refreshing items.
             ui.post(() -> {
                 if (pendingUserItemsToken == token)
                     pendingUserItemsToken = 0;
                 if (token != itemsToken) return;
                 setItemsLoading(false, null);
-                playError("Could not load list", e);
+                playError("Could not load list",
+                        e instanceof Exception ? (Exception) e
+                                : new Exception(e));
             });
           }
         });
@@ -3730,7 +3787,7 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             List<Item> page;
             try { page = db.page(q, offset, PAGE); }
-            catch (Exception e) { page = null; }
+            catch (Throwable e) { page = null; } // flag cleared in post
             final List<Item> result = page;
             ui.post(() -> {
                 // Only the query that started paging may clear the
@@ -4742,6 +4799,7 @@ public class MainActivity extends Activity {
     }
 
     private void open(Item it, int pos) {
+        BugReport.note("open kind=" + it.kind + " tab=" + tab);
         if (status != null)
             setTextIfChanged(status, "Opening " + it.name + "…");
         if (itemLocked(it)) { // defence in depth: never play locked
@@ -6002,7 +6060,7 @@ public class MainActivity extends Activity {
             "Hide duplicate titles: "
                     + (store.settingBool("dedupe_titles", false) ? "On" : "Off"),
             "Poster mode: " + store.setting("poster_mode", "Idle"),
-            "Diagnostics",
+            "Bug report: Share / copy / photo",
             "Crash report",
             "Reset dead channels (" + Learn.deadCount(store) + ")",
             "Grid columns: " + gridColsSummary(),
@@ -6240,7 +6298,7 @@ public class MainActivity extends Activity {
                                         settingsDialog();
                                     }).show();
                             break;
-                        case 28: diagnosticsDialog(); break;
+                        case 28: showBugReport(); break;
                         case 29: crashReportDialog(); break;
                         case 31: gridColsDialog(); break;
                         case 32: pickSetting("Quran quality", "quran_quality",
@@ -6273,6 +6331,142 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "Copied to clipboard",
                     Toast.LENGTH_SHORT).show();
         }
+    }
+
+    /**
+     * Bug report screen (Ahmed: shareable + readable in a photo).
+     * Big short code + summary + QR of the summary on one screen;
+     * Share sends the full report as a .txt file (hang/crash
+     * stacks, diagnostics, last actions — no logins/URLs).
+     * Appears automatically after a hang recovers and on the
+     * next launch after a hang/crash; also Settings > Bug report.
+     */
+    private void showBugReport() {
+        if (screen != SCR_BUG) bugReturn = screen;
+        if (screen == SCR_HOME) saveHomeState();
+        screen = SCR_BUG;
+        bugReportShowing = true;
+        stopPreview(true);
+        BugReport.note("bug report shown");
+        BugReport.markSeen(this);
+        LinearLayout root = col();
+        root.setOnContextClickListener(v -> { handleBack(); return true; });
+        TextView title = Ui.text(this, "Bug report", 28, Ui.TXT, true);
+        root.addView(title);
+        final TextView code = Ui.text(this, "…", 52, Ui.ACCENT, true);
+        root.addView(code);
+        final TextView summaryView = Ui.text(this, "Collecting…",
+                21, Ui.TXT, false);
+        summaryView.setLineSpacing(0, 1.25f);
+        root.addView(summaryView);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        final android.widget.ImageView qr =
+                new android.widget.ImageView(this);
+        int qrPx = Ui.dp(this, 300);
+        qr.setLayoutParams(new LinearLayout.LayoutParams(qrPx, qrPx));
+        qr.setBackgroundColor(android.graphics.Color.WHITE);
+        qr.setContentDescription("QR code of the bug report summary");
+        row.addView(qr);
+        LinearLayout btns = new LinearLayout(this);
+        btns.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                Ui.dp(this, 340), ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.leftMargin = Ui.dp(this, 28);
+        Button share = Ui.primaryButton(this, "Share report");
+        Button copy = Ui.button(this, "Copy report");
+        Button del = Ui.button(this, "Delete hang/crash");
+        Button close = Ui.button(this, "Close");
+        for (Button b : new Button[]{share, copy, del, close}) {
+            b.setTextSize(18);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    Ui.dp(this, 56));
+            lp.bottomMargin = Ui.dp(this, 14);
+            btns.addView(b, lp);
+        }
+        row.addView(btns, blp);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = Ui.dp(this, 18);
+        root.addView(row, rlp);
+        TextView hint = Ui.text(this,
+                "Photo this screen, or tap Share and send the file. "
+                + "No server, username, password or stream link "
+                + "is included.", 15, Ui.DIM, false);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        hlp.topMargin = Ui.dp(this, 16);
+        root.addView(hint, hlp);
+        setContentView(root);
+        share.requestFocus();
+        close.setOnClickListener(v -> leaveBugReport());
+        del.setOnClickListener(v -> {
+            BugReport.clearHangReport(this);
+            Crash.clearCrashReport(this);
+            Toast.makeText(this, "Hang/crash report deleted",
+                    Toast.LENGTH_SHORT).show();
+            showBugReport();
+        });
+        // Full report off-thread (files + DB counts); summary/QR
+        // first so the photo screen is readable immediately.
+        new Thread(() -> {
+            String summary = BugReport.summary(this, store);
+            List<String> ids = allIds();
+            long[] t = ids.isEmpty() ? new long[3] : db.totals(ids);
+            String extra = "Catalogue: " + t[0] + " live · " + t[1]
+                    + " movies · " + t[2] + " series\n"
+                    + "Screen: "
+                    + getResources().getDisplayMetrics().widthPixels
+                    + "x"
+                    + getResources().getDisplayMetrics().heightPixels
+                    + " @ " + getResources().getDisplayMetrics().density
+                    + "\nStorage: catalogue "
+                    + StorageLogic.formatBytes(db.storageBytes())
+                    + " · posters "
+                    + StorageLogic.formatBytes(Posters.diskCacheBytes())
+                    + " (cap "
+                    + StorageLogic.formatBytes(
+                            StorageLogic.POSTER_CAP_BYTES) + ")"
+                    + "\nEngine: " + store.setting("engine", "Auto")
+                    + " · UI size: " + uiSize()
+                    + " · Dead channels: " + Learn.deadCount(store);
+            String report = BugReport.fullReport(this, store, extra);
+            android.graphics.Bitmap bmp =
+                    BugReport.qrBitmap(summary, qrPx);
+            ui.post(() -> {
+                if (screen != SCR_BUG) return;
+                String big = "OK";
+                java.util.regex.Matcher m = java.util.regex.Pattern
+                        .compile("H-[0-9A-Z]{6}").matcher(summary);
+                if (m.find()) big = m.group();
+                else if (summary.contains("CRASH")) big = "CRASH";
+                code.setText(big);
+                summaryView.setText(summary);
+                if (bmp != null) qr.setImageBitmap(bmp);
+                share.setOnClickListener(v ->
+                        BugReport.share(this, report, summary));
+                copy.setOnClickListener(v ->
+                        copyText("bug report", report));
+            });
+        }, "bug-report").start();
+    }
+
+    private void leaveBugReport() {
+        bugReportShowing = false;
+        if (bugReturn == SCR_SETTINGS) settingsDialog();
+        else if (bugReturn == SCR_QURAN) showQuran();
+        else if (bugReturn == SCR_DASH
+                && store.settingBool("dashboard", false)
+                && !store.accounts().isEmpty())
+            showDashboard(dashFromHome);
+        else if (!store.accounts().isEmpty()) {
+            restoreHomeState = true;
+            showHome(false);
+        } else showQuran();
     }
 
     private void diagnosticsDialog() {
@@ -6775,6 +6969,7 @@ public class MainActivity extends Activity {
 
     private void showQuran() {
         screen = SCR_QURAN;
+        BugReport.note("quran");
         suppressTabFocusSelect = true;
         quranScrollState = android.widget.AbsListView.OnScrollListener
                 .SCROLL_STATE_IDLE;
@@ -8273,14 +8468,20 @@ public class MainActivity extends Activity {
 
     private void quranPlaySurahNow(Quran.Recitation rc, int surah) {
         String quality = store.setting("quran_quality", "Original");
+        String altQuality = "64k".equals(quality) ? "Original" : "64k";
         ArrayList<String> urls = new ArrayList<>(),
-                names = new ArrayList<>(), keys = new ArrayList<>();
+                names = new ArrayList<>(), keys = new ArrayList<>(),
+                altUrls = new ArrayList<>();
         int start = -1;
         for (int n = 1; n <= 114; n++) {
             if (!rc.surahs[n]) continue;
             if (n == surah) start = urls.size();
             urls.add(QuranLogic.audioUrl(rc.base, rc.pattern,
                     rc.code, n, quality));
+            // Other-quality link: runtime-check recovery tries it
+            // instead of reconnecting the identical failing link.
+            altUrls.add(QuranLogic.audioUrl(rc.base, rc.pattern,
+                    rc.code, n, altQuality));
             names.add(quranSurahName(rc, n));
             keys.add(QuranLogic.surahKey(rc.code, n));
         }
@@ -8290,12 +8491,25 @@ public class MainActivity extends Activity {
                     Toast.LENGTH_SHORT).show();
             return;
         }
+        if (!StartLogic.playableAudioUrl(urls.get(start))) {
+            // Missing/relative audio link in the cached catalogue:
+            // launching it only runtime-checks and reconnect-loops.
+            if (StartLogic.playableAudioUrl(altUrls.get(start))) {
+                urls.set(start, altUrls.get(start));
+            } else {
+                Toast.makeText(this, "Quran audio link missing — "
+                        + "press Refresh in Quran, then try again.",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+        }
         store.addHistory(keys.get(start), names.get(start),
                 QuranLogic.KIND_SURAH);
         if (quranStatus != null)
             quranStatus.setText("Opening " + names.get(start) + "…");
         Intent i = new Intent(this, PlayerActivity.class);
         i.putStringArrayListExtra("urls", urls);
+        i.putStringArrayListExtra("altUrls", altUrls);
         i.putStringArrayListExtra("names", names);
         i.putStringArrayListExtra("keys", keys);
         i.putExtra("start", start);

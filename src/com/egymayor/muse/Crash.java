@@ -50,6 +50,9 @@ final class Crash {
                 Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
             try { writeReport(app, thread, error); } catch (Exception ignored) { }
+            // Next launch auto-shows the bug report screen.
+            try { BugReport.note("crash " + error.getClass().getSimpleName()); }
+            catch (Exception ignored) { }
             if (previous != null) {
                 previous.uncaughtException(thread, error);
             } else {

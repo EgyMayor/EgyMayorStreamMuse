@@ -102,8 +102,13 @@ final class QuranLogic {
             return "https://cdn.mp3quran.net/audio/" + recitationCode
                     + "/" + padded + "-64k.mp3";
         }
-        String b = base == null ? "" : base;
-        if (!b.isEmpty() && !b.endsWith("/")) b += "/";
+        String b = base == null ? "" : base.trim();
+        // Missing base (stale/partial cached catalogue) must not
+        // become a relative "001.mp3" link: Media3 fails that as
+        // ERROR_CODE_FAILED_RUNTIME_CHECK and reconnect-loops.
+        // Empty = caller refuses to launch and asks for a refresh.
+        if (b.isEmpty()) return "";
+        if (!b.endsWith("/")) b += "/";
         String p = pattern == null || pattern.isEmpty()
                 ? "{surah:03d}.mp3" : pattern;
         return b + p.replace("{surah:03d}", padded)

@@ -144,7 +144,19 @@ final class Api {
             try {
                 readStreams(apiUrl(STREAM_ACTIONS[kind]), kind, streamSink);
             } catch (Exception e) { streamFailure = e; }
-            try { cats.get(); if (authF != null) authF.get(); }
+            try {
+                // Overall deadline: per-read timeouts alone let a
+                // trickle server (1 byte inside the timeout) hang
+                // the refresh — and the account claim — forever.
+                cats.get(240, java.util.concurrent.TimeUnit.SECONDS);
+                if (authF != null)
+                    authF.get(60, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (java.util.concurrent.TimeoutException e) {
+                cats.cancel(true);
+                if (authF != null) authF.cancel(true);
+                throw new IOException(
+                        "Server took too long to answer (stage deadline)");
+            }
             catch (java.util.concurrent.ExecutionException e) {
                 Throwable cause = e.getCause();
                 catFailure = cause instanceof Exception
@@ -781,14 +793,50 @@ final class Api {
             conn.disconnect();
             throw new IOException("Server answered HTTP " + code + ". Check your login.");
         }
-        InputStream in = new java.io.BufferedInputStream(
-                conn.getInputStream(), 65536);
+        InputStream in = new DeadlineInputStream(
+                new java.io.BufferedInputStream(
+                        conn.getInputStream(), 65536));
         String enc = conn.getContentEncoding();
         if ("gzip".equalsIgnoreCase(enc)) in = new GZIPInputStream(in, 65536);
         else if ("deflate".equalsIgnoreCase(enc))
             in = new java.util.zip.InflaterInputStream(in,
                     new java.util.zip.Inflater(true), 65536);
         return in;
+    }
+
+    /**
+     * Overall + throughput deadline for catalogue downloads.
+     * Per-read socket timeouts only catch a silent server; a
+     * trickle (bytes just inside the timeout) streamed forever,
+     * hanging the refresh phase and leaking the account claim.
+     * Generous limits: a huge list on a slow-but-real connection
+     * (avg >= 4 KB/s, done inside 20 min) is untouched.
+     */
+    private static final class DeadlineInputStream
+            extends java.io.FilterInputStream {
+        private final long startMs = System.currentTimeMillis();
+        private long bytes;
+        DeadlineInputStream(InputStream in) { super(in); }
+        @Override public int read() throws IOException {
+            int b = super.read();
+            if (b >= 0) { bytes++; check(); }
+            return b;
+        }
+        @Override public int read(byte[] buf, int off, int len)
+                throws IOException {
+            int n = super.read(buf, off, len);
+            if (n > 0) { bytes += n; check(); }
+            return n;
+        }
+        private void check() throws IOException {
+            long elapsed = System.currentTimeMillis() - startMs;
+            if (elapsed > 20L * 60 * 1000)
+                throw new IOException(
+                        "Server took too long to answer (deadline)");
+            if (elapsed > 120_000 && bytes < elapsed * 4)
+                throw new IOException(
+                        "Server is too slow (trickle) — try again");
+        }
     }
 
     private static String str(JsonReader r) throws Exception {

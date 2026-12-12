@@ -1022,8 +1022,10 @@ final class Updater {
                 conn.disconnect();
                 continue;
             }
-            if (code == 416) { // range beyond file: treat as restart signal
+            if (code == 416) { // range beyond file: restart once only
                 conn.disconnect();
+                if (rangeHeader == null)
+                    throw new Exception("Server answered HTTP 416");
                 return openAllowed(url, start, null, shortTimeout);
             }
             if (code < 200 || code >= 300)

@@ -1,0 +1,106 @@
+package com.egymayor.muse;
+
+/**
+ * Pure logic for hang (ANR) detection + shareable bug reports.
+ * No Android here so LogicTest can prove it on the JVM.
+ *
+ * Privacy rule (same as Crash): a bug report is meant to be shared
+ * with support, so it must never carry a stream URL, server,
+ * username or password. Breadcrumbs are written by our own code
+ * with counts/kinds only, and sanitize() is the belt-and-braces
+ * pass over anything that reaches the report.
+ */
+final class HangLogic {
+    private HangLogic() { }
+
+    /** Main thread unresponsive this long = a hang worth capturing.
+     *  Below Android's 5s ANR dialog, above any normal frame hitch
+     *  on a cheap box (list bind / dialog open stay well under). */
+    static final long HANG_MS = 3000;
+    /** Watchdog heartbeat period. */
+    static final long TICK_MS = 1000;
+    /** At most one captured hang per this window (a wedged main
+     *  thread must not spam the disk every tick). */
+    static final long CAPTURE_COOLDOWN_MS = 60_000;
+    /** Breadcrumb ring size kept in memory + on disk. */
+    static final int MAX_CRUMBS = 120;
+    /** Hard cap for one breadcrumb / the whole shared report. */
+    static final int MAX_CRUMB_CHARS = 160;
+    static final int MAX_REPORT_CHARS = 48 * 1024;
+
+    /** Capture now? elapsed = how long the heartbeat has been
+     *  unanswered; lastCaptureAt/cooldown stop repeat captures of
+     *  the same wedge. A recovered-then-rehung app captures again. */
+    static boolean shouldCapture(long elapsedMs, long nowMs,
+                                 long lastCaptureAtMs) {
+        if (elapsedMs < HANG_MS) return false;
+        return lastCaptureAtMs <= 0
+                || nowMs - lastCaptureAtMs >= CAPTURE_COOLDOWN_MS;
+    }
+
+    /** Strip anything credential-shaped from a line of text:
+     *  whole URLs, user:pass@, and key=value secrets. */
+    static String sanitize(String s) {
+        if (s == null) return "";
+        String out = s;
+        // URLs first: http://host/live/user/pass/1.ts must vanish
+        // whole, not leave the path (which holds the login).
+        out = out.replaceAll("(?i)\\b[a-z][a-z0-9+.-]*://\\S+", "[url]");
+        // Bare host/path with credentials, e.g. example.com:8080/u/p
+        out = out.replaceAll("(?i)\\b[\\w.-]+:\\d{2,5}/\\S+", "[url]");
+        // key=value / key: value secrets
+        out = out.replaceAll(
+                "(?i)\\b(password|passwd|pass|pwd|username|user|token|api_key|apikey)\\s*[:=]\\s*\\S+",
+                "$1=[hidden]");
+        // user:pass@host leftovers
+        out = out.replaceAll("\\S+:\\S+@", "[hidden]@");
+        return out;
+    }
+
+    /** One breadcrumb: sanitized, single line, length-capped. */
+    static String crumb(String s) {
+        String out = sanitize(s == null ? "" : s)
+                .replace('\n', ' ').replace('\r', ' ').trim();
+        if (out.length() > MAX_CRUMB_CHARS)
+            out = out.substring(0, MAX_CRUMB_CHARS - 1) + "…";
+        return out;
+    }
+
+    /** Keep only the newest MAX_CRUMBS lines of a crumb log. */
+    static String trimCrumbs(String log) {
+        if (log == null || log.isEmpty()) return "";
+        String[] lines = log.split("\n");
+        if (lines.length <= MAX_CRUMBS) return log;
+        StringBuilder sb = new StringBuilder();
+        for (int i = lines.length - MAX_CRUMBS; i < lines.length; i++) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(lines[i]);
+        }
+        return sb.toString();
+    }
+
+    /** Cap a report for sharing (WhatsApp/email friendly); the
+     *  head (summary + hang stack) is kept, tail is cut. */
+    static String capReport(String report) {
+        if (report == null) return "";
+        if (report.length() <= MAX_REPORT_CHARS) return report;
+        return report.substring(0, MAX_REPORT_CHARS)
+                + "\n…[report truncated]\n";
+    }
+
+    /** Safe share-file name from a yyyy-MM-dd HH:mm:ss stamp. */
+    static String reportFileName(String stamp) {
+        String safe = stamp == null ? ""
+                : stamp.replaceAll("[^0-9A-Za-z]+", "-")
+                       .replaceAll("^-+|-+$", "");
+        return "EgyMayorStreamMuse-bug-report"
+                + (safe.isEmpty() ? "" : "-" + safe) + ".txt";
+    }
+
+    /** Human hang duration, seconds with one decimal (Ahmed: s). */
+    static String formatHang(long ms) {
+        if (ms < 0) ms = 0;
+        long tenths = (ms + 50) / 100;
+        return (tenths / 10) + "." + (tenths % 10) + "s";
+    }
+}

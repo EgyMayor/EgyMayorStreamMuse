@@ -38,6 +38,7 @@ import androidx.media3.common.VideoSize;
 import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter;
+import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
@@ -102,7 +103,7 @@ public class PlayerActivity extends Activity {
     };
 
     private static final int KIND_ERROR = 0, KIND_STALL = 1, KIND_SILENT = 2,
-            KIND_NOPICTURE = 3, KIND_ENDED = 4;
+            KIND_NOPICTURE = 3, KIND_ENDED = 4, KIND_RUNTIME = 5;
 
     private ExoPlayer player;
     private MediaPlayer mp;
@@ -121,7 +122,7 @@ public class PlayerActivity extends Activity {
     private int attemptsThisItem;
     private long readyMs = -1, firstFrameMs = -1;
     private Store store;
-    private ArrayList<String> urls, names, keys, cats, servers;
+    private ArrayList<String> urls, names, keys, cats, servers, altUrls;
     private int idx, prevIdx = -1, uaIdx, defaultUaIdx, fmtIdx;
     private boolean live, fill = true, readyOnce, renderedFrame, userPaused, gaveUp;
     private boolean quran;
@@ -136,6 +137,7 @@ public class PlayerActivity extends Activity {
     // Per-open ladder state (reset on every fresh item, never loops).
     private String engine = Learn.ENGINE_MEDIA3;
     private boolean autoSwitched, silentFlipDone, vodAltDone, noRangeDone;
+    private boolean runtimeFlipDone, safePlayer, safePlayerDone, altUrlDone;
     private boolean amodeApplied, learnedDone, healthDone, adopted;
     private int uaRotations, reconnects, stallCount;
     private final boolean[] fmtTried = new boolean[3];
@@ -155,7 +157,7 @@ public class PlayerActivity extends Activity {
     // ExoPlayer build fingerprint: rebuild only when one of these changes.
     private int builtUa = -1;
     private boolean builtSw, builtNoRange, probeInstalled;
-    private boolean builtLive, builtQuran;
+    private boolean builtLive, builtQuran, builtSafe;
 
     // Silent-audio probe (Media3 only; see class doc).
     private volatile long probeBytes;
@@ -202,6 +204,8 @@ public class PlayerActivity extends Activity {
     // ------------------------------------------------------------------
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        Crash.install(this);
+        BugReport.install(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         store = new Store(this);
         Learn.forgetEnginesOnce(store); // black channels taught old wins
@@ -216,6 +220,7 @@ public class PlayerActivity extends Activity {
                 : "Browser".equals(uaName) ? 3 : 0;
         uaIdx = defaultUaIdx;
         urls = getIntent().getStringArrayListExtra("urls");
+        altUrls = getIntent().getStringArrayListExtra("altUrls");
         names = getIntent().getStringArrayListExtra("names");
         keys = getIntent().getStringArrayListExtra("keys");
         cats = getIntent().getStringArrayListExtra("cats");
@@ -223,6 +228,8 @@ public class PlayerActivity extends Activity {
         idx = getIntent().getIntExtra("start", 0);
         live = getIntent().getBooleanExtra("live", false);
         quran = getIntent().getBooleanExtra("quran", false);
+        BugReport.note("player live=" + live + " quran=" + quran
+                + " items=" + (urls == null ? 0 : urls.size()));
         // Quran surahs repeat the whole list by default (Ahmed);
         // radios are live and unaffected. User choice persists.
         try {
@@ -277,7 +284,7 @@ public class PlayerActivity extends Activity {
         probeInstalled = false; // Main built it without our PCM tap
         builtUa = uaIdx; builtSw = swAudio;
         builtNoRange = Learn.noRange(store, host);
-        builtLive = live; builtQuran = quran;
+        builtLive = live; builtQuran = quran; builtSafe = false;
         applyCushion(false); // retune adopted preview cushion in place
         player.addListener(exoListener);
         player.addAnalyticsListener(analytics);
@@ -318,7 +325,7 @@ public class PlayerActivity extends Activity {
                     if (pendingBuiltIn) { pendingBuiltIn = false; startBuiltIn(); }
                     else if (mp != null) try { mp.setSurface(h.getSurface()); }
                             catch (Exception ignored) { }
-                } else if (player != null) {
+                } else if (player != null && !quran) {
                     player.setVideoSurfaceView(surface);
                 }
             }
@@ -684,6 +691,7 @@ public class PlayerActivity extends Activity {
         acctKey = acct != null && acct.length() > 0 ? acct
                 : host.length() > 0 ? host : "default";
         autoSwitched = silentFlipDone = vodAltDone = noRangeDone = false;
+        runtimeFlipDone = safePlayer = safePlayerDone = altUrlDone = false;
         amodeApplied = gaveUp = userPaused = false;
         uaRotations = reconnects = stallCount = 0;
         for (int k = 0; k < fmtTried.length; k++) fmtTried[k] = false;
@@ -696,7 +704,10 @@ public class PlayerActivity extends Activity {
         cleanSinceMs = System.currentTimeMillis();
         lastAdaptAt = 0; rebufferSinceMs = 0; inRebuffer = false;
         rebufferCount = 0;
-        swAudio = !"Hardware".equals(store.setting("decoder", "Software (FFmpeg audio)"));
+        // Quran MP3/AAC: platform audio first (FFmpeg is the flip
+        // rescue); IPTV keeps the decoder setting (AC3/DTS need it).
+        swAudio = StartLogic.swAudioFor(quran,
+                store.setting("decoder", "Software (FFmpeg audio)"));
         fill = AspectLogic.isFill(
                 Learn.learnedAspect(store, keys.get(idx)),
                 store.setting("aspect", AspectLogic.DEFAULT));
@@ -768,8 +779,13 @@ public class PlayerActivity extends Activity {
             ensureExo();
             applyTrackPrefs();
             applyCushion(false);
-            player.setVideoSurfaceView(surface);
-            player.setMediaItem(mediaItemFor(variant(urls.get(idx), fmtIdx)));
+            // Audio-only Quran never attaches the video surface:
+            // one less surface/decoder lifecycle to runtime-check.
+            if (quran) {
+                try { player.clearVideoSurfaceView(surface); }
+                catch (Exception ignored) { }
+            } else player.setVideoSurfaceView(surface);
+            player.setMediaItem(mediaItemFor(currentUrl()));
             player.prepare();
             if (!userPaused) player.play();
         }
@@ -904,7 +920,16 @@ public class PlayerActivity extends Activity {
         @Override public void onPlayerError(PlaybackException e) {
             if (Learn.ENGINE_BUILTIN.equals(engine) || gaveUp) return;
             lastErrorHint = causeText(e);
-            ladder(describe(e), KIND_ERROR);
+            // Cause class/message into breadcrumbs (sanitized there:
+            // no URLs/secrets) so Ahmed's bug-report photo/share
+            // finally says WHY, not only the error code name.
+            BugReport.note("player error " + e.getErrorCodeName()
+                    + " quran=" + quran + " sw=" + swAudio
+                    + " safe=" + safePlayer + " cause=" + lastErrorHint);
+            if (StartLogic.isRuntimeCheck(e.errorCode,
+                    e.getErrorCodeName()))
+                ladder(describe(e), KIND_RUNTIME);
+            else ladder(describe(e), KIND_ERROR);
         }
         @Override public void onVideoSizeChanged(VideoSize vs) {
             videoW = vs.width; videoH = vs.height;
@@ -938,7 +963,8 @@ public class PlayerActivity extends Activity {
         Throwable c = e.getCause();
         int depth = 0;
         while (c != null && depth++ < 4) {
-            if (c.getMessage() != null) sb.append(' ').append(c.getMessage());
+            sb.append(' ').append(c.getClass().getSimpleName());
+            if (c.getMessage() != null) sb.append(": ").append(c.getMessage());
             c = c.getCause();
         }
         return sb.toString();
@@ -953,6 +979,8 @@ public class PlayerActivity extends Activity {
             case PlaybackException.ERROR_CODE_DECODING_FAILED: return "decoding failed";
             case PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED: return "stream format not recognised";
             case PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW: return "fell behind the live window";
+            case PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK:
+                return "player internal error";
             default: return e.getErrorCodeName();
         }
     }
@@ -967,17 +995,53 @@ public class PlayerActivity extends Activity {
         // (and vice versa) just because UA/decoder match.
         if (player != null && builtUa == uaIdx && builtSw == swAudio
                 && builtNoRange == noRange && builtLive == live
-                && builtQuran == quran)
+                && builtQuran == quran && builtSafe == safePlayer)
             return;
         if (player != null) player.release();
         buildPlayer(noRange);
         builtUa = uaIdx; builtSw = swAudio;
         builtNoRange = noRange;
-        builtLive = live; builtQuran = quran;
+        builtLive = live; builtQuran = quran; builtSafe = safePlayer;
         adopted = false;
     }
 
+    /**
+     * Plain Media3, nothing of ours in the path: default load
+     * control (not AdaptiveLoadControl), no PCM tap, no forced
+     * audio capabilities, no FFmpeg extension, default track
+     * selector, no bandwidth listener. Runtime-check recovery
+     * step 2: if our configuration is what throws inside Media3,
+     * this removes every suspect at once.
+     */
+    private void buildSafePlayer() {
+        DefaultHttpDataSource.Factory http =
+                new DefaultHttpDataSource.Factory()
+                        .setUserAgent(UAS[uaIdx])
+                        .setAllowCrossProtocolRedirects(true)
+                        .setConnectTimeoutMs(
+                                StartLogic.connectTimeoutMs(live, quran))
+                        .setReadTimeoutMs(
+                                StartLogic.readTimeoutMs(live, quran));
+        DefaultRenderersFactory renderers =
+                new DefaultRenderersFactory(this);
+        renderers.setExtensionRendererMode(
+                        DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
+                .setEnableDecoderFallback(true);
+        loadControl = null;
+        player = new ExoPlayer.Builder(this, renderers)
+                .setMediaSourceFactory(new DefaultMediaSourceFactory(this)
+                        .setDataSourceFactory(http))
+                .setLoadControl(new DefaultLoadControl())
+                .setSeekBackIncrementMs(10000)
+                .setSeekForwardIncrementMs(30000)
+                .build();
+        probeInstalled = false;
+        player.addListener(exoListener);
+        player.addAnalyticsListener(analytics);
+    }
+
     private void buildPlayer(boolean noRange) {
+        if (safePlayer) { buildSafePlayer(); return; }
         if (bandwidthMeter == null)
             bandwidthMeter = DefaultBandwidthMeter.getSingletonInstance(this);
         DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
@@ -1116,6 +1180,7 @@ public class PlayerActivity extends Activity {
     }
 
     private void applyTrackPrefs() {
+        if (safePlayer) return; // plain player stays plain
         if (player == null || !(player.getTrackSelector() instanceof DefaultTrackSelector))
             return;
         DefaultTrackSelector ts = (DefaultTrackSelector) player.getTrackSelector();
@@ -1130,6 +1195,7 @@ public class PlayerActivity extends Activity {
 
     /** If this audio mime previously needed the other decoder mode, flip once. */
     private void applyLearnedAmode() {
+        if (quran) return; // platform-first; flip only on failure
         if (amodeApplied || audioMime.length() == 0
                 || !Learn.ENGINE_MEDIA3.equals(engine)) return;
         String learned = Learn.learnedAmode(store, audioMime);
@@ -1342,6 +1408,22 @@ public class PlayerActivity extends Activity {
         return bare;
     }
 
+    /** URL for this attempt: alternate-quality Quran link once the
+     *  runtime recovery asks for it, else the normal variant. */
+    private String currentUrl() {
+        if (altUrlDone && altUrls != null && idx < altUrls.size()
+                && StartLogic.playableAudioUrl(altUrls.get(idx))
+                && !altUrls.get(idx).equals(urls.get(idx)))
+            return altUrls.get(idx);
+        return variant(urls.get(idx), fmtIdx);
+    }
+
+    private boolean hasAltUrl() {
+        return altUrls != null && idx >= 0 && idx < altUrls.size()
+                && StartLogic.playableAudioUrl(altUrls.get(idx))
+                && !altUrls.get(idx).equals(urls.get(idx));
+    }
+
     private String formLabel() {
         String u = variant(urls.get(idx), fmtIdx);
         if (u.endsWith(".m3u8")) return "HLS (.m3u8)";
@@ -1377,6 +1459,51 @@ public class PlayerActivity extends Activity {
             if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
             msg.setText("Server does not support seeking (no Range) — retrying in safe mode…");
             startEngine();
+            return;
+        }
+        if (kind == KIND_RUNTIME) {
+            // Deterministic internal failure: never reconnect the
+            // identical player (Ahmed: attempt 7/8, same error).
+            // Change one material thing per step, then stop.
+            int step = StartLogic.runtimeRecoveryStep(runtimeFlipDone,
+                    safePlayerDone, altUrlDone, hasAltUrl());
+            if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
+            if (step == StartLogic.RUNTIME_FLIP_DECODER) {
+                runtimeFlipDone = true;
+                silentFlipDone = true;
+                swAudio = !swAudio;
+                msg.setText("Player internal error — trying the "
+                        + (swAudio ? "software (FFmpeg)" : "hardware")
+                        + " audio decoder…");
+                startEngine();
+            } else if (step == StartLogic.RUNTIME_SAFE_PLAYER) {
+                safePlayerDone = true;
+                safePlayer = true;
+                swAudio = false;
+                msg.setText("Player internal error — trying the "
+                        + "plain player…");
+                startEngine();
+            } else if (step == StartLogic.RUNTIME_ALT_URL) {
+                altUrlDone = true;
+                msg.setText("Player internal error — trying the "
+                        + "other audio quality link…");
+                startEngine();
+            } else if (StartLogic.shouldSwitchEngine(quran,
+                    autoSwitched)) {
+                switchEngine(shortWhy(cleanWhy));
+            } else {
+                gaveUp = true;
+                if (player != null) player.stop();
+                msg.setText("Could not play this "
+                        + (quran ? "Quran audio" : "stream")
+                        + " (player internal error"
+                        + (lastErrorHint.length() > 0
+                                ? ": " + shortWhy(lastErrorHint.trim())
+                                : "")
+                        + "). Press MENU → Retry or Back. "
+                        + "Settings → Bug report shows the report.");
+                showBar();
+            }
             return;
         }
         if (kind == KIND_SILENT) {
@@ -1862,11 +1989,19 @@ public class PlayerActivity extends Activity {
         showBar();
     }
 
+    private int aspectRetries;
     private void applyAspect() {
         if (surface.getParent() == null) return;
         FrameLayout parent = (FrameLayout) surface.getParent();
         int pw = parent.getWidth(), ph = parent.getHeight();
-        if (pw == 0 || ph == 0) { ui.post(this::applyAspect); return; }
+        if (pw == 0 || ph == 0) {
+            // Delayed + capped: immediate repost spun the main
+            // looper when the surface stayed detached/hidden.
+            if (++aspectRetries <= 40)
+                ui.postDelayed(this::applyAspect, 50);
+            return;
+        }
+        aspectRetries = 0;
         // Fill sizes to the whole screen even before the video
         // size is known, so a zap never shows the last item's
         // Fit box while buffering.

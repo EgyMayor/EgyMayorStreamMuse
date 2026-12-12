@@ -374,6 +374,56 @@ final class StartLogic {
         return !quran && !autoSwitched;
     }
 
+    // ---- FAILED_RUNTIME_CHECK recovery (Ahmed 2026-12-12) ----------
+    // Quran on v0.9.36: "Reconnecting... attempt 7/8 in 12s
+    // (ERROR_CODE_FAILED_RUNTIME_CHECK)". That error is a
+    // deterministic internal failure (decoder/renderer/load-control
+    // configuration), not a network drop: reconnecting the identical
+    // player 8 times can only fail 8 times. Recovery must change
+    // something material each step, then stop honestly.
+    static final int RUNTIME_FLIP_DECODER = 1;
+    static final int RUNTIME_SAFE_PLAYER = 2;
+    static final int RUNTIME_ALT_URL = 3;
+    static final int RUNTIME_GIVE_UP = 4;
+
+    /** PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK = 1004. */
+    static boolean isRuntimeCheck(int errorCode, String errorCodeName) {
+        return errorCode == 1004
+                || "ERROR_CODE_FAILED_RUNTIME_CHECK".equals(errorCodeName);
+    }
+
+    /** Next materially-different recovery step, in order. */
+    static int runtimeRecoveryStep(boolean decoderFlipDone,
+            boolean safePlayerDone, boolean altUrlDone,
+            boolean hasAltUrl) {
+        if (!decoderFlipDone) return RUNTIME_FLIP_DECODER;
+        if (!safePlayerDone) return RUNTIME_SAFE_PLAYER;
+        if (hasAltUrl && !altUrlDone) return RUNTIME_ALT_URL;
+        return RUNTIME_GIVE_UP;
+    }
+
+    /** Quran audio (MP3 surah / MP3-AAC radio) starts on the
+     *  platform audio decoder, whatever the IPTV decoder setting
+     *  says: FFmpeg-preferred is for AC3/DTS IPTV audio, and plain
+     *  MP3 through the FFmpeg extension is the prime suspect for
+     *  the runtime-check failure on Ahmed's box. FFmpeg remains
+     *  the one decoder-flip rescue if platform audio fails. */
+    static boolean swAudioFor(boolean quran, String decoderSetting) {
+        if (quran) return false;
+        return !"Hardware".equals(decoderSetting);
+    }
+
+    /** Only absolute http(s) audio links may reach the player: a
+     *  relative/empty mp3quran link (missing base in a cached
+     *  catalogue) fails inside Media3 as a runtime check and then
+     *  reconnect-loops. Reject it before launch instead. */
+    static boolean playableAudioUrl(String url) {
+        if (url == null) return false;
+        String u = url.trim();
+        return (u.startsWith("https://") || u.startsWith("http://"))
+                && u.length() > 10 && u.indexOf(' ') < 0;
+    }
+
     /**
      * How long an attempt may take to become ready before the ladder
      * tries the next form/engine. Was a flat 25 s: a dead form made
