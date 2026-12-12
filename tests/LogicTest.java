@@ -602,6 +602,39 @@ public final class LogicTest {
                 && ScrollLogic.quranRowsPerScreen(460, false) >= 10
                 && ScrollLogic.quranRowMinDp(true)
                         > ScrollLogic.quranRowMinDp(false));
+        System.out.println("One type scale every tab (v0.9.30)");
+        // Ahmed: "Font size in Quran not same like other tabs".
+        // Rendered Quran title = base x titleSpan, sub = base x
+        // subSpan; both must equal home list/grid sizes exactly,
+        // at every Size scale and column count.
+        boolean typeSame = true;
+        for (float sc : new float[]{0.82f, 1f, 1.22f}) {
+            typeSame &= Math.abs(ScrollLogic.quranRowBaseSp(false, 4)
+                    * ScrollLogic.quranTitleSpan() * sc
+                    - ScrollLogic.listTitleSp() * sc) < 0.001f;
+            typeSame &= Math.abs(ScrollLogic.quranRowBaseSp(false, 4)
+                    * ScrollLogic.quranSubSpan(false, 4) * sc
+                    - ScrollLogic.listMetaSp() * sc) < 0.001f;
+            for (int cols = 1; cols <= 10; cols++) {
+                typeSame &= Math.abs(
+                        ScrollLogic.quranRowBaseSp(true, cols)
+                        * ScrollLogic.quranTitleSpan() * sc
+                        - ScrollLogic.gridTitleSp(cols) * sc) < 0.001f;
+                typeSame &= Math.abs(
+                        ScrollLogic.quranRowBaseSp(true, cols)
+                        * ScrollLogic.quranSubSpan(true, cols) * sc
+                        - ScrollLogic.gridMetaSp(cols) * sc) < 0.001f;
+            }
+        }
+        check("quran font sizes = live/movies/series, all sizes/cols",
+                typeSame);
+        check("quran tab font = other tabs (13sp selected or not)",
+                ScrollLogic.tabSp() == 13f);
+        check("quran density = other tabs (cat/list row heights)",
+                ScrollLogic.quranRowMinDp(false)
+                        == ScrollLogic.listRowDp()
+                && ScrollLogic.catRowDp() == 29
+                && ScrollLogic.quranRowsPerScreen(460, false) >= 10);
         check("only one highlight: tab focus selects tab",
                 ScrollLogic.tabFocusSelects(1, 0)
                 && !ScrollLogic.tabFocusSelects(0, 0)

@@ -1207,6 +1207,12 @@ public class MainActivity extends Activity {
         // mirroring this header; works with no IPTV account at all.
         Button quranTab = headerBtn("Quran");
         quranTabBtn = quranTab;
+        // Same font/highlight as the other tabs when unselected
+        // (paintTabs only covers Live/Movies/Series).
+        quranTab.setBackground(Ui.pillBg(this, false));
+        quranTab.setTextSize(ScrollLogic.tabSp());
+        quranTab.setTypeface(android.graphics.Typeface.DEFAULT);
+        quranTab.setTextColor(Ui.DIM);
         quranTab.setNextFocusDownId(idCatSearch);
         quranTab.setOnFocusChangeListener((v, has) -> {
             if (has && ScrollLogic.tabFocusSelects(3, tab,
@@ -1307,7 +1313,7 @@ public class MainActivity extends Activity {
         FrameLayout searchBox = searchFieldBox(search, idSort, idItemList);
         searchRow.addView(searchBox, new LinearLayout.LayoutParams(0,
                 Ui.dp(this, 38), 1f));
-        countLabel = Ui.text(this, "", 13, Ui.DIM, false);
+        countLabel = Ui.text(this, "", ScrollLogic.countSp(), Ui.DIM, false);
         countLabel.setSingleLine(true);
         countLabel.setMaxLines(1);
         countLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -1338,7 +1344,7 @@ public class MainActivity extends Activity {
         // category column), single line so refresh updates never
         // reflow the body mid-scroll. Transient messages (Loading
         // category, Opening, errors) also land here.
-        status = Ui.text(this, "Loading…", 12, Ui.DIM, false);
+        status = Ui.text(this, "Loading…", ScrollLogic.statusSp(), Ui.DIM, false);
         status.setSingleLine(true);
         status.setMaxLines(1);
         status.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -2211,7 +2217,7 @@ public class MainActivity extends Activity {
             b.setBackground(Ui.pillBg(this, i == tab));
             // Same size selected/unselected (v0.9.9 height fix):
             // selection is accent fill + weight only, never taller.
-            b.setTextSize(13);
+            b.setTextSize(ScrollLogic.tabSp());
             b.setTypeface(i == tab
                     ? android.graphics.Typeface.DEFAULT_BOLD
                     : android.graphics.Typeface.DEFAULT);
@@ -3896,7 +3902,7 @@ public class MainActivity extends Activity {
         android.widget.ImageView img;
         TextView initial, title, meta;
         Item current; int appliedW = -1, appliedH = -1, appliedLogo = -1; int pos;
-        float appliedScale = -1;
+        float appliedScale = -1; int appliedCols = -1;
     }
     private static final class CatHolder {
         LinearLayout row; TextView name, count; int pos;
@@ -4066,10 +4072,10 @@ public class MainActivity extends Activity {
                     frlp.gravity = Gravity.CENTER_HORIZONTAL;
                     h.frame.setLayoutParams(frlp);
                 }
-                if (h.appliedScale != sc) {
-                    h.appliedScale = sc;
-                    h.title.setTextSize((cols >= 7 ? 11 : cols >= 6 ? 12 : 14) * sc);
-                    h.meta.setTextSize((cols >= 6 ? 10 : 12) * sc);
+                if (h.appliedScale != sc || h.appliedCols != cols) {
+                    h.appliedScale = sc; h.appliedCols = cols;
+                    h.title.setTextSize(ScrollLogic.gridTitleSp(cols) * sc);
+                    h.meta.setTextSize(ScrollLogic.gridMetaSp(cols) * sc);
                     h.initial.setTextSize(34 * sc);
                 }
                 String nm = it.name == null ? "" : it.name.trim();
@@ -4233,7 +4239,7 @@ public class MainActivity extends Activity {
                             Ui.dp(getContext(), 12), Ui.dp(getContext(), 6));
                     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
-                            scaledDp(29));
+                            scaledDp(ScrollLogic.catRowDp()));
                     lp.bottomMargin = Ui.dp(getContext(), 2);
                     h.row.setLayoutParams(lp);
                     h.row.setTag(h);
@@ -4282,10 +4288,10 @@ public class MainActivity extends Activity {
                 float sc = uiScale();
                 if (h.appliedScale != sc) {
                     h.appliedScale = sc;
-                    h.name.setTextSize(11.5f * sc);
-                    h.count.setTextSize(10 * sc);
+                    h.name.setTextSize(ScrollLogic.catNameSp() * sc);
+                    h.count.setTextSize(ScrollLogic.catCountSp() * sc);
                     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT, scaledDp(29));
+                            ViewGroup.LayoutParams.MATCH_PARENT, scaledDp(ScrollLogic.catRowDp()));
                     lp.bottomMargin = Ui.dp(getContext(), 2);
                     h.row.setLayoutParams(lp);
                 }
@@ -4434,13 +4440,14 @@ public class MainActivity extends Activity {
                     // at Size L on 1080p, more at M/S. Title
                     // 12.5sp at M (L~15sp), still couch-readable.
                     LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT, scaledDp(34));
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            scaledDp(ScrollLogic.listRowDp()));
                     rlp.bottomMargin = Ui.dp(getContext(), 2);
                     h.row.setLayoutParams(rlp);
                     h.thumb.setLayoutParams(new LinearLayout.LayoutParams(
                             scaledDp(26), scaledDp(26)));
-                    h.title.setTextSize(12.5f * sc);
-                    h.meta.setTextSize(10 * sc);
+                    h.title.setTextSize(ScrollLogic.listTitleSp() * sc);
+                    h.meta.setTextSize(ScrollLogic.listMetaSp() * sc);
                     h.initial.setTextSize(13 * sc);
                 }
                 String num = tab == 0 && !searchActive
@@ -6577,6 +6584,7 @@ public class MainActivity extends Activity {
             final int t = i;
             Button btn = headerBtn(tabs[i]);
             btn.setNextFocusDownId(idCatSearch);
+            btn.setTextSize(ScrollLogic.tabSp());
             btn.setBackground(Ui.pillBg(this, t == 3));
             btn.setTextColor(t == 3 ? Ui.ON_ACCENT : Ui.DIM);
             btn.setTypeface(t == 3
@@ -6669,7 +6677,7 @@ public class MainActivity extends Activity {
                 idItemList);
         searchRow.addView(searchBox, new LinearLayout.LayoutParams(0,
                 Ui.dp(this, 38), 1f));
-        quranCount = Ui.text(this, "", 13, Ui.DIM, false);
+        quranCount = Ui.text(this, "", ScrollLogic.countSp(), Ui.DIM, false);
         quranCount.setSingleLine(true);
         quranCount.setEllipsize(android.text.TextUtils.TruncateAt.END);
         quranCount.setGravity(Gravity.CENTER_VERTICAL);
@@ -6692,7 +6700,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         srlp.topMargin = Ui.dp(this, 8);
         root.addView(searchRow, srlp);
-        quranStatus = Ui.text(this, "Loading MP3Quran…", 12.5f, Ui.DIM,
+        quranStatus = Ui.text(this, "Loading MP3Quran…", ScrollLogic.statusSp(), Ui.DIM,
                 false);
         quranStatus.setSingleLine(true);
         quranStatus.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -6711,11 +6719,19 @@ public class MainActivity extends Activity {
         quranDetailBar.setBackground(Ui.round(this, Ui.SURF, Ui.LINE, 10));
         quranDetailBar.setPadding(Ui.dp(this, 14), Ui.dp(this, 4),
                 Ui.dp(this, 8), Ui.dp(this, 4));
-        quranDetailTitle = Ui.text(this, "", 13, Ui.TXT, true);
+        quranDetailTitle = Ui.text(this, "", ScrollLogic.listTitleSp(), Ui.TXT, true);
         // Two lines max, never clipped by the bar (header truncation,
         // Ahmed): Arabic title + recitation label stay readable.
         quranDetailTitle.setMaxLines(1);
-        quranDetailTitle.setIncludeFontPadding(false);
+        // Arabic title first: font padding on (Naskh metrics
+        // must not clip), start gravity + end padding so the
+        // name never runs under the Favourite button / edge.
+        quranDetailTitle.setIncludeFontPadding(true);
+        quranDetailTitle.setGravity(Gravity.CENTER_VERTICAL
+                | Gravity.START);
+        quranDetailTitle.setPadding(0, 0, Ui.dp(this, 12), 0);
+        quranDetailTitle.setTextDirection(
+                View.TEXT_DIRECTION_FIRST_STRONG);
         quranDetailTitle.setEllipsize(
                 android.text.TextUtils.TruncateAt.END);
         quranDetailTitle.setTypeface(Ui.quranFont(this, true));
@@ -7294,18 +7310,18 @@ public class MainActivity extends Activity {
                     row.setLayoutParams(
                             new android.widget.AbsListView.LayoutParams(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
-                                    scaledDp(33)));
+                                    scaledDp(ScrollLogic.catRowDp())));
                     name.setIncludeFontPadding(false);
                     count.setIncludeFontPadding(false);
                     name.setTypeface(Ui.quranFont(getContext(),
                             sel));
-                    name.setTextSize(12.5f * uiScale());
+                    name.setTextSize(ScrollLogic.catNameSp() * uiScale());
                     name.setTextColor(sel ? Ui.TXT : Ui.DIM);
                     name.setTypeface(sel
                             ? android.graphics.Typeface.DEFAULT_BOLD
                             : android.graphics.Typeface.DEFAULT);
                     setTextIfChanged(name, c[0]);
-                    count.setTextSize(12 * uiScale());
+                    count.setTextSize(ScrollLogic.catCountSp() * uiScale());
                     setTextIfChanged(count, c[3]);
                     return row;
                 }
@@ -7802,59 +7818,84 @@ public class MainActivity extends Activity {
 
     private View quranRowView(QRow r, int pos, View convert,
             boolean grid) {
-        // v0.9.24 RADICAL: ONE TextView, two spanned lines,
-        // wrap-content height. The old LinearLayout+2 TextViews
-        // with fixed child heights + centre gravity clipped the
-        // Arabic title out on Ahmed's box in every version
-        // 0.9.18-0.9.23 (only the Latin sub-line showed). A single
-        // view cannot clip its first line: the row grows to fit.
-        TextView row;
-        if (convert instanceof TextView
-                && "quran-row".equals(convert.getTag())) {
-            row = (TextView) convert;
+        // Title FIRST, sub second (Ahmed: Arabic reciter name
+        // clipped at the right edge). Title+sub in ONE ellipsized
+        // line let the long Latin sub eat the Arabic title.
+        // Same layout as Live/Movies/Series rows: title measured
+        // first at its full width (wrap-content, unweighted),
+        // sub gets only the remaining width and ellipsizes.
+        // No fixed child heights: wrap-content + font padding,
+        // so Arabic metrics grow the row instead of clipping
+        // (the v0.9.18-0.9.23 failure was fixed heights).
+        LinearLayout row;
+        TextView titleV, subV;
+        if (convert instanceof LinearLayout
+                && convert.getTag() instanceof TextView[]) {
+            row = (LinearLayout) convert;
+            TextView[] h = (TextView[]) convert.getTag();
+            titleV = h[0]; subV = h[1];
         } else {
-            row = new TextView(this);
-            row.setTag("quran-row");
+            row = new LinearLayout(this);
             row.setBackground(Ui.focusBg(this));
             row.setPadding(Ui.dp(this, 14), Ui.dp(this, 4),
                     Ui.dp(this, 14), Ui.dp(this, 4));
-            row.setIncludeFontPadding(true);
-            row.setMaxLines(2);
-            row.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            row.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
-            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setDescendantFocusability(
+                    ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+            titleV = new TextView(this);
+            titleV.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            titleV.setIncludeFontPadding(true);
+            titleV.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            titleV.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
+            subV = new TextView(this);
+            subV.setTextColor(Ui.DIM);
+            subV.setSingleLine(true);
+            subV.setIncludeFontPadding(true);
+            subV.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            subV.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
+            row.addView(titleV);
+            row.addView(subV);
+            row.setTag(new TextView[]{titleV, subV});
         }
-        float sc = Math.min(uiScale(), 1.05f);
+        titleV.setClickable(false); titleV.setFocusable(false);
+        subV.setClickable(false); subV.setFocusable(false);
+        float sc = uiScale(); // same S/M/L scale as other tabs
         String title = QuranLogic.dedupeNumberLabel(
                 r.title == null || r.title.isEmpty() ? r.sub : r.title);
         String sub = r.sub == null ? "" : r.sub;
-        android.text.SpannableStringBuilder b =
-                new android.text.SpannableStringBuilder(title);
-        b.setSpan(new android.text.style.RelativeSizeSpan(1.08f),
-                0, title.length(),
-                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        b.setSpan(new android.text.style.StyleSpan(
-                android.graphics.Typeface.BOLD), 0, title.length(),
-                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        b.setSpan(new android.text.style.ForegroundColorSpan(
-                r.dim ? Ui.FAINT : Ui.TXT), 0, title.length(),
-                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        if (!sub.isEmpty() && !sub.equals(title)) {
-            // Inline sub (one line list): two lines made only
-            // ~5 rows/screen on Ahmed's box (v0.9.24 screenshot).
-            b.append(grid ? "\n" : "  \u00b7  ").append(sub);
-            b.setSpan(new android.text.style.RelativeSizeSpan(0.82f),
-                    title.length() + (grid ? 1 : 5), b.length(),
-                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            b.setSpan(new android.text.style.ForegroundColorSpan(
-                    Ui.DIM), title.length() + 1, b.length(),
-                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        }
-        row.setText(b);
-        row.setMaxLines(grid ? 2 : 1);
-        row.setTextSize((grid ? 13f : 13.5f) * sc);
-        row.setTypeface(android.graphics.Typeface.DEFAULT);
-        row.setMinHeight(scaledDp(ScrollLogic.quranRowMinDp(grid)));
+        if (sub.equals(title)) sub = "";
+        row.setOrientation(grid ? LinearLayout.VERTICAL
+                : LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        // Title: full desired width first; only ellipsizes if it
+        // alone is wider than the whole row.
+        titleV.setLayoutParams(grid
+                ? new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT)
+                : new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
+        titleV.setMaxLines(grid ? 2 : 1);
+        titleV.setTextColor(r.dim ? Ui.FAINT : Ui.TXT);
+        titleV.setTextSize(ScrollLogic.quranRowBaseSp(grid,
+                quranCols()) * ScrollLogic.quranTitleSpan() * sc);
+        setTextIfChanged(titleV, title);
+        // Sub: remaining width only, ellipsized before title.
+        LinearLayout.LayoutParams slp = grid
+                ? new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT)
+                : new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        if (!grid) slp.leftMargin = Ui.dp(this, 12);
+        subV.setLayoutParams(slp);
+        subV.setVisibility(sub.isEmpty() ? View.GONE : View.VISIBLE);
+        subV.setTextSize(ScrollLogic.quranRowBaseSp(grid,
+                quranCols()) * ScrollLogic.quranSubSpan(grid,
+                quranCols()) * sc);
+        setTextIfChanged(subV,
+                grid || sub.isEmpty() ? sub : "\u00b7  " + sub);
+        row.setMinimumHeight(scaledDp(ScrollLogic.quranRowMinDp(grid)));
         row.setLayoutParams(new android.widget.AbsListView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));

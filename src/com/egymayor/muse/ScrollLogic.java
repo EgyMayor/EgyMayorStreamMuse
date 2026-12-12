@@ -102,10 +102,53 @@ public final class ScrollLogic {
     public static boolean mayMoveCategorySelection(boolean hasFocus) {
         return hasFocus;
     }
-    /** Quran row height (dp, unscaled) that always fits the
-     *  Naskh Arabic title + Latin sub-line without clipping. */
-    public static int quranRowDp(boolean grid) { return grid ? 52 : 40; }
-    public static int quranTitleDp() { return 22; }
+    // ---- ONE type scale for every tab (Ahmed v0.9.29: "Font
+    // size in Quran not same like other tabs"). Quran had its
+    // own larger sizes (categories 12.5/12sp in 33dp rows, list
+    // title ~14.6sp, status 12.5sp) vs Live/Movies/Series
+    // (11.5/10sp in 29dp, title 12.5sp, status 12sp). Both
+    // screens now read these constants, so they cannot drift.
+    // All sp values are at Size M (uiScale 1.0); S/L multiply
+    // by the same uiScale on every tab, Quran included (no
+    // Quran-only scale cap). Arabic stays visible: the Quran
+    // row is still ONE wrap-content TextView with font padding,
+    // so it grows past the minimum instead of clipping. ----
+    /** Section tab label (Live/Movies/Series/Quran), selected
+     *  or not, on home AND Quran screens. Was: home tabs
+     *  repainted 13sp, Quran tab left at header 12.5sp bold. */
+    public static float tabSp() { return 13f; }
+    public static float listTitleSp() { return 12.5f; }
+    public static float listMetaSp() { return 10f; }
+    public static float catNameSp() { return 11.5f; }
+    public static float catCountSp() { return 10f; }
+    public static float statusSp() { return 12f; }
+    public static float countSp() { return 13f; }
+    public static int catRowDp() { return 29; }
+    public static int listRowDp() { return 34; }
+    /** Grid title/meta by column count, same on every tab. */
+    public static float gridTitleSp(int cols) {
+        return cols >= 7 ? 11f : cols >= 6 ? 12f : 14f;
+    }
+    public static float gridMetaSp(int cols) {
+        return cols >= 6 ? 10f : 12f;
+    }
+    /** Quran row base size: title span is 1.0x of this, sub span
+     *  is meta/title, so rendered sizes equal the home list /
+     *  grid title+meta exactly. */
+    public static float quranRowBaseSp(boolean grid, int cols) {
+        return grid ? gridTitleSp(cols) : listTitleSp();
+    }
+    public static float quranTitleSpan() { return 1f; }
+    public static float quranSubSpan(boolean grid, int cols) {
+        float meta = grid ? gridMetaSp(cols) : listMetaSp();
+        return meta / quranRowBaseSp(grid, cols);
+    }
+    /** Quran row height (dp, unscaled): same minimum as the
+     *  home list row; wrap-content grows for Arabic metrics. */
+    public static int quranRowDp(boolean grid) {
+        return grid ? 46 : listRowDp();
+    }
+    public static int quranTitleDp() { return 17; }
     public static int quranSubDp() { return 14; }
     /** v0.9.24 radical row: ONE TextView, two spanned lines,
      *  wrap-content height. No child views, no fixed child
@@ -113,10 +156,10 @@ public final class ScrollLogic {
      *  of a fixed row (Ahmed: Arabic missing, v0.9.18-0.9.23). */
     public static boolean quranSingleViewRow() { return true; }
     public static int quranRowMinDp(boolean grid) {
-        return grid ? 52 : 40;
+        return quranRowDp(grid);
     }
-    /** v0.9.26 slim: one-line list row (title + inline sub),
-     *  40dp at M / ~49dp at L => 10+ rows per screen. */
+    /** One-line list row (title + inline sub), same 34dp
+     *  minimum as Live/Movies/Series list rows. */
     public static int quranRowsPerScreen(int viewportDp, boolean grid) {
         return viewportDp / Math.max(1, quranRowMinDp(grid) + 2);
     }
