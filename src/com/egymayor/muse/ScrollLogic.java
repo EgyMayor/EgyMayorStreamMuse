@@ -104,9 +104,21 @@ public final class ScrollLogic {
     }
     /** Quran row height (dp, unscaled) that always fits the
      *  Naskh Arabic title + Latin sub-line without clipping. */
-    public static int quranRowDp(boolean grid) { return grid ? 104 : 78; }
-    public static int quranTitleDp() { return 36; }
-    public static int quranSubDp() { return 24; }
+    public static int quranRowDp(boolean grid) { return grid ? 88 : 64; }
+    public static int quranTitleDp() { return 34; }
+    public static int quranSubDp() { return 20; }
+    /** AdapterView row rule (Ahmed v0.9.20, whole-app audit):
+     *  a row child may be clickable ONLY when it carries its own
+     *  direct click listener. Clickable-without-listener rows
+     *  (themed dialog CheckedTextViews, season/episode rows)
+     *  swallowed mouse/touch clicks so onItemClick never fired:
+     *  surah resume, Continue surahs, episodes, all menus. */
+    public static boolean rowClickable(boolean hasDirectListener) {
+        return hasDirectListener;
+    }
+    /** Dialog list rows never carry a direct listener (the
+     *  AlertController owns it), so they are never clickable. */
+    public static boolean dialogRowClickable() { return false; }
 
     /** Paging should load the next page before the user reaches
      *  the end of the loaded window. */

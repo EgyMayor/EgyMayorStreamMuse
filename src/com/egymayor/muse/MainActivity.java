@@ -1074,9 +1074,11 @@ public class MainActivity extends Activity {
      *  ten text-labelled controls fit one row at 1080p. */
     private Button headerBtn(String label) {
         Button b = Ui.button(this, label);
-        b.setTextSize(13);
-        b.setPadding(Ui.dp(this, 8), Ui.dp(this, 6),
-                Ui.dp(this, 8), Ui.dp(this, 6));
+        b.setTextSize(12.5f);
+        b.setPadding(Ui.dp(this, 6), Ui.dp(this, 4),
+                Ui.dp(this, 6), Ui.dp(this, 4));
+        b.setMinHeight(Ui.dp(this, 34));
+        b.setMinimumHeight(Ui.dp(this, 34));
         return b;
     }
 
@@ -1085,7 +1087,7 @@ public class MainActivity extends Activity {
      *  ellipsise only on very narrow (phone portrait) screens. */
     private LinearLayout.LayoutParams barLp(float weight, int leftDp) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                0, Ui.dp(this, 38), weight);
+                0, Ui.dp(this, 34), weight);
         lp.leftMargin = Ui.dp(this, leftDp);
         return lp;
     }
@@ -1184,7 +1186,7 @@ public class MainActivity extends Activity {
             if (store.accounts().isEmpty()) showLogin();
             else accountSwitcher();
         });
-        bar.addView(acctBtn, barLp(2.0f, 6));
+        bar.addView(acctBtn, barLp(1.8f, 6));
         Button refresh = headerBtn("Refresh");
         refresh.setNextFocusDownId(idSearch);
         refresh.setOnClickListener(v -> loadCatalogue(true));
@@ -1207,13 +1209,13 @@ public class MainActivity extends Activity {
         gridBtn.setId(View.generateViewId());
         gridBtn.setNextFocusDownId(idItemList);
         gridBtn.setOnClickListener(v -> sizeColsDialog(false));
-        bar.addView(gridBtn, barLp(2.65f, 6));
+        bar.addView(gridBtn, barLp(2.4f, 6));
         sortBtn = headerBtn(sortLabel());
         sortBtn.setId(idSort);
         sortBtn.setContentDescription(sortLabel());
         sortBtn.setNextFocusDownId(idItemList);
         sortBtn.setOnClickListener(v -> sortDialog());
-        bar.addView(sortBtn, barLp(1.75f, 6));
+        bar.addView(sortBtn, barLp(2.1f, 6));
         // Settings is the LAST button in row 1 (Ahmed), far right.
         Button settings = headerBtn("Settings");
         settings.setNextFocusDownId(idSearch);
@@ -1367,16 +1369,19 @@ public class MainActivity extends Activity {
         previewBox.addView(previewSurface, new android.widget.FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER));
-        previewTitle = Ui.text(this, "", 15, Ui.TXT, true);
+        previewTitle = Ui.text(this, "", 12, Ui.TXT, true);
         previewTitle.setSingleLine(true);
         previewTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         previewTitle.setBackground(Ui.scrim(true));
-        previewTitle.setPadding(Ui.dp(this, 16), Ui.dp(this, 10),
-                Ui.dp(this, 16), Ui.dp(this, 22));
+        previewTitle.setPadding(Ui.dp(this, 10), Ui.dp(this, 6),
+                Ui.dp(this, 10), Ui.dp(this, 14));
         previewBox.addView(previewTitle, new android.widget.FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
-        previewMute = Ui.button(this, previewMuted ? "Unmute" : "Mute");
+        previewMute = headerBtn(previewMuted ? "Unmute" : "Mute");
+        previewMute.setTextSize(11);
+        previewMute.setMinHeight(Ui.dp(this, 28));
+        previewMute.setMinimumHeight(Ui.dp(this, 28));
         previewMute.setOnClickListener(v -> {
             previewMuted = !previewMuted;
             if (previewPlayer != null)
@@ -1384,21 +1389,24 @@ public class MainActivity extends Activity {
             previewMute.setText(previewMuted ? "Unmute" : "Mute");
             // No startPreview: toggling sound must not restart it.
         });
-        Button previewFull = Ui.button(this, "Fullscreen");
+        Button previewFull = headerBtn("Fullscreen");
+        previewFull.setTextSize(11);
+        previewFull.setMinHeight(Ui.dp(this, 28));
+        previewFull.setMinimumHeight(Ui.dp(this, 28));
         previewFull.setOnClickListener(v -> previewToFullscreen());
         android.widget.FrameLayout.LayoutParams mub =
                 new android.widget.FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Ui.dp(this, 28),
                         Gravity.BOTTOM | Gravity.END);
-        mub.rightMargin = Ui.dp(this, 12); mub.bottomMargin = Ui.dp(this, 12);
+        mub.rightMargin = Ui.dp(this, 8); mub.bottomMargin = Ui.dp(this, 8);
         previewBox.addView(previewMute, mub);
         android.widget.FrameLayout.LayoutParams fub =
                 new android.widget.FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Ui.dp(this, 28),
                         Gravity.BOTTOM | Gravity.START);
-        fub.leftMargin = Ui.dp(this, 12); fub.bottomMargin = Ui.dp(this, 12);
+        fub.leftMargin = Ui.dp(this, 8); fub.bottomMargin = Ui.dp(this, 8);
         previewBox.addView(previewFull, fub);
         previewBox.setFocusable(true);
         previewBox.setOnClickListener(v -> previewToFullscreen());
@@ -1412,8 +1420,7 @@ public class MainActivity extends Activity {
             }
             return false;
         });
-        previewTitle.setText("Select a channel to preview"
-                + "  ·  OK / click again for fullscreen");
+        previewTitle.setText("Select a channel to preview");
         rightCol.addView(itemList, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         itemGrid = new android.widget.GridView(this);
@@ -1479,9 +1486,8 @@ public class MainActivity extends Activity {
         previewCol.addView(previewBox, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, previewHdp)));
         TextView previewHint = Ui.text(this,
-                "First press previews here. Press the same channel again,\n"
-                + "or Fullscreen / Enter on the picture, for fullscreen.",
-                12, Ui.FAINT, false);
+                "Press same channel again for fullscreen.",
+                10.5f, Ui.FAINT, false);
         LinearLayout.LayoutParams phlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         phlp.topMargin = Ui.dp(this, 8);
@@ -2098,6 +2104,7 @@ public class MainActivity extends Activity {
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             Ui.dp(getContext(), 132)));
                 }
+                t.setClickable(false); t.setFocusable(false);
                 setTextIfChanged(t, getItem(pos));
                 return t;
             }
@@ -4088,15 +4095,6 @@ public class MainActivity extends Activity {
                     h.star = new TextView(getContext());
                     h.star.setTextColor(Ui.GOLD); h.star.setTextSize(16);
                     h.row.addView(h.star);
-                    h.menu = new TextView(getContext());
-                    h.menu.setText("\u22ee"); h.menu.setTextColor(Ui.DIM);
-                    h.menu.setTextSize(18);
-                    h.menu.setGravity(Gravity.CENTER);
-                    h.menu.setPadding(Ui.dp(getContext(), 10), Ui.dp(getContext(), 6),
-                            Ui.dp(getContext(), 2), Ui.dp(getContext(), 6));
-                    h.menu.setBackground(Ui.pillBg(getContext(), false));
-                    h.menu.setFocusable(false);
-                    h.row.addView(h.menu);
                     h.row.setTag(h);
                     // Listeners wired once; they read holder.current.
                     h.row.setOnHoverListener((v, e) -> {
@@ -4111,9 +4109,6 @@ public class MainActivity extends Activity {
                     h.row.setOnContextClickListener(v -> {
                         if (h.current != null) itemMenu(h.current);
                         return true;
-                    });
-                    h.menu.setOnClickListener(v -> {
-                        if (h.current != null) itemMenu(h.current);
                     });
                 }
                 Item it = getItem(pos);
@@ -4470,6 +4465,8 @@ public class MainActivity extends Activity {
 
         final int[] currentSeason = {initialSeason};
         final List<Item> shownEps = new ArrayList<>();
+        final Runnable[] bindEpisodesRef = new Runnable[1];
+        final AlertDialog[] dialogRef = new AlertDialog[1];
         ArrayAdapter<String> seasonAdapter =
                 new ArrayAdapter<String>(this,
                         android.R.layout.simple_list_item_1,
@@ -4491,6 +4488,11 @@ public class MainActivity extends Activity {
                         + "  ·  " + list.size()
                         + (watched > 0 ? "  ·  ✓ " + watched : ""));
                 row.setChecked(sn == currentSeason[0]);
+                final int spos = pos;
+                row.setOnClickListener(v -> {
+                    currentSeason[0] = seasons.get(spos);
+                    bindEpisodesRef[0].run();
+                });
                 return row;
             }
         };
@@ -4518,6 +4520,9 @@ public class MainActivity extends Activity {
                                 (resume / 1000) % 60) : "")
                         + (playing ? "  ·  continue" : ""));
                 row.setChecked(playing);
+                final int epos = pos;
+                row.setOnClickListener(v ->
+                        openEpisode(dialogRef[0], shownEps, all, epos));
                 return row;
             }
         };
@@ -4525,8 +4530,11 @@ public class MainActivity extends Activity {
 
         AlertDialog dialog = Ui.dialog(this).setView(root)
                 .setNegativeButton("Close", null).create();
+        dialogRef[0] = dialog;
+        seasonList.setItemsCanFocus(false);
+        episodeList.setItemsCanFocus(false);
 
-        Runnable[] bindEpisodes = new Runnable[1];
+        Runnable[] bindEpisodes = bindEpisodesRef;
         bindEpisodes[0] = () -> {
             int sn = currentSeason[0];
             List<Item> list = dedupePage(bySeason.getOrDefault(sn,
@@ -4566,13 +4574,8 @@ public class MainActivity extends Activity {
             @Override public void onNothingSelected(
                     android.widget.AdapterView<?> p) { }
         });
-        episodeList.setOnItemClickListener((p, v, pos, id) -> {
-            if (pos < 0 || pos >= shownEps.size()) return;
-            dialog.dismiss();
-            // Siblings = full episode list, so next-episode
-            // crosses season boundaries.
-            play(shownEps.get(pos), all);
-        });
+        episodeList.setOnItemClickListener((p, v, pos, id) ->
+                openEpisode(dialog, shownEps, all, pos));
         int seasonPos = Math.max(0, seasons.indexOf(initialSeason));
         seasonList.setSelection(seasonPos);
         bindEpisodes[0].run();
@@ -4584,8 +4587,35 @@ public class MainActivity extends Activity {
         });
     }
 
+    private long lastEpisodeOpenAt;
+    private String lastEpisodeOpenKey = "";
+    /** Open an episode from direct row click (mouse/touch) or
+     *  ListView item click (D-pad OK). Never silent. */
+    private void openEpisode(AlertDialog dialog,
+            List<Item> shownEps, List<Item> all, int pos) {
+        if (pos < 0 || pos >= shownEps.size()) {
+            Toast.makeText(this, "Episodes still loading — try again",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Item ep = shownEps.get(pos);
+        long now = System.currentTimeMillis();
+        if (now - lastEpisodeOpenAt < 400
+                && ep.key().equals(lastEpisodeOpenKey)) return;
+        lastEpisodeOpenAt = now;
+        lastEpisodeOpenKey = ep.key();
+        if (dialog != null) dialog.dismiss();
+        Toast.makeText(this, "Opening " + ep.name + "…",
+                Toast.LENGTH_SHORT).show();
+        // Siblings = full episode list, so next-episode crosses
+        // season boundaries.
+        play(ep, all);
+    }
+
     /** Themed season/episode row: clear text, accent checked fill
-     *  + ring, 48dp clickable target, never focusable itself. */
+     *  + ring, 48dp target, never focusable itself. Clickable
+     *  ONLY with the direct listener set in getView (v0.9.20:
+     *  clickable-without-listener swallowed mouse clicks). */
     private android.widget.CheckedTextView episodeRowView(
             View convert) {
         android.widget.CheckedTextView row;
@@ -4673,6 +4703,19 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Category label for the player Channels dialog pane. */
+    private String catLabelFor(Item it) {
+        if (it != null && it.cat != null && !it.cat.isEmpty()) {
+            for (List<Cat> list : catsCache.values())
+                for (Cat c : list)
+                    if (it.cat.equals(c.id)) return c.name;
+            for (Cat c : shownCats)
+                if (it.cat.equals(c.id)) return c.name;
+        }
+        String cur = currentSelectionLabel();
+        return cur == null || cur.isEmpty() ? "All" : cur;
+    }
+
     private void playInternal(Item it, List<Item> siblings) {
         // Fast click path: decrypt/parse accounts ONCE into a map.
         // accountFor() re-decrypts the whole account list on every
@@ -4680,7 +4723,7 @@ public class MainActivity extends Activity {
         // was pure click-to-player latency on every channel press.
         java.util.Map<String, Account> byId = new java.util.HashMap<>();
         for (Account a : store.accounts()) byId.put(a.id, a);
-        ArrayList<String> urls = new ArrayList<>(), names = new ArrayList<>(), keys = new ArrayList<>();
+        ArrayList<String> urls = new ArrayList<>(), names = new ArrayList<>(), keys = new ArrayList<>(), cats = new ArrayList<>();
         int start = -1;
         List<Item> all = siblings == null ? new ArrayList<>() : siblings;
         for (Item s : all) {
@@ -4691,7 +4734,7 @@ public class MainActivity extends Activity {
                     : a == null ? "" : new Api(a).streamUrl(s);
             if (url == null || url.isEmpty()) continue;
             if (s.key().equals(it.key())) start = urls.size();
-            urls.add(url); names.add(s.name); keys.add(s.key());
+            urls.add(url); names.add(s.name); keys.add(s.key()); cats.add(catLabelFor(s));
         }
         if (start < 0) { // clicked item must always be playable
             Account a = byId.containsKey(it.acctId) ? byId.get(it.acctId) : acct;
@@ -4702,13 +4745,14 @@ public class MainActivity extends Activity {
                         + " (account missing?)", null);
                 return;
             }
-            urls.add(0, url); names.add(0, it.name); keys.add(0, it.key());
+            urls.add(0, url); names.add(0, it.name); keys.add(0, it.key()); cats.add(0, catLabelFor(it));
             start = 0;
         }
         Intent i = new Intent(this, PlayerActivity.class);
         i.putStringArrayListExtra("urls", urls);
         i.putStringArrayListExtra("names", names);
         i.putStringArrayListExtra("keys", keys);
+        i.putStringArrayListExtra("cats", cats);
         i.putExtra("start", start);
         i.putExtra("live", it.kind == 0);
         i.putExtra("kind", it.kind);
@@ -5524,6 +5568,9 @@ public class MainActivity extends Activity {
                                 Ui.dp(getContext(), cardHdp)));
                 title.setTextSize(titleSp);
                 value.setTextSize(titleSp - 1);
+                card.setClickable(false); card.setFocusable(false);
+                title.setClickable(false); title.setFocusable(false);
+                value.setClickable(false); value.setFocusable(false);
                 String label = getItem(pos);
                 int colon = label.indexOf(": ");
                 if (colon > 0) {
@@ -6228,7 +6275,7 @@ public class MainActivity extends Activity {
             if (store.accounts().isEmpty()) showLogin();
             else quranAccountSwitcher(acctB);
         });
-        bar.addView(acctB, barLp(2.0f, 6));
+        bar.addView(acctB, barLp(1.8f, 6));
         Button refresh = headerBtn("Refresh");
         refresh.setNextFocusDownId(idSearch);
         refresh.setOnClickListener(v -> quranFetch(true));
@@ -6246,12 +6293,12 @@ public class MainActivity extends Activity {
         quranColsBtn = headerBtn(quranSizeColsLabel());
         quranColsBtn.setNextFocusDownId(idItemList);
         quranColsBtn.setOnClickListener(v -> sizeColsDialog(true));
-        bar.addView(quranColsBtn, barLp(2.65f, 6));
+        bar.addView(quranColsBtn, barLp(2.4f, 6));
         quranSortBtn = headerBtn(quranSortLabel());
         quranSortBtn.setId(idSort);
         quranSortBtn.setNextFocusDownId(idItemList);
         quranSortBtn.setOnClickListener(v -> quranSortDialog());
-        bar.addView(quranSortBtn, barLp(1.75f, 6));
+        bar.addView(quranSortBtn, barLp(2.1f, 6));
         Button settings = headerBtn("Settings");
         settings.setNextFocusDownId(idSearch);
         settings.setOnClickListener(v -> settingsDialog());
@@ -7410,17 +7457,23 @@ public class MainActivity extends Activity {
             row.setOrientation(LinearLayout.VERTICAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setBackground(Ui.focusBg(this));
-            row.setPadding(Ui.dp(this, 16), Ui.dp(this, 6),
-                    Ui.dp(this, 16), Ui.dp(this, 6));
+            row.setClipChildren(false);
+            row.setClipToPadding(false);
+            row.setPadding(Ui.dp(this, 16), Ui.dp(this, 4),
+                    Ui.dp(this, 16), Ui.dp(this, 4));
             title = new TextView(this);
             title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
             title.setSingleLine(true);
-            title.setIncludeFontPadding(false);
+            // Font padding ON: Naskh ascent/descent overflow the
+            // em box; with it off + fixed height + centre gravity
+            // the Arabic title was pushed out and clipped
+            // (Ahmed: Arabic missing, huge empty rows).
+            title.setIncludeFontPadding(true);
             title.setEllipsize(android.text.TextUtils.TruncateAt.END);
             sub = new TextView(this);
             sub.setTextColor(Ui.DIM);
             sub.setSingleLine(true);
-            sub.setIncludeFontPadding(false);
+            sub.setIncludeFontPadding(true);
             sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
             row.addView(title);
             row.addView(sub);
@@ -7523,7 +7576,11 @@ public class MainActivity extends Activity {
     }
 
     private void quranOpenReciter(Quran.Reciter rec) {
-        if (rec == null || quranCat == null) return;
+        if (rec == null || quranCat == null) {
+            Toast.makeText(this, "Quran list still loading — try again",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
         List<Quran.Recitation> list = quranCat.byReciter.get(rec.code);
         if (list == null || list.isEmpty()) {
             Toast.makeText(this, "No recitations for " + rec.name,
@@ -7545,7 +7602,11 @@ public class MainActivity extends Activity {
 
     private void quranOpenRecitation(Quran.Recitation rc,
             boolean fromRecitations) {
-        if (rc == null) return;
+        if (rc == null) {
+            Toast.makeText(this, "Recitation still loading — try again",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
         quranRecitation = rc;
         if (quranReciter == null && quranCat != null)
             quranReciter = quranCat.reciterByCode.get(rc.reciterCode);
@@ -7565,7 +7626,11 @@ public class MainActivity extends Activity {
     }
 
     private void quranPlaySurah(Quran.Recitation rc, int surah) {
-        if (rc == null || quranCat == null) return;
+        if (rc == null || quranCat == null) {
+            Toast.makeText(this, "Surah still loading — try again",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
         String key = QuranLogic.surahKey(rc.code, surah);
         long resume = store.resume(key);
         if (resume > 0 && store.settingBool("resume_prompt", true)) {
@@ -7595,7 +7660,12 @@ public class MainActivity extends Activity {
             names.add(quranSurahName(rc, n));
             keys.add(QuranLogic.surahKey(rc.code, n));
         }
-        if (start < 0) return;
+        if (start < 0) {
+            Toast.makeText(this,
+                    "This surah is not available in this recitation.",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
         store.addHistory(keys.get(start), names.get(start),
                 QuranLogic.KIND_SURAH);
         if (quranStatus != null)
@@ -7617,7 +7687,11 @@ public class MainActivity extends Activity {
     }
 
     private void quranPlayRadio(Quran.Radio radio) {
-        if (radio == null || quranCat == null) return;
+        if (radio == null || quranCat == null) {
+            Toast.makeText(this, "Radio still loading — try again",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
         ArrayList<String> urls = new ArrayList<>(),
                 names = new ArrayList<>(), keys = new ArrayList<>();
         int start = -1;

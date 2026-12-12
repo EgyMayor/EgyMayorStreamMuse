@@ -118,7 +118,7 @@ public class PlayerActivity extends Activity {
     private int attemptsThisItem;
     private long readyMs = -1, firstFrameMs = -1;
     private Store store;
-    private ArrayList<String> urls, names, keys;
+    private ArrayList<String> urls, names, keys, cats;
     private int idx, prevIdx = -1, uaIdx, defaultUaIdx, fmtIdx;
     private boolean live, fill, readyOnce, renderedFrame, userPaused, gaveUp;
     private boolean quran;
@@ -201,6 +201,7 @@ public class PlayerActivity extends Activity {
         urls = getIntent().getStringArrayListExtra("urls");
         names = getIntent().getStringArrayListExtra("names");
         keys = getIntent().getStringArrayListExtra("keys");
+        cats = getIntent().getStringArrayListExtra("cats");
         idx = getIntent().getIntExtra("start", 0);
         live = getIntent().getBooleanExtra("live", false);
         quran = getIntent().getBooleanExtra("quran", false);
@@ -445,18 +446,30 @@ public class PlayerActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.RIGHT | Gravity.CENTER_VERTICAL));
 
-        // Left pill column (Ahmed): Previous / Next only, equal
-        // fixed width and left-aligned (wrap-content widths made
-        // them misaligned/unequal). Margin clears the brightness
-        // slider flush to the left edge (58dp wrap + 18dp gap).
-        LinearLayout leftCol = new LinearLayout(this);
-        leftCol.setOrientation(LinearLayout.VERTICAL);
-        leftCol.setGravity(Gravity.START);
+        // Final pill layout (Ahmed): -10s LEFT close next to the
+        // brightness bar; Previous / Next / +10s RIGHT close
+        // next to the volume bar. 48dp bar wrap + 6dp gap each.
+        // Seek pills hidden in Live/radio via updateSeekRow.
+        Button skL = Ui.button(this, "-10s");
+        skL.setContentDescription("Seek back 10 seconds");
+        skL.setOnClickListener(v -> { skipSeek(-10000); showBar(); });
+        skL.setOnLongClickListener(v -> {
+            skipSeek(-30000); showBar(); return true; });
+        FrameLayout.LayoutParams skLLp = new FrameLayout.LayoutParams(
+                Ui.dp(this, 84), Ui.dp(this, 44),
+                Gravity.LEFT | Gravity.CENTER_VERTICAL);
+        skLLp.leftMargin = Ui.dp(this, 54);
+        root.addView(skL, skLLp);
+        edgeL = skL;
+
+        LinearLayout rightCol = new LinearLayout(this);
+        rightCol.setOrientation(LinearLayout.VERTICAL);
+        rightCol.setGravity(Gravity.END);
         Button prevPill = Ui.button(this, "\u2039 Previous");
         prevPill.setContentDescription(live ? "Previous channel"
                 : quran ? "Previous surah" : "Previous");
         prevPill.setOnClickListener(v -> { zap(-1); showBar(); });
-        leftCol.addView(prevPill, new LinearLayout.LayoutParams(
+        rightCol.addView(prevPill, new LinearLayout.LayoutParams(
                 Ui.dp(this, 132), Ui.dp(this, 44)));
         Button nextPill = Ui.button(this, "Next \u203a");
         nextPill.setContentDescription(live ? "Next channel"
@@ -464,64 +477,36 @@ public class PlayerActivity extends Activity {
         nextPill.setOnClickListener(v -> { zap(1); showBar(); });
         LinearLayout.LayoutParams nextLp = new LinearLayout.LayoutParams(
                 Ui.dp(this, 132), Ui.dp(this, 44));
-        nextLp.topMargin = Ui.dp(this, 14);
-        leftCol.addView(nextPill, nextLp);
-        chevCol = leftCol;
-        FrameLayout.LayoutParams leftLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.LEFT | Gravity.CENTER_VERTICAL);
-        leftLp.leftMargin = Ui.dp(this, 76);
-        root.addView(leftCol, leftLp);
-
-        // Right pill column (Ahmed: "Seek to right"): -10s / +10s
-        // together on the right, NEXT TO the volume slider — right
-        // margin clears the volume wrap (58dp) with an 18dp gap,
-        // never overlapping it. Equal fixed width, right-aligned.
-        // Hidden in Live/radio (live flag) via updateSeekRow;
-        // shown for VOD and Quran surahs.
-        LinearLayout seekCol = new LinearLayout(this);
-        seekCol.setOrientation(LinearLayout.VERTICAL);
-        seekCol.setGravity(Gravity.END);
-        Button skL = Ui.button(this, "-10s");
-        skL.setContentDescription("Seek back 10 seconds");
-        skL.setOnClickListener(v -> { skipSeek(-10000); showBar(); });
-        skL.setOnLongClickListener(v -> {
-            skipSeek(-30000); showBar(); return true; });
-        seekCol.addView(skL, new LinearLayout.LayoutParams(
-                Ui.dp(this, 84), Ui.dp(this, 44)));
+        nextLp.topMargin = Ui.dp(this, 10);
+        rightCol.addView(nextPill, nextLp);
         Button skR = Ui.button(this, "+10s");
         skR.setContentDescription("Seek forward 10 seconds");
         skR.setOnClickListener(v -> { skipSeek(10000); showBar(); });
         skR.setOnLongClickListener(v -> {
             skipSeek(30000); showBar(); return true; });
         LinearLayout.LayoutParams skRLp2 = new LinearLayout.LayoutParams(
-                Ui.dp(this, 84), Ui.dp(this, 44));
-        skRLp2.topMargin = Ui.dp(this, 14);
-        seekCol.addView(skR, skRLp2);
-        edgeL = seekCol;
-        edgeR = seekCol;
-        FrameLayout.LayoutParams seekLp = new FrameLayout.LayoutParams(
+                Ui.dp(this, 132), Ui.dp(this, 44));
+        skRLp2.topMargin = Ui.dp(this, 10);
+        rightCol.addView(skR, skRLp2);
+        chevCol = rightCol;
+        edgeR = skR;
+        FrameLayout.LayoutParams rightLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        seekLp.rightMargin = Ui.dp(this, 76);
-        root.addView(seekCol, seekLp);
+        rightLp.rightMargin = Ui.dp(this, 54);
+        root.addView(rightCol, rightLp);
 
-        // D-pad focus between the pill columns: Up/Down within a
-        // column, Left/Right across to the other column.
         prevPill.setId(View.generateViewId());
         nextPill.setId(View.generateViewId());
         skL.setId(View.generateViewId());
         skR.setId(View.generateViewId());
         prevPill.setNextFocusDownId(nextPill.getId());
         nextPill.setNextFocusUpId(prevPill.getId());
-        prevPill.setNextFocusRightId(skL.getId());
-        nextPill.setNextFocusRightId(skR.getId());
-        skL.setNextFocusDownId(skR.getId());
-        skR.setNextFocusUpId(skL.getId());
-        skL.setNextFocusLeftId(prevPill.getId());
-        skR.setNextFocusLeftId(nextPill.getId());
+        nextPill.setNextFocusDownId(skR.getId());
+        skR.setNextFocusUpId(nextPill.getId());
+        skL.setNextFocusRightId(prevPill.getId());
+        prevPill.setNextFocusLeftId(skL.getId());
 
         // Big centre play/pause glyph, no circle.
         bigGlyph = Ui.text(this, "❚❚", 64, Ui.TXT, true);
@@ -2075,15 +2060,241 @@ public class PlayerActivity extends Activity {
         ui.postDelayed(seekExec, 700);
     }
 
+    /**
+     * Channels dialog (Ahmed): category pane/filter + search
+     * field with clear, current channel marked, zap on select.
+     * Mouse/remote/touch: direct row listeners + ListView item
+     * click (D-pad OK), rows never clickable-without-listener.
+     */
     private void channelListDialog() {
-        if (names == null || names.isEmpty()) return;
-        String[] opts = names.toArray(new String[0]);
-        Ui.showCyclic(Ui.dialog(this)
+        if (names == null || names.isEmpty()) {
+            Toast.makeText(this, "No channels to show",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        // Distinct categories in first-seen order + counts.
+        java.util.LinkedHashMap<String, Integer> catCounts =
+                new java.util.LinkedHashMap<>();
+        for (int i = 0; i < names.size(); i++) {
+            String c = catOf(i);
+            catCounts.put(c, catCounts.containsKey(c)
+                    ? catCounts.get(c) + 1 : 1);
+        }
+        java.util.List<String> catNames =
+                new java.util.ArrayList<>(catCounts.keySet());
+        final String[] selCat = {catOf(idx)};
+        if (!catNames.contains(selCat[0])) selCat[0] = null;
+        final java.util.List<Integer> shown =
+                new java.util.ArrayList<>();
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Ui.SURF);
+        root.setPadding(Ui.dp(this, 18), Ui.dp(this, 12),
+                Ui.dp(this, 18), Ui.dp(this, 12));
+        // Search row with small clear.
+        LinearLayout searchRow = new LinearLayout(this);
+        searchRow.setOrientation(LinearLayout.HORIZONTAL);
+        searchRow.setGravity(Gravity.CENTER_VERTICAL);
+        android.widget.EditText search =
+                Ui.field(this, live ? "Search channels"
+                        : quran ? "Search surahs" : "Search", false);
+        searchRow.addView(search, new LinearLayout.LayoutParams(
+                0, Ui.dp(this, 42), 1f));
+        Button clear = Ui.button(this, "✕ Clear");
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 42));
+        clp.leftMargin = Ui.dp(this, 8);
+        searchRow.addView(clear, clp);
+        root.addView(searchRow);
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.HORIZONTAL);
+        android.widget.ListView catList =
+                new android.widget.ListView(this);
+        android.widget.ListView chanList =
+                new android.widget.ListView(this);
+        for (android.widget.ListView lv :
+                new android.widget.ListView[]{catList, chanList}) {
+            lv.setDivider(null); lv.setDividerHeight(0);
+            lv.setSelector(new android.graphics.drawable
+                    .ColorDrawable(0));
+            lv.setVerticalScrollBarEnabled(false);
+            lv.setCacheColorHint(Ui.SURF);
+            lv.setBackgroundColor(0);
+            lv.setChoiceMode(
+                    android.widget.ListView.CHOICE_MODE_SINGLE);
+            lv.setItemsCanFocus(false);
+            lv.setOnGenericMotionListener((v, e) -> {
+                if (e.getAction() == MotionEvent.ACTION_SCROLL) {
+                    float dy = e.getAxisValue(
+                            MotionEvent.AXIS_VSCROLL);
+                    if (dy != 0) {
+                        lv.smoothScrollBy(
+                                (int) (-dy * Ui.dp(this, 120)), 120);
+                        return true;
+                    }
+                }
+                return false;
+            });
+        }
+        int screenH = getResources().getDisplayMetrics().heightPixels;
+        int bodyH = Math.min(Ui.dp(this, 520),
+                (int) (screenH * 0.68f));
+        LinearLayout.LayoutParams catLp = new LinearLayout.LayoutParams(
+                Ui.dp(this, 260), bodyH);
+        catLp.topMargin = Ui.dp(this, 10);
+        catLp.rightMargin = Ui.dp(this, 12);
+        body.addView(catList, catLp);
+        LinearLayout.LayoutParams chanLp = new LinearLayout.LayoutParams(
+                0, bodyH, 1f);
+        chanLp.topMargin = Ui.dp(this, 10);
+        body.addView(chanList, chanLp);
+        root.addView(body);
+
+        AlertDialog dialog = Ui.dialog(this)
                 .setTitle(live ? "Channels" : quran ? "Surahs" : "List")
-                .setSingleChoiceItems(opts, idx, (d, w) -> {
-                    d.dismiss();
-                    if (w != idx) zapTo(w);
-                }));
+                .setView(root)
+                .setNegativeButton("Close", null).create();
+
+        // Category rows: All + each category with count.
+        java.util.List<String> catLabels = new java.util.ArrayList<>();
+        catLabels.add("All  ·  " + names.size());
+        for (String c : catNames)
+            catLabels.add(c + "  ·  " + catCounts.get(c));
+        final Runnable[] rebuild = new Runnable[1];
+        android.widget.ArrayAdapter<String> catAdapter =
+                new android.widget.ArrayAdapter<String>(this,
+                        android.R.layout.simple_list_item_1,
+                        catLabels) {
+            @Override public View getView(int pos, View convert,
+                    ViewGroup parent) {
+                android.widget.CheckedTextView row =
+                        dialogRowView(convert);
+                row.setText(getItem(pos));
+                boolean sel = pos == 0 ? selCat[0] == null
+                        : catNames.get(pos - 1).equals(selCat[0]);
+                row.setChecked(sel);
+                row.setOnClickListener(v -> {
+                    selCat[0] = pos == 0 ? null
+                            : catNames.get(pos - 1);
+                    rebuild[0].run();
+                });
+                return row;
+            }
+        };
+        catList.setAdapter(catAdapter);
+        catList.setOnItemClickListener((p, v, pos, id) -> {
+            selCat[0] = pos == 0 ? null : catNames.get(pos - 1);
+            rebuild[0].run();
+        });
+
+        android.widget.ArrayAdapter<Integer> chanAdapter =
+                new android.widget.ArrayAdapter<Integer>(this,
+                        android.R.layout.simple_list_item_1, shown) {
+            @Override public View getView(int pos, View convert,
+                    ViewGroup parent) {
+                android.widget.CheckedTextView row =
+                        dialogRowView(convert);
+                int i = getItem(pos);
+                row.setText(i < 0 ? "Nothing matches — clear search"
+                        : (i == idx ? "▶ " : "")
+                        + (i + 1) + ".  " + names.get(i));
+                row.setChecked(i == idx);
+                row.setOnClickListener(v -> {
+                    if (i < 0) return;
+                    dialog.dismiss();
+                    if (i != idx) zapTo(i);
+                });
+                return row;
+            }
+        };
+        chanList.setAdapter(chanAdapter);
+        chanList.setOnItemClickListener((p, v, pos, id) -> {
+            if (pos < 0 || pos >= shown.size()) return;
+            int i = shown.get(pos);
+            dialog.dismiss();
+            if (i != idx) zapTo(i);
+        });
+
+        rebuild[0] = () -> {
+            String q = SearchIndex.normalize(
+                    search.getText().toString().trim());
+            shown.clear();
+            for (int i = 0; i < names.size(); i++) {
+                if (selCat[0] != null
+                        && !selCat[0].equals(catOf(i))) continue;
+                if (!q.isEmpty() && !SearchIndex.normalize(
+                        names.get(i)).contains(q)) continue;
+                shown.add(i);
+            }
+            if (shown.isEmpty()) shown.add(-1);
+            chanAdapter.notifyDataSetChanged();
+            catAdapter.notifyDataSetChanged();
+            int cur = shown.indexOf(idx);
+            chanList.setSelectionFromTop(Math.max(0, cur), 0);
+        };
+        // Empty-result row must not zap: guard in click paths.
+        chanList.setOnItemClickListener((p, v, pos, id) -> {
+            if (pos < 0 || pos >= shown.size()
+                    || shown.get(pos) < 0) return;
+            int i = shown.get(pos);
+            dialog.dismiss();
+            if (i != idx) zapTo(i);
+        });
+        search.addTextChangedListener(
+                new android.text.TextWatcher() {
+            @Override public void afterTextChanged(
+                    android.text.Editable e) { rebuild[0].run(); }
+            @Override public void beforeTextChanged(CharSequence a,
+                    int b, int c, int d) { }
+            @Override public void onTextChanged(CharSequence a,
+                    int b, int c, int d) { }
+        });
+        clear.setOnClickListener(v -> {
+            search.setText("");
+            rebuild[0].run();
+        });
+        rebuild[0].run();
+        dialog.show();
+        chanList.post(() -> {
+            int cur = shown.indexOf(idx);
+            chanList.setSelectionFromTop(Math.max(0, cur), 0);
+            chanList.requestFocus();
+        });
+    }
+
+    private String catOf(int i) {
+        if (cats != null && i >= 0 && i < cats.size()
+                && cats.get(i) != null && !cats.get(i).isEmpty())
+            return cats.get(i);
+        return quran ? (live ? "Radios" : "Surahs")
+                : live ? "Channels" : "List";
+    }
+
+    /** Themed dialog row with direct listener set by caller. */
+    private android.widget.CheckedTextView dialogRowView(
+            View convert) {
+        android.widget.CheckedTextView row;
+        if (convert instanceof android.widget.CheckedTextView) {
+            row = (android.widget.CheckedTextView) convert;
+        } else {
+            row = new android.widget.CheckedTextView(this);
+            row.setTextColor(Ui.TXT);
+            row.setTextSize(15.5f);
+            row.setSingleLine(true);
+            row.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setMinHeight(Ui.dp(this, 48));
+            row.setPadding(Ui.dp(this, 18), Ui.dp(this, 10),
+                    Ui.dp(this, 18), Ui.dp(this, 10));
+            row.setCheckMarkTintList(android.content.res
+                    .ColorStateList.valueOf(Ui.ACCENT));
+            row.setBackground(Ui.dialogRowBg(this));
+            row.setClickable(true);
+            row.setFocusable(false);
+        }
+        return row;
     }
 
     /** MENU: secondary actions in one cyclic list. */

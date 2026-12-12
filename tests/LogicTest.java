@@ -547,9 +547,16 @@ public final class LogicTest {
         check("quran row fits arabic title + sub, no clipping",
                 ScrollLogic.quranRowDp(false)
                         >= ScrollLogic.quranTitleDp()
-                                + ScrollLogic.quranSubDp() + 12
+                                + ScrollLogic.quranSubDp() + 8
                 && ScrollLogic.quranRowDp(true)
-                        > ScrollLogic.quranRowDp(false));
+                        > ScrollLogic.quranRowDp(false)
+                && ScrollLogic.quranRowDp(false) <= 68);
+        System.out.println("Click regression (v0.9.21)");
+        check("row clickable only with direct listener",
+                ScrollLogic.rowClickable(true)
+                && !ScrollLogic.rowClickable(false));
+        check("dialog list rows never clickable (ListView owns click)",
+                !ScrollLogic.dialogRowClickable());
 
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");

@@ -91,8 +91,8 @@ final class Ui {
     static android.graphics.drawable.Drawable focusBg(Context c) {
         if (focusTpl != null) return clone(focusTpl);
         StateListDrawable s = new StateListDrawable();
-        s.addState(new int[]{android.R.attr.state_focused}, round(c, SURF2, ACCENT, 10));
-        s.addState(new int[]{android.R.attr.state_hovered}, round(c, SURF2, ACCENT, 10));
+        s.addState(new int[]{android.R.attr.state_focused}, round(c, SURF, ACCENT, 10));
+        s.addState(new int[]{android.R.attr.state_hovered}, round(c, SURF, ACCENT, 10));
         s.addState(new int[]{android.R.attr.state_pressed}, round(c, SURF3, ACCENT, 10));
         s.addState(new int[]{}, round(c, SURF, LINE, 10));
         android.graphics.drawable.Drawable d = ripple(c, s, 10);
@@ -119,8 +119,8 @@ final class Ui {
             s.addState(new int[]{android.R.attr.state_pressed}, round(c, ACCENT_D, ON_ACCENT, 10));
             s.addState(new int[]{}, round(c, ACCENT, 0, 10));
         } else {
-            s.addState(new int[]{android.R.attr.state_focused}, round(c, SURF2, ACCENT, 10));
-            s.addState(new int[]{android.R.attr.state_hovered}, round(c, SURF2, ACCENT, 10));
+            s.addState(new int[]{android.R.attr.state_focused}, round(c, SURF, ACCENT, 10));
+            s.addState(new int[]{android.R.attr.state_hovered}, round(c, SURF, ACCENT, 10));
             s.addState(new int[]{android.R.attr.state_pressed}, round(c, SURF3, ACCENT, 10));
             s.addState(new int[]{}, round(c, SURF, LINE, 10));
         }
@@ -137,9 +137,9 @@ final class Ui {
         int selFill = SEL_FILL;
         StateListDrawable s = new StateListDrawable();
         s.addState(new int[]{android.R.attr.state_focused},
-                round(c, selected ? selFill : SURF2, ACCENT, 10));
+                round(c, selected ? selFill : Color.TRANSPARENT, ACCENT, 10));
         s.addState(new int[]{android.R.attr.state_hovered},
-                round(c, selected ? selFill : SURF2, ACCENT, 10));
+                round(c, selected ? selFill : Color.TRANSPARENT, ACCENT, 10));
         s.addState(new int[]{android.R.attr.state_pressed}, round(c, SURF3, ACCENT, 10));
         s.addState(new int[]{}, selected ? round(c, selFill, ACCENT_D, 10)
                 : round(c, Color.TRANSPARENT, 0, 10));
@@ -296,9 +296,9 @@ final class Ui {
         s.addState(new int[]{android.R.attr.state_checked},
                 round(c, SEL_FILL, ACCENT_D, 10));
         s.addState(new int[]{android.R.attr.state_focused},
-                round(c, SURF2, ACCENT, 10));
+                round(c, SURF, ACCENT, 10));
         s.addState(new int[]{android.R.attr.state_hovered},
-                round(c, SURF2, ACCENT, 10));
+                round(c, SURF, ACCENT, 10));
         s.addState(new int[]{android.R.attr.state_pressed},
                 round(c, SURF3, ACCENT, 10));
         s.addState(new int[]{}, round(c, SURF, 0, 10));
@@ -339,7 +339,7 @@ final class Ui {
         } catch (Exception ignored) { }
         android.view.View decor = d.getWindow() == null ? null
                 : d.getWindow().getDecorView();
-        if (decor != null) styleDialogTree(c, decor);
+        if (decor != null) styleDialogTree(c, decor, d.getListView());
         // List rows may bind after show; restyle once laid out so
         // recycled checked rows carry the accent tint too.
         android.widget.ListView lv = d.getListView();
@@ -350,11 +350,13 @@ final class Ui {
             lv.setDividerHeight(Math.max(1, dp(c, 1)));
             lv.setCacheColorHint(SURF);
             lv.setBackgroundColor(SURF);
-            lv.post(() -> styleDialogTree(c, lv));
+            lv.setItemsCanFocus(false);
+            lv.post(() -> styleDialogTree(c, lv, lv));
         }
     }
 
-    private static void styleDialogTree(Context c, android.view.View v) {
+    private static void styleDialogTree(Context c, android.view.View v,
+            android.widget.ListView dialogList) {
         int id = v.getId();
         if (v instanceof android.widget.CheckedTextView) {
             android.widget.CheckedTextView ct =
@@ -368,7 +370,26 @@ final class Ui {
             ct.setCheckMarkTintList(
                     android.content.res.ColorStateList.valueOf(ACCENT));
             ct.setBackground(dialogRowBg(c));
-            ct.setClickable(true);
+            // NEVER clickable: a clickable row child consumes the
+            // mouse/touch ACTION_UP, so the dialog ListView never
+            // fires onItemClick (Ahmed v0.9.20: surah resume /
+            // Continue surahs / episode / every menu "can't
+            // click" with mouse, D-pad OK still worked). The
+            // ListView owns item clicks; rows only paint state.
+            // Only the dialog's OWN list rows: custom-view lists
+            // (seasons/episodes) carry direct row listeners and
+            // must stay clickable.
+            if (v.getParent() == dialogList) {
+                ct.setClickable(false);
+                ct.setFocusable(false);
+            }
+        } else if (v instanceof TextView
+                && v.getParent() == dialogList) {
+            // Plain dialog list row: same rule as CheckedTextView
+            // above — ListView owns the click.
+            v.setClickable(false);
+            v.setFocusable(false);
+            ((TextView) v).setTextColor(TXT);
         } else if (id == android.R.id.title
                 && v instanceof TextView) {
             TextView t = (TextView) v;
@@ -403,7 +424,7 @@ final class Ui {
         if (v instanceof android.view.ViewGroup) {
             android.view.ViewGroup g = (android.view.ViewGroup) v;
             for (int i = 0; i < g.getChildCount(); i++)
-                styleDialogTree(c, g.getChildAt(i));
+                styleDialogTree(c, g.getChildAt(i), dialogList);
         }
     }
 
