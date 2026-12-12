@@ -297,7 +297,10 @@ final class StartLogic {
         if (!live) return 32 * 1024 * 1024;
         long bps = streamBitrateBps > 0 ? streamBitrateBps : 8_000_000L;
         long bytes = clampCushionMs(cushionMs) / 1000L * bps / 8 * 5 / 4;
-        long min = 8L * 1024 * 1024, max = 48L * 1024 * 1024;
+        long heap = Runtime.getRuntime().maxMemory();
+        long min = 8L * 1024 * 1024;
+        long max = heap <= 128L * 1024 * 1024
+                ? 24L * 1024 * 1024 : 48L * 1024 * 1024;
         return (int) (bytes < min ? min : bytes > max ? max : bytes);
     }
 

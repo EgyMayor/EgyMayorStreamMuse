@@ -3792,9 +3792,14 @@ public class MainActivity extends Activity {
         loadingPageToken = token;
         final Db.Query q = query;
         final int offset = baseOffset + shown.size();
+        final Item lastShown = shown.isEmpty() ? null
+                : shown.get(shown.size() - 1);
         new Thread(() -> {
             List<Item> page;
-            try { page = db.page(q, offset, PAGE); }
+            try {
+                page = db.pageAfter(q, lastShown, PAGE);
+                if (page == null) page = db.page(q, offset, PAGE);
+            }
             catch (Throwable e) { page = null; } // flag cleared in post
             final List<Item> result = page;
             ui.post(() -> {
@@ -5808,6 +5813,11 @@ public class MainActivity extends Activity {
             hist.put(o);
         }
         root.put("history", hist);
+        JSONObject settings = new JSONObject();
+        for (java.util.Map.Entry<String, Object> e
+                : store.exportSettings().entrySet())
+            settings.put(e.getKey(), e.getValue());
+        root.put("settings", settings);
         return root;
     }
 
@@ -6004,6 +6014,13 @@ public class MainActivity extends Activity {
                 h.kind = o.optInt("kind", kindOf(k)); h.at = o.optLong("at");
                 merged.add(h); have.add(k); histAdded++;
             }
+        }
+        JSONObject settings = root.optJSONObject("settings");
+        if (settings != null) {
+            java.util.Map<String, Object> in = new java.util.HashMap<>();
+            java.util.Iterator<String> it = settings.keys();
+            while (it.hasNext()) { String k = it.next(); in.put(k, settings.opt(k)); }
+            store.importSettings(in);
         }
         merged.sort((a, b) -> Long.compare(b.at, a.at));
         store.saveHistory(merged);

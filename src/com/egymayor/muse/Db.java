@@ -1076,7 +1076,7 @@ final class Db extends SQLiteOpenHelper {
         }
         args.add(String.valueOf(limit)); args.add(String.valueOf(offset));
         try (Cursor c = getReadableDatabase().rawQuery(
-                "SELECT acctId,kind,id,name,img,cat,ext,url,archive,rating FROM items WHERE "
+                "SELECT acctId,kind,id,name,img,cat,ext,url,archive,rating,seq FROM items WHERE "
                         + q.where + " ORDER BY " + order + " LIMIT ? OFFSET ?",
                 args.toArray(new String[0]))) {
             while (c.moveToNext()) out.add(read(c));
@@ -1095,9 +1095,38 @@ final class Db extends SQLiteOpenHelper {
         } catch (Exception ignored) { }
     }
 
+    /** Keyset page after last row (default provider order only):
+     *  deep scroll seeks by (account-order,seq,id) instead of
+     *  OFFSET scanning/discarding up to 200k rows per page. */
+    List<Item> pageAfter(Query q, Item last, int limit) {
+        if (last == null || last.seq < 0
+                || !"@ACCT@,seq".equals(q.order)) return null;
+        List<Item> out = new ArrayList<>();
+        List<String> args = translateArgs(q.args);
+        int n = q.acctOrder == null ? 0 : q.acctOrder.size();
+        String acctCase = ScrollLogic.acctOrderCase(n);
+        // last row's account position in user server order
+        int lastPos = q.acctOrder.indexOf(last.acctId);
+        if (lastPos < 0) return null;
+        String where = q.where + " AND (" + acctCase + ",seq,id) > (?,?,?)";
+        if (n > 1) args.addAll(codesFor(q.acctOrder));
+        args.add(String.valueOf(lastPos));
+        args.add(String.valueOf(last.seq));
+        args.add(last.id);
+        if (n > 1) args.addAll(codesFor(q.acctOrder));
+        args.add(String.valueOf(limit));
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT acctId,kind,id,name,img,cat,ext,url,archive,rating,seq FROM items WHERE "
+                        + where + " ORDER BY " + acctCase + ",seq LIMIT ?",
+                args.toArray(new String[0]))) {
+            while (c.moveToNext()) out.add(read(c));
+        } catch (Exception e) { return null; }
+        return out;
+    }
+
     Item byKey(String acctId, int kind, String id) {
         try (Cursor c = getReadableDatabase().rawQuery(
-                "SELECT acctId,kind,id,name,img,cat,ext,url,archive,rating FROM items"
+                "SELECT acctId,kind,id,name,img,cat,ext,url,archive,rating,seq FROM items"
                         + " WHERE acctId=? AND kind=? AND id=? LIMIT 1",
                 new String[]{codeFor(acctId), String.valueOf(kind), id})) {
             return c.moveToFirst() ? read(c) : null;
@@ -1120,6 +1149,7 @@ final class Db extends SQLiteOpenHelper {
         it.url = StorageLogic.expandUrl(nz(c.getString(7)));
         it.archiveDays = c.getInt(8);
         it.rating = StorageLogic.ratingFromTenths(c.getDouble(9));
+        if (c.getColumnCount() > 10) it.seq = c.getLong(10);
         return it;
     }
 

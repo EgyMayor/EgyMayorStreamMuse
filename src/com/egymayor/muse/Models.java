@@ -4,7 +4,7 @@ package com.egymayor.muse;
 final class Item {
     String id = "", name = "", img = "", cat = "", ext = "", url = "", acctId = "", acctName = "";
     int kind; // 0 live, 1 movie, 2 series, 3 episode
-    int archiveDays; double rating; String year = "";
+    int archiveDays; double rating; String year = ""; long seq = -1; // catalogue order, keyset paging
     private String keyCache, keyAcct, keyId;
     private int keyKind = -1;
     /** Cached: key() is called several times per row bind

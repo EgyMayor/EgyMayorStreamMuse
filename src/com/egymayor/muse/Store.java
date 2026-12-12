@@ -415,6 +415,24 @@ final class Store {
             if (k.startsWith("set_" + prefix)) e.remove(k);
         e.apply();
     }
+    /** All set_* settings for full backup (never credentials). */
+    java.util.Map<String, Object> exportSettings() {
+        java.util.Map<String, Object> out = new java.util.TreeMap<>();
+        for (java.util.Map.Entry<String, ?> e : sp.getAll().entrySet())
+            if (e.getKey().startsWith("set_"))
+                out.put(e.getKey().substring(4), e.getValue());
+        return out;
+    }
+    void importSettings(java.util.Map<String, Object> in) {
+        android.content.SharedPreferences.Editor ed = sp.edit();
+        for (java.util.Map.Entry<String, Object> e : in.entrySet()) {
+            Object v = e.getValue();
+            if (v instanceof Boolean) ed.putBoolean("set_" + e.getKey(), (Boolean) v);
+            else if (v != null) ed.putString("set_" + e.getKey(), String.valueOf(v));
+        }
+        ed.apply();
+    }
+
     boolean settingBool(String k, boolean def) { return sp.getBoolean("set_" + k, def); }
     void setSettingBool(String k, boolean v) { sp.edit().putBoolean("set_" + k, v).apply(); }
 
