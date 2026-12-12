@@ -267,6 +267,30 @@ final class Ui {
      * show time to the user's chosen Theme colour. No platform
      * blue/white dialog anywhere.
      */
+    /** Smooth scroll everywhere (Ahmed): wheel = eased
+     *  smoothScrollBy, touch fling + D-pad untouched, no
+     *  fading-edge/cache flash, no overscroll jump. */
+    static void smoothList(android.widget.AbsListView lv) {
+        if (lv == null) return;
+        lv.setSmoothScrollbarEnabled(true);
+        lv.setFastScrollEnabled(false);
+        lv.setFadingEdgeLength(0);
+        lv.setOverScrollMode(android.view.View.OVER_SCROLL_NEVER);
+        lv.setScrollingCacheEnabled(false);
+        lv.setAnimationCacheEnabled(false);
+        lv.setOnGenericMotionListener((v, e) -> {
+            if (e.getAction() == android.view.MotionEvent.ACTION_SCROLL) {
+                float dy = e.getAxisValue(
+                        android.view.MotionEvent.AXIS_VSCROLL);
+                if (dy != 0) {
+                    lv.smoothScrollBy((int) (-dy * dp(lv.getContext(), 90)), 140);
+                    return true;
+                }
+            }
+            return false;
+        });
+    }
+
     static android.app.AlertDialog.Builder dialog(Context c) {
         return new ThemedBuilder(c);
     }
@@ -353,6 +377,7 @@ final class Ui {
             lv.setCacheColorHint(SURF);
             lv.setBackgroundColor(SURF);
             lv.setItemsCanFocus(false);
+            smoothList(lv);
             lv.setPadding(0, 0, 0, dp(c, 12));
             lv.setClipToPadding(false);
             lv.post(() -> styleDialogTree(c, lv, lv));

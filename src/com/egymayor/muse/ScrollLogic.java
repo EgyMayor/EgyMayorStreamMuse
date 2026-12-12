@@ -104,16 +104,31 @@ public final class ScrollLogic {
     }
     /** Quran row height (dp, unscaled) that always fits the
      *  Naskh Arabic title + Latin sub-line without clipping. */
-    public static int quranRowDp(boolean grid) { return grid ? 74 : 54; }
-    public static int quranTitleDp() { return 29; }
-    public static int quranSubDp() { return 18; }
+    public static int quranRowDp(boolean grid) { return grid ? 52 : 40; }
+    public static int quranTitleDp() { return 22; }
+    public static int quranSubDp() { return 14; }
     /** v0.9.24 radical row: ONE TextView, two spanned lines,
      *  wrap-content height. No child views, no fixed child
      *  heights, no centre gravity pushing the Arabic title out
      *  of a fixed row (Ahmed: Arabic missing, v0.9.18-0.9.23). */
     public static boolean quranSingleViewRow() { return true; }
     public static int quranRowMinDp(boolean grid) {
-        return grid ? 72 : 56;
+        return grid ? 52 : 40;
+    }
+    /** v0.9.26 slim: one-line list row (title + inline sub),
+     *  40dp at M / ~49dp at L => 10+ rows per screen. */
+    public static int quranRowsPerScreen(int viewportDp, boolean grid) {
+        return viewportDp / Math.max(1, quranRowMinDp(grid) + 2);
+    }
+    /** Only ONE highlight: focusing a tab selects it, so the
+     *  focused tab IS the selected (red) tab, never two reds. */
+    public static boolean tabFocusSelects(int focused, int selected) {
+        return focused >= 0 && focused != selected;
+    }
+    /** Account reorder target index, -1 = cannot move. */
+    public static int accountMoveTarget(int pos, int dir, int count) {
+        int j = pos + (dir < 0 ? -1 : 1);
+        return pos >= 0 && j >= 0 && j < count ? j : -1;
     }
     /** Guaranteed press decision on ACTION_UP, by identity
      *  captured at ACTION_DOWN: 0 none (scroll/cancel),

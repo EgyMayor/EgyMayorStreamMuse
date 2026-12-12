@@ -172,6 +172,7 @@ public class MainActivity extends Activity {
     private long lastBackAt;               // double-press-to-exit window
     // Home state preserved across Settings/dashboard/login round-trips.
     private boolean restoreHomeState;
+    private boolean focusTabOnEntry; // tab-focus auto-select entry
     private String savedSearch = "", savedCatSearch = "";
     private int savedItemFirst, savedItemTop, savedCatFirst, savedCatTop;
     private int savedBaseOffset, homeFocus; // 1=categories 2=items
@@ -977,7 +978,9 @@ public class MainActivity extends Activity {
     }
 
     // ---------- Login ----------
-    private void showLogin() {
+    private void showLogin() { showLogin(null); }
+
+    private void showLogin(Account edit) {
         if (screen == SCR_HOME) saveHomeState();
         if (screen != SCR_LOGIN) loginReturn = screen;
         screen = SCR_LOGIN;
@@ -995,14 +998,24 @@ public class MainActivity extends Activity {
                 .append("Mayor", new android.text.style.ForegroundColorSpan(Ui.ACCENT), 0)
                 .append(" Stream", new android.text.style.ForegroundColorSpan(Ui.TXT), 0));
         TextView sub = Ui.text(this, "Your playlist. Your box. Nothing else.", 15, Ui.DIM, false);
+        EditText nameF = Ui.field(this, "Account name", false);
         EditText server = Ui.field(this, "Server  e.g. host:8080", false);
         EditText user = Ui.field(this, "Username", false);
         EditText pass = Ui.field(this, "Password", true);
         EditText m3u = Ui.field(this, "…or M3U playlist URL", false);
+        if (edit != null) {
+            nameF.setText(edit.name); server.setText(edit.server);
+            user.setText(edit.user); pass.setText(edit.pass);
+            m3u.setText(edit.m3u);
+            sub.setText("Edit account — order and lists stay.");
+        }
         status = Ui.text(this, "", 15, Ui.ERR, false);
-        Button go = Ui.primaryButton(this, "Connect");
+        Button go = Ui.primaryButton(this,
+                edit == null ? "Connect" : "Save account");
         go.setOnClickListener(v -> {
             Account a = new Account();
+            if (edit != null) a.id = edit.id;
+            a.name = nameF.getText().toString().trim();
             a.server = server.getText().toString().trim();
             a.user = user.getText().toString().trim();
             a.pass = pass.getText().toString();
@@ -1014,7 +1027,9 @@ public class MainActivity extends Activity {
             if (a.base().startsWith("http://") && !a.isM3u())
                 Toast.makeText(this, "Note: this server uses plain HTTP; your login travels unencrypted.",
                         Toast.LENGTH_LONG).show();
-            acct = store.upsertAccount(a);
+            acct = edit == null ? store.upsertAccount(a)
+                    : store.updateAccount(a);
+            acctNames.remove(acct.id);
             allMode = false;
             store.setActiveId(acct.id);
             selCat = null; selSpecial = 0; clearSavedHomeState();
@@ -1028,7 +1043,7 @@ public class MainActivity extends Activity {
         imp.setOnClickListener(v -> importAccounts());
         card.addView(title); card.addView(sub);
         java.util.List<View> loginViews = new ArrayList<>(
-                java.util.Arrays.asList(server, user, pass, m3u, go, imp));
+                java.util.Arrays.asList(nameF, server, user, pass, m3u, go, imp));
         Button backBtn = Ui.button(this, "← Back");
         backBtn.setOnClickListener(v -> handleBack());
         loginViews.add(backBtn);
@@ -1171,6 +1186,12 @@ public class MainActivity extends Activity {
                 invalidateCats();
                 refreshCats(); refreshItems();
             });
+            // Only ONE highlight (Ahmed): D-pad focus on a tab
+            // selects it immediately, so focused == selected.
+            btn.setOnFocusChangeListener((v, has) -> {
+                if (has && ScrollLogic.tabFocusSelects(t, tab))
+                    v.performClick();
+            });
             tabBtns.add(btn);
             bar.addView(btn, barLp(tabWeights[i], i == 0 ? 0 : 6));
         }
@@ -1178,12 +1199,17 @@ public class MainActivity extends Activity {
         // MP3Quran tab, right after Series (Ahmed). Its own screen
         // mirroring this header; works with no IPTV account at all.
         Button quranTab = headerBtn("Quran");
+        quranTabBtn = quranTab;
         quranTab.setNextFocusDownId(idCatSearch);
+        quranTab.setOnFocusChangeListener((v, has) -> {
+            if (has) v.performClick();
+        });
         quranTab.setOnClickListener(v -> {
             if (catSearch != null && catSearch.getText().length() > 0)
                 catSearch.setText("");
             saveHomeState();
             stopPreview(false);
+            focusTabOnEntry = true;
             showQuran();
         });
         bar.addView(quranTab, barLp(1.5f, 6));
@@ -1308,7 +1334,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams stlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         stlp.leftMargin = Ui.dp(this, 280);
-        stlp.topMargin = Ui.dp(this, 3); stlp.bottomMargin = Ui.dp(this, 6);
+        stlp.topMargin = Ui.dp(this, 2); stlp.bottomMargin = Ui.dp(this, 3);
         root.addView(status, stlp);
         // Dismissible per-account failure banner with Retry.
         bannerRow = new LinearLayout(this);
@@ -1527,16 +1553,7 @@ public class MainActivity extends Activity {
         setContentView(root);
 
         for (android.widget.AbsListView lv : new android.widget.AbsListView[]{catList, itemList, itemGrid}) {
-            lv.setOnGenericMotionListener((v, e) -> {
-                if (e.getAction() == android.view.MotionEvent.ACTION_SCROLL) {
-                    float dy = e.getAxisValue(android.view.MotionEvent.AXIS_VSCROLL);
-                    if (dy != 0) {
-                        lv.smoothScrollBy((int) (-dy * Ui.dp(this, 120)), 120);
-                        return true;
-                    }
-                }
-                return false;
-            });
+            Ui.smoothList(lv);
         }
         catList.setOnItemClickListener((p, v, pos, id) -> {
             catUserInputAt = System.currentTimeMillis();
@@ -1723,7 +1740,10 @@ public class MainActivity extends Activity {
                     + "favourite, catch-up and external player. Long-press a "
                     + "category to hide or lock it.", Toast.LENGTH_LONG).show();
         }
-        if (restore && homeFocus == 1) catList.requestFocus();
+        if (focusTabOnEntry && tab >= 0 && tab < tabBtns.size()) {
+            focusTabOnEntry = false;
+            tabBtns.get(tab).requestFocus();
+        } else if (restore && homeFocus == 1) catList.requestFocus();
         else if (restore && homeFocus == 2) activeList().requestFocus();
         else if (restore && tab >= 0 && tab < tabBtns.size())
             tabBtns.get(tab).requestFocus(); // selected tab, never Live default
@@ -2105,6 +2125,7 @@ public class MainActivity extends Activity {
         String[] tiles = {"Live TV", "Movies", "Series", "Quran",
                 "Favourites", "Continue", "Settings"};
         android.widget.GridView grid = new android.widget.GridView(this);
+        Ui.smoothList(grid);
         grid.setNumColumns(3);
         grid.setHorizontalSpacing(Ui.dp(this, 16));
         grid.setVerticalSpacing(Ui.dp(this, 16));
@@ -2271,7 +2292,7 @@ public class MainActivity extends Activity {
     private void showAccountSwitcher(java.util.List<Account> list, String[] labels) {
         labels[list.size() + 1] = "＋ Add account";
         labels[list.size() + 2] = "Import / export / updates…";
-        labels[list.size() + 3] = "Remove an account…";
+        labels[list.size() + 3] = "Manage accounts (edit / reorder / remove)…";
         Ui.showCyclic(Ui.dialog(this).setTitle("Switch account")
                 .setItems(labels, (d, w) -> {
                     if (w == 0) {
@@ -2286,9 +2307,137 @@ public class MainActivity extends Activity {
                     } else if (w == list.size() + 2) {
                         accountDialog();
                     } else {
-                        removeAccountDialog(list);
+                        manageAccountsDialog();
                     }
                 }));
+    }
+
+
+    /** Account manager: select / edit / move up / move down /
+     *  remove per account. Buttons = mouse, remote, touch.
+     *  Order persists in the encrypted accounts JSON. */
+    private void manageAccountsDialog() {
+        android.widget.ScrollView scroll =
+                new android.widget.ScrollView(this);
+        scroll.setFillViewport(true);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(Ui.dp(this, 16), Ui.dp(this, 10),
+                Ui.dp(this, 16), Ui.dp(this, 10));
+        scroll.addView(box);
+        final android.app.AlertDialog[] ref =
+                new android.app.AlertDialog[1];
+        final Runnable[] rebuild = new Runnable[1];
+        rebuild[0] = () -> {
+            box.removeAllViews();
+            java.util.List<Account> list = store.accounts();
+            if (list.isEmpty())
+                box.addView(Ui.text(this, "No accounts yet.", 15,
+                        Ui.DIM, false));
+            for (int i = 0; i < list.size(); i++) {
+                Account a = list.get(i);
+                final int pos = i;
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setBackground(Ui.focusBg(this));
+                row.setPadding(Ui.dp(this, 12), Ui.dp(this, 6),
+                        Ui.dp(this, 8), Ui.dp(this, 6));
+                boolean active = !allMode && acct != null
+                        && a.id.equals(acct.id);
+                TextView name = Ui.text(this,
+                        (active ? "● " : "") + (pos + 1) + ". "
+                                + a.name, 14, Ui.TXT, true);
+                name.setSingleLine(true);
+                name.setEllipsize(
+                        android.text.TextUtils.TruncateAt.END);
+                row.addView(name, new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                String[][] acts = {{"Select"}, {"Edit"},
+                        {"↑ Up"}, {"↓ Down"}, {"Remove"}};
+                for (int k = 0; k < acts.length; k++) {
+                    final int act = k;
+                    Button b = headerBtn(acts[k][0]);
+                    b.setTextSize(11.5f);
+                    if ((act == 2 && pos == 0)
+                            || (act == 3 && pos == list.size() - 1))
+                        b.setEnabled(false);
+                    b.setOnClickListener(v -> {
+                        if (act == 0) {
+                            allMode = false; acct = a;
+                            store.setActiveId(a.id);
+                            if (ref[0] != null) ref[0].dismiss();
+                            if (screen == SCR_HOME)
+                                onAccountSwitched();
+                            else Toast.makeText(this,
+                                    "Selected " + a.name,
+                                    Toast.LENGTH_SHORT).show();
+                        } else if (act == 1) {
+                            if (ref[0] != null) ref[0].dismiss();
+                            showLogin(a);
+                        } else if (act == 2 || act == 3) {
+                            if (store.moveAccount(a.id,
+                                    act == 2 ? -1 : 1)) {
+                                acctNames.clear();
+                                rebuild[0].run();
+                                // Keep focus on the moved row's
+                                // same button (remote continuity).
+                                int np = ScrollLogic.accountMoveTarget(
+                                        pos, act == 2 ? -1 : 1,
+                                        list.size());
+                                if (np >= 0 && np < box.getChildCount()) {
+                                    View r = box.getChildAt(np);
+                                    if (r instanceof ViewGroup
+                                            && ((ViewGroup) r)
+                                                    .getChildCount()
+                                                    > act + 1)
+                                        ((ViewGroup) r).getChildAt(
+                                                act + 1).requestFocus();
+                                }
+                                if (acctBtn != null)
+                                    acctBtn.setText(acctLabel());
+                            }
+                        } else {
+                            Ui.dialog(this)
+                                    .setTitle("Remove " + a.name + "?")
+                                    .setMessage("Its saved lists are "
+                                            + "deleted. Favourites/"
+                                            + "history keys are kept.")
+                                    .setPositiveButton("Remove",
+                                            (d2, w2) -> {
+                                                if (ref[0] != null)
+                                                    ref[0].dismiss();
+                                                removeAccount(a);
+                                            })
+                                    .setNegativeButton("Cancel", null)
+                                    .show();
+                        }
+                    });
+                    LinearLayout.LayoutParams blp =
+                            new LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                    Ui.dp(this, 34));
+                    blp.leftMargin = Ui.dp(this, 6);
+                    row.addView(b, blp);
+                }
+                LinearLayout.LayoutParams rlp =
+                        new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT);
+                rlp.bottomMargin = Ui.dp(this, 6);
+                box.addView(row, rlp);
+            }
+            Button add = Ui.button(this, "＋ Add account");
+            add.setOnClickListener(v -> {
+                if (ref[0] != null) ref[0].dismiss();
+                showLogin();
+            });
+            box.addView(add);
+        };
+        rebuild[0].run();
+        ref[0] = Ui.dialog(this).setTitle("Manage accounts")
+                .setView(scroll)
+                .setNegativeButton("Close", null).show();
     }
 
     private void removeAccountDialog(java.util.List<Account> list) {
@@ -4587,18 +4736,7 @@ public class MainActivity extends Activity {
             lv.setBackgroundColor(0);
             lv.setPadding(0, Ui.dp(this, 2), 0, Ui.dp(this, 8));
             lv.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
-            lv.setOnGenericMotionListener((v, e) -> {
-                if (e.getAction() == MotionEvent.ACTION_SCROLL) {
-                    float dy = e.getAxisValue(
-                            MotionEvent.AXIS_VSCROLL);
-                    if (dy != 0) {
-                        lv.smoothScrollBy(
-                                (int) (-dy * Ui.dp(this, 120)), 120);
-                        return true;
-                    }
-                }
-                return false;
-            });
+            Ui.smoothList(lv);
         }
         seasonList.setPadding(0, Ui.dp(this, 2), Ui.dp(this, 12),
                 Ui.dp(this, 8));
@@ -5699,6 +5837,7 @@ public class MainActivity extends Activity {
         final float titleSp = cardHdp >= 64 ? 15f : cardHdp >= 52 ? 14f
                 : cardHdp >= 44 ? 13f : cardHdp >= 36 ? 12f : 11f;
         android.widget.GridView list = new android.widget.GridView(this);
+        Ui.smoothList(list);
         list.setNumColumns(cols);
         list.setBackgroundColor(Ui.BG);
         list.setHorizontalSpacing(Ui.dp(this, 12));
@@ -6382,7 +6521,7 @@ public class MainActivity extends Activity {
     private EditText quranCatSearch, quranSearch;
     private TextView quranStatus, quranCount, quranDetailTitle;
     private LinearLayout quranDetailBar;
-    private Button quranFavBtn;
+    private Button quranFavBtn, quranTabBtn;
     private Button quranViewBtn, quranColsBtn, quranSortBtn;
     private ArrayAdapter<QRow> quranAdapter, quranGridAdapter;
     private ArrayAdapter<String[]> quranCatAdapter;
@@ -6430,12 +6569,18 @@ public class MainActivity extends Activity {
             btn.setTypeface(t == 3
                     ? android.graphics.Typeface.DEFAULT_BOLD
                     : android.graphics.Typeface.DEFAULT);
-            if (t < 3) btn.setOnClickListener(v -> {
-                tab = t; selCat = null; selSpecial = 0;
-                catStateSeq++;
-                clearSavedHomeState();
-                showHome(true);
-            });
+            if (t < 3) {
+                btn.setOnClickListener(v -> {
+                    tab = t; selCat = null; selSpecial = 0;
+                    catStateSeq++;
+                    clearSavedHomeState();
+                    focusTabOnEntry = true;
+                    showHome(true);
+                });
+                btn.setOnFocusChangeListener((v, has) -> {
+                    if (has) v.performClick();
+                });
+            }
             bar.addView(btn, barLp(weights[i], i == 0 ? 0 : 6));
         }
         View gap = new View(this);
@@ -6530,7 +6675,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         stlp.leftMargin = Ui.dp(this, 280);
-        stlp.topMargin = Ui.dp(this, 3); stlp.bottomMargin = Ui.dp(this, 6);
+        stlp.topMargin = Ui.dp(this, 2); stlp.bottomMargin = Ui.dp(this, 3);
         root.addView(quranStatus, stlp);
         // Reciter header (like Ahmed's other Quran app): full title
         // + favourite — shown at recitation/surah level. No download
@@ -6541,10 +6686,10 @@ public class MainActivity extends Activity {
         quranDetailBar.setBackground(Ui.round(this, Ui.SURF, Ui.LINE, 10));
         quranDetailBar.setPadding(Ui.dp(this, 14), Ui.dp(this, 4),
                 Ui.dp(this, 8), Ui.dp(this, 4));
-        quranDetailTitle = Ui.text(this, "", 15, Ui.TXT, true);
+        quranDetailTitle = Ui.text(this, "", 13, Ui.TXT, true);
         // Two lines max, never clipped by the bar (header truncation,
         // Ahmed): Arabic title + recitation label stay readable.
-        quranDetailTitle.setMaxLines(2);
+        quranDetailTitle.setMaxLines(1);
         quranDetailTitle.setIncludeFontPadding(false);
         quranDetailTitle.setEllipsize(
                 android.text.TextUtils.TruncateAt.END);
@@ -6556,7 +6701,7 @@ public class MainActivity extends Activity {
         quranFavBtn.setOnClickListener(v -> quranToggleHeaderFav());
         quranDetailBar.addView(quranFavBtn, barLp(1.5f, 8));
         LinearLayout.LayoutParams dblp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 52));
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 38));
         dblp.leftMargin = Ui.dp(this, 280);
         dblp.bottomMargin = Ui.dp(this, 6);
         quranDetailBar.setVisibility(View.GONE);
@@ -6617,18 +6762,7 @@ public class MainActivity extends Activity {
         for (android.widget.AbsListView lv :
                 new android.widget.AbsListView[]{quranCatList,
                         quranItemList, quranGrid}) {
-            lv.setOnGenericMotionListener((v, e) -> {
-                if (e.getAction() == MotionEvent.ACTION_SCROLL) {
-                    float dy = e.getAxisValue(
-                            MotionEvent.AXIS_VSCROLL);
-                    if (dy != 0) {
-                        lv.smoothScrollBy(
-                                (int) (-dy * Ui.dp(this, 120)), 120);
-                        return true;
-                    }
-                }
-                return false;
-            });
+            Ui.smoothList(lv);
         }
         android.widget.AbsListView.OnScrollListener quranScroll =
                 new android.widget.AbsListView.OnScrollListener() {
@@ -6746,7 +6880,10 @@ public class MainActivity extends Activity {
         quranRebuildRows(false);
         quranEnsureCatalogue();
         noteCleanExitOnce();
-        quranItemList.requestFocus();
+        if (focusTabOnEntry && quranTabBtn != null) {
+            focusTabOnEntry = false;
+            quranTabBtn.requestFocus();
+        } else quranItemList.requestFocus();
     }
 
     /** Clear search without scheduling a delayed rebuild that would
@@ -6798,7 +6935,7 @@ public class MainActivity extends Activity {
     /** Account switch from MP3Quran: relabel only, tab unaffected. */
     private void quranAccountSwitcher(Button btn) {
         java.util.List<Account> list = store.accounts();
-        String[] labels = new String[list.size() + 2];
+        String[] labels = new String[list.size() + 3];
         labels[0] = (allMode ? "● " : "") + "All accounts combined ("
                 + list.size() + ")";
         for (int i = 0; i < list.size(); i++)
@@ -6806,6 +6943,7 @@ public class MainActivity extends Activity {
                     && list.get(i).id.equals(acct.id) ? "● " : "")
                     + list.get(i).name;
         labels[list.size() + 1] = "＋ Add account";
+        labels[list.size() + 2] = "Manage accounts (edit / reorder / remove)…";
         Ui.showCyclic(Ui.dialog(this).setTitle("Switch account")
                 .setItems(labels, (d, w) -> {
                     if (w == 0) {
@@ -6813,6 +6951,9 @@ public class MainActivity extends Activity {
                     } else if (w <= list.size()) {
                         allMode = false; acct = list.get(w - 1);
                         store.setActiveId(acct.id);
+                    } else if (w == list.size() + 2) {
+                        manageAccountsDialog();
+                        return;
                     } else {
                         showLogin();
                         return;
@@ -7649,8 +7790,8 @@ public class MainActivity extends Activity {
             row = new TextView(this);
             row.setTag("quran-row");
             row.setBackground(Ui.focusBg(this));
-            row.setPadding(Ui.dp(this, 16), Ui.dp(this, 8),
-                    Ui.dp(this, 16), Ui.dp(this, 8));
+            row.setPadding(Ui.dp(this, 14), Ui.dp(this, 4),
+                    Ui.dp(this, 14), Ui.dp(this, 4));
             row.setIncludeFontPadding(true);
             row.setMaxLines(2);
             row.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -7663,7 +7804,7 @@ public class MainActivity extends Activity {
         String sub = r.sub == null ? "" : r.sub;
         android.text.SpannableStringBuilder b =
                 new android.text.SpannableStringBuilder(title);
-        b.setSpan(new android.text.style.RelativeSizeSpan(1.18f),
+        b.setSpan(new android.text.style.RelativeSizeSpan(1.08f),
                 0, title.length(),
                 android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         b.setSpan(new android.text.style.StyleSpan(
@@ -7673,16 +7814,19 @@ public class MainActivity extends Activity {
                 r.dim ? Ui.FAINT : Ui.TXT), 0, title.length(),
                 android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         if (!sub.isEmpty() && !sub.equals(title)) {
-            b.append("\n").append(sub);
+            // Inline sub (one line list): two lines made only
+            // ~5 rows/screen on Ahmed's box (v0.9.24 screenshot).
+            b.append(grid ? "\n" : "  \u00b7  ").append(sub);
             b.setSpan(new android.text.style.RelativeSizeSpan(0.82f),
-                    title.length() + 1, b.length(),
+                    title.length() + (grid ? 1 : 5), b.length(),
                     android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             b.setSpan(new android.text.style.ForegroundColorSpan(
                     Ui.DIM), title.length() + 1, b.length(),
                     android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         row.setText(b);
-        row.setTextSize((grid ? 14f : 15f) * sc);
+        row.setMaxLines(grid ? 2 : 1);
+        row.setTextSize((grid ? 13f : 13.5f) * sc);
         row.setTypeface(android.graphics.Typeface.DEFAULT);
         row.setMinHeight(scaledDp(ScrollLogic.quranRowMinDp(grid)));
         row.setLayoutParams(new android.widget.AbsListView.LayoutParams(

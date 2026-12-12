@@ -2153,18 +2153,7 @@ public class PlayerActivity extends Activity {
             lv.setItemsCanFocus(false);
             lv.setPadding(0, 0, 0, Ui.dp(this, 12));
             lv.setClipToPadding(false);
-            lv.setOnGenericMotionListener((v, e) -> {
-                if (e.getAction() == MotionEvent.ACTION_SCROLL) {
-                    float dy = e.getAxisValue(
-                            MotionEvent.AXIS_VSCROLL);
-                    if (dy != 0) {
-                        lv.smoothScrollBy(
-                                (int) (-dy * Ui.dp(this, 120)), 120);
-                        return true;
-                    }
-                }
-                return false;
-            });
+            Ui.smoothList(lv);
         }
         int screenH = getResources().getDisplayMetrics().heightPixels;
         int bodyH = Math.min(Ui.dp(this, 520),

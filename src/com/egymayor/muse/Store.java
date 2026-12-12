@@ -170,6 +170,33 @@ final class Store {
         return v;
     }
 
+    /** Edit in place: same id, same position in the order. */
+    Account updateAccount(Account a) {
+        a.server = normalizeServer(a.server);
+        if (a.name == null || a.name.trim().isEmpty())
+            a.name = "My account";
+        java.util.List<Account> list = accounts();
+        for (int i = 0; i < list.size(); i++)
+            if (list.get(i).id.equals(a.id)) {
+                list.set(i, a); saveAccounts(list); return a;
+            }
+        return upsertAccount(a);
+    }
+
+    /** Reorder up/down, persisted (JSON array order). */
+    boolean moveAccount(String id, int dir) {
+        java.util.List<Account> list = accounts();
+        for (int i = 0; i < list.size(); i++)
+            if (list.get(i).id.equals(id)) {
+                int j = i + (dir < 0 ? -1 : 1);
+                if (j < 0 || j >= list.size()) return false;
+                java.util.Collections.swap(list, i, j);
+                saveAccounts(list);
+                return true;
+            }
+        return false;
+    }
+
     void removeAccount(String id) {
         java.util.List<Account> list = accounts();
         list.removeIf(a -> a.id.equals(id));

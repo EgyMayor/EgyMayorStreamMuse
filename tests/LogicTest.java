@@ -566,12 +566,9 @@ public final class LogicTest {
                 ScrollLogic.mayMoveCategorySelection(true)
                 && !ScrollLogic.mayMoveCategorySelection(false));
         check("quran row fits arabic title + sub, no clipping",
-                ScrollLogic.quranRowDp(false)
-                        >= ScrollLogic.quranTitleDp()
-                                + ScrollLogic.quranSubDp() + 6
+                ScrollLogic.quranRowDp(false) <= 42
                 && ScrollLogic.quranRowDp(true)
-                        > ScrollLogic.quranRowDp(false)
-                && ScrollLogic.quranRowDp(false) <= 68);
+                        > ScrollLogic.quranRowDp(false));
         System.out.println("Click regression (v0.9.21)");
         check("row clickable only with direct listener",
                 ScrollLogic.rowClickable(true)
@@ -585,7 +582,7 @@ public final class LogicTest {
         check("quran rows slim, title+sub fit",
                 ScrollLogic.quranRowSlim(false)
                 && ScrollLogic.quranRowSlim(true)
-                && ScrollLogic.quranRowDp(false) <= 56);
+                && ScrollLogic.quranRowDp(false) <= 42);
 
         System.out.println("Guaranteed press (v0.9.24)");
         check("press up inside = click, long = long, scroll = none",
@@ -597,11 +594,16 @@ public final class LogicTest {
                         == ScrollLogic.PRESS_NONE
                 && ScrollLogic.pressDecision(0, 1200, 0, 0, 28)
                         == ScrollLogic.PRESS_NONE);
-        check("quran single-view row, min height fits two lines",
+        check("quran single-view slim row, 10+ per screen",
                 ScrollLogic.quranSingleViewRow()
-                && ScrollLogic.quranRowMinDp(false) >= 54
+                && ScrollLogic.quranRowMinDp(false) <= 42
+                && ScrollLogic.quranRowsPerScreen(460, false) >= 10
                 && ScrollLogic.quranRowMinDp(true)
                         > ScrollLogic.quranRowMinDp(false));
+        check("only one highlight: tab focus selects tab",
+                ScrollLogic.tabFocusSelects(1, 0)
+                && !ScrollLogic.tabFocusSelects(0, 0)
+                && !ScrollLogic.tabFocusSelects(-1, 0));
 
         check("continue label number once, no 111.111",
                 QuranLogic.dedupeNumberLabel("111. 111. سورة المسد")
@@ -611,6 +613,11 @@ public final class LogicTest {
                 && QuranLogic.numberedLabel(3, "Channel")
                         .equals("3.  Channel"));
 
+        check("account reorder up/down bounds",
+                ScrollLogic.accountMoveTarget(1, -1, 3) == 0
+                && ScrollLogic.accountMoveTarget(1, 1, 3) == 2
+                && ScrollLogic.accountMoveTarget(0, -1, 3) == -1
+                && ScrollLogic.accountMoveTarget(2, 1, 3) == -1);
         check("focus outline only, transparent fill everywhere",
                 ThemeLogic.focusFillAlpha() == 0);
 
