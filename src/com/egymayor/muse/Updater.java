@@ -48,8 +48,9 @@ import java.util.Locale;
  * Forced semantics: once a newer version is known — or the check cannot
  * complete — the old version cannot be used. A non-dismissible dialog
  * (Back / touch-outside do nothing) shows phase, progress bar, percent
- * and MB; the only actions are the phase action (Update now / Retry /
- * Install) and Close app. There is no "Later".
+ * and MB. One click on Update now downloads, verifies and opens the
+ * Android Install prompt automatically (other-app flow); the only
+ * other action is Exit, and Retry appears only after an error.
  *
  * State is static + persisted (known update in prefs, APK in cache), so
  * backgrounding, rotation, installer/permission detours and process
@@ -195,6 +196,12 @@ final class Updater {
                 installerLaunched = false;
                 phase = Phase.READY;
                 error = "Install was not completed. Tap Install to try again.";
+            } else if (phase == Phase.READY && error.isEmpty()) {
+                // Verified before backgrounding: continue straight to
+                // the Android Install prompt, no extra click.
+                showDialog();
+                installCached();
+                return;
             } else if (phase == Phase.PERMISSION && permissionLaunched) {
                 permissionLaunched = false;
                 if (canInstall()) {
@@ -380,7 +387,7 @@ final class Updater {
                     verify(apk, sha);
                     downloaded = totalBytes = apk.length();
                     setPhase(Phase.READY, null);
-                    postShow();
+                    postAutoInstall();
                     return;
                 } catch (Exception bad) {
                     deleteCached(); // corrupt/stale cache: fetch fresh below
@@ -447,7 +454,7 @@ final class Updater {
                 }
                 downloaded = totalBytes = apk.length();
                 setPhase(Phase.READY, null);
-                postShow();
+                postAutoInstall();
             } catch (Exception e) {
                 // Partial .part is kept so Retry resumes where it stopped.
                 errorFromCheck = false;
@@ -542,8 +549,10 @@ final class Updater {
         if (!canInstall()) {
             phase = Phase.PERMISSION;
             error = "Android needs your permission to install the update. "
-                    + "Tap Open settings, allow EgyMayorStreamMuse, then come back.";
+                    + "Allow EgyMayorStreamMuse, then come back — "
+                    + "install continues by itself.";
             showDialog(); refreshUi(true);
+            openInstallSettings(); // no extra click; Retry only if still off
             return;
         }
         try {
@@ -609,7 +618,7 @@ final class Updater {
             LinearLayout row = new LinearLayout(act);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.END);
-            closeBtn = Ui.button(act, "Close app");
+            closeBtn = Ui.button(act, "Exit");
             closeBtn.setOnClickListener(v -> { if (act != null) act.finishAffinity(); });
             primaryBtn = Ui.primaryButton(act, "Update now");
             primaryBtn.setOnClickListener(v -> onPrimary());
@@ -697,10 +706,9 @@ final class Updater {
             Object rootTag = dialog.getWindow().getDecorView().getTag();
             if (rootTag instanceof View && ((View) rootTag).getTag() instanceof TextView) {
                 ((TextView) ((View) rootTag).getTag()).setText(
-                        "Installed " + currentNameStatic()
-                                + (nm.isEmpty() ? "" : "  →  New " + nm)
-                                + "\nThis old version can no longer be used. "
-                                + "Your accounts and history stay.");
+                        (nm.isEmpty() ? "You have v" + currentNameStatic()
+                                : UpdateLogic.versionLine(currentNameStatic(), nm))
+                                + "\nYour accounts and history stay.");
             }
             String status, detail, primary;
             boolean busy = false, determinate = true;
@@ -729,10 +737,12 @@ final class Updater {
                     detail = "Checking file integrity and signature.";
                     primary = "Verifying…"; busy = true; determinate = false; break;
                 case READY:
-                    status = "Ready to install.";
+                    status = err.isEmpty() ? "Opening Android installer…"
+                            : "Ready to install.";
                     detail = err.isEmpty()
-                            ? "Android will ask you to confirm the install." : err;
-                    primary = "Install update"; progress = 1000; break;
+                            ? "Tap Install in the Android screen." : err;
+                    primary = "Install update"; progress = 1000;
+                    busy = err.isEmpty(); break;
                 case PERMISSION:
                     status = "Install permission needed.";
                     detail = err; primary = "Open settings"; progress = 1000; break;
@@ -773,6 +783,12 @@ final class Updater {
 
     private void post(Runnable r) { if (act != null) act.runOnUiThread(r); }
     private void postShow() { post(() -> { showDialog(); refreshUi(true); }); }
+
+    /** Verified: go straight to the system Install prompt. */
+    private void postAutoInstall() {
+        if (!UpdateLogic.autoInstallAfterVerify(true, false)) { postShow(); return; }
+        post(() -> { showDialog(); refreshUi(true); installCached(); });
+    }
 
     private File cachedApk() { return new File(act.getCacheDir(), "update.apk"); }
     private File partFile() { return new File(act.getCacheDir(), "update.apk.part"); }

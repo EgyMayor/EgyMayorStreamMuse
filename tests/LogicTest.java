@@ -228,6 +228,12 @@ public final class LogicTest {
                 && UpdateLogic.mayClearKnown(31, 31)
                 && UpdateLogic.mayClearKnown(30, 0)
                 && UpdateLogic.newerCode(30, 31) == 31);
+        check("one-click update auto-installs after verify, retry only on error",
+                UpdateLogic.autoInstallAfterVerify(true, false)
+                && !UpdateLogic.autoInstallAfterVerify(true, true)
+                && !UpdateLogic.autoInstallAfterVerify(false, false)
+                && UpdateLogic.versionLine("0.9.22", "0.9.23")
+                        .equals("You have v0.9.22  \u00b7  Required v0.9.23"));
 
         System.out.println("StartLogic cyclic menus + fast start");
         check("speed cycle wraps max to min",

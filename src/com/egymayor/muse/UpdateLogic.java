@@ -95,6 +95,17 @@ final class UpdateLogic {
         return knownCode <= 0 || fetchedCode >= knownCode;
     }
 
+    /** One-click flow (other app): Update now -> download % ->
+     *  verify -> Android Install prompt, with no extra in-app click.
+     *  A button is offered again only after an error/cancel. */
+    static boolean autoInstallAfterVerify(boolean verifyOk, boolean hasError) {
+        return verifyOk && !hasError;
+    }
+
+    static String versionLine(String have, String required) {
+        return "You have v" + have + "  ·  Required v" + required;
+    }
+
     /** Pick the newer of two fetched version codes (dual-path fetch). */
     static int newerCode(int a, int b) {
         return Math.max(a, b);
