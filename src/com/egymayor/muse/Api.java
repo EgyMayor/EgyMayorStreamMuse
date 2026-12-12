@@ -491,7 +491,8 @@ final class Api {
                 long ms = Math.max(1, (System.nanoTime() - t0) / 1_000_000);
                 sb.append("Local playlist file\n");
                 sb.append(f.getName()).append(": ").append(total / 1024)
-                  .append(" KB read in ").append(ms).append(" ms\n");
+                  .append(" KB read in ")
+                  .append(StartLogic.formatSeconds(ms)).append("\n");
                 sb.append("Streams still come from the network; "
                         + "this only checks the file.");
             } catch (Exception e) {
@@ -515,7 +516,8 @@ final class Api {
             if (code < 200 || code >= 300) {
                 c.disconnect();
                 return "Speed test failed: server answered HTTP " + code
-                        + " in " + ttfb + " ms. Check the login/server.";
+                        + " in " + StartLogic.formatSeconds(ttfb)
+                    + ". Check the login/server.";
             }
             InputStream in = c.getInputStream();
             if ("gzip".equalsIgnoreCase(c.getContentEncoding())) in = new GZIPInputStream(in);
@@ -527,9 +529,11 @@ final class Api {
             long ms = Math.max(1, (System.nanoTime() - t0) / 1_000_000);
             double mbps = total * 8.0 / ms / 1000.0;
             sb.append(acct.isM3u() ? "M3U playlist" : acct.base()).append("\n");
-            sb.append("Response: HTTP ").append(code).append(" in ").append(ttfb).append(" ms\n");
-            sb.append("Downloaded ").append(total / 1024).append(" KB in ").append(ms)
-              .append(" ms  (~").append(String.format(Locale.US, "%.1f", mbps)).append(" Mbps)\n");
+            sb.append("Response: HTTP ").append(code).append(" in ")
+              .append(StartLogic.formatSeconds(ttfb)).append("\n");
+            sb.append("Downloaded ").append(total / 1024).append(" KB in ")
+              .append(StartLogic.formatSeconds(ms))
+              .append("  (~").append(String.format(Locale.US, "%.1f", mbps)).append(" Mbps)\n");
             sb.append(mbps >= 10 ? "Good for HD/4K streams."
                     : mbps >= 4 ? "OK for HD; 4K may buffer."
                     : "Slow: expect buffering on HD.");

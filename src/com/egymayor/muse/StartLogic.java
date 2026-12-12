@@ -229,6 +229,53 @@ final class StartLogic {
      *  adding over a second to a real form/engine failover. */
     static final int LADDER_THROTTLE_MS = 300;
 
+    // ---- side Previous/Next (Ahmed: only arrow, up/down) -----------
+    /** Side pills are arrows only, no text: Previous = up, Next = down
+     *  (channel/surah list direction). Bottom transport bar keeps the
+     *  Previous/Next text labels. Slim, but still a real touch target. */
+    static final String SIDE_PREV_LABEL = "\u25b2"; // ▲
+    static final String SIDE_NEXT_LABEL = "\u25bc"; // ▼
+    static final int SIDE_ARROW_W_DP = 52;
+    static final int SIDE_ARROW_H_DP = 40;
+
+    // ---- duration display (Ahmed: seconds, not ms) ------------------
+    /** 1038 -> "1.0s", 250 -> "0.3s", 12000 -> "12.0s". Every
+     *  user-visible duration uses this, never raw ms. */
+    static String formatSeconds(long ms) {
+        long v = Math.max(0, ms);
+        return String.format(java.util.Locale.US, "%.1fs", v / 1000.0);
+    }
+
+    // ---- black-screen / no-picture policy ---------------------------
+    /** Ready but no rendered frame this long = black screen, not slow:
+     *  switch engine. Live is tighter (zap must show fast); a channel
+     *  that reported "started in 1.0s" with no frame by 4.0s is black. */
+    static long noPictureLimitMs(boolean live) { return live ? 4000 : 5000; }
+
+    /**
+     * True when this attempt must fail over for no picture. Fires while
+     * playing OR buffering OR position advancing (Built-in MediaPlayer
+     * reports not-playing while it buffers a black picture, which used
+     * to exempt exactly the black channels). Never for audio-only
+     * (Quran / no video track), never while the user paused.
+     */
+    static boolean shouldFailNoPicture(boolean ready, boolean renderedFrame,
+            boolean hasVideo, boolean userPaused, boolean playing,
+            boolean buffering, boolean advancing, long sinceReadyMs,
+            boolean live) {
+        return ready && !renderedFrame && hasVideo && !userPaused
+                && (playing || buffering || advancing)
+                && sinceReadyMs > noPictureLimitMs(live);
+    }
+
+    /** An attempt is only "good" (learn engine/form/UA, clear dead)
+     *  once a frame actually rendered; ready+advancing audio over a
+     *  black screen must never be learned as the winning combo.
+     *  Audio-only Quran is proven by ready/advancing alone. */
+    static boolean pictureProven(boolean renderedFrame, boolean quran) {
+        return renderedFrame || quran;
+    }
+
     // End-of-media actions.
     static final int END_LADDER = 0, END_REPEAT_ONE = 1,
             END_NEXT = 2, END_WRAP = 3, END_FINISHED = 4;

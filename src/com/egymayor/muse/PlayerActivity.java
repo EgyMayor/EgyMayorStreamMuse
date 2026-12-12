@@ -63,7 +63,9 @@ import java.util.Map;
  * Stream 1.1.48's survival layer:
  *  - Two engines: Media3 ExoPlayer (HLS/DASH/RTSP/SmoothStreaming/
  *    progressive) and the platform MediaPlayer ("Built-in"). Auto policy:
- *    live → Built-in first, movies/series → Media3; per-item and per-host
+ *    Auto → Media3 first for everything (same engine as the live
+ *    preview, so preview→fullscreen never changes decoder; Built-in
+ *    MediaPlayer showed black on many Allwinner channels); per-item/host
  *    learned engine overrides the default, a manual picker overrides all.
  *    One automatic engine switch per open, never a loop.
  *  - Silent-audio probe (TeeAudioProcessor byte/peak tap on decoded PCM):
@@ -73,8 +75,9 @@ import java.util.Map;
  *    Auto (passthrough only when the user explicitly enabled it), since
  *    passthrough played silent on real boxes. Built-in has no PCM tap,
  *    so silent detection there relies on error/no-picture only.
- *  - No-picture detection (READY but no rendered first frame in 8 s live
- *    / 6 s VOD → switch engine), platform-decoder-first ordering for
+ *  - No-picture detection (READY but no rendered first frame in 4 s live
+ *    / 5 s VOD, playing or buffering → switch engine; nothing is
+ *    learned as "good" until a frame renders), decoder-first ordering for
  *    video, TS AUD/non-IDR extractor flags for direct .ts.
  *  - Fallback ladder: no-Range safe mode → URL form (.m3u8↔.ts live,
  *    container↔.m3u8 VOD) → engine switch → User-Agent rotation →
@@ -192,6 +195,7 @@ public class PlayerActivity extends Activity {
         super.onCreate(b);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         store = new Store(this);
+        Learn.forgetEnginesOnce(store); // black channels taught old wins
         Ui.applyTheme(store.setting("theme_colour", "Red"));
         try { speed = Float.parseFloat(store.setting("speed", "1.0")); }
         catch (Exception ignored) { }
@@ -469,18 +473,28 @@ public class PlayerActivity extends Activity {
         LinearLayout rightCol = new LinearLayout(this);
         rightCol.setOrientation(LinearLayout.VERTICAL);
         rightCol.setGravity(Gravity.END);
-        Button prevPill = Ui.button(this, "\u2039 Previous"); prevPill.setTextSize(13);
+        // Side Previous/Next: only arrows, up/down, no text (Ahmed).
+        // Bottom transport bar keeps Previous/Next text.
+        Button prevPill = Ui.button(this, StartLogic.SIDE_PREV_LABEL);
+        prevPill.setTextSize(18);
+        prevPill.setPadding(0, 0, 0, 0);
+        prevPill.setMinHeight(0); prevPill.setMinimumHeight(0);
         prevPill.setContentDescription(live ? "Previous channel"
                 : quran ? "Previous surah" : "Previous");
         prevPill.setOnClickListener(v -> { zap(-1); showBar(); });
         rightCol.addView(prevPill, new LinearLayout.LayoutParams(
-                Ui.dp(this, 108), Ui.dp(this, 34)));
-        Button nextPill = Ui.button(this, "Next \u203a"); nextPill.setTextSize(13);
+                Ui.dp(this, StartLogic.SIDE_ARROW_W_DP),
+                Ui.dp(this, StartLogic.SIDE_ARROW_H_DP)));
+        Button nextPill = Ui.button(this, StartLogic.SIDE_NEXT_LABEL);
+        nextPill.setTextSize(18);
+        nextPill.setPadding(0, 0, 0, 0);
+        nextPill.setMinHeight(0); nextPill.setMinimumHeight(0);
         nextPill.setContentDescription(live ? "Next channel"
                 : quran ? "Next surah" : "Next");
         nextPill.setOnClickListener(v -> { zap(1); showBar(); });
         LinearLayout.LayoutParams nextLp = new LinearLayout.LayoutParams(
-                Ui.dp(this, 108), Ui.dp(this, 34));
+                Ui.dp(this, StartLogic.SIDE_ARROW_W_DP),
+                Ui.dp(this, StartLogic.SIDE_ARROW_H_DP));
         nextLp.topMargin = Ui.dp(this, 6);
         rightCol.addView(nextPill, nextLp);
         Button skR = Ui.button(this, "+10s"); skR.setTextSize(13);
@@ -683,7 +697,11 @@ public class PlayerActivity extends Activity {
         if (quran) return Learn.ENGINE_MEDIA3; // audio-only path
         String learned = Learn.learnedEngine(store, keys.get(idx), host);
         if (learned.length() > 0) return learned;
-        return live ? Learn.ENGINE_BUILTIN : Learn.ENGINE_MEDIA3;
+        // Media3 first for live too: it is the preview engine (picture
+        // already proven there) and Built-in showed black on many
+        // channels while reporting "started". Built-in stays as the
+        // one automatic switch + manual picker choice.
+        return Learn.ENGINE_MEDIA3;
     }
 
     private void startFresh(int i) {
@@ -718,6 +736,8 @@ public class PlayerActivity extends Activity {
         probeBytes = 0;
         probePeak = 0;
         audioMime = "";
+        videoDecoder = ""; // never show last attempt's decoder (stale OMX line)
+        audioDecoder = "";
         videoW = videoH = 0;
         if (Learn.ENGINE_BUILTIN.equals(engine)) {
             if (player != null) {
@@ -743,12 +763,26 @@ public class PlayerActivity extends Activity {
         readyMs = ms;
         msg.setText("");
         title.setText((idx + 1) + ". " + names.get(idx) + (live ? "   ● LIVE" : "")
-                + "   · " + engine + " · started in " + ms + " ms");
-        if (!adopted) {
-            Learn.rememberFmt(store, keys.get(idx), fmtIdx);
-            Learn.rememberUa(store, host, uaIdx);
-        }
+                + "   · " + engine + " · started in "
+                + StartLogic.formatSeconds(ms));
+        // Form/UA are learned in onFirstFrame(), not here: ready with
+        // a black screen must not be remembered as the winning combo.
+        if (quran) learnFormUa();
         updateSeekRow();
+    }
+
+    /** A frame really rendered: only now is this combo a winner. */
+    private void onFirstFrame() {
+        renderedFrame = true;
+        if (firstFrameMs < 0)
+            firstFrameMs = (System.nanoTime() - zapAt) / 1_000_000;
+        learnFormUa();
+    }
+
+    private void learnFormUa() {
+        if (adopted || keys == null || idx < 0 || idx >= keys.size()) return;
+        Learn.rememberFmt(store, keys.get(idx), fmtIdx);
+        Learn.rememberUa(store, host, uaIdx);
     }
 
     // ------------------------------------------------------------------
@@ -780,9 +814,7 @@ public class PlayerActivity extends Activity {
             if (store.settingBool("afr", true)) matchRefreshRate();
         }
         @Override public void onRenderedFirstFrame() {
-            renderedFrame = true;
-            if (firstFrameMs < 0)
-                firstFrameMs = (System.nanoTime() - zapAt) / 1_000_000;
+            onFirstFrame();
         }
         @Override public void onAudioSessionIdChanged(int sessionId) {
             applyBoost(sessionId);
@@ -1067,9 +1099,7 @@ public class PlayerActivity extends Activity {
         });
         mp.setOnInfoListener((p, what, extra) -> {
             if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
-                renderedFrame = true;
-                if (firstFrameMs < 0)
-                    firstFrameMs = (System.nanoTime() - zapAt) / 1_000_000;
+                onFirstFrame();
                 if (readyOnce) msg.setText("");
             } else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) {
                 mpBuffering = true;
@@ -1399,7 +1429,10 @@ public class PlayerActivity extends Activity {
         if (playing && pos > lastPos && lastPos >= 0 && pos - lastPos < 5000) {
             advancingMs += tickDelta;
             lastAdvanceAt = now;
-            if (advancingMs >= 5000 && !learnedDone) {
+            // Learn only with picture proven: black-but-advancing
+            // audio must never teach that this engine is the winner.
+            if (advancingMs >= 5000 && !learnedDone
+                    && StartLogic.pictureProven(renderedFrame, quran)) {
                 learnedDone = true;
                 Learn.rememberEngine(store, keys.get(idx), host, engine);
                 if (audioMime.length() > 0
@@ -1407,7 +1440,8 @@ public class PlayerActivity extends Activity {
                         && probePeak >= 32)
                     Learn.rememberAmode(store, audioMime, swAudio);
             }
-            if (advancingMs >= 16000 && !healthDone) {
+            if (advancingMs >= 16000 && !healthDone
+                    && StartLogic.pictureProven(renderedFrame, quran)) {
                 healthDone = true;
                 Learn.clearDead(store, keys.get(idx)); // healthy again
             }
@@ -1434,14 +1468,18 @@ public class PlayerActivity extends Activity {
             ladder("timed out waiting for the stream", KIND_ERROR);
             return;
         }
-        if (!readyOnce || !playing) return;
-
-        // No picture: ready and playing, but no rendered first frame.
-        long noPicLimit = live ? 8000 : 6000;
-        if (!renderedFrame && now - readyAt > noPicLimit && hasVideoTrack()) {
+        // Black screen: ready, video track, but no rendered frame.
+        // Checked BEFORE the playing gate: Built-in reports
+        // not-playing while buffering a black picture, and that
+        // exempted exactly the black channels from failover.
+        if (StartLogic.shouldFailNoPicture(readyOnce, renderedFrame,
+                hasVideoTrack(), userPaused, playing, buffering,
+                advancingMs > 0, now - readyAt, live)) {
+            msg.setText("Black screen — trying the other engine…");
             ladder("no picture", KIND_NOPICTURE);
             return;
         }
+        if (!readyOnce || !playing) return;
         // Silent audio (Media3 PCM probe only; adopted preview players
         // and Built-in have no tap and are exempt).
         if (Learn.ENGINE_MEDIA3.equals(engine) && probeInstalled
@@ -1561,7 +1599,7 @@ public class PlayerActivity extends Activity {
                 ladder("stream ended", KIND_ENDED); return;
             default:
                 savePos();
-                msg.setText("Finished — Previous / Next pills, "
+                msg.setText("Finished — Previous / Next, "
                         + "MENU, or Back to list.");
                 showBar();
         }
@@ -1668,6 +1706,12 @@ public class PlayerActivity extends Activity {
         // size is known, so a zap never shows the last item's
         // Fit box while buffering.
         int[] s = AspectLogic.surfaceSize(fill, videoW, videoH, pw, ph);
+        // Never re-layout the surface to the size it already has:
+        // repeated SurfaceView resizes after the decoder started
+        // leave Allwinner OMX rendering to a dead surface (black
+        // picture, audio playing). Only a real size change resizes.
+        ViewGroup.LayoutParams cur = surface.getLayoutParams();
+        if (cur != null && cur.width == s[0] && cur.height == s[1]) return;
         surface.setLayoutParams(new FrameLayout.LayoutParams(
                 s[0], s[1], Gravity.CENTER));
     }
@@ -1709,8 +1753,8 @@ public class PlayerActivity extends Activity {
         sb.append(engine);
         sb.append("  ·  ").append(quran ? (live ? "Quran radio" : "Quran")
                 : live ? "Live" : "Video");
-        if (readyMs >= 0) sb.append("  ·  start ").append(readyMs)
-                .append(" ms");
+        if (readyMs >= 0) sb.append("  ·  start ")
+                .append(StartLogic.formatSeconds(readyMs));
         infoTv.setText(sb.toString());
         if (clockTv != null) clockTv.setText(new java.text.SimpleDateFormat(
                 "HH:mm", Locale.US).format(new java.util.Date()));
@@ -1723,7 +1767,7 @@ public class PlayerActivity extends Activity {
         for (int i = 0; i < opts.length; i++) if (opts[i].equals(cur)) sel = i;
         Ui.showCyclic(Ui.dialog(this).setTitle("Playback engine")
                 .setSingleChoiceItems(new String[]{
-                        "Auto (live → Built-in, movies/series → Media3, learned per channel)",
+                        "Auto (Media3 first, Built-in rescue, learned per channel)",
                         "Media3", "Built-in (platform player)"}, sel, (d, w) -> {
                     d.dismiss();
                     store.setSetting("engine", opts[w]);
@@ -2550,15 +2594,20 @@ public class PlayerActivity extends Activity {
         sb.append("Passthrough: ")
                 .append(store.settingBool("passthrough", false) ? "On" : "Off (PCM)")
                 .append("\n");
-        sb.append("Start: ready ").append(readyMs < 0 ? "—" : readyMs + " ms")
+        sb.append("Start: ready ")
+                .append(readyMs < 0 ? "—" : StartLogic.formatSeconds(readyMs))
                 .append(", first frame ")
-                .append(firstFrameMs < 0 ? "—" : firstFrameMs + " ms")
+                .append(firstFrameMs < 0 ? "—"
+                        : StartLogic.formatSeconds(firstFrameMs))
                 .append(", attempts ").append(attemptsThisItem).append("\n");
         int[] bufD = StartLogic.bufferDurationsMs(effectiveBuffer, live, quran);
-        sb.append("Buffer policy: startup ").append(bufD[2])
-                .append(" ms, rebuffer ").append(bufD[3])
-                .append(" ms, keep ").append(bufD[0] / 1000).append("-")
-                .append(bufD[1] / 1000).append(" s\n");
+        sb.append("Buffer policy: startup ")
+                .append(StartLogic.formatSeconds(bufD[2]))
+                .append(", rebuffer ")
+                .append(StartLogic.formatSeconds(bufD[3]))
+                .append(", keep ")
+                .append(StartLogic.formatSeconds(bufD[0])).append("-")
+                .append(StartLogic.formatSeconds(bufD[1])).append("\n");
         sb.append("Buffer: ").append(effectiveBuffer)
                 .append(" (account key: ").append(acctKey).append(")\n");
         sb.append("No-Range safe mode: ")

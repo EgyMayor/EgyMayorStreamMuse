@@ -759,6 +759,50 @@ public final class LogicTest {
                 && wideFit[0] == 1920 && wideFit[1] == 810
                 && unknown[0] == 1920 && unknown[1] == 1080);
 
+        System.out.println("Black screen + seconds (unbuilt, Ahmed)");
+        check("duration in seconds not ms",
+                StartLogic.formatSeconds(1038).equals("1.0s")
+                && StartLogic.formatSeconds(250).equals("0.3s")
+                && StartLogic.formatSeconds(0).equals("0.0s")
+                && StartLogic.formatSeconds(12000).equals("12.0s")
+                && StartLogic.formatSeconds(-5).equals("0.0s"));
+        check("black live fails over at 4.0s playing",
+                StartLogic.shouldFailNoPicture(true, false, true, false,
+                        true, false, true, 4001, true)
+                && !StartLogic.shouldFailNoPicture(true, false, true, false,
+                        true, false, true, 3999, true));
+        check("black while buffering (not playing) still fails over",
+                StartLogic.shouldFailNoPicture(true, false, true, false,
+                        false, true, false, 5000, true));
+        check("rendered / audio-only / paused never no-picture",
+                !StartLogic.shouldFailNoPicture(true, true, true, false,
+                        true, false, true, 60000, true)
+                && !StartLogic.shouldFailNoPicture(true, false, false, false,
+                        true, false, true, 60000, true)
+                && !StartLogic.shouldFailNoPicture(true, false, true, true,
+                        false, true, false, 60000, true)
+                && !StartLogic.shouldFailNoPicture(false, false, true, false,
+                        false, true, false, 60000, true));
+        check("VOD black limit 5.0s",
+                StartLogic.noPictureLimitMs(false) == 5000
+                && StartLogic.shouldFailNoPicture(true, false, true, false,
+                        true, false, true, 5001, false));
+        check("only rendered frame (or Quran) proves picture",
+                StartLogic.pictureProven(true, false)
+                && !StartLogic.pictureProven(false, false)
+                && StartLogic.pictureProven(false, true));
+
+        System.out.println("Side arrows only (unbuilt, Ahmed)");
+        check("side Previous is up arrow only, Next down arrow only",
+                StartLogic.SIDE_PREV_LABEL.equals("\u25b2")
+                && StartLogic.SIDE_NEXT_LABEL.equals("\u25bc")
+                && StartLogic.SIDE_PREV_LABEL.length() == 1
+                && StartLogic.SIDE_NEXT_LABEL.length() == 1);
+        check("side arrows slim but tappable",
+                StartLogic.SIDE_ARROW_W_DP < 108
+                && StartLogic.SIDE_ARROW_W_DP >= 44
+                && StartLogic.SIDE_ARROW_H_DP >= 40);
+
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);

@@ -674,6 +674,7 @@ public class MainActivity extends Activity {
     private String previewScheduledKey = ""; // hover/focus preview pending
     private boolean previewMuted = true;
     private int previewFmt;
+    private boolean previewRendered; // a frame actually showed
     private int previewVideoW, previewVideoH;
     private int previewRetries;
     private int previewAttempt;
@@ -684,10 +685,11 @@ public class MainActivity extends Activity {
         // Hung preview form (no error, no ready): same fallback as
         // an error instead of a frozen pane. Attempt/key guards in
         // previewFailed keep a stale timer off a newer channel.
+        // Ready is not picture: a black preview (ready, no frame)
+        // fails over too instead of freezing black in the pane.
         if (previewPlayer != null && previewItem != null
                 && previewItem.key().equals(previewKey)
-                && previewPlayer.getPlaybackState()
-                        != androidx.media3.common.Player.STATE_READY)
+                && !previewRendered)
             previewFailed();
     };
 
@@ -761,10 +763,11 @@ public class MainActivity extends Activity {
                         .build();
                 previewPlayer.addListener(
                         new androidx.media3.common.Player.Listener() {
-                    @Override public void onPlaybackStateChanged(int state) {
-                        if (gen == previewPlayerGen
-                                && state == androidx.media3.common.Player.STATE_READY)
+                    @Override public void onRenderedFirstFrame() {
+                        if (gen == previewPlayerGen) {
+                            previewRendered = true;
                             ui.removeCallbacks(previewTimeout);
+                        }
                     }
                     @Override public void onVideoSizeChanged(
                             androidx.media3.common.VideoSize vs) {
@@ -783,6 +786,7 @@ public class MainActivity extends Activity {
                 });
             }
             previewVideoW = previewVideoH = 0;
+            previewRendered = false;
             applyPreviewAspect();
             if (previewSurface != null)
                 previewPlayer.setVideoSurfaceView(previewSurface);
@@ -831,6 +835,9 @@ public class MainActivity extends Activity {
         }
         int[] s = AspectLogic.surfaceSize(fill,
                 previewVideoW, previewVideoH, pw, ph);
+        // No redundant surface resize (black OMX surface, see player).
+        ViewGroup.LayoutParams cur = previewSurface.getLayoutParams();
+        if (cur != null && cur.width == s[0] && cur.height == s[1]) return;
         previewSurface.setLayoutParams(
                 new android.widget.FrameLayout.LayoutParams(
                         s[0], s[1], Gravity.CENTER));
@@ -874,6 +881,7 @@ public class MainActivity extends Activity {
         previewScheduledKey = "";
         previewKey = "";
         previewUrl = "";
+        previewRendered = false;
         if (previewPlayer != null) {
             try {
                 previewPlayer.stop();
@@ -5229,7 +5237,10 @@ public class MainActivity extends Activity {
         // Preview carry-over: hand the running player to fullscreen
         // instead of reconnecting. Detach locally first so onPause /
         // stopPreview cannot kill the handed-over player.
-        if (previewPlayer != null && it.key().equals(previewKey)) {
+        // Carry over only a preview whose picture actually showed;
+        // a black preview must not become a black fullscreen.
+        if (previewPlayer != null && it.key().equals(previewKey)
+                && previewRendered) {
             Learn.handOver(previewPlayer, it.key(), previewUrl);
             i.putExtra("carryKey", it.key());
             previewPlayerGen++; // preview listener goes inert

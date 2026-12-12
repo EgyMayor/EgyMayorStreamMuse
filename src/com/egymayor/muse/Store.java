@@ -359,6 +359,13 @@ final class Store {
         Posters.setMode(v);
     }
     void setSetting(String k, String v) { sp.edit().putString("set_" + k, v).apply(); }
+    /** Remove every setting whose key starts with prefix (migration). */
+    void removeSettingsWithPrefix(String prefix) {
+        android.content.SharedPreferences.Editor e = sp.edit();
+        for (String k : sp.getAll().keySet())
+            if (k.startsWith("set_" + prefix)) e.remove(k);
+        e.apply();
+    }
     boolean settingBool(String k, boolean def) { return sp.getBoolean("set_" + k, def); }
     void setSettingBool(String k, boolean v) { sp.edit().putBoolean("set_" + k, v).apply(); }
 

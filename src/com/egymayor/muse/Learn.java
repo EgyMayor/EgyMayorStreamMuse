@@ -72,6 +72,19 @@ final class Learn {
         return ENGINE_MEDIA3.equals(e) || ENGINE_BUILTIN.equals(e);
     }
 
+    /**
+     * One-time: forget learned engines saved before picture-gated
+     * learning. Black-but-advancing channels used to teach the app
+     * that the black engine was the winner for that channel/host,
+     * so they reopened black forever. Runs once, then learning
+     * (now frame-proven only) rebuilds from real picture.
+     */
+    static void forgetEnginesOnce(Store st) {
+        if ("1".equals(st.setting("learn_engine_v2", ""))) return;
+        st.removeSettingsWithPrefix("learn_engine_");
+        st.setSetting("learn_engine_v2", "1");
+    }
+
     static void rememberEngine(Store st, String key, String host, String engine) {
         if (!isEngine(engine)) return;
         st.setSetting("learn_engine_" + san(key), engine);
