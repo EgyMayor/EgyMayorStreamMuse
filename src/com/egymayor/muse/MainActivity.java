@@ -2550,6 +2550,7 @@ public class MainActivity extends Activity {
                 String[] meta = db.meta(a.id);
                 labels[i + 1] = (!allMode && acct != null && a.id.equals(acct.id) ? "● " : "")
                         + (i + 1) + ". " + a.name
+                        + "  ·  " + Servers.mask(a.isM3u() ? a.m3u : a.server)
                         + (upd > 0 ? "  ·  updated " + ageText(upd) : "  ·  never updated")
                         + (!meta[0].isEmpty() ? "  ·  expires " + meta[0] : "")
                         + (!Api.expiryWarning(meta[0]).isEmpty()
@@ -7492,7 +7493,9 @@ public class MainActivity extends Activity {
         for (int i = 0; i < list.size(); i++)
             labels[i + 1] = (!allMode && acct != null
                     && list.get(i).id.equals(acct.id) ? "● " : "")
-                    + (i + 1) + ". " + list.get(i).name;
+                    + (i + 1) + ". " + list.get(i).name + "  ·  "
+                    + Servers.mask(list.get(i).isM3u()
+                            ? list.get(i).m3u : list.get(i).server);
         labels[list.size() + 1] = "＋ Add account";
         Ui.showCyclic(Ui.dialog(this).setTitle("Switch account")
                 .setItems(labels, (d, w) -> {
