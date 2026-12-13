@@ -349,6 +349,10 @@ final class Updater {
      * stale CDN edge on either path.
      */
     private JSONObject fetchInfo(int attempt, boolean manual) throws Exception {
+        // Primary: GitHub Releases latest (Ahmed: update from
+        // releases, not main). Fallback: version.json on main.
+        try { return fetchRelease(attempt); }
+        catch (Exception e) { /* fall through to version.json */ }
         JSONObject info = fetchOne(UPDATE_URL, attempt);
         if (manual && !UpdateLogic.isNewer(info.optInt("versionCode", 0),
                 info.optString("versionName", ""),
@@ -366,6 +370,46 @@ final class Updater {
             }
         }
         return info;
+    }
+
+    private JSONObject fetchRelease(int attempt) throws Exception {
+        String url = UpdateLogic.cacheBusted(
+                "https://api.github.com/repos/EgyMayor/"
+                        + "EgyMayorStreamMuse/releases/latest",
+                System.currentTimeMillis(), attempt);
+        HttpURLConnection conn = openAllowed(url, true, null, true);
+        StringBuilder sb = new StringBuilder();
+        try (BufferedReader br = new BufferedReader(
+                new InputStreamReader(conn.getInputStream(),
+                        StandardCharsets.UTF_8))) {
+            char[] buf = new char[4096]; int n;
+            while ((n = br.read(buf)) > 0) {
+                sb.append(buf, 0, n);
+                if (sb.length() > 262144) throw new Exception("Release too big");
+            }
+        } finally { conn.disconnect(); }
+        JSONObject rel = new JSONObject(sb.toString());
+        String tag = rel.optString("tag_name", "");
+        String name = tag.replace("distribution-v", "")
+                .replace("v", "");
+        String body = rel.optString("body", "");
+        String sha = "";
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("[0-9a-fA-F]{64}").matcher(body);
+        if (m.find()) sha = m.group();
+        org.json.JSONArray assets = rel.optJSONArray("assets");
+        if (assets != null) for (int i = 0; i < assets.length(); i++) {
+            JSONObject a = assets.optJSONObject(i);
+            if (a != null && a.optString("name", "").endsWith(".apk")) {
+                JSONObject info = new JSONObject();
+                info.put("versionName", name);
+                info.put("apkUrl", a.optString("browser_download_url", ""));
+                info.put("size", a.optLong("size", 0));
+                info.put("sha256", sha);
+                return info;
+            }
+        }
+        throw new Exception("No APK in latest release");
     }
 
     private JSONObject fetchOne(String base, int attempt) throws Exception {
@@ -1038,7 +1082,8 @@ final class Updater {
     private static boolean allowedHost(String host, boolean start) {
         if (host == null) return false;
         host = host.toLowerCase(Locale.US);
-        if (start) return host.equals("raw.githubusercontent.com")
+        if (start) return host.equals("api.github.com")
+                || host.equals("raw.githubusercontent.com")
                 || host.equals("egymayor.github.io")
                 || host.equals("github.com");
         return host.equals("raw.githubusercontent.com")
