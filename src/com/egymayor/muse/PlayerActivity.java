@@ -629,10 +629,9 @@ public class PlayerActivity extends Activity {
         addBtn(btnRow, "Audio", v -> pickTrack(C.TRACK_TYPE_AUDIO, "Audio track"));
         addBtn(btnRow, "Subtitles", v -> pickTrack(C.TRACK_TYPE_TEXT, "Subtitles"));
         addBtn(btnRow, "MENU", v -> actionMenu());
-        if (live) { // hide seek/speed in live; zap remains
+        if (live) { // hide seek in live; speed works on all
             back60.setVisibility(View.GONE);
             fwd60.setVisibility(View.GONE);
-            speedBtn.setVisibility(View.GONE);
         }
         // Cyclic D-pad focus among visible transport buttons.
         java.util.List<View> vis = new ArrayList<>();
@@ -1963,6 +1962,7 @@ public class PlayerActivity extends Activity {
                 .setSingleChoiceItems(labels,
                         StartLogic.speedIndex(speed), (d, w) -> {
                     speed = StartLogic.SPEEDS[w];
+                    store.setSetting("speed", String.valueOf(speed));
                     if (speedBtn != null)
                         speedBtn.setText(speedLabel());
                     setSpeedNow();
@@ -1973,8 +1973,9 @@ public class PlayerActivity extends Activity {
     }
 
     private void cycleSpeed() {
-        // Cyclic: 0.75 -> 1 -> 1.25 -> 1.5 -> 2 -> back to 0.75.
+        // Not cyclic: stops at 2.00x, no wrap to 0.50x.
         speed = StartLogic.nextSpeed(speed);
+        store.setSetting("speed", String.valueOf(speed));
         if (speedBtn != null) speedBtn.setText(speedLabel());
         setSpeedNow();
         Toast.makeText(this, String.format(Locale.US, "Speed %.2f×", speed),

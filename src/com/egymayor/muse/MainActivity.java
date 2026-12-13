@@ -857,6 +857,9 @@ public class MainActivity extends Activity {
             if (previewSurface != null)
                 previewPlayer.setVideoSurfaceView(previewSurface);
             previewPlayer.setVolume(previewMuted ? 0f : 1f);
+            try { previewPlayer.setPlaybackSpeed(Float.parseFloat(
+                    store.setting("speed", "1.0"))); }
+            catch (Exception ignored) { }
             String url = it.url != null && it.url.length() > 0 ? it.url
                     : new Api(accountFor(it)).streamUrl(it);
             if (previewFmt == 1 && url.endsWith(".m3u8"))
@@ -1750,6 +1753,9 @@ public class MainActivity extends Activity {
             previewMuted = !previewMuted;
             if (previewPlayer != null)
                 previewPlayer.setVolume(previewMuted ? 0f : 1f);
+            try { previewPlayer.setPlaybackSpeed(Float.parseFloat(
+                    store.setting("speed", "1.0"))); }
+            catch (Exception ignored) { }
             previewMute.setText(previewMuted ? "Unmute" : "Mute");
             // No startPreview: toggling sound must not restart it.
         });

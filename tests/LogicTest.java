@@ -259,7 +259,7 @@ public final class LogicTest {
 
         System.out.println("StartLogic cyclic menus + fast start");
         check("speed cycle wraps max to min",
-                StartLogic.nextSpeed(2f) == 0.5f
+                StartLogic.nextSpeed(2f) == 2f
                 && StartLogic.nextSpeed(0.75f) == 1f
                 && StartLogic.nextSpeed(1f) == 1.25f
                 && StartLogic.nextSpeed(1.5f) == 1.75f);

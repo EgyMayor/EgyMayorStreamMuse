@@ -42,9 +42,10 @@ final class StartLogic {
         return best;
     }
 
-    /** Speed after one Speed press: next in list, wrapping max -> min. */
+    /** Speed after one press: next in list, NOT cyclic (stays 2x). */
     static float nextSpeed(float speed) {
-        return SPEEDS[cycleIndex(speedIndex(speed), 1, SPEEDS.length)];
+        return SPEEDS[Math.min(speedIndex(speed) + 1,
+                SPEEDS.length - 1)];
     }
 
     // ---- merged Size + Columns picker (Ahmed: list 1 to 10,
