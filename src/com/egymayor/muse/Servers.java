@@ -165,6 +165,18 @@ final class Servers {
         } catch (Exception e) { return "****"; }
     }
 
+    /** Fastest URL in group, probed one by one (Ahmed:
+     *  never parallel). Returns {url, ms} or null. */
+    static String[] fastest(Group g, String user, String pass) {
+        String best = null; long bestMs = Long.MAX_VALUE;
+        for (String u : g.urls) {
+            long ms = probe(u, user, pass);
+            if (ms >= 0 && ms < bestMs) { bestMs = ms; best = u; }
+        }
+        return best == null ? null
+                : new String[]{best, String.valueOf(bestMs)};
+    }
+
     /** Auth probe one URL; ms if login active, else -1. Sequential
      *  use only (accounts are usually 1 connection). */
     static long probe(String base, String user, String pass) {

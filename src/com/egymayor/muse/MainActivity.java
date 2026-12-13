@@ -1222,6 +1222,8 @@ public class MainActivity extends Activity {
             dlg[0] = Ui.showPlain(Ui.dialog(this)
                     .setTitle("Change connected URL")
                     .setAdapter(ad, (d, w) -> {
+                        // Fastest = probe now one by one and
+                        // pick the fastest immediately.
                         manualUrl[0] = w == 0 ? null
                                 : sorted.get(w - 1);
                         urlBtn.setText(manualUrl[0] == null
@@ -1235,6 +1237,7 @@ public class MainActivity extends Activity {
             if (!pu.isEmpty()) new Thread(() -> {
                 java.util.Map<String, Long> speeds =
                         new java.util.HashMap<>();
+                // One by one only (Ahmed).
                 for (String u : g.urls)
                     speeds.put(u, Servers.probe(u, pu, pp));
                 // Auto order by speed: fastest first, failed last.
@@ -1322,22 +1325,14 @@ public class MainActivity extends Activity {
                 go.setEnabled(false);
                 status.setText("Finding best " + g.id + " server…");
                 new Thread(() -> {
-                    String best = manualUrl[0];
-                    long bestMs = Long.MAX_VALUE;
-                    int tried = 0;
-                    for (String url : manualUrl[0] != null
-                            ? java.util.Collections.singletonList(manualUrl[0])
-                            : g.urls) {
-                        tried++;
-                        final int tn = tried;
-                        ui.post(() -> status.setText("Testing "
-                                + g.id + " server " + tn + "/"
-                                + g.urls.size() + " "
-                                + Servers.mask(url) + "…"));
-                        long ms = Servers.probe(url, u, pw);
-                        if (ms >= 0 && ms < bestMs) {
-                            bestMs = ms; best = url;
-                        }
+                    String best = null;
+                    if (manualUrl[0] != null) {
+                        if (Servers.probe(manualUrl[0], u, pw) >= 0)
+                            best = manualUrl[0];
+                    } else {
+                        // Choose fastest server, one by one.
+                        String[] f = Servers.fastest(g, u, pw);
+                        if (f != null) best = f[0];
                     }
                     final String chosen = best;
                     ui.post(() -> {
@@ -2666,22 +2661,35 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             String[] labels = new String[list.size() + 3];
             labels[0] = (allMode ? "● " : "") + "All accounts combined (" + list.size() + ")";
-            for (int i = 0; i < list.size(); i++) {
-                Account a = list.get(i);
-                // Response speed: probe each account one by one.
-                if (!a.isM3u()) {
+            // Parallel across servers; URLs of the same
+            // server stay serial (Ahmed).
+            java.util.concurrent.ExecutorService pool =
+                    java.util.concurrent.Executors.newFixedThreadPool(
+                            Math.max(1, Math.min(8, list.size())));
+            java.util.List<java.util.concurrent.Future<?>> fs =
+                    new java.util.ArrayList<>();
+            for (Account a : list) {
+                if (a.isM3u()) continue;
+                fs.add(pool.submit(() -> {
                     long ms = Servers.probe(a.base(), a.user, a.pass);
                     if (ms >= 0) store.setSetting(
                             "resp_" + a.id, String.valueOf(ms));
-                }
+                }));
+            }
+            for (java.util.concurrent.Future<?> f : fs) {
+                try { f.get(); } catch (Exception ignored) {}
+            }
+            pool.shutdown();
+            for (int i = 0; i < list.size(); i++) {
+                Account a = list.get(i);
                 long upd = db.lastRefresh(a.id);
                 String[] meta = db.meta(a.id);
                 labels[i + 1] = (!allMode && acct != null && a.id.equals(acct.id) ? "● " : "")
                         + (i + 1) + ". " + a.name
                         + "  ·  " + Servers.mask(a.isM3u() ? a.m3u : a.server)
                         + respText(a.id)
-                        + (upd > 0 ? "  ·  updated " + ageText(upd) : "  ·  never updated")
-                        + (!meta[0].isEmpty() ? "  ·  expires " + meta[0] : "")
+                        + (upd > 0 ? "  ·  " + ageText(upd) : "")
+                        + (!meta[0].isEmpty() ? "  ·  exp " + meta[0] : "")
                         + (!Api.expiryWarning(meta[0]).isEmpty()
                                 ? "  ⚠ " + Api.expiryWarning(meta[0]) : "")
                         + (!meta[1].isEmpty() ? "  ·  conn " + meta[1] : "");
@@ -2693,8 +2701,24 @@ public class MainActivity extends Activity {
     private void showAccountSwitcher(java.util.List<Account> list, String[] labels) {
         labels[list.size() + 1] = "＋ Add account";
         labels[list.size() + 2] = "Import / export / updates…";
+        android.widget.ArrayAdapter<String> ad =
+                new android.widget.ArrayAdapter<String>(this,
+                        android.R.layout.simple_list_item_1, labels) {
+                    @Override public View getView(int pos, View cv,
+                            ViewGroup parent) {
+                        View v = super.getView(pos, cv, parent);
+                        if (v instanceof TextView) {
+                            TextView t = (TextView) v;
+                            t.setSingleLine(true);
+                            t.setEllipsize(android.text.TextUtils
+                                    .TruncateAt.END);
+                            t.setTextSize(14f);
+                        }
+                        return v;
+                    }
+                };
         Ui.showCyclic(Ui.dialog(this).setTitle("Switch account")
-                .setItems(labels, (d, w) -> {
+                .setAdapter(ad, (d, w) -> {
                     if (w == 0) {
                         allMode = true; store.setActiveId("all");
                         onAccountSwitched();
@@ -4927,7 +4951,7 @@ public class MainActivity extends Activity {
                     rlp.bottomMargin = Ui.dp(getContext(), 2);
                     h.row.setLayoutParams(rlp);
                     h.thumb.setLayoutParams(new LinearLayout.LayoutParams(
-                            scaledDp(26), scaledDp(26)));
+                            scaledDp(22), scaledDp(22)));
                     h.title.setTextSize(ScrollLogic.listTitleSp() * sc);
                     h.meta.setTextSize(ScrollLogic.listMetaSp() * sc);
                     h.badge.setTextSize(ScrollLogic.listMetaSp() * sc);
@@ -7633,8 +7657,24 @@ public class MainActivity extends Activity {
                     + Servers.mask(list.get(i).isM3u()
                             ? list.get(i).m3u : list.get(i).server);
         labels[list.size() + 1] = "＋ Add account";
+        android.widget.ArrayAdapter<String> ad =
+                new android.widget.ArrayAdapter<String>(this,
+                        android.R.layout.simple_list_item_1, labels) {
+                    @Override public View getView(int pos, View cv,
+                            ViewGroup parent) {
+                        View v = super.getView(pos, cv, parent);
+                        if (v instanceof TextView) {
+                            TextView t = (TextView) v;
+                            t.setSingleLine(true);
+                            t.setEllipsize(android.text.TextUtils
+                                    .TruncateAt.END);
+                            t.setTextSize(14f);
+                        }
+                        return v;
+                    }
+                };
         Ui.showCyclic(Ui.dialog(this).setTitle("Switch account")
-                .setItems(labels, (d, w) -> {
+                .setAdapter(ad, (d, w) -> {
                     if (w == 0) {
                         allMode = true; store.setActiveId("all");
                         btn.setText(acctLabel());

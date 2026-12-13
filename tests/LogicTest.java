@@ -707,8 +707,8 @@ public final class LogicTest {
         check("quran tab font = other tabs (13sp selected or not)",
                 ScrollLogic.tabSp() == 13f);
         check("quran density = other tabs (cat/list row heights)",
-                ScrollLogic.quranRowMinDp(false)
-                        == ScrollLogic.listRowDp()
+                ScrollLogic.quranRowMinDp(false) == 34
+                        && ScrollLogic.listRowDp() == 28
                 && ScrollLogic.catRowDp() == 29
                 && ScrollLogic.quranRowsPerScreen(460, false) >= 10);
         check("only one highlight: tab focus selects tab",

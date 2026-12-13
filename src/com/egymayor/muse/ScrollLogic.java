@@ -178,7 +178,7 @@ public final class ScrollLogic {
     public static float statusSp() { return 12f; }
     public static float countSp() { return 13f; }
     public static int catRowDp() { return 29; }
-    public static int listRowDp() { return 34; }
+    public static int listRowDp() { return 28; }
     /** Grid title/meta by column count, same on every tab. */
     public static float gridTitleSp(int cols) {
         return cols >= 7 ? 11f : cols >= 6 ? 12f : 14f;
@@ -200,7 +200,7 @@ public final class ScrollLogic {
     /** Quran row height (dp, unscaled): same minimum as the
      *  home list row; wrap-content grows for Arabic metrics. */
     public static int quranRowDp(boolean grid) {
-        return grid ? 46 : listRowDp();
+        return grid ? 46 : 34;
     }
     public static int quranTitleDp() { return 17; }
     public static int quranSubDp() { return 14; }
