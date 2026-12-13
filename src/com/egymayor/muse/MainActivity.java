@@ -1206,6 +1206,8 @@ public class MainActivity extends Activity {
         urlBtn.setOnClickListener(v -> {
             if (srvSel[0] < 0) return;
             Servers.Group g = srvGroups.get(srvSel[0]);
+            java.util.List<String> sorted =
+                    new java.util.ArrayList<>(g.urls);
             String[] opts = new String[g.urls.size() + 1];
             opts[0] = (manualUrl[0] == null ? "\u25cf " : "")
                     + "Fastest URL (auto)";
@@ -1216,11 +1218,12 @@ public class MainActivity extends Activity {
             android.widget.ArrayAdapter<String> ad =
                     new android.widget.ArrayAdapter<>(this,
                             android.R.layout.simple_list_item_1, opts);
-            Ui.showCyclic(Ui.dialog(this)
+            android.app.AlertDialog[] dlg = new android.app.AlertDialog[1];
+            dlg[0] = Ui.showPlain(Ui.dialog(this)
                     .setTitle("Change connected URL")
                     .setAdapter(ad, (d, w) -> {
                         manualUrl[0] = w == 0 ? null
-                                : g.urls.get(w - 1);
+                                : sorted.get(w - 1);
                         urlBtn.setText(manualUrl[0] == null
                                 ? "Connected URL: Fastest (auto)"
                                 : "Connected URL: "
@@ -1230,20 +1233,42 @@ public class MainActivity extends Activity {
             String pu = user.getText().toString().trim();
             String pp = pass.getText().toString();
             if (!pu.isEmpty()) new Thread(() -> {
-                for (int i = 0; i < g.urls.size(); i++) {
-                    long ms = Servers.probe(g.urls.get(i), pu, pp);
-                    final int fi = i;
-                    ui.post(() -> {
-                        opts[fi + 1] = (g.urls.get(fi)
+                java.util.Map<String, Long> speeds =
+                        new java.util.HashMap<>();
+                for (String u : g.urls)
+                    speeds.put(u, Servers.probe(u, pu, pp));
+                // Auto order by speed: fastest first, failed last.
+                sorted.sort((a, b) -> {
+                    long x = speeds.getOrDefault(a, -1L);
+                    long y = speeds.getOrDefault(b, -1L);
+                    if (x < 0 && y < 0) return 0;
+                    if (x < 0) return 1;
+                    if (y < 0) return -1;
+                    return Long.compare(x, y);
+                });
+                ui.post(() -> {
+                    android.widget.ListView lv = dlg[0] == null
+                            ? null : dlg[0].getListView();
+                    int sel = lv == null ? -1
+                            : lv.getSelectedItemPosition();
+                    int first = lv == null ? 0
+                            : lv.getFirstVisiblePosition();
+                    for (int i = 0; i < sorted.size(); i++) {
+                        long ms = speeds.getOrDefault(sorted.get(i), -1L);
+                        opts[i + 1] = (sorted.get(i)
                                 .equals(manualUrl[0]) ? "\u25cf " : "")
-                                + (fi + 1) + ". "
-                                + Servers.mask(g.urls.get(fi))
+                                + (i + 1) + ". "
+                                + Servers.mask(sorted.get(i))
                                 + (ms >= 0 ? String.format(java.util.Locale.US,
                                         "  \u00b7  %.2fs", ms / 1000.0)
                                         : "  \u00b7  failed");
-                        ad.notifyDataSetChanged();
-                    });
-                }
+                    }
+                    ad.notifyDataSetChanged();
+                    if (lv != null) {
+                        if (sel >= 0) lv.setSelection(sel);
+                        else lv.setSelectionFromTop(first, 0);
+                    }
+                });
             }, "url-speeds").start();
         });
         srvBtn.setOnClickListener(v -> {
@@ -2643,6 +2668,12 @@ public class MainActivity extends Activity {
             labels[0] = (allMode ? "● " : "") + "All accounts combined (" + list.size() + ")";
             for (int i = 0; i < list.size(); i++) {
                 Account a = list.get(i);
+                // Response speed: probe each account one by one.
+                if (!a.isM3u()) {
+                    long ms = Servers.probe(a.base(), a.user, a.pass);
+                    if (ms >= 0) store.setSetting(
+                            "resp_" + a.id, String.valueOf(ms));
+                }
                 long upd = db.lastRefresh(a.id);
                 String[] meta = db.meta(a.id);
                 labels[i + 1] = (!allMode && acct != null && a.id.equals(acct.id) ? "● " : "")

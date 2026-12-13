@@ -640,6 +640,14 @@ final class Ui {
      * to the last (Ahmed: menus must be cyclic). Mouse/touch/wheel
      * behaviour is unchanged. Long content lists do NOT use this.
      */
+    /** Long lists: no cyclic wrap, scroll stays where it is. */
+    static android.app.AlertDialog showPlain(
+            android.app.AlertDialog.Builder b) {
+        android.app.AlertDialog d = b.create();
+        d.show();
+        return d;
+    }
+
     static android.app.AlertDialog showCyclic(
             android.app.AlertDialog.Builder b) {
         android.app.AlertDialog d = b.create();
