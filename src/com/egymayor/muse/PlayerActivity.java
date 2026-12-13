@@ -3116,18 +3116,22 @@ public class PlayerActivity extends Activity {
         ui.postDelayed(hideVolOnly, 3000);
     }
 
-    /** Back: hide controls first, then leave to the lists. */
+    /** Back always leaves to the lists (Ahmed). */
     private void handleBack() {
-        if (bar != null && bar.getVisibility() == View.VISIBLE) {
-            ui.removeCallbacks(hideBar);
-            hideControls();
-        } else {
-            savePos();
-            finish();
-        }
+        savePos();
+        finish();
     }
 
     @Override public void onBackPressed() { handleBack(); }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent e) {
+        if (e.getKeyCode() == KeyEvent.KEYCODE_ESCAPE
+                && e.getAction() == KeyEvent.ACTION_DOWN) {
+            handleBack();
+            return true;
+        }
+        return super.dispatchKeyEvent(e);
+    }
 
     @Override public boolean dispatchGenericMotionEvent(MotionEvent e) {
         if (e.getAction() == MotionEvent.ACTION_BUTTON_PRESS

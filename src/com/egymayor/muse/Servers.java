@@ -180,6 +180,12 @@ final class Servers {
     /** Auth probe one URL; ms if login active, else -1. Sequential
      *  use only (accounts are usually 1 connection). */
     static long probe(String base, String user, String pass) {
+        long ms = probeOnce(base, user, pass);
+        if (ms == -1) ms = probeOnce(base, user, pass); // no wrong results
+        return ms;
+    }
+
+    private static long probeOnce(String base, String user, String pass) {
         long t0 = System.currentTimeMillis();
         try {
             String b = base.trim();
@@ -189,8 +195,9 @@ final class Servers {
                     + URLEncoder.encode(user, "UTF-8") + "&password="
                     + URLEncoder.encode(pass, "UTF-8"));
             HttpURLConnection c = (HttpURLConnection) url.openConnection();
-            c.setConnectTimeout(5000); c.setReadTimeout(5000);
-            c.setRequestProperty("User-Agent", "VLC/3.0.20");
+            c.setConnectTimeout(8000); c.setReadTimeout(8000);
+            c.setInstanceFollowRedirects(true);
+            c.setRequestProperty("User-Agent", "EgyMayorStreamMuse/0.1 (Android)");
             if (c.getResponseCode() != 200) return -1;
             StringBuilder sb = new StringBuilder();
             try (BufferedReader r = new BufferedReader(
@@ -202,7 +209,8 @@ final class Servers {
             }
             JSONObject root = new JSONObject(sb.toString());
             JSONObject ui = root.optJSONObject("user_info");
-            if (ui == null || ui.optInt("auth", 0) != 1) return -1;
+            if (ui == null || (ui.optInt("auth", 0) != 1
+                    && !"1".equals(ui.optString("auth", "")))) return -1;
             String st = ui.optString("status", "");
             if (!st.isEmpty() && !"Active".equalsIgnoreCase(st)) return -2;
             return System.currentTimeMillis() - t0;

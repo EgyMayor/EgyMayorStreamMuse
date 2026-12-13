@@ -176,6 +176,17 @@ public class MainActivity extends Activity {
     private static final int SCR_HOME = 0, SCR_DASH = 1,
             SCR_SETTINGS = 2, SCR_LOGIN = 3, SCR_QURAN = 4, SCR_BUG = 5;
     private int screen = SCR_HOME;
+    // Back always to previous screen (Ahmed): history of
+    // screen:tab visited, popped on Back.
+    private final java.util.Deque<String> navStack =
+            new java.util.ArrayDeque<>();
+    private boolean navPopping;
+    private void navPush() {
+        if (navPopping) return;
+        String cur = screen + ":" + tab;
+        if (!cur.equals(navStack.peek())) navStack.push(cur);
+        while (navStack.size() > 30) navStack.removeLast();
+    }
     private int settingsReturn = SCR_HOME; // screen Settings was opened from
     private int bugReturn = SCR_HOME;
     private boolean bugReportShowing;
@@ -250,7 +261,6 @@ public class MainActivity extends Activity {
         if (store.settingBool("daily_update", false))
             Receivers.schedule(this, true);
         new Updater(this).autoCheck(); // forced update check every launch
-        scanAllUrls();
     }
 
     /**
@@ -427,6 +437,11 @@ public class MainActivity extends Activity {
 
     private long lastOkKeyAt;
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
+        if (e.getKeyCode() == KeyEvent.KEYCODE_ESCAPE
+                && e.getAction() == KeyEvent.ACTION_DOWN) {
+            handleBack();
+            return true;
+        }
         // Stamp on BOTH down and up: ListView click fires on key-UP,
         // so a held OK (>400 ms) used to miss the old down-only
         // 400 ms window and the press only started a preview.
@@ -437,6 +452,28 @@ public class MainActivity extends Activity {
                         || e.getAction() == KeyEvent.ACTION_UP))
             lastOkKeyAt = System.currentTimeMillis();
         return super.dispatchKeyEvent(e);
+    }
+
+    private void goPreviousScreen() {
+        String prev = navStack.poll();
+        if (prev == null) { exitDoublePress(); return; }
+        String[] p = prev.split(":");
+        int ps = Integer.parseInt(p[0]);
+        int pt = Integer.parseInt(p[1]);
+        navPopping = true;
+        try {
+            if (ps == SCR_QURAN) showQuran();
+            else if (ps == SCR_DASH) showDashboard(false);
+            else {
+                restoreHomeState = true;
+                showHome(false);
+                if (pt != tab && pt >= 0 && pt <= 2) {
+                    tab = pt; selCat = null; selSpecial = 0;
+                    paintTabs(); updateSearchHints();
+                    refreshCats(); refreshItems();
+                }
+            }
+        } finally { navPopping = false; }
     }
 
     private void handleBack() {
@@ -491,11 +528,9 @@ public class MainActivity extends Activity {
                     if (catList != null) catList.requestFocus();
                     return;
                 }
-                if (tab != 0) {
+                if (!navStack.isEmpty()) {
                     lastBackAt = 0;
-                    tab = 0; selCat = null; selSpecial = 0;
-                    paintTabs(); updateSearchHints();
-                    refreshCats(); refreshItems();
+                    goPreviousScreen();
                     return;
                 }
                 exitDoublePress();
@@ -1586,6 +1621,7 @@ public class MainActivity extends Activity {
             btn.setNextFocusDownId(idCatSearch);
             btn.setOnClickListener(v -> {
                 if (screen != SCR_HOME) return; // stale detached tab
+                navPush();
                 tab = t; selCat = null; selSpecial = 0;
                 // Stale category filter must not hide the new
                 // section's categories ("xx" left only All).
@@ -1645,6 +1681,7 @@ public class MainActivity extends Activity {
             saveHomeState();
             stopPreview(false);
             focusTabOnEntry = true;
+            navPush();
             showQuran();
         });
         bar.addView(quranTab, barLp(1.5f, 6));
@@ -3104,8 +3141,9 @@ public class MainActivity extends Activity {
                     long curMs = Servers.probe(a.base(), a.user, a.pass);
                     if (curMs >= 0) store.setSetting(
                             "resp_" + a.id, String.valueOf(curMs));
-                    if (curMs >= 0 && !force
-                            && !forceIds.contains(a.id)) continue;
+                    // Always test all URLs, then update content
+                    // using fastest (Ahmed). Cached content already
+                    // shown, so no waiting for user.
                     String best = curMs >= 0 ? a.server : null;
                     long bestMs = curMs >= 0 ? curMs : Long.MAX_VALUE;
                     for (String url : g.urls) {
@@ -7334,7 +7372,8 @@ public class MainActivity extends Activity {
             if (t < 3) {
                 btn.setOnClickListener(v -> {
                     if (screen != SCR_QURAN) return; // stale tab
-                    tab = t; selCat = null; selSpecial = 0;
+                    navPush();
+                tab = t; selCat = null; selSpecial = 0;
                     catStateSeq++;
                     clearSavedHomeState();
                     focusTabOnEntry = true;
