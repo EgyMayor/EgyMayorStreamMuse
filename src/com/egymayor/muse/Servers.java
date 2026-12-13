@@ -148,19 +148,21 @@ final class Servers {
         return null;
     }
 
-    static String displayName(Group g) {
-        return g.id.equalsIgnoreCase(g.name) ? g.id
-                : g.id + " " + g.name;
-    }
+    static String displayName(Group g) { return g.id; }
 
+    /** Partial URL, middle masked, no http: pro****.shop */
     static String mask(String url) {
         try {
             URL u = new URL(url.startsWith("http") ? url : "http://" + url);
             String h = u.getHost();
-            String tail = h.length() > 6 ? h.substring(h.length() - 6) : h;
-            return "••••" + tail + (u.getPort() > 0 && u.getPort() != 80
-                    ? ":" + u.getPort() : "");
-        } catch (Exception e) { return "••••"; }
+            int dot = h.lastIndexOf('.');
+            String name = dot > 0 ? h.substring(0, dot) : h;
+            String tld = dot > 0 ? h.substring(dot) : "";
+            String head = name.length() > 3 ? name.substring(0, 3) : name;
+            return head + "****" + tld
+                    + (u.getPort() > 0 && u.getPort() != 80
+                            ? ":" + u.getPort() : "");
+        } catch (Exception e) { return "****"; }
     }
 
     /** Auth probe one URL; ms if login active, else -1. Sequential

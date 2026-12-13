@@ -1213,9 +1213,12 @@ public class MainActivity extends Activity {
                 opts[i + 1] = (g.urls.get(i).equals(manualUrl[0])
                         ? "\u25cf " : "") + (i + 1) + ". "
                         + Servers.mask(g.urls.get(i));
+            android.widget.ArrayAdapter<String> ad =
+                    new android.widget.ArrayAdapter<>(this,
+                            android.R.layout.simple_list_item_1, opts);
             Ui.showCyclic(Ui.dialog(this)
                     .setTitle("Change connected URL")
-                    .setItems(opts, (d, w) -> {
+                    .setAdapter(ad, (d, w) -> {
                         manualUrl[0] = w == 0 ? null
                                 : g.urls.get(w - 1);
                         urlBtn.setText(manualUrl[0] == null
@@ -1223,6 +1226,25 @@ public class MainActivity extends Activity {
                                 : "Connected URL: "
                                         + Servers.mask(manualUrl[0]));
                     }));
+            // Probe each URL one by one, fill in response speed.
+            String pu = user.getText().toString().trim();
+            String pp = pass.getText().toString();
+            if (!pu.isEmpty()) new Thread(() -> {
+                for (int i = 0; i < g.urls.size(); i++) {
+                    long ms = Servers.probe(g.urls.get(i), pu, pp);
+                    final int fi = i;
+                    ui.post(() -> {
+                        opts[fi + 1] = (g.urls.get(fi)
+                                .equals(manualUrl[0]) ? "\u25cf " : "")
+                                + (fi + 1) + ". "
+                                + Servers.mask(g.urls.get(fi))
+                                + (ms >= 0 ? String.format(java.util.Locale.US,
+                                        "  \u00b7  %.2fs", ms / 1000.0)
+                                        : "  \u00b7  failed");
+                        ad.notifyDataSetChanged();
+                    });
+                }
+            }, "url-speeds").start();
         });
         srvBtn.setOnClickListener(v -> {
             String[] opts = new String[srvGroups.size() + 1];
@@ -2605,6 +2627,15 @@ public class MainActivity extends Activity {
         return acct;
     }
 
+    private String respText(String acctId) {
+        try {
+            long ms = Long.parseLong(store.setting(
+                    "resp_" + acctId, "0"));
+            return ms > 0 ? String.format(java.util.Locale.US,
+                    "  \u00b7  %.2fs", ms / 1000.0) : "";
+        } catch (Exception e) { return ""; }
+    }
+
     private void accountSwitcher() {
         java.util.List<Account> list = store.accounts();
         new Thread(() -> {
@@ -2617,6 +2648,7 @@ public class MainActivity extends Activity {
                 labels[i + 1] = (!allMode && acct != null && a.id.equals(acct.id) ? "● " : "")
                         + (i + 1) + ". " + a.name
                         + "  ·  " + Servers.mask(a.isM3u() ? a.m3u : a.server)
+                        + respText(a.id)
                         + (upd > 0 ? "  ·  updated " + ageText(upd) : "  ·  never updated")
                         + (!meta[0].isEmpty() ? "  ·  expires " + meta[0] : "")
                         + (!Api.expiryWarning(meta[0]).isEmpty()
@@ -2944,6 +2976,8 @@ public class MainActivity extends Activity {
                     Servers.Group g = Servers.groupFor(this, a);
                     if (g == null) continue;
                     long curMs = Servers.probe(a.base(), a.user, a.pass);
+                    if (curMs >= 0) store.setSetting(
+                            "resp_" + a.id, String.valueOf(curMs));
                     if (curMs >= 0 && !force
                             && !forceIds.contains(a.id)) continue;
                     String best = curMs >= 0 ? a.server : null;
@@ -2955,6 +2989,9 @@ public class MainActivity extends Activity {
                             bestMs = ms; best = url;
                         }
                     }
+                    if (best != null && bestMs != Long.MAX_VALUE)
+                        store.setSetting("resp_" + a.id,
+                                String.valueOf(bestMs));
                     if (best != null && !best.equals(a.server)) {
                         a.server = best;
                         store.updateAccount(a);
