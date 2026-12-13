@@ -528,9 +528,13 @@ public class MainActivity extends Activity {
                     if (catList != null) catList.requestFocus();
                     return;
                 }
-                if (!navStack.isEmpty()) {
+                if (tab != 0) {
+                    // Back to parent: Live is parent of
+                    // Movies/Series.
                     lastBackAt = 0;
-                    goPreviousScreen();
+                    tab = 0; selCat = null; selSpecial = 0;
+                    paintTabs(); updateSearchHints();
+                    refreshCats(); refreshItems();
                     return;
                 }
                 exitDoublePress();
