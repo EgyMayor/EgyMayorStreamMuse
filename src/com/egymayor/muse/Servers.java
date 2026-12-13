@@ -122,6 +122,37 @@ final class Servers {
         }, "servers-check").start();
     }
 
+    /** Match an existing account to a built-in group by its
+     *  saved server URL, or by name (N, H, U2, MH...). */
+    static Group groupFor(Context ctx, Account a) {
+        if (a == null || a.isM3u()) return null;
+        String host = "";
+        try { host = new URL(a.base()).getHost().toLowerCase(); }
+        catch (Exception ignored) { }
+        String nm = a.name == null ? "" : a.name.trim().toUpperCase();
+        for (Group g : groups(ctx)) {
+            for (String u : g.urls) {
+                try {
+                    if (!host.isEmpty() && host.equals(
+                            new URL(u).getHost().toLowerCase()))
+                        return g;
+                } catch (Exception ignored) { }
+            }
+        }
+        for (Group g : groups(ctx)) {
+            String id = g.id.toUpperCase();
+            if (nm.equals(id) || nm.startsWith(id + "2")
+                    || nm.startsWith(id + " ") || nm.startsWith(id + "-"))
+                return g;
+        }
+        return null;
+    }
+
+    static String displayName(Group g) {
+        return g.id.equalsIgnoreCase(g.name) ? g.id
+                : g.id + " " + g.name;
+    }
+
     static String mask(String url) {
         try {
             URL u = new URL(url.startsWith("http") ? url : "http://" + url);

@@ -1191,7 +1191,7 @@ public class MainActivity extends Activity {
                 m3u.setVisibility(View.VISIBLE);
             } else {
                 Servers.Group g = srvGroups.get(srvSel[0]);
-                srvBtn.setText("Server: " + g.id + " (" + g.name + ") "
+                srvBtn.setText("Server: " + Servers.displayName(g) + " "
                         + Servers.mask(g.urls.get(0)) + " +"
                         + (g.urls.size() - 1) + " more");
                 server.setVisibility(View.GONE);
@@ -2868,6 +2868,31 @@ public class MainActivity extends Activity {
                         : "Lists ready · updated " + ageText(oldestFresh)
                                 + " · press Refresh", true);
                 return;
+            }
+            // Integrate existing accounts with built-in groups:
+            // if saved server no longer accepts login, find best
+            // group server and switch automatically.
+            for (Account a : claimed) {
+                try {
+                    Servers.Group g = Servers.groupFor(this, a);
+                    if (g == null) continue;
+                    if (Servers.probe(a.base(), a.user, a.pass) >= 0)
+                        continue;
+                    String best = null; long bestMs = Long.MAX_VALUE;
+                    for (String url : g.urls) {
+                        long ms = Servers.probe(url, a.user, a.pass);
+                        if (ms >= 0 && ms < bestMs) {
+                            bestMs = ms; best = url;
+                            if (ms < 700) break;
+                        }
+                    }
+                    if (best != null && !best.equals(a.server)) {
+                        a.server = best;
+                        store.updateAccount(a);
+                        setProgress(a, "switched to best "
+                                + g.id + " server");
+                    }
+                } catch (Exception ignored) { }
             }
             publishCurrent(t0, "Updating " + claimed.size()
                     + " server(s)…", true);
