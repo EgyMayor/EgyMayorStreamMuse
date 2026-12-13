@@ -1122,6 +1122,7 @@ public class MainActivity extends Activity {
         }
         Updater.onResume(this); // restore blocking update box if needed
         new Updater(this).resumeCheck(); // re-check if last check >15 min old
+        Servers.checkRemote(this); // silent encrypted server-list check
         if (screen == SCR_HOME && tab == 0 && previewItem != null
                 && previewEnabled())
             schedulePreview(previewItem);
@@ -1167,6 +1168,9 @@ public class MainActivity extends Activity {
                 .append("Mayor", new android.text.style.ForegroundColorSpan(Ui.ACCENT), 0)
                 .append(" Stream", new android.text.style.ForegroundColorSpan(Ui.TXT), 0));
         TextView sub = Ui.text(this, "Your playlist. Your box. Nothing else.", 15, Ui.DIM, false);
+        final java.util.List<Servers.Group> srvGroups = Servers.groups(this);
+        final int[] srvSel = {-1}; // -1 custom, else group index
+        Button srvBtn = Ui.button(this, "Server: Custom account");
         EditText nameF = Ui.field(this, "Account name", false);
         EditText server = Ui.field(this, "Server  e.g. host:8080", false);
         EditText user = Ui.field(this, "Username", false);
@@ -1178,10 +1182,81 @@ public class MainActivity extends Activity {
             m3u.setText(edit.m3u);
             sub.setText("Edit account — order and lists stay.");
         }
+        srvBtn.setOnClickListener(v -> {
+            srvSel[0]++;
+            if (srvSel[0] >= srvGroups.size()) srvSel[0] = -1;
+            if (srvSel[0] < 0) {
+                srvBtn.setText("Server: Custom account");
+                server.setVisibility(View.VISIBLE);
+                m3u.setVisibility(View.VISIBLE);
+            } else {
+                Servers.Group g = srvGroups.get(srvSel[0]);
+                srvBtn.setText("Server: " + g.id + " (" + g.name + ") "
+                        + Servers.mask(g.urls.get(0)) + " +"
+                        + (g.urls.size() - 1) + " more");
+                server.setVisibility(View.GONE);
+                m3u.setVisibility(View.GONE);
+                if (nameF.getText().toString().trim().isEmpty())
+                    nameF.setText(g.name);
+            }
+        });
         status = Ui.text(this, "", 15, Ui.ERR, false);
         Button go = Ui.primaryButton(this,
                 edit == null ? "Connect" : "Save account");
         go.setOnClickListener(v -> {
+            if (srvSel[0] >= 0 && edit == null) {
+                Servers.Group g = srvGroups.get(srvSel[0]);
+                String u = user.getText().toString().trim();
+                String pw = pass.getText().toString();
+                if (u.isEmpty()) {
+                    status.setText("Enter username and password for "
+                            + g.id + ".");
+                    return;
+                }
+                go.setEnabled(false);
+                status.setText("Finding best " + g.id + " server…");
+                new Thread(() -> {
+                    String best = null; long bestMs = Long.MAX_VALUE;
+                    int tried = 0;
+                    for (String url : g.urls) {
+                        tried++;
+                        final int tn = tried;
+                        ui.post(() -> status.setText("Testing "
+                                + g.id + " server " + tn + "/"
+                                + g.urls.size() + " "
+                                + Servers.mask(url) + "…"));
+                        long ms = Servers.probe(url, u, pw);
+                        if (ms >= 0 && ms < bestMs) {
+                            bestMs = ms; best = url;
+                            if (ms < 700) break; // fast enough
+                        }
+                    }
+                    final String chosen = best;
+                    ui.post(() -> {
+                        go.setEnabled(true);
+                        if (chosen == null) {
+                            status.setText("No " + g.id
+                                    + " server accepted this login. "
+                                    + "Check username/password.");
+                            return;
+                        }
+                        Account a = new Account();
+                        String nm = nameF.getText().toString().trim();
+                        a.name = nm.isEmpty() ? g.name : nm;
+                        a.server = chosen; a.user = u; a.pass = pw;
+                        acct = store.upsertAccount(a);
+                        acctNames.remove(acct.id);
+                        allMode = false;
+                        store.setActiveId(acct.id);
+                        selCat = null; selSpecial = 0;
+                        clearSavedHomeState();
+                        showHome(true);
+                        loadCatalogue(false,
+                                java.util.Collections.singletonList(acct));
+                    });
+                }, "best-server").start();
+                return;
+            }
             Account a = new Account();
             if (edit != null) a.id = edit.id;
             a.name = nameF.getText().toString().trim();
@@ -1212,7 +1287,7 @@ public class MainActivity extends Activity {
         imp.setOnClickListener(v -> importAccounts());
         card.addView(title); card.addView(sub);
         java.util.List<View> loginViews = new ArrayList<>(
-                java.util.Arrays.asList(nameF, server, user, pass, m3u, go, imp));
+                java.util.Arrays.asList(srvBtn, nameF, server, user, pass, m3u, go, imp));
         Button backBtn = Ui.button(this, "← Back");
         backBtn.setOnClickListener(v -> handleBack());
         loginViews.add(backBtn);
