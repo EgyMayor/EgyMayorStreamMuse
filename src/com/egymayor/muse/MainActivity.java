@@ -1348,6 +1348,23 @@ public class MainActivity extends Activity {
                         long ms = Servers.probe(u, pu, pp);
                         speeds.put(u, ms);
                         urlSpeeds.put(u, ms);
+                        // Show each result immediately, not late.
+                        final String fu = u; final long fms = ms;
+                        ui.post(() -> {
+                            int idx = sorted.indexOf(fu);
+                            if (idx >= 0) {
+                                opts[idx + 1] = (fu.equals(manualUrl[0])
+                                        ? "\u25cf " : "")
+                                        + (idx + 1) + ". "
+                                        + Servers.mask(fu)
+                                        + (fms >= 0 ? String.format(
+                                                java.util.Locale.US,
+                                                "  \u00b7  %.2fs",
+                                                fms / 1000.0)
+                                                : "  \u00b7  failed");
+                                ad.notifyDataSetChanged();
+                            }
+                        });
                     }
                 }
                 // Auto order by speed: fastest first, failed last.
@@ -7764,12 +7781,19 @@ public class MainActivity extends Activity {
         String[] labels = new String[list.size() + 2];
         labels[0] = (allMode ? "● " : "") + "All accounts combined ("
                 + list.size() + ")";
-        for (int i = 0; i < list.size(); i++)
+        for (int i = 0; i < list.size(); i++) {
+            Account a = list.get(i);
+            long upd = db.lastRefresh(a.id);
+            String[] meta = db.meta(a.id);
             labels[i + 1] = (!allMode && acct != null
-                    && list.get(i).id.equals(acct.id) ? "● " : "")
-                    + (i + 1) + ". " + list.get(i).name + "  ·  "
-                    + Servers.mask(list.get(i).isM3u()
-                            ? list.get(i).m3u : list.get(i).server);
+                    && a.id.equals(acct.id) ? "● " : "")
+                    + (i + 1) + ". " + a.name + "  ·  "
+                    + Servers.mask(a.isM3u() ? a.m3u : a.server)
+                    + respText(a.id)
+                    + (upd > 0 ? "  ·  " + ageText(upd) : "")
+                    + (!meta[0].isEmpty() ? "  ·  exp " + meta[0] : "")
+                    + (!meta[1].isEmpty() ? "  ·  conn " + meta[1] : "");
+        }
         labels[list.size() + 1] = "＋ Add account";
         android.widget.ArrayAdapter<String> ad =
                 new android.widget.ArrayAdapter<String>(this,

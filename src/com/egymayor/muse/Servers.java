@@ -181,7 +181,7 @@ final class Servers {
      *  use only (accounts are usually 1 connection). */
     static long probe(String base, String user, String pass) {
         long ms = probeOnce(base, user, pass);
-        if (ms == -1) ms = probeOnce(base, user, pass); // no wrong results
+        if (ms == -1) ms = probeOnce(base, user, pass);
         return ms;
     }
 
