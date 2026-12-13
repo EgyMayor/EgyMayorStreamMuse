@@ -660,7 +660,13 @@ public class PlayerActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
         refreshVolumeBrightness();
         updateSeekRow();
-        root.setOnClickListener(v -> showBar());
+        root.setOnClickListener(v -> {
+            // Single click/tap toggles controls.
+            if (bar != null && bar.getVisibility() == View.VISIBLE) {
+                ui.removeCallbacks(hideBar);
+                hideControls();
+            } else showBar();
+        });
         root.setOnContextClickListener(v -> { handleBack(); return true; });
         root.setOnHoverListener((v, e) -> {
             if (e.getAction() == MotionEvent.ACTION_HOVER_ENTER) showBar();
@@ -3068,6 +3074,9 @@ public class PlayerActivity extends Activity {
         if (volFade != null) volFade.setVisibility(View.VISIBLE);
         if (brightWrap != null) brightWrap.setVisibility(View.VISIBLE);
         if (brightFade != null) brightFade.setVisibility(View.VISIBLE);
+        if (edgeL != null) edgeL.setVisibility(View.VISIBLE);
+        if (edgeR != null) edgeR.setVisibility(View.VISIBLE);
+        if (chevCol != null) chevCol.setVisibility(View.VISIBLE);
         if (bigGlyph != null) {
             bigGlyph.setText(isPlayingNow() ? "❚❚" : "▶");
             bigGlyph.setVisibility(View.VISIBLE);

@@ -1171,6 +1171,9 @@ public class MainActivity extends Activity {
         final java.util.List<Servers.Group> srvGroups = Servers.groups(this);
         final int[] srvSel = {-1}; // -1 custom, else group index
         Button srvBtn = Ui.button(this, "Server: Custom account");
+        final String[] manualUrl = {null};
+        Button urlBtn = Ui.button(this, "Connected URL: Fastest (auto)");
+        urlBtn.setVisibility(View.GONE);
         EditText nameF = Ui.field(this, "Account name", false);
         EditText server = Ui.field(this, "Server  e.g. host:8080", false);
         EditText user = Ui.field(this, "Username", false);
@@ -1181,14 +1184,63 @@ public class MainActivity extends Activity {
             user.setText(edit.user); pass.setText(edit.pass);
             m3u.setText(edit.m3u);
             sub.setText("Edit account — order and lists stay.");
+            // Existing account integration: detect its built-in
+            // group (URL match first, then name) and show it as
+            // that group, not Custom, with masked connected URL.
+            Servers.Group eg = Servers.groupFor(this, edit);
+            if (eg != null) {
+                srvSel[0] = srvGroups.indexOf(eg);
+                srvBtn.setText("Server: " + Servers.displayName(eg)
+                        + "  connected " + Servers.mask(edit.server)
+                        + " +" + (eg.urls.size() - 1) + " more");
+                server.setVisibility(View.GONE);
+                m3u.setVisibility(View.GONE);
+                urlBtn.setVisibility(View.VISIBLE);
+                urlBtn.setText("Connected URL: "
+                        + Servers.mask(edit.server) + " (tap to change)");
+            }
         }
+        urlBtn.setOnClickListener(v -> {
+            if (srvSel[0] < 0) return;
+            Servers.Group g = srvGroups.get(srvSel[0]);
+            String[] opts = new String[g.urls.size() + 1];
+            opts[0] = (manualUrl[0] == null ? "\u25cf " : "")
+                    + "Fastest URL (auto)";
+            for (int i = 0; i < g.urls.size(); i++)
+                opts[i + 1] = (g.urls.get(i).equals(manualUrl[0])
+                        ? "\u25cf " : "") + (i + 1) + ". "
+                        + Servers.mask(g.urls.get(i));
+            Ui.showCyclic(Ui.dialog(this)
+                    .setTitle("Change connected URL")
+                    .setItems(opts, (d, w) -> {
+                        manualUrl[0] = w == 0 ? null
+                                : g.urls.get(w - 1);
+                        urlBtn.setText(manualUrl[0] == null
+                                ? "Connected URL: Fastest (auto)"
+                                : "Connected URL: "
+                                        + Servers.mask(manualUrl[0]));
+                    }));
+        });
         srvBtn.setOnClickListener(v -> {
-            srvSel[0]++;
-            if (srvSel[0] >= srvGroups.size()) srvSel[0] = -1;
+            String[] opts = new String[srvGroups.size() + 1];
+            opts[0] = (srvSel[0] < 0 ? "\u25cf " : "")
+                    + "Custom account";
+            for (int i = 0; i < srvGroups.size(); i++) {
+                Servers.Group gg = srvGroups.get(i);
+                opts[i + 1] = (srvSel[0] == i ? "\u25cf " : "")
+                        + Servers.displayName(gg) + "  "
+                        + Servers.mask(gg.urls.get(0)) + " +"
+                        + (gg.urls.size() - 1) + " more";
+            }
+            Ui.showCyclic(Ui.dialog(this).setTitle("Select server")
+                    .setItems(opts, (d, w) -> {
+            srvSel[0] = w - 1;
+            manualUrl[0] = null;
             if (srvSel[0] < 0) {
                 srvBtn.setText("Server: Custom account");
                 server.setVisibility(View.VISIBLE);
                 m3u.setVisibility(View.VISIBLE);
+                urlBtn.setVisibility(View.GONE);
             } else {
                 Servers.Group g = srvGroups.get(srvSel[0]);
                 srvBtn.setText("Server: " + Servers.displayName(g) + " "
@@ -1196,15 +1248,19 @@ public class MainActivity extends Activity {
                         + (g.urls.size() - 1) + " more");
                 server.setVisibility(View.GONE);
                 m3u.setVisibility(View.GONE);
-                if (nameF.getText().toString().trim().isEmpty())
-                    nameF.setText(g.name);
+                urlBtn.setVisibility(View.VISIBLE);
+                urlBtn.setText("Connected URL: Fastest (auto)");
+                // Always follow selected group (was: Hydra stuck
+                // when cycling to N). User can edit after.
+                nameF.setText(g.id);
             }
+                    }));
         });
         status = Ui.text(this, "", 15, Ui.ERR, false);
         Button go = Ui.primaryButton(this,
                 edit == null ? "Connect" : "Save account");
         go.setOnClickListener(v -> {
-            if (srvSel[0] >= 0 && edit == null) {
+            if (srvSel[0] >= 0) {
                 Servers.Group g = srvGroups.get(srvSel[0]);
                 String u = user.getText().toString().trim();
                 String pw = pass.getText().toString();
@@ -1216,9 +1272,12 @@ public class MainActivity extends Activity {
                 go.setEnabled(false);
                 status.setText("Finding best " + g.id + " server…");
                 new Thread(() -> {
-                    String best = null; long bestMs = Long.MAX_VALUE;
+                    String best = manualUrl[0];
+                    long bestMs = Long.MAX_VALUE;
                     int tried = 0;
-                    for (String url : g.urls) {
+                    for (String url : manualUrl[0] != null
+                            ? java.util.Collections.singletonList(manualUrl[0])
+                            : g.urls) {
                         tried++;
                         final int tn = tried;
                         ui.post(() -> status.setText("Testing "
@@ -1228,7 +1287,6 @@ public class MainActivity extends Activity {
                         long ms = Servers.probe(url, u, pw);
                         if (ms >= 0 && ms < bestMs) {
                             bestMs = ms; best = url;
-                            if (ms < 700) break; // fast enough
                         }
                     }
                     final String chosen = best;
@@ -1240,11 +1298,13 @@ public class MainActivity extends Activity {
                                     + "Check username/password.");
                             return;
                         }
-                        Account a = new Account();
+                        Account a = edit != null ? edit : new Account();
                         String nm = nameF.getText().toString().trim();
-                        a.name = nm.isEmpty() ? g.name : nm;
+                        a.name = nm.isEmpty() ? g.id : nm;
                         a.server = chosen; a.user = u; a.pass = pw;
-                        acct = store.upsertAccount(a);
+                        a.m3u = "";
+                        acct = edit != null ? store.updateAccount(a)
+                                : store.upsertAccount(a);
                         acctNames.remove(acct.id);
                         allMode = false;
                         store.setActiveId(acct.id);
@@ -1287,7 +1347,7 @@ public class MainActivity extends Activity {
         imp.setOnClickListener(v -> importAccounts());
         card.addView(title); card.addView(sub);
         java.util.List<View> loginViews = new ArrayList<>(
-                java.util.Arrays.asList(srvBtn, nameF, server, user, pass, m3u, go, imp));
+                java.util.Arrays.asList(srvBtn, urlBtn, nameF, server, user, pass, m3u, go, imp));
         Button backBtn = Ui.button(this, "← Back");
         backBtn.setOnClickListener(v -> handleBack());
         loginViews.add(backBtn);
@@ -2877,14 +2937,16 @@ public class MainActivity extends Activity {
                 try {
                     Servers.Group g = Servers.groupFor(this, a);
                     if (g == null) continue;
-                    if (Servers.probe(a.base(), a.user, a.pass) >= 0)
-                        continue;
-                    String best = null; long bestMs = Long.MAX_VALUE;
+                    long curMs = Servers.probe(a.base(), a.user, a.pass);
+                    if (curMs >= 0 && !force
+                            && !forceIds.contains(a.id)) continue;
+                    String best = curMs >= 0 ? a.server : null;
+                    long bestMs = curMs >= 0 ? curMs : Long.MAX_VALUE;
                     for (String url : g.urls) {
+                        if (url.equals(a.server)) continue;
                         long ms = Servers.probe(url, a.user, a.pass);
                         if (ms >= 0 && ms < bestMs) {
                             bestMs = ms; best = url;
-                            if (ms < 700) break;
                         }
                     }
                     if (best != null && !best.equals(a.server)) {
