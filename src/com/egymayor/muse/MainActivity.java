@@ -6096,8 +6096,7 @@ public class MainActivity extends Activity {
             "Hide duplicate titles: "
                     + (store.settingBool("dedupe_titles", false) ? "On" : "Off"),
             "Poster mode: " + store.setting("poster_mode", "Idle"),
-            "Diagnostic report: Share / copy / photo",
-            "Crash report",
+            "Diagnostic report",
             "Reset dead channels (" + Learn.deadCount(store) + ")",
             "Grid columns: " + gridColsSummary(),
             "Quran quality: " + ("64k".equals(store.setting("quran_quality", "Original")) ? "64k (less data)" : "Original"),
@@ -6335,12 +6334,11 @@ public class MainActivity extends Activity {
                                     }).show();
                             break;
                         case 28: showBugReport(); break;
-                        case 29: showBugReport(); break;
-                        case 31: gridColsDialog(); break;
-                        case 32: pickSetting("Quran quality", "quran_quality",
+                        case 30: gridColsDialog(); break;
+                        case 31: pickSetting("Quran quality", "quran_quality",
                                 new String[]{"Original", "64k"}); break;
-                        case 33: pickThemeColour(); break;
-                        case 30:
+                        case 32: pickThemeColour(); break;
+                        case 29:
                             Learn.resetDead(store);
                             Toast.makeText(this, "Dead channel marks cleared",
                                     Toast.LENGTH_SHORT).show();
@@ -6383,62 +6381,41 @@ public class MainActivity extends Activity {
         screen = SCR_BUG;
         bugReportShowing = true;
         stopPreview(true);
-        BugReport.note("bug report shown");
+        BugReport.note("diagnostic report shown");
         BugReport.markSeen(this);
         LinearLayout root = col();
         root.setOnContextClickListener(v -> { handleBack(); return true; });
         TextView title = Ui.text(this, "Diagnostic report", 28, Ui.TXT, true);
         root.addView(title);
-        final TextView code = Ui.text(this, "…", 52, Ui.ACCENT, true);
-        root.addView(code);
-        final TextView summaryView = Ui.text(this, "Collecting…",
-                21, Ui.TXT, false);
-        summaryView.setLineSpacing(0, 1.25f);
-        root.addView(summaryView);
+        // Buttons row on top; full report shown directly below,
+        // scrollable (remote/mouse/touch) - no export needed to read.
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        final android.widget.ImageView qr =
-                new android.widget.ImageView(this);
-        int qrPx = Ui.dp(this, 300);
-        qr.setLayoutParams(new LinearLayout.LayoutParams(qrPx, qrPx));
-        qr.setBackgroundColor(android.graphics.Color.WHITE);
-        qr.setContentDescription("QR code of the bug report summary");
-        row.addView(qr);
-        LinearLayout btns = new LinearLayout(this);
-        btns.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                Ui.dp(this, 340), ViewGroup.LayoutParams.WRAP_CONTENT);
-        blp.leftMargin = Ui.dp(this, 28);
-        Button share = Ui.primaryButton(this, "Share report");
-        Button copy = Ui.button(this, "Copy report");
-        Button del = Ui.button(this, "Delete hang/crash");
+        Button share = Ui.primaryButton(this, "Share");
+        Button copy = Ui.button(this, "Copy");
+        Button del = Ui.button(this, "Delete");
         Button close = Ui.button(this, "Close");
         for (Button b : new Button[]{share, copy, del, close}) {
-            b.setTextSize(18);
+            b.setTextSize(17);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    Ui.dp(this, 56));
-            lp.bottomMargin = Ui.dp(this, 14);
-            btns.addView(b, lp);
+                    Ui.dp(this, 170), Ui.dp(this, 52));
+            lp.rightMargin = Ui.dp(this, 12);
+            row.addView(b, lp);
         }
-        row.addView(btns, blp);
-        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        rlp.topMargin = Ui.dp(this, 18);
-        root.addView(row, rlp);
-        TextView hint = Ui.text(this,
-                "Photo this screen, or tap Share and send the file. "
-                + "No server, username, password or stream link "
-                + "is included.", 15, Ui.DIM, false);
-        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        hlp.topMargin = Ui.dp(this, 16);
-        root.addView(hint, hlp);
+        root.addView(row);
+        final TextView body = Ui.text(this, "Collecting\u2026", 17, Ui.TXT, false);
+        body.setLineSpacing(0, 1.2f);
+        body.setTextIsSelectable(true);
+        body.setFocusable(true);
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.addView(body);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        slp.topMargin = Ui.dp(this, 14);
+        root.addView(scroll, slp);
         setContentView(root);
-        share.requestFocus();
+        close.requestFocus();
         close.setOnClickListener(v -> leaveBugReport());
         del.setOnClickListener(v -> {
             BugReport.clearHangReport(this);
@@ -6447,46 +6424,30 @@ public class MainActivity extends Activity {
                     Toast.LENGTH_SHORT).show();
             showBugReport();
         });
-        // Full report off-thread (files + DB counts); summary/QR
-        // first so the photo screen is readable immediately.
         new Thread(() -> {
             String summary = BugReport.summary(this, store);
             List<String> ids = allIds();
             long[] t = ids.isEmpty() ? new long[3] : db.totals(ids);
-            String extra = "Catalogue: " + t[0] + " live · " + t[1]
-                    + " movies · " + t[2] + " series\n"
-                    + "Screen: "
-                    + getResources().getDisplayMetrics().widthPixels
-                    + "x"
-                    + getResources().getDisplayMetrics().heightPixels
+            String extra = "Catalogue: " + t[0] + " live \u00b7 " + t[1]
+                    + " movies \u00b7 " + t[2] + " series\n"
+                    + "Screen: " + getResources().getDisplayMetrics().widthPixels
+                    + "x" + getResources().getDisplayMetrics().heightPixels
                     + " @ " + getResources().getDisplayMetrics().density
                     + "\nStorage: catalogue "
                     + StorageLogic.formatBytes(db.storageBytes())
-                    + " · posters "
+                    + " \u00b7 posters "
                     + StorageLogic.formatBytes(Posters.diskCacheBytes())
-                    + " (cap "
-                    + StorageLogic.formatBytes(
-                            StorageLogic.POSTER_CAP_BYTES) + ")"
                     + "\nEngine: " + store.setting("engine", "Auto")
-                    + " · UI size: " + uiSize()
-                    + " · Dead channels: " + Learn.deadCount(store);
+                    + " \u00b7 UI size: " + uiSize()
+                    + " \u00b7 Dead channels: " + Learn.deadCount(store);
             String report = BugReport.fullReport(this, store, extra);
-            android.graphics.Bitmap bmp =
-                    BugReport.qrBitmap(summary, qrPx);
             ui.post(() -> {
                 if (screen != SCR_BUG) return;
-                String big = "OK";
-                java.util.regex.Matcher m = java.util.regex.Pattern
-                        .compile("H-[0-9A-Z]{6}").matcher(summary);
-                if (m.find()) big = m.group();
-                else if (summary.contains("CRASH")) big = "CRASH";
-                code.setText(big);
-                summaryView.setText(summary);
-                if (bmp != null) qr.setImageBitmap(bmp);
+                body.setText(report);
                 share.setOnClickListener(v ->
                         BugReport.share(this, report, summary));
                 copy.setOnClickListener(v ->
-                        copyText("bug report", report));
+                        copyText("diagnostic report", report));
             });
         }, "bug-report").start();
     }

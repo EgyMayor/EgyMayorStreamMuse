@@ -239,6 +239,11 @@ final class BugReport {
         synchronized (timings) {
             timings.addLast(line);
             while (timings.size() > 20) timings.removeFirst();
+            if (app != null) {
+                StringBuilder keep = new StringBuilder();
+                for (String t : timings) keep.append(t).append('\n');
+                prefs().edit().putString("slow_loads", keep.toString()).apply();
+            }
         }
         note("slow " + what + " " + HangLogic.formatHang(ms));
     }
@@ -247,8 +252,12 @@ final class BugReport {
         synchronized (timings) {
             for (String t : timings) sb.append(t).append('\n');
         }
-        return sb.length() == 0 ? "(none >=0.3s this session)\n"
-                : sb.toString();
+        if (sb.length() == 0 && app != null) {
+            String saved = prefs().getString("slow_loads", "");
+            if (saved != null && !saved.isEmpty())
+                return saved + "(previous session)\n";
+        }
+        return sb.length() == 0 ? "(none >=0.3s)\n" : sb.toString();
     }
 
     // ---- Breadcrumbs ----
