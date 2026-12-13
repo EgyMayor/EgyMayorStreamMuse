@@ -250,6 +250,7 @@ public class MainActivity extends Activity {
         if (store.settingBool("daily_update", false))
             Receivers.schedule(this, true);
         new Updater(this).autoCheck(); // forced update check every launch
+        scanAllUrls();
     }
 
     /**
@@ -257,6 +258,50 @@ public class MainActivity extends Activity {
      * clear the catalogue cache and/or dead marks. Accounts,
      * favourites, history and settings are never touched.
      */
+    /** Every app start: scan all URLs in background.
+     *  Parallel across servers, serial URLs per server. */
+    private void scanAllUrls() {
+        java.util.List<Account> list = store.accounts();
+        if (list.isEmpty()) return;
+        new Thread(() -> {
+            java.util.concurrent.ExecutorService pool =
+                    java.util.concurrent.Executors.newFixedThreadPool(
+                            Math.max(1, Math.min(8, list.size())));
+            for (Account a : list) {
+                if (a.isM3u()) continue;
+                pool.submit(() -> {
+                    Servers.Group g = Servers.groupFor(this, a);
+                    java.util.List<String> urls = g != null
+                            ? g.urls
+                            : java.util.Collections
+                                    .singletonList(a.server);
+                    String best = null; long bestMs = Long.MAX_VALUE;
+                    for (String u : urls) {
+                        long ms = Servers.probe(u, a.user, a.pass);
+                        if (ms >= 0) {
+                            store.setSetting("urlspeed_"
+                                    + Integer.toHexString(
+                                            u.hashCode()),
+                                    String.valueOf(ms));
+                            if (ms < bestMs) {
+                                bestMs = ms; best = u;
+                            }
+                        }
+                    }
+                    if (best != null) {
+                        store.setSetting("resp_" + a.id,
+                                String.valueOf(bestMs));
+                        if (!best.equals(a.server)) {
+                            a.server = best;
+                            store.updateAccount(a);
+                        }
+                    }
+                });
+            }
+            pool.shutdown();
+        }, "scan-urls").start();
+    }
+
     private void showRecoveryDialog() {
         Ui.dialog(this)
                 .setTitle("The app didn't start cleanly last time")
@@ -1182,6 +1227,25 @@ public class MainActivity extends Activity {
         EditText user = Ui.field(this, "Username", false);
         EditText pass = Ui.field(this, "Password", true);
         EditText m3u = Ui.field(this, "…or M3U playlist URL", false);
+        // URL speeds tested in background, serial per server.
+        final java.util.Map<String, Long> urlSpeeds =
+                new java.util.concurrent.ConcurrentHashMap<>();
+        final java.util.concurrent.atomic.AtomicBoolean probing =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        Runnable bgProbe = () -> {
+            if (srvSel[0] < 0 || !probing.compareAndSet(false, true))
+                return;
+            Servers.Group g = srvGroups.get(srvSel[0]);
+            String pu = user.getText().toString().trim();
+            String pp = pass.getText().toString();
+            if (pu.isEmpty()) { probing.set(false); return; }
+            new Thread(() -> {
+                for (String u : g.urls)
+                    urlSpeeds.put(u, Servers.probe(u, pu, pp));
+                probing.set(false);
+            }, "url-bg").start();
+        };
+
         if (edit != null) {
             nameF.setText(edit.name); server.setText(edit.server);
             user.setText(edit.user); pass.setText(edit.pass);
@@ -1201,6 +1265,7 @@ public class MainActivity extends Activity {
                 urlBtn.setVisibility(View.VISIBLE);
                 urlBtn.setText("Connected URL: "
                         + Servers.mask(edit.server) + " (tap to change)");
+                bgProbe.run();
             }
         }
         urlBtn.setOnClickListener(v -> {
@@ -1236,10 +1301,16 @@ public class MainActivity extends Activity {
             String pp = pass.getText().toString();
             if (!pu.isEmpty()) new Thread(() -> {
                 java.util.Map<String, Long> speeds =
-                        new java.util.HashMap<>();
-                // One by one only (Ahmed).
-                for (String u : g.urls)
-                    speeds.put(u, Servers.probe(u, pu, pp));
+                        new java.util.HashMap<>(urlSpeeds);
+                // One by one only (Ahmed); background results
+                // already cached are reused instantly.
+                for (String u : g.urls) {
+                    if (!speeds.containsKey(u)) {
+                        long ms = Servers.probe(u, pu, pp);
+                        speeds.put(u, ms);
+                        urlSpeeds.put(u, ms);
+                    }
+                }
                 // Auto order by speed: fastest first, failed last.
                 sorted.sort((a, b) -> {
                     long x = speeds.getOrDefault(a, -1L);
