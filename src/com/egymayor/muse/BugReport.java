@@ -56,8 +56,11 @@ final class BugReport {
     private static volatile String lastSummary = "";
     private static volatile Listener listener;
     private static boolean installed;
+    private static volatile String ctxScreen = "?", ctxWork = "?",
+            ctxPlayer = "none", ctxBefore = "";
 
     private static final ArrayDeque<String> crumbs = new ArrayDeque<>();
+    private static final ArrayDeque<String> timings = new ArrayDeque<>();
     private static final java.util.concurrent.ExecutorService crumbIo =
             java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
                 Thread t = new Thread(r, "breadcrumbs");
@@ -106,6 +109,14 @@ final class BugReport {
     }
 
     static void setListener(Listener l) { listener = l; }
+    /** Current screen/work for diagnostic header (photo format). */
+    static void setContext(String screen, String work, String player) {
+        ctxBefore = "screen=" + ctxScreen + " work=" + ctxWork
+                + " player=" + ctxPlayer;
+        if (screen != null) ctxScreen = screen;
+        if (work != null) ctxWork = work;
+        if (player != null) ctxPlayer = player;
+    }
     static void clearListener(Listener l) {
         if (listener == l) listener = null;
     }
@@ -119,11 +130,19 @@ final class BugReport {
             String top = topFrame(mainStack);
             String code = codeFor(mainStack);
             String stamp = stamp();
-            lastSummary = "HANG " + code + " "
-                    + HangLogic.formatHang(elapsedMs) + " · " + stamp
-                    + "\n" + top;
+            lastSummary = "HANG " + code + " duration="
+                    + HangLogic.formatHang(elapsedMs)
+                    + " screen=" + ctxScreen + "\n" + stamp
+                    + " work=" + ctxWork + " player=" + ctxPlayer
+                    + "\nBefore it: " + ctxBefore + "\n" + top;
             StringBuilder sb = new StringBuilder(8192);
-            sb.append("EgyMayorStreamMuse hang report\n");
+            sb.append("Diagnostic report\n");
+            sb.append(stamp).append(" Hang duration=")
+              .append(HangLogic.formatHang(elapsedMs))
+              .append(" screen=").append(ctxScreen).append('\n');
+            sb.append("work=").append(ctxWork)
+              .append(" player=").append(ctxPlayer).append('\n');
+            sb.append("Before it: ").append(ctxBefore).append('\n');
             sb.append("code: ").append(code).append('\n');
             sb.append("time: ").append(stamp).append('\n');
             sb.append("main thread unresponsive: ")
@@ -141,6 +160,7 @@ final class BugReport {
                   .append(") --\n");
                 appendStack(sb, e.getValue());
             }
+            sb.append("\n-- slow loads --\n").append(timingLog());
             sb.append("\n-- last actions --\n")
               .append(crumbLog());
             writeFile(new File(app.getFilesDir(), "hang.txt"),
@@ -206,6 +226,29 @@ final class BugReport {
                 .toUpperCase(Locale.US);
         while (s.length() < 6) s = "0" + s;
         return "H-" + s.substring(s.length() - 6);
+    }
+
+    /** Slow-operation timing for diagnostic report (seconds).
+     *  Only >=0.3s kept, last 20, no names/queries/URLs. */
+    static void timing(String what, long ms, long count) {
+        if (ms < 300) return;
+        String line = new SimpleDateFormat("HH:mm:ss", Locale.US)
+                .format(new Date()) + " " + what + " "
+                + HangLogic.formatHang(ms) + " count=" + count
+                + " screen=" + ctxScreen;
+        synchronized (timings) {
+            timings.addLast(line);
+            while (timings.size() > 20) timings.removeFirst();
+        }
+        note("slow " + what + " " + HangLogic.formatHang(ms));
+    }
+    static String timingLog() {
+        StringBuilder sb = new StringBuilder();
+        synchronized (timings) {
+            for (String t : timings) sb.append(t).append('\n');
+        }
+        return sb.length() == 0 ? "(none >=0.3s this session)\n"
+                : sb.toString();
     }
 
     // ---- Breadcrumbs ----
@@ -332,7 +375,7 @@ final class BugReport {
 
     static String fullReport(Context ctx, Store store, String extra) {
         StringBuilder sb = new StringBuilder(8192);
-        sb.append("EgyMayorStreamMuse bug report\n");
+        sb.append("Diagnostic report\n");
         sb.append("time: ").append(stamp()).append('\n');
         sb.append(summary(ctx, store)).append("\n\n");
         sb.append("-- diagnostics --\n");
@@ -347,6 +390,7 @@ final class BugReport {
         String crash = Crash.lastCrashReport(ctx);
         if (!crash.isEmpty())
             sb.append("\n-- crash --\n").append(crash);
+        sb.append("\n-- slow loads (>=0.3s) --\n").append(timingLog());
         sb.append("\n-- last actions (this session) --\n")
           .append(crumbLog());
         String prev = readFile(new File(ctx.getFilesDir(),

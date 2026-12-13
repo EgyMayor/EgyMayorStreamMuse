@@ -1299,6 +1299,7 @@ public class MainActivity extends Activity {
     private void showHome(boolean load) {
         screen = SCR_HOME;
         BugReport.note("home tab=" + tab + " all=" + allMode);
+        BugReport.setContext(tab==0?"Live":tab==1?"Movies":tab==2?"Series":"Quran","catalogue shown","none");
         suppressTabFocusSelect = true;
         Posters.setPaused(false); // rebuilt lists get no scroll-end event
         final boolean restore = restoreHomeState;
@@ -3429,6 +3430,7 @@ public class MainActivity extends Activity {
             if (ct != null) catTotal = ct;
             applyCatFilter();
         }
+        final long catT0 = System.currentTimeMillis();
         catsQueries.submit(() -> {
             if (token != catsToken) return; // superseded: no DB work
             List<Cat> cats;
@@ -3476,6 +3478,8 @@ public class MainActivity extends Activity {
                     }
                 }
                 favN = favCountFor(t); contN = continueCountFor(t);
+                BugReport.timing("categories load",
+                        System.currentTimeMillis() - catT0, cats.size());
             } catch (Exception e) {
                 return; // cached categories (if any) stay on screen
             }
@@ -3734,6 +3738,7 @@ public class MainActivity extends Activity {
         // action (category/tab/search/sort/account) jumps the queue.
         final int prio = preserve ? 1 : 0;
         if (prio == 0) pendingUserItemsToken = token;
+        final long loadT0 = System.currentTimeMillis();
         submitItems(prio, () -> {
           try {
             if (token != itemsToken) return; // superseded: skip DB work
@@ -3760,6 +3765,8 @@ public class MainActivity extends Activity {
             });
             if (token != itemsToken) return; // stale: skip COUNT scan
             long total = db.count(q);
+            BugReport.timing(preserve ? "list refresh" : "list load",
+                    System.currentTimeMillis() - loadT0, total);
             ui.post(() -> {
                 if (token != itemsToken || screen != SCR_HOME) return;
                 totalShown = total;
@@ -3794,6 +3801,7 @@ public class MainActivity extends Activity {
         final int offset = baseOffset + shown.size();
         final Item lastShown = shown.isEmpty() ? null
                 : shown.get(shown.size() - 1);
+        final long pageT0 = System.currentTimeMillis();
         new Thread(() -> {
             List<Item> page;
             try {
@@ -3801,6 +3809,9 @@ public class MainActivity extends Activity {
                 if (page == null) page = db.page(q, offset, PAGE);
             }
             catch (Throwable e) { page = null; } // flag cleared in post
+            BugReport.timing("list next page",
+                    System.currentTimeMillis() - pageT0,
+                    page == null ? 0 : page.size());
             final List<Item> result = page;
             ui.post(() -> {
                 // Only the query that started paging may clear the
@@ -6085,7 +6096,7 @@ public class MainActivity extends Activity {
             "Hide duplicate titles: "
                     + (store.settingBool("dedupe_titles", false) ? "On" : "Off"),
             "Poster mode: " + store.setting("poster_mode", "Idle"),
-            "Bug report: Share / copy / photo",
+            "Diagnostic report: Share / copy / photo",
             "Crash report",
             "Reset dead channels (" + Learn.deadCount(store) + ")",
             "Grid columns: " + gridColsSummary(),
@@ -6324,7 +6335,7 @@ public class MainActivity extends Activity {
                                     }).show();
                             break;
                         case 28: showBugReport(); break;
-                        case 29: crashReportDialog(); break;
+                        case 29: showBugReport(); break;
                         case 31: gridColsDialog(); break;
                         case 32: pickSetting("Quran quality", "quran_quality",
                                 new String[]{"Original", "64k"}); break;
@@ -6376,7 +6387,7 @@ public class MainActivity extends Activity {
         BugReport.markSeen(this);
         LinearLayout root = col();
         root.setOnContextClickListener(v -> { handleBack(); return true; });
-        TextView title = Ui.text(this, "Bug report", 28, Ui.TXT, true);
+        TextView title = Ui.text(this, "Diagnostic report", 28, Ui.TXT, true);
         root.addView(title);
         final TextView code = Ui.text(this, "…", 52, Ui.ACCENT, true);
         root.addView(code);
