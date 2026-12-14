@@ -1690,7 +1690,7 @@ public class MainActivity extends Activity {
      *  ten text-labelled controls fit one row at 1080p. */
     private Button headerBtn(String label) {
         Button b = Ui.button(this, label);
-        b.setTextSize(12.5f);
+        b.setTextSize(11f); b.setSingleLine(true); b.setEllipsize(null);
         b.setPadding(Ui.dp(this, 6), Ui.dp(this, 4),
                 Ui.dp(this, 6), Ui.dp(this, 4));
         b.setMinHeight(Ui.dp(this, 34));
@@ -1881,7 +1881,7 @@ public class MainActivity extends Activity {
         android.widget.HorizontalScrollView barScroll =
                 new android.widget.HorizontalScrollView(this);
         barScroll.setHorizontalScrollBarEnabled(false);
-        bar.setLayoutParams(new android.widget.FrameLayout.LayoutParams(Ui.dp(this, 1200), ViewGroup.LayoutParams.WRAP_CONTENT));
+        bar.setLayoutParams(new android.widget.FrameLayout.LayoutParams(Math.max(getResources().getDisplayMetrics().widthPixels, Ui.dp(this, 900)), ViewGroup.LayoutParams.WRAP_CONTENT));
         barScroll.addView(bar);
         root.addView(barScroll);
 
@@ -2700,7 +2700,7 @@ public class MainActivity extends Activity {
             case "Z–A": return "Sort: Z to A";
             case "Channel number": return "Sort: Number";
             case "Newest added": return "Sort: Newest";
-            default: return "Sort: Provider";
+            default: return "Sort";
         }
     }
 
@@ -2880,7 +2880,7 @@ public class MainActivity extends Activity {
     private String acctLabel() {
         if (store.accounts().isEmpty()) return "Add account";
         if (allMode) return "Account: All (" + store.accounts().size() + ")";
-        return "Account: " + (acct == null ? "—" : acct.name);
+        return "Account";
     }
 
     private final java.util.Map<String, String> acctNames = new java.util.HashMap<>();
@@ -3219,10 +3219,6 @@ public class MainActivity extends Activity {
                         } else onAccountSwitched();
                     } else if (w == 1) { // Edit (id + order stay)
                         showLogin(a);
-                    } else if (w == 2 || w == 3) { // order up/down
-                        reorderAccount(a.id, w == 2 ? -1 : 1,
-                                quranBtn);
-                        serverMenu(a.id, fromQuran, quranBtn);
                     } else { // Delete, confirmed
                         Ui.dialog(this)
                                 .setTitle("Delete " + a.name + "?")
@@ -7761,7 +7757,7 @@ public class MainActivity extends Activity {
         android.widget.HorizontalScrollView barScroll =
                 new android.widget.HorizontalScrollView(this);
         barScroll.setHorizontalScrollBarEnabled(false);
-        bar.setLayoutParams(new android.widget.FrameLayout.LayoutParams(Ui.dp(this, 1200), ViewGroup.LayoutParams.WRAP_CONTENT));
+        bar.setLayoutParams(new android.widget.FrameLayout.LayoutParams(Math.max(getResources().getDisplayMetrics().widthPixels, Ui.dp(this, 900)), ViewGroup.LayoutParams.WRAP_CONTENT));
         barScroll.addView(bar);
         root.addView(barScroll);
 
@@ -8117,7 +8113,7 @@ public class MainActivity extends Activity {
     private String quranSortLabel() {
         switch (store.setting("quran_sort", "A–Z")) {
             case "Z–A": return "Sort: Z to A";
-            case "Provider order": return "Sort: Provider";
+            case "Provider order": return "Sort";
             case "Most recorded": return "Sort: Most recorded";
             default: return "Sort: A to Z";
         }

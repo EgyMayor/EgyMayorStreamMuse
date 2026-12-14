@@ -247,8 +247,7 @@ public final class ScrollLogic {
      *  (Ahmed 2026-12-12): open / edit / order / delete in one
      *  place, no separate Manage screen to hunt for. */
     public static String[] serverMenuItems() {
-        return new String[]{"Open", "Edit", "\u2191 Move up",
-                "\u2193 Move down", "Delete"};
+        return new String[]{"Open", "Edit", "Delete"};
     }
     /** SQL order key honouring the USER's server order (Ahmed
      *  2026-12-12: server order affects category order

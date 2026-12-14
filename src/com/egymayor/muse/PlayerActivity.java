@@ -713,7 +713,7 @@ public class PlayerActivity extends Activity {
         acctKey = acct != null && acct.length() > 0 ? acct
                 : host.length() > 0 ? host : "default";
         autoSwitched = silentFlipDone = vodAltDone = noRangeDone = false;
-        runtimeFlipDone = safePlayer = safePlayerDone = altUrlDone = false;
+        runtimeFlipDone = safePlayerDone = altUrlDone = false; safePlayer = true;
         amodeApplied = gaveUp = userPaused = false;
         uaRotations = reconnects = stallCount = 0;
         for (int k = 0; k < fmtTried.length; k++) fmtTried[k] = false;
