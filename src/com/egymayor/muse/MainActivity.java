@@ -1550,7 +1550,11 @@ public class MainActivity extends Activity {
             card.addView(v, lp);
         }
         root.addView(card);
-        setContentView(root);
+        android.widget.ScrollView loginScroll =
+                new android.widget.ScrollView(this);
+        loginScroll.setFillViewport(true);
+        loginScroll.addView(root);
+        setContentView(loginScroll);
         noteCleanExitOnce();
         srvBtn.requestFocus();
         // Server drop list shows automatically (Ahmed).
@@ -1726,6 +1730,21 @@ public class MainActivity extends Activity {
             showQuran();
         });
         bar.addView(quranTab, barLp(1.5f, 6));
+        Button orient = headerBtn("\u26f6");
+        orient.setContentDescription("Orientation");
+        orient.setOnClickListener(v -> {
+            int cur = getResources().getConfiguration().orientation;
+            setRequestedOrientation(cur
+                    == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                    ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
+        });
+        bar.addView(orient, barLp(0.7f, 6));
+        Button refreshSym = headerBtn("\u21bb");
+        refreshSym.setContentDescription("Refresh");
+        refreshSym.setNextFocusDownId(idSearch);
+        refreshSym.setOnClickListener(v -> loadCatalogue(true));
+        bar.addView(refreshSym, barLp(0.7f, 6));
         // Breathing gap between section tabs and the controls,
         // as in the sample (fixed, so weights absorb the rest).
         View gap = new View(this);
@@ -1745,10 +1764,6 @@ public class MainActivity extends Activity {
             else accountSwitcher();
         });
         bar.addView(acctBtn, barLp(1.8f, 6));
-        Button refresh = headerBtn("Refresh");
-        refresh.setNextFocusDownId(idSearch);
-        refresh.setOnClickListener(v -> loadCatalogue(true));
-        bar.addView(refresh, barLp(1.35f, 6));
         viewBtn = headerBtn(viewLabel());
         viewBtn.setId(View.generateViewId());
         viewBtn.setNextFocusDownId(idItemList);
@@ -1775,15 +1790,6 @@ public class MainActivity extends Activity {
         sortBtn.setOnClickListener(v -> sortDialog());
         bar.addView(sortBtn, barLp(2.1f, 6));
         // Settings is the LAST button in row 1 (Ahmed), far right.
-        Button orient = headerBtn("Orientation");
-        orient.setOnClickListener(v -> {
-            int cur = getResources().getConfiguration().orientation;
-            setRequestedOrientation(cur
-                    == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-                    ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                    : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
-        });
-        bar.addView(orient, barLp(1.6f, 6));
         Button settings = headerBtn("Settings");
         settings.setNextFocusDownId(idSearch);
         settings.setOnClickListener(v -> settingsDialog());
@@ -7453,6 +7459,21 @@ public class MainActivity extends Activity {
             }
             bar.addView(btn, barLp(weights[i], i == 0 ? 0 : 6));
         }
+        Button orient = headerBtn("\u26f6");
+        orient.setContentDescription("Orientation");
+        orient.setOnClickListener(v -> {
+            int cur = getResources().getConfiguration().orientation;
+            setRequestedOrientation(cur
+                    == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                    ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
+        });
+        bar.addView(orient, barLp(0.7f, 6));
+        Button refreshSym = headerBtn("\u21bb");
+        refreshSym.setContentDescription("Refresh");
+        refreshSym.setNextFocusDownId(idSearch);
+        refreshSym.setOnClickListener(v -> quranFetch(true));
+        bar.addView(refreshSym, barLp(0.7f, 6));
         View gap = new View(this);
         bar.addView(gap, new LinearLayout.LayoutParams(Ui.dp(this, 18), 1));
         Button acctB = headerBtn(acctLabel());
@@ -7464,10 +7485,6 @@ public class MainActivity extends Activity {
             else quranAccountSwitcher(acctB);
         });
         bar.addView(acctB, barLp(1.8f, 6));
-        Button refresh = headerBtn("Refresh");
-        refresh.setNextFocusDownId(idSearch);
-        refresh.setOnClickListener(v -> quranFetch(true));
-        bar.addView(refresh, barLp(1.35f, 6));
         quranViewBtn = headerBtn(quranViewLabel());
         quranViewBtn.setNextFocusDownId(idItemList);
         quranViewBtn.setOnClickListener(v -> {
@@ -7487,15 +7504,6 @@ public class MainActivity extends Activity {
         quranSortBtn.setNextFocusDownId(idItemList);
         quranSortBtn.setOnClickListener(v -> quranSortDialog());
         bar.addView(quranSortBtn, barLp(2.1f, 6));
-        Button orient = headerBtn("Orientation");
-        orient.setOnClickListener(v -> {
-            int cur = getResources().getConfiguration().orientation;
-            setRequestedOrientation(cur
-                    == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-                    ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                    : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
-        });
-        bar.addView(orient, barLp(1.6f, 6));
         Button settings = headerBtn("Settings");
         settings.setNextFocusDownId(idSearch);
         settings.setOnClickListener(v -> settingsDialog());
