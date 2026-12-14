@@ -339,6 +339,13 @@ final class Ui {
         b.setMinHeight(dp(c, 38)); b.setMinimumHeight(dp(c, 38));
         b.setMinWidth(0); b.setMinimumWidth(0);
         noGlow(b);
+        b.setFocusable(true); b.setFocusableInTouchMode(true);
+        // Mouse hover moves focus, same highlight as remote.
+        b.setOnHoverListener((v, e) -> {
+            if (e.getAction() == android.view.MotionEvent.ACTION_HOVER_ENTER)
+                v.requestFocus();
+            return false;
+        });
         return b;
     }
 

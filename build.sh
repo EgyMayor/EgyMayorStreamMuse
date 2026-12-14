@@ -56,7 +56,7 @@ javac -encoding UTF-8 -source 17 -target 17 -cp "$CP" -d build/classes @build/so
 # Dex app + libraries
 INPUTS="$(find build/classes -name '*.class')"
 for j in libs/extracted/*/classes.jar libs/*.jar; do INPUTS="$INPUTS $j"; done
-"$BT/d8" --release --min-api 24 --lib "$AJAR" --output build/dex $INPUTS
+"$BT/d8" --release --min-api 21 --lib "$AJAR" --output build/dex $INPUTS
 cd build && zip -q unsigned.apk -j dex/classes*.dex && cd ..
 # FFmpeg software-audio engine (AC3/E-AC3/DTS/TrueHD...): stored, page-aligned
 mkdir -p build/lib/arm64-v8a build/lib/armeabi-v7a
@@ -70,7 +70,7 @@ if [ ! -f muse-debug.keystore ]; then
     -storepass android -keypass android -dname "CN=EgyMayorStreamMuse"
 fi
 "$BT/apksigner" sign --ks muse-debug.keystore --ks-pass pass:android \
-  --out EgyMayorStreamMuse-v0.9.55.apk build/aligned.apk
-"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.55.apk | head -n 2
-ls -lh EgyMayorStreamMuse-v0.9.55.apk
-sha256sum EgyMayorStreamMuse-v0.9.55.apk
+  --out EgyMayorStreamMuse-v0.9.56.apk build/aligned.apk
+"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.56.apk | head -n 2
+ls -lh EgyMayorStreamMuse-v0.9.56.apk
+sha256sum EgyMayorStreamMuse-v0.9.56.apk

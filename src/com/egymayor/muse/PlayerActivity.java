@@ -538,7 +538,7 @@ public class PlayerActivity extends Activity {
         rightCol.addView(skR, skRLp2);
         // Movies/Series: no Previous/Next pills (Ahmed); Live
         // channels + Quran keep them, seek pills stay everywhere.
-        if (!live && !quran) {
+        if (!live) {
             prevPill.setVisibility(View.GONE);
             nextPill.setVisibility(View.GONE);
             prevPill.setFocusable(false);
@@ -668,7 +668,10 @@ public class PlayerActivity extends Activity {
         });
         root.setOnContextClickListener(v -> { handleBack(); return true; });
         root.setOnHoverListener((v, e) -> {
-            if (e.getAction() == MotionEvent.ACTION_HOVER_ENTER) showBar();
+            // Mouse move shows controls; click toggles hide.
+            if (e.getAction() == MotionEvent.ACTION_HOVER_ENTER
+                    || e.getAction() == MotionEvent.ACTION_HOVER_MOVE)
+                showBar();
             return false;
         });
         setContentView(root);
@@ -2846,6 +2849,11 @@ public class PlayerActivity extends Activity {
     }
 
     private void pip() {
+        if (android.os.Build.VERSION.SDK_INT < 26) {
+            Toast.makeText(this, "Picture-in-picture needs Android 8+",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
         try {
             android.app.PictureInPictureParams.Builder b =
                     new android.app.PictureInPictureParams.Builder();
@@ -3075,8 +3083,9 @@ public class PlayerActivity extends Activity {
         if (volFade != null) volFade.setVisibility(View.VISIBLE);
         if (brightWrap != null) brightWrap.setVisibility(View.VISIBLE);
         if (brightFade != null) brightFade.setVisibility(View.VISIBLE);
-        if (edgeL != null) edgeL.setVisibility(View.VISIBLE);
-        if (edgeR != null) edgeR.setVisibility(View.VISIBLE);
+        // No +/-10s in Live (Ahmed).
+        if (edgeL != null) edgeL.setVisibility(live ? View.GONE : View.VISIBLE);
+        if (edgeR != null) edgeR.setVisibility(live ? View.GONE : View.VISIBLE);
         if (chevCol != null) chevCol.setVisibility(View.VISIBLE);
         if (bigGlyph != null) {
             bigGlyph.setText(isPlayingNow() ? "❚❚" : "▶");
@@ -3219,61 +3228,21 @@ public class PlayerActivity extends Activity {
             case KeyEvent.KEYCODE_CHANNEL_DOWN:
                 zap(-1); return true;
             case KeyEvent.KEYCODE_DPAD_UP:
-                if (live && bar.getVisibility() == View.GONE) { zap(1); return true; }
-                break;
-            case KeyEvent.KEYCODE_DPAD_DOWN:
-                if (live && bar.getVisibility() == View.GONE) { zap(-1); return true; }
-                break;
-            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
-            case KeyEvent.KEYCODE_SPACE:
-                toggle(); return true;
-            case KeyEvent.KEYCODE_MEDIA_PLAY:
-                if (!isPlayingNow()) toggle();
+            case KeyEvent.KEYCODE_DPAD_DOWN: {
+                boolean up = code == KeyEvent.KEYCODE_DPAD_UP;
+                if (live) { zap(up ? -1 : 1); return true; }
+                // VOD/Quran seek, long press bigger.
+                int rep = e.getRepeatCount();
+                int step = rep == 0 ? 10000 : rep < 5 ? 30000 : 60000;
+                skipSeek(up ? -step : step);
                 return true;
-            case KeyEvent.KEYCODE_MEDIA_PAUSE:
-                if (isPlayingNow()) toggle();
-                return true;
-            case KeyEvent.KEYCODE_MEDIA_NEXT:
-                zap(1); return true;
-            case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
-                zap(-1); return true;
-            case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
-                if (!live) skipSeek(30000);
-                return true;
-            case KeyEvent.KEYCODE_MEDIA_REWIND:
-                if (!live) skipSeek(-10000);
-                return true;
-            case KeyEvent.KEYCODE_DPAD_CENTER:
-            case KeyEvent.KEYCODE_ENTER:
-            case KeyEvent.KEYCODE_NUMPAD_ENTER:
-                if (digitBuf.length() > 0) {
-                    ui.removeCallbacks(digitCommit);
-                    commitDigits();
-                    return true;
-                }
-                if (bar.getVisibility() == View.GONE) { showBar(); return true; }
-                break;
+            }
             case KeyEvent.KEYCODE_DPAD_RIGHT:
             case KeyEvent.KEYCODE_DPAD_LEFT:
-                if (!live && seekBar.hasFocus()) {
-                    // SeekBar moves its thumb; apply it as a seek.
-                    boolean handled = super.onKeyDown(code, e);
-                    ui.post(() -> {
-                        long d = durMs();
-                        if (d > 0) seekToMs(d * seekBar.getProgress() / 1000);
-                    });
-                    showBar();
-                    return handled;
+                if (bar.getVisibility() == View.GONE) {
+                    showBar(); return true;
                 }
-                if (!live && bar.getVisibility() == View.GONE) {
-                    // Bar hidden: D-pad seek accumulates, executes
-                    // 0.7s after last press (floating label). Bar
-                    // visible: focus moves between controls.
-                    skipSeek(code == KeyEvent.KEYCODE_DPAD_RIGHT
-                            ? 10000 : -10000);
-                    return true;
-                }
-                break;
+                break; // navigate controls
         }
         return super.onKeyDown(code, e);
     }
