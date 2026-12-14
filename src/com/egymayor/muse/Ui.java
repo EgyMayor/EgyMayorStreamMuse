@@ -14,6 +14,12 @@ import android.widget.TextView;
  * Focus is unmistakable from across the room in every theme.
  */
 final class Ui {
+    // Own callbacks: java.util.function needs API 24+.
+    interface StrAction { void run(String s); }
+    interface StrFn { String get(); }
+    interface IntAction { void run(int i); }
+    interface CharAction { void run(char[] c); }
+
     // Calm near-black + ONE accent (v0.9.9 polish; colour is
     // user-chosen since v0.9.17): neutral surfaces, no neon glow.
     // Selected = accent fill, focused/hover = accent outline,

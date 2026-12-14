@@ -1181,7 +1181,8 @@ public class PlayerActivity extends Activity {
             if (mimeType == null || !mimeType.startsWith("video/") || infos.size() < 2)
                 return infos;
             List<MediaCodecInfo> sorted = new ArrayList<>(infos);
-            sorted.sort((a, b) -> Integer.compare(decoderRank(a), decoderRank(b)));
+            java.util.Collections.sort(sorted,
+                (a, b) -> Integer.compare(decoderRank(a), decoderRank(b)));
             return sorted;
         };
     }
@@ -2095,12 +2096,12 @@ public class PlayerActivity extends Activity {
                         "Auto (Media3 for Quran audio)", "Media3"}
                         : live ? new String[]{
                         "Auto (Media3 first, Built-in rescue, learned per channel)",
-                        "Media3", "Built-in (platform player)", "External (choose app)", "Apply player (" + engine + ") to all live", "List type: TS", "List type: M3U (HLS)", "List type: TS first", "List type: M3U first"}
+                        "Media3", "Built-in (platform player)", "External (choose app)", "Apply player (" + engine + ") to all live", "List type: " + listTypeLabel() + " \u25be"}
                         : new String[]{
                         "Auto (Media3 first, Built-in rescue, learned per channel)",
                         "Media3", "Built-in (platform player)", "External (choose app)"}, sel, (d, w) -> {
                     d.dismiss();
-                    if (w>=5 && !quran) { String[] lf={"TS only","HLS only","TS first","HLS first"}; store.setSetting("live_format", lf[w-5]); msg.setText("List type: "+lf[w-5]); startEngine(); return; } if (w==4 && !quran) { store.setSetting("engine", engine); msg.setText("Player applied to all live"); return; } if (w>=3 && !quran) { external(); return; }
+                    if (w==5 && live) { pickListType(); return; } if (w==4 && !quran) { store.setSetting("engine", engine); msg.setText("Player applied to all live"); return; } if (w>=3 && !quran) { external(); return; }
                     store.setSetting("engine", opts[w]);
                     // A manual pick is a fresh open: one rescue switch is
                     // armed again, and the choice is learned for this item.
@@ -2115,6 +2116,35 @@ public class PlayerActivity extends Activity {
                     if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
                     updateEngineBtn();
                     msg.setText("Switching to " + engine + " engine…");
+                    startEngine();
+                    showBar();
+                }));
+    }
+
+    /** Current list type as Ahmed reads it: TS / M3U. */
+    private String listTypeLabel() {
+        String lf = store.setting("live_format", "TS only");
+        if ("HLS only".equals(lf)) return "M3U (HLS)";
+        if ("HLS first".equals(lf)) return "M3U first";
+        return lf; // TS only / TS first
+    }
+
+    /** List type drop list (Ahmed): TS, M3U, TS first, M3U first.
+     *  Applies to all live and to the preview (same setting). */
+    private void pickListType() {
+        String[] labels = {"TS", "M3U (HLS)", "TS first", "M3U first"};
+        String[] values = {"TS only", "HLS only", "TS first", "HLS first"};
+        String cur = store.setting("live_format", "TS only");
+        int sel = 0;
+        for (int i = 0; i < values.length; i++)
+            if (values[i].equals(cur)) sel = i;
+        Ui.showCyclic(Ui.dialog(this).setTitle("List type")
+                .setSingleChoiceItems(labels, sel, (d, w) -> {
+                    d.dismiss();
+                    store.setSetting("live_format", values[w]);
+                    msg.setText("List type: " + labels[w]);
+                    gaveUp = false;
+                    reconnects = 0;
                     startEngine();
                     showBar();
                 }));
@@ -2593,10 +2623,8 @@ public class PlayerActivity extends Activity {
 
         final Runnable[] rebuildChans = new Runnable[1];
         final Runnable[] rebuildCats = new Runnable[1];
-        final java.util.function.Consumer<Integer> pickCat =
-                new java.util.function.Consumer<Integer>() {
-            @Override public void accept(Integer entry) {
-                if (entry == null || entry < 0
+        final Ui.IntAction pickCat = entry -> {
+                if (entry < 0
                         || entry >= catIds.size()) return;
                 String id = catIds.get(entry);
                 selCatId[0] = id;
@@ -2683,7 +2711,6 @@ public class PlayerActivity extends Activity {
                         chanList.setSelectionFromTop(0, 0);
                     });
                 }).start();
-            }
         };
 
         android.widget.ArrayAdapter<Integer> catAdapter =
@@ -2705,10 +2732,10 @@ public class PlayerActivity extends Activity {
                         || (id != null && id.equals(selCatId[0]))));
                 row.setContentDescription(String.valueOf(entry));
                 row.setOnClickListener(v -> {
-                    if (entry >= 0) pickCat.accept(entry);
+                    if (entry >= 0) pickCat.run(entry);
                 });
                 guaranteedRowPress(row, key -> {
-                    try { pickCat.accept(Integer.parseInt(key)); }
+                    try { pickCat.run(Integer.parseInt(key)); }
                     catch (Exception ignored) { }
                 });
                 return row;
@@ -2717,10 +2744,10 @@ public class PlayerActivity extends Activity {
         catList.setAdapter(catAdapter);
         catList.setOnItemClickListener((p, v, pos, id) -> {
             if (pos >= 0 && pos < catShown.size())
-                pickCat.accept(catShown.get(pos));
+                pickCat.run(catShown.get(pos));
         });
 
-        final java.util.function.IntConsumer zapDialog = pos -> {
+        final Ui.IntAction zapDialog = pos -> {
             if (pos < 0 || pos >= dNames.size()
                     || dKeys.get(pos).isEmpty()) return;
             dialog.dismiss();
@@ -2758,10 +2785,10 @@ public class PlayerActivity extends Activity {
                         + QuranLogic.numberedLabel(i + 1,
                                 dNames.get(i)));
                 row.setChecked(cur);
-                row.setOnClickListener(v -> zapDialog.accept(i));
+                row.setOnClickListener(v -> zapDialog.run(i));
                 row.setContentDescription(String.valueOf(i));
                 guaranteedRowPress(row, key -> {
-                    try { zapDialog.accept(Integer.parseInt(key)); }
+                    try { zapDialog.run(Integer.parseInt(key)); }
                     catch (Exception ignored) { }
                 });
                 return row;
@@ -2770,7 +2797,7 @@ public class PlayerActivity extends Activity {
         chanList.setAdapter(chanAdapter);
         chanList.setOnItemClickListener((p, v, pos, id) -> {
             if (pos >= 0 && pos < shown.size())
-                zapDialog.accept(shown.get(pos));
+                zapDialog.run(shown.get(pos));
         });
 
         rebuildCats[0] = () -> {
@@ -2917,7 +2944,7 @@ public class PlayerActivity extends Activity {
      *  contentDescription captured at DOWN); Android click
      *  delivery cancelled by rebinds under the press. */
     private void guaranteedRowPress(View row,
-            java.util.function.Consumer<String> open) {
+            Ui.StrAction open) {
         row.setClickable(true); row.setFocusable(false);
         final String[] key = {null};
         final float[] xy = new float[2];
@@ -2941,7 +2968,7 @@ public class PlayerActivity extends Activity {
                                 e.getX() - xy[0], e.getY() - xy[1],
                                 Ui.dp(this, 28))
                                 != ScrollLogic.PRESS_NONE)
-                    open.accept(key[0]);
+                    open.run(key[0]);
                 key[0] = null; return true;
             }
             return false;
@@ -3466,12 +3493,52 @@ public class PlayerActivity extends Activity {
             }
             case KeyEvent.KEYCODE_DPAD_RIGHT:
             case KeyEvent.KEYCODE_DPAD_LEFT:
-                if (bar.getVisibility() == View.GONE) {
-                    showBar(); return true;
-                }
-                break; // navigate controls
+                // Left/Right selects player controls (Ahmed), OK
+                // presses. One cyclic order over every control:
+                // top bar, side pills, bottom transport. Plain
+                // focusSearch could not reach the top bar from the
+                // bottom row (its next-focus ids cycle in-row).
+                moveControlFocus(code == KeyEvent.KEYCODE_DPAD_RIGHT);
+                return true;
         }
         return super.onKeyDown(code, e);
+    }
+
+    private void collectFocusables(View v,
+            java.util.ArrayList<View> out) {
+        if (v == null || v.getVisibility() != View.VISIBLE) return;
+        // Containers (scroll view) are not OK-pressable stops.
+        if (!(v instanceof ViewGroup)
+                && v.isFocusable() && v.isEnabled()) out.add(v);
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++)
+                collectFocusables(g.getChildAt(i), out);
+        }
+    }
+
+    private void moveControlFocus(boolean right) {
+        showBar(); // visible + resets the 5s auto-hide while moving
+        java.util.ArrayList<View> f = new java.util.ArrayList<>();
+        collectFocusables(topBar, f);
+        collectFocusables(edgeL, f);
+        collectFocusables(chevCol, f);
+        collectFocusables(bar, f);
+        // Seek bar / sliders are not OK-pressable controls.
+        for (java.util.Iterator<View> it = f.iterator(); it.hasNext();) {
+            View v = it.next();
+            if (v == seekBar || v instanceof EdgeSlider
+                    || !v.isShown() || !v.isEnabled()) it.remove();
+        }
+        if (f.isEmpty()) return;
+        int i = f.indexOf(getCurrentFocus());
+        if (i < 0) { // no/stale focus: start on Play/Pause
+            View start = f.contains(playBtn) ? playBtn : f.get(0);
+            start.requestFocus();
+            return;
+        }
+        f.get(StartLogic.cycleIndex(i, right ? 1 : -1, f.size()))
+                .requestFocus();
     }
 
     @Override protected void onResume() {

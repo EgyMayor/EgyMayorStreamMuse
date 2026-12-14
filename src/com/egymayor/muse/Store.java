@@ -221,7 +221,8 @@ final class Store {
 
     void removeAccount(String id) {
         java.util.List<Account> list = accounts();
-        list.removeIf(a -> a.id.equals(id));
+        for (java.util.Iterator<Account> it = list.iterator();
+                it.hasNext();) if (it.next().id.equals(id)) it.remove();
         saveAccounts(list);
         if (id.equals(activeId())) setActiveId(list.isEmpty() ? "" : list.get(0).id);
     }
@@ -282,7 +283,8 @@ final class Store {
 
     void addHistory(String key, String name, int kind) {
         java.util.List<Hist> list = history();
-        list.removeIf(h -> h.key.equals(key));
+        for (java.util.Iterator<Hist> it = list.iterator();
+                it.hasNext();) if (it.next().key.equals(key)) it.remove();
         Hist h = new Hist();
         h.key = key; h.name = name; h.kind = kind; h.at = System.currentTimeMillis();
         list.add(0, h);

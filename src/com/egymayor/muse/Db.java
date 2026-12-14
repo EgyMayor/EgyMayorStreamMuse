@@ -625,7 +625,7 @@ final class Db extends SQLiteOpenHelper {
     }
 
     static String norm(String name) {
-        return String.join(" ", SearchIndex.tokenize(name));
+        return SearchIndex.join(" ", SearchIndex.tokenize(name));
     }
 
     /**
@@ -971,7 +971,7 @@ final class Db extends SQLiteOpenHelper {
     /** Per-account item count for one kind (status row), cached. */
     java.util.Map<String, Long> countsByAccount(
             java.util.List<String> acctIds, int kind) {
-        String key = kind + "|" + String.join(",", acctIds);
+        String key = kind + "|" + SearchIndex.join(",", acctIds);
         synchronized (perAcctCache) {
             java.util.Map<String, Long> hit = perAcctCache.get(key);
             if (hit != null) return new java.util.HashMap<>(hit);
@@ -992,7 +992,7 @@ final class Db extends SQLiteOpenHelper {
     }
 
     long[] totals(List<String> acctIds) {
-        String key = String.join(",", acctIds);
+        String key = SearchIndex.join(",", acctIds);
         synchronized (totalsCache) {
             long[] hit = totalsCache.get(key);
             if (hit != null) return hit.clone();
@@ -1033,7 +1033,8 @@ final class Db extends SQLiteOpenHelper {
                 Cat cat = new Cat();
                 String real = acctFor(c.getString(0));
                 cat.id = real + "|" + c.getString(1);
-                cat.name = (prefixNames ? names.getOrDefault(real, "") + " · " : "")
+                cat.name = (prefixNames ? (names.get(real) == null ? ""
+                        : names.get(real)) + " · " : "")
                         + c.getString(2);
                 cat.count = c.getInt(3);
                 String p = c.getString(4);

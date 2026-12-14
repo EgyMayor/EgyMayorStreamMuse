@@ -1276,9 +1276,9 @@ public class MainActivity extends Activity {
                     : quranCat.reciterByCode.get(rc.reciterCode);
             quranRecitation = rc;
             quranFromRecitations = quranReciter != null
-                    && quranCat.byReciter.getOrDefault(
-                            quranReciter.code,
-                            java.util.Collections.emptyList()).size() > 1;
+                    && (quranCat.byReciter.get(quranReciter.code)
+                            == null ? 0 : quranCat.byReciter
+                            .get(quranReciter.code).size()) > 1;
             quranLevel = QLV_SURAHS;
         } else if (rec != null) {
             quranReciter = rec;
@@ -1485,9 +1485,9 @@ public class MainActivity extends Activity {
                     }
                 }
                 // Auto order by speed: fastest first, failed last.
-                sorted.sort((a, b) -> {
-                    long x = speeds.getOrDefault(a, -1L);
-                    long y = speeds.getOrDefault(b, -1L);
+                java.util.Collections.sort(sorted, (a, b) -> {
+                    long x = speeds.get(a) == null ? -1L : speeds.get(a);
+                    long y = speeds.get(b) == null ? -1L : speeds.get(b);
                     if (x < 0 && y < 0) return 0;
                     if (x < 0) return 1;
                     if (y < 0) return -1;
@@ -1501,7 +1501,8 @@ public class MainActivity extends Activity {
                     int first = lv == null ? 0
                             : lv.getFirstVisiblePosition();
                     for (int i = 0; i < sorted.size(); i++) {
-                        long ms = speeds.getOrDefault(sorted.get(i), -1L);
+                        long ms = speeds.get(sorted.get(i)) == null ? -1L
+                                : speeds.get(sorted.get(i));
                         opts[i + 1] = (sorted.get(i)
                                 .equals(manualUrl[0]) ? "\u25cf " : "")
                                 + (i + 1) + ". "
@@ -3592,7 +3593,7 @@ public class MainActivity extends Activity {
                     ? "Lists ready · " + ready + "/" + claimed.size()
                             + " server(s) updated just now"
                     : "Lists ready · failed: "
-                            + String.join("; ", errors), true);
+                            + SearchIndex.join("; ", errors), true);
         }, "catalogue").start();
     }
 
@@ -3781,9 +3782,8 @@ public class MainActivity extends Activity {
     private final java.util.Map<View, PressState> pressStates =
             new java.util.WeakHashMap<>();
     private void guaranteedPress(View row, int kind,
-            java.util.function.Supplier<String> identity,
-            java.util.function.Consumer<String> open,
-            java.util.function.Consumer<String> longPress) {
+            Ui.StrFn identity, Ui.StrAction open,
+            Ui.StrAction longPress) {
         row.setClickable(true);
         row.setFocusable(false);
         row.setOnTouchListener((v, e) -> {
@@ -3814,10 +3814,10 @@ public class MainActivity extends Activity {
                     int d = ScrollLogic.pressDecision(st.at, now,
                             e.getX() - st.x, e.getY() - st.y,
                             Ui.dp(this, 28));
-                    if (d == ScrollLogic.PRESS_CLICK) open.accept(st.key);
+                    if (d == ScrollLogic.PRESS_CLICK) open.run(st.key);
                     else if (d == ScrollLogic.PRESS_LONG
-                            && longPress != null) longPress.accept(st.key);
-                    else if (d == ScrollLogic.PRESS_LONG) open.accept(st.key);
+                            && longPress != null) longPress.run(st.key);
+                    else if (d == ScrollLogic.PRESS_LONG) open.run(st.key);
                 }
                 ui.postDelayed(kind == 2 ? this::quranFlushDeferred
                         : this::flushDeferredUi, 80);
@@ -4070,7 +4070,7 @@ public class MainActivity extends Activity {
                 return;
             }
             text = "⚠ Update failed: "
-                    + String.join("; ", failedAccts.values())
+                    + SearchIndex.join("; ", failedAccts.values())
                     + "  (showing saved lists)";
         }
         bannerText.setText(text);
@@ -4122,7 +4122,7 @@ public class MainActivity extends Activity {
         final int t = tab;
         final List<String> ids = targetIds();
         final boolean all = allMode;
-        final String cacheKey = String.join(",", ids) + "|" + t + "|" + all;
+        final String cacheKey = SearchIndex.join(",", ids) + "|" + t + "|" + all;
         // Cached categories show INSTANTLY (tab/account switch);
         // the background query below then updates them in place.
         List<Cat> cached = catsCache.get(cacheKey);
@@ -4165,8 +4165,10 @@ public class MainActivity extends Activity {
                 for (Cat c : visible)
                     if (c.parent != null && !c.parent.isEmpty()
                             && idsPresent.contains(c.parent))
-                        children.computeIfAbsent(c.parent,
-                                k -> new ArrayList<>()).add(c);
+                        { List<Cat> ch = children.get(c.parent);
+                          if (ch == null) { ch = new ArrayList<>();
+                              children.put(c.parent, ch); }
+                          ch.add(c); }
                 processed = new ArrayList<>(visible.size());
                 for (Cat c : visible) {
                     if (c.parent != null && !c.parent.isEmpty()
@@ -4637,10 +4639,12 @@ public class MainActivity extends Activity {
     private void sortKeyItems(List<Item> out, boolean favourites) {
         switch (store.setting("sort", "Provider order")) {
             case "A–Z":
-                out.sort((a, b) -> a.name.compareToIgnoreCase(b.name));
+                java.util.Collections.sort(out,
+                        (a, b) -> a.name.compareToIgnoreCase(b.name));
                 break;
             case "Z–A":
-                out.sort((a, b) -> b.name.compareToIgnoreCase(a.name));
+                java.util.Collections.sort(out,
+                        (a, b) -> b.name.compareToIgnoreCase(a.name));
                 break;
             case "Newest added":
                 // Favourites keep insertion order (LinkedHashSet):
@@ -5585,8 +5589,9 @@ public class MainActivity extends Activity {
                 for (Item ep : eps) ep.acctId = a.id;
                 // Stable season order for next-episode crossing
                 // seasons (panels sometimes send seasons descending).
-                eps.sort(java.util.Comparator.comparingInt(
-                        ep -> seasonOf(ep.name)));
+                java.util.Collections.sort(eps, (x, y) ->
+                        Integer.compare(seasonOf(x.name),
+                                seasonOf(y.name)));
                 // Persist so Continue/Favourites episode keys resolve.
                 String rawCat = series.cat == null ? ""
                         : series.cat.contains("|")
@@ -5641,8 +5646,10 @@ public class MainActivity extends Activity {
         java.util.TreeMap<Integer, List<Item>> bySeason =
                 new java.util.TreeMap<>();
         for (Item ep : eps)
-            bySeason.computeIfAbsent(seasonOf(ep.name),
-                    k -> new ArrayList<>()).add(ep);
+            { List<Item> sl = bySeason.get(seasonOf(ep.name));
+              if (sl == null) { sl = new ArrayList<>();
+                  bySeason.put(seasonOf(ep.name), sl); }
+              sl.add(ep); }
         // In-progress episode (resume point, not finished) wins.
         Item target = null;
         for (Item ep : eps)
@@ -5730,8 +5737,8 @@ public class MainActivity extends Activity {
                 android.widget.CheckedTextView row =
                         episodeRowView(convert);
                 int sn = seasons.get(pos);
-                List<Item> list = bySeason.getOrDefault(sn,
-                        new ArrayList<>());
+                List<Item> list = bySeason.get(sn) == null
+                        ? new ArrayList<>() : bySeason.get(sn);
                 int watched = 0;
                 for (Item ep : list)
                     if (store.watched.contains(ep.key())) watched++;
@@ -5814,8 +5821,8 @@ public class MainActivity extends Activity {
         Runnable[] bindEpisodes = bindEpisodesRef;
         bindEpisodes[0] = () -> {
             int sn = currentSeason[0];
-            List<Item> list = dedupePage(bySeason.getOrDefault(sn,
-                    new ArrayList<>()));
+            List<Item> list = dedupePage(bySeason.get(sn) == null
+                    ? new ArrayList<>() : bySeason.get(sn));
             shownEps.clear();
             shownEps.addAll(list);
             episodeAdapter.notifyDataSetChanged();
@@ -6151,7 +6158,7 @@ public class MainActivity extends Activity {
     }
 
     private void promptPassword(String title,
-            java.util.function.Consumer<char[]> ok) {
+            Ui.CharAction ok) {
         EditText in = Ui.field(this, "Password (long-press to show)", true);
         Ui.dialog(this).setTitle(title).setView(in)
                 .setPositiveButton("OK", (d, w) -> {
@@ -6162,7 +6169,7 @@ public class MainActivity extends Activity {
                                 Toast.LENGTH_SHORT).show();
                         return;
                     }
-                    ok.accept(pw.toCharArray());
+                    ok.run(pw.toCharArray());
                 })
                 .setNegativeButton("Cancel", null).show();
     }
@@ -6727,7 +6734,8 @@ public class MainActivity extends Activity {
             while (it.hasNext()) { String k = it.next(); in.put(k, settings.opt(k)); }
             store.importSettings(in);
         }
-        merged.sort((a, b) -> Long.compare(b.at, a.at));
+        java.util.Collections.sort(merged,
+                (a, b) -> Long.compare(b.at, a.at));
         store.saveHistory(merged);
         store.mergeFavsWatched(newFavs, newWatched);
         // A combined old file may also carry accounts.
@@ -8283,16 +8291,19 @@ public class MainActivity extends Activity {
                 if (!rc.riwayahCode.isEmpty()
                         && seenR.add(rc.reciterCode + "|"
                                 + rc.riwayahCode)) {
-                    riw.merge(rc.riwayahCode, 1, Integer::sum);
+                    riw.put(rc.riwayahCode, riw.get(rc.riwayahCode) == null
+                            ? 1 : riw.get(rc.riwayahCode) + 1);
                     riwName.put(rc.riwayahCode, rc.riwayah);
                 }
                 if (!rc.style.isEmpty()
                         && seenS.add(rc.reciterCode + "|" + rc.style))
-                    sty.merge(rc.style, 1, Integer::sum);
+                    sty.put(rc.style, sty.get(rc.style) == null
+                            ? 1 : sty.get(rc.style) + 1);
             }
             List<java.util.Map.Entry<String, Integer>> riwList =
                     new ArrayList<>(riw.entrySet());
-            riwList.sort((a, b) -> Integer.compare(b.getValue(),
+            java.util.Collections.sort(riwList,
+                    (a, b) -> Integer.compare(b.getValue(),
                     a.getValue()));
             for (java.util.Map.Entry<String, Integer> e : riwList)
                 quranCats.add(new String[]{riwName.get(e.getKey()), "4",
@@ -8730,7 +8741,7 @@ public class MainActivity extends Activity {
         if ("Provider order".equals(sort)) return;
         if ("Most recorded".equals(sort)) {
             // By amount recorded: recitations, then total surahs.
-            quranRows.sort((a, b) -> {
+            java.util.Collections.sort(quranRows, (a, b) -> {
                 int d = Integer.compare(quranRecordedScore(b),
                         quranRecordedScore(a));
                 return d != 0 ? d : SearchIndex.normalize(a.title)
@@ -8741,8 +8752,9 @@ public class MainActivity extends Activity {
         java.util.Comparator<QRow> cmp = (a, b) ->
                 SearchIndex.normalize(a.title)
                         .compareTo(SearchIndex.normalize(b.title));
-        if ("Z–A".equals(sort)) cmp = cmp.reversed();
-        quranRows.sort(cmp);
+        if ("Z–A".equals(sort)) { java.util.Comparator<QRow> fwd = cmp;
+            cmp = (a, b) -> fwd.compare(b, a); }
+        java.util.Collections.sort(quranRows, cmp);
     }
 
     private int quranRecordedScore(QRow r) {

@@ -99,8 +99,10 @@ final class Quran {
             for (Reciter r : reciters) reciterByCode.put(r.code, r);
             for (Recitation rc : recitations) {
                 recitationByCode.put(rc.code, rc);
-                byReciter.computeIfAbsent(rc.reciterCode,
-                        k -> new ArrayList<>()).add(rc);
+                List<Recitation> bl = byReciter.get(rc.reciterCode);
+                if (bl == null) { bl = new ArrayList<>();
+                    byReciter.put(rc.reciterCode, bl); }
+                bl.add(rc);
             }
             for (Reciter r : reciters) {
                 List<Recitation> l = byReciter.get(r.code);
@@ -556,7 +558,8 @@ final class Quran {
             r.playlist = o.optBoolean("is_playlist");
             if (!r.url.isEmpty()) cat.radios.add(r);
         }
-        cat.surahs.sort((a, b) -> Integer.compare(a.number, b.number));
+        java.util.Collections.sort(cat.surahs,
+                (a, b) -> Integer.compare(a.number, b.number));
         cat.index();
         return cat;
     }
@@ -654,7 +657,8 @@ final class Quran {
                 if (!r.url.isEmpty()) cat.radios.add(r);
             }
         }
-        cat.surahs.sort((a, b) -> Integer.compare(a.number, b.number));
+        java.util.Collections.sort(cat.surahs,
+                (a, b) -> Integer.compare(a.number, b.number));
         cat.source = "v3";
         cat.index();
         if (cat.reciters.isEmpty() || cat.recitations.isEmpty())

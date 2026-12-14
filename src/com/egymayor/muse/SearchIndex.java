@@ -8,6 +8,16 @@ import java.util.List;
  * SQLite, queries LIKE-match normalised tokens. ة/ه and ى/ي match.
  */
 final class SearchIndex {
+    /** String.join needs API 26+; minSdk is 21 (Android 5). */
+    static String join(String sep, Iterable<?> parts) {
+        StringBuilder sb = new StringBuilder();
+        for (Object o : parts) {
+            if (sb.length() > 0) sb.append(sep);
+            sb.append(o);
+        }
+        return sb.toString();
+    }
+
     static List<String> tokenize(String s) {
         List<String> out = new ArrayList<>();
         if (s == null) return out;
