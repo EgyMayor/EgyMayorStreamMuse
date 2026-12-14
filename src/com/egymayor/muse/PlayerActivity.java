@@ -2102,9 +2102,9 @@ public class PlayerActivity extends Activity {
                         "Auto (Media3 for Quran audio)", "Media3"}
                         : new String[]{
                         "Auto (Media3 first, Built-in rescue, learned per channel)",
-                        "Media3", "Built-in (platform player)", "VLC", "MX Player", "External (choose app)"}, sel, (d, w) -> {
+                        "Media3", "Built-in (platform player)", "VLC", "MX Player", "External (choose app)", "Apply player to all live"}, sel, (d, w) -> {
                     d.dismiss();
-                    if (w>=3 && !quran) { external(); return; }
+                    if (w==6 && !quran) { store.setSetting("engine", engine); msg.setText("Player applied to all live"); return; } if (w>=3 && !quran) { external(); return; }
                     store.setSetting("engine", opts[w]);
                     // A manual pick is a fresh open: one rescue switch is
                     // armed again, and the choice is learned for this item.
@@ -2518,11 +2518,16 @@ public class PlayerActivity extends Activity {
         LinearLayout searchRow = new LinearLayout(this);
         searchRow.setOrientation(LinearLayout.HORIZONTAL);
         searchRow.setGravity(Gravity.CENTER_VERTICAL);
+        android.widget.EditText catSearch =
+                Ui.field(this, "Search categories", false);
+        searchRow.addView(catSearch, new LinearLayout.LayoutParams(
+                0, Ui.dp(this, 42), 1f));
         android.widget.EditText search =
                 Ui.field(this, live ? "Search channels"
                         : quran ? "Search surahs" : "Search", false);
-        searchRow.addView(search, new LinearLayout.LayoutParams(
-                0, Ui.dp(this, 42), 1f));
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                0, Ui.dp(this, 42), 1f); slp.leftMargin = Ui.dp(this, 8);
+        searchRow.addView(search, slp);
         Button clear = Ui.button(this, "✕ Clear");
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 42));

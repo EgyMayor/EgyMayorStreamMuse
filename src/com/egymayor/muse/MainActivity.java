@@ -1845,7 +1845,7 @@ public class MainActivity extends Activity {
             if (store.accounts().isEmpty()) showLogin();
             else accountSwitcher();
         });
-        bar.addView(acctBtn, barLp(1.7f, 6));
+        bar.addView(acctBtn, barLp(1.5f, 6));
         viewBtn = headerBtn(viewLabel());
         viewBtn.setId(View.generateViewId());
         viewBtn.setNextFocusDownId(idItemList);
@@ -1870,7 +1870,7 @@ public class MainActivity extends Activity {
         sortBtn.setContentDescription(sortLabel());
         sortBtn.setNextFocusDownId(idItemList);
         sortBtn.setOnClickListener(v -> sortDialog());
-        bar.addView(sortBtn, barLp(2.0f, 6));
+        bar.addView(sortBtn, barLp(1.0f, 6));
         // Settings is the LAST button in row 1 (Ahmed), far right.
         Button settings = headerBtn("Settings");
         settings.setNextFocusDownId(idSearch);
@@ -1881,7 +1881,7 @@ public class MainActivity extends Activity {
         android.widget.HorizontalScrollView barScroll =
                 new android.widget.HorizontalScrollView(this);
         barScroll.setHorizontalScrollBarEnabled(false);
-        bar.setLayoutParams(new android.widget.FrameLayout.LayoutParams(Math.max(getResources().getDisplayMetrics().widthPixels, Ui.dp(this, 900)), ViewGroup.LayoutParams.WRAP_CONTENT));
+        bar.setLayoutParams(new android.widget.FrameLayout.LayoutParams(getResources().getDisplayMetrics().widthPixels, ViewGroup.LayoutParams.WRAP_CONTENT));
         barScroll.addView(bar);
         root.addView(barScroll);
 
@@ -2879,7 +2879,7 @@ public class MainActivity extends Activity {
 
     private String acctLabel() {
         if (store.accounts().isEmpty()) return "Add account";
-        if (allMode) return "Account: All (" + store.accounts().size() + ")";
+        if (allMode) return "Account";
         return "Account";
     }
 
@@ -7728,7 +7728,7 @@ public class MainActivity extends Activity {
             if (store.accounts().isEmpty()) showLogin();
             else quranAccountSwitcher(acctB);
         });
-        bar.addView(acctB, barLp(1.7f, 6));
+        bar.addView(acctB, barLp(1.5f, 6));
         quranViewBtn = headerBtn(quranViewLabel());
         quranViewBtn.setNextFocusDownId(idItemList);
         quranViewBtn.setOnClickListener(v -> {
@@ -7747,7 +7747,7 @@ public class MainActivity extends Activity {
         quranSortBtn.setId(idSort);
         quranSortBtn.setNextFocusDownId(idItemList);
         quranSortBtn.setOnClickListener(v -> quranSortDialog());
-        bar.addView(quranSortBtn, barLp(2.0f, 6));
+        bar.addView(quranSortBtn, barLp(1.0f, 6));
         Button settings = headerBtn("Settings");
         settings.setNextFocusDownId(idSearch);
         settings.setOnClickListener(v -> settingsDialog());
@@ -7757,7 +7757,7 @@ public class MainActivity extends Activity {
         android.widget.HorizontalScrollView barScroll =
                 new android.widget.HorizontalScrollView(this);
         barScroll.setHorizontalScrollBarEnabled(false);
-        bar.setLayoutParams(new android.widget.FrameLayout.LayoutParams(Math.max(getResources().getDisplayMetrics().widthPixels, Ui.dp(this, 900)), ViewGroup.LayoutParams.WRAP_CONTENT));
+        bar.setLayoutParams(new android.widget.FrameLayout.LayoutParams(getResources().getDisplayMetrics().widthPixels, ViewGroup.LayoutParams.WRAP_CONTENT));
         barScroll.addView(bar);
         root.addView(barScroll);
 
