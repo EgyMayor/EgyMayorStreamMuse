@@ -1691,8 +1691,8 @@ public class MainActivity extends Activity {
     private Button headerBtn(String label) {
         Button b = Ui.button(this, label);
         b.setTextSize(11f); b.setSingleLine(true); b.setEllipsize(null);
-        b.setPadding(Ui.dp(this, 6), Ui.dp(this, 4),
-                Ui.dp(this, 6), Ui.dp(this, 4));
+        b.setPadding(Ui.dp(this, 2), Ui.dp(this, 4),
+                Ui.dp(this, 2), Ui.dp(this, 4));
         b.setMinHeight(Ui.dp(this, 34));
         b.setMinimumHeight(Ui.dp(this, 34));
         return b;
@@ -1740,7 +1740,7 @@ public class MainActivity extends Activity {
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         String[] tabs = {"Live", "Movies", "Series"};
-        float[] tabWeights = {0.95f, 1.2f, 1.1f};
+        float[] tabWeights = {1.0f, 1.4f, 1.3f};
         tabBtns.clear();
         for (int i = 0; i < tabs.length; i++) {
             final int t = i;
@@ -1811,8 +1811,8 @@ public class MainActivity extends Activity {
             navPush();
             showQuran();
         });
-        bar.addView(quranTab, barLp(1.5f, 6));
-        Button orient = headerBtn("\ud83d\udcf1\u2197");
+        bar.addView(quranTab, barLp(1.3f, 6));
+        Button orient = headerBtn("\u27f3\u25af");
         orient.setContentDescription("Orientation");
         orient.setOnClickListener(v -> {
             int cur = getResources().getConfiguration().orientation;
@@ -1826,7 +1826,7 @@ public class MainActivity extends Activity {
         refreshSym.setContentDescription("Refresh");
         refreshSym.setNextFocusDownId(idSearch);
         refreshSym.setOnClickListener(v -> loadCatalogue(true));
-        bar.addView(refreshSym, barLp(0.7f, 6));
+        bar.addView(refreshSym, barLp(0.6f, 6));
         // Breathing gap between section tabs and the controls,
         // as in the sample (fixed, so weights absorb the rest).
         View gap = new View(this);
@@ -1845,7 +1845,7 @@ public class MainActivity extends Activity {
             if (store.accounts().isEmpty()) showLogin();
             else accountSwitcher();
         });
-        bar.addView(acctBtn, barLp(1.8f, 6));
+        bar.addView(acctBtn, barLp(1.7f, 6));
         viewBtn = headerBtn(viewLabel());
         viewBtn.setId(View.generateViewId());
         viewBtn.setNextFocusDownId(idItemList);
@@ -1854,7 +1854,7 @@ public class MainActivity extends Activity {
             viewBtn.setText(viewLabel());
             bindItems(true, false);
         });
-        bar.addView(viewBtn, barLp(1.55f, 6));
+        bar.addView(viewBtn, barLp(1.0f, 6));
         // Merged Size + Columns in ONE button (Ahmed): label shows
         // both, e.g. "Size: L \u00b7 Columns: 8". Tap opens one picker:
         // Size S/M/L and Columns listed 1 to 10, NOT cyclic (D-pad
@@ -1864,18 +1864,18 @@ public class MainActivity extends Activity {
         gridBtn.setId(View.generateViewId());
         gridBtn.setNextFocusDownId(idItemList);
         gridBtn.setOnClickListener(v -> sizeColsDialog(false));
-        bar.addView(gridBtn, barLp(2.4f, 6));
+        bar.addView(gridBtn, barLp(1.0f, 6));
         sortBtn = headerBtn(sortLabel());
         sortBtn.setId(idSort);
         sortBtn.setContentDescription(sortLabel());
         sortBtn.setNextFocusDownId(idItemList);
         sortBtn.setOnClickListener(v -> sortDialog());
-        bar.addView(sortBtn, barLp(2.1f, 6));
+        bar.addView(sortBtn, barLp(2.0f, 6));
         // Settings is the LAST button in row 1 (Ahmed), far right.
         Button settings = headerBtn("Settings");
         settings.setNextFocusDownId(idSearch);
         settings.setOnClickListener(v -> settingsDialog());
-        bar.addView(settings, barLp(1.35f, 6));
+        bar.addView(settings, barLp(1.3f, 6));
         // Phone portrait: header scrolls sideways, buttons keep
         // full labels instead of squeezing to empty pills.
         android.widget.HorizontalScrollView barScroll =
@@ -7665,7 +7665,7 @@ public class MainActivity extends Activity {
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         String[] tabs = {"Live", "Movies", "Series", "Quran"};
-        float[] weights = {0.95f, 1.2f, 1.1f, 1.5f};
+        float[] weights = {1.0f, 1.4f, 1.3f, 1.3f};
         for (int i = 0; i < tabs.length; i++) {
             final int t = i;
             Button btn = headerBtn(tabs[i]);
@@ -7703,7 +7703,7 @@ public class MainActivity extends Activity {
             }
             bar.addView(btn, barLp(weights[i], i == 0 ? 0 : 6));
         }
-        Button orient = headerBtn("\ud83d\udcf1\u2197");
+        Button orient = headerBtn("\u27f3\u25af");
         orient.setContentDescription("Orientation");
         orient.setOnClickListener(v -> {
             int cur = getResources().getConfiguration().orientation;
@@ -7717,7 +7717,7 @@ public class MainActivity extends Activity {
         refreshSym.setContentDescription("Refresh");
         refreshSym.setNextFocusDownId(idSearch);
         refreshSym.setOnClickListener(v -> quranFetch(true));
-        bar.addView(refreshSym, barLp(0.7f, 6));
+        bar.addView(refreshSym, barLp(0.6f, 6));
         View gap = new View(this);
         bar.addView(gap, new LinearLayout.LayoutParams(Ui.dp(this, 18), 1));
         Button acctB = headerBtn(acctLabel());
@@ -7728,7 +7728,7 @@ public class MainActivity extends Activity {
             if (store.accounts().isEmpty()) showLogin();
             else quranAccountSwitcher(acctB);
         });
-        bar.addView(acctB, barLp(1.8f, 6));
+        bar.addView(acctB, barLp(1.7f, 6));
         quranViewBtn = headerBtn(quranViewLabel());
         quranViewBtn.setNextFocusDownId(idItemList);
         quranViewBtn.setOnClickListener(v -> {
@@ -7737,21 +7737,21 @@ public class MainActivity extends Activity {
             quranViewBtn.setText(quranViewLabel());
             quranBindRows(false);
         });
-        bar.addView(quranViewBtn, barLp(1.55f, 6));
+        bar.addView(quranViewBtn, barLp(1.0f, 6));
         // Merged Size + Columns, same as home (1-10, not cyclic).
         quranColsBtn = headerBtn(quranSizeColsLabel());
         quranColsBtn.setNextFocusDownId(idItemList);
         quranColsBtn.setOnClickListener(v -> sizeColsDialog(true));
-        bar.addView(quranColsBtn, barLp(2.4f, 6));
+        bar.addView(quranColsBtn, barLp(1.0f, 6));
         quranSortBtn = headerBtn(quranSortLabel());
         quranSortBtn.setId(idSort);
         quranSortBtn.setNextFocusDownId(idItemList);
         quranSortBtn.setOnClickListener(v -> quranSortDialog());
-        bar.addView(quranSortBtn, barLp(2.1f, 6));
+        bar.addView(quranSortBtn, barLp(2.0f, 6));
         Button settings = headerBtn("Settings");
         settings.setNextFocusDownId(idSearch);
         settings.setOnClickListener(v -> settingsDialog());
-        bar.addView(settings, barLp(1.35f, 6));
+        bar.addView(settings, barLp(1.3f, 6));
         // Phone portrait: header scrolls sideways, buttons keep
         // full labels instead of squeezing to empty pills.
         android.widget.HorizontalScrollView barScroll =
