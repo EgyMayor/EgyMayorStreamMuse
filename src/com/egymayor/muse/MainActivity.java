@@ -6931,7 +6931,7 @@ public class MainActivity extends Activity {
                                     Toast.LENGTH_SHORT).show();
                             break;
                         case 3: pickSetting("Live stream format", "live_format",
-                                new String[]{"HLS first", "TS first"}); break;
+                                new String[]{"TS only", "HLS only", "TS first", "HLS first"}); break;
                         case 4: pickSetting("Preferred audio language", "audio_lang",
                                 new String[]{"ar", "en", "fr", "tr", "hi", "ur"}); break;
                         case 5: pickSetting("Preferred subtitle language", "text_lang",

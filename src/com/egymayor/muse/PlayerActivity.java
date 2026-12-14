@@ -1419,14 +1419,16 @@ public class PlayerActivity extends Activity {
                 return base.substring(0, dot) + ".m3u8" + query;
             return base + ".m3u8" + query;
         }
-        boolean tsFirst = "TS first".equals(store.setting("live_format", "TS first"));
+        String lf=store.setting("live_format", "TS only"); boolean tsFirst = lf.startsWith("TS");
         String hls = base + query;
         String ts = base.endsWith(".m3u8")
                 ? base.substring(0, base.length() - 5) + ".ts" + query : url;
         String bare = base.endsWith(".m3u8")
                 ? base.substring(0, base.length() - 5) + query : url;
-        if (fmt == 0) return ts;
-        if (fmt == 1) return ts;
+        if ("TS only".equals(lf)) return ts;
+        if ("HLS only".equals(lf)) return hls;
+        if (fmt == 0) return tsFirst ? ts : hls;
+        if (fmt == 1) return tsFirst ? hls : ts;
         return bare;
     }
 
@@ -2091,7 +2093,7 @@ public class PlayerActivity extends Activity {
         String[] opts = quran
                 ? new String[]{Learn.ENGINE_AUTO, Learn.ENGINE_MEDIA3}
                 : new String[]{Learn.ENGINE_AUTO, Learn.ENGINE_MEDIA3,
-                        Learn.ENGINE_BUILTIN};
+                        Learn.ENGINE_BUILTIN, "VLC", "MX Player", "External"};
         String cur = store.setting("engine", Learn.ENGINE_AUTO);
         int sel = 0;
         for (int i = 0; i < opts.length; i++) if (opts[i].equals(cur)) sel = i;
@@ -2100,8 +2102,9 @@ public class PlayerActivity extends Activity {
                         "Auto (Media3 for Quran audio)", "Media3"}
                         : new String[]{
                         "Auto (Media3 first, Built-in rescue, learned per channel)",
-                        "Media3", "Built-in (platform player)"}, sel, (d, w) -> {
+                        "Media3", "Built-in (platform player)", "VLC", "MX Player", "External (choose app)"}, sel, (d, w) -> {
                     d.dismiss();
+                    if (w>=3 && !quran) { external(); return; }
                     store.setSetting("engine", opts[w]);
                     // A manual pick is a fresh open: one rescue switch is
                     // armed again, and the choice is learned for this item.
