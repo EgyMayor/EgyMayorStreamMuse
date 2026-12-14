@@ -831,6 +831,7 @@ public class MainActivity extends Activity {
     private String previewClickKey = ""; // item whose preview a click started
     private String previewScheduledKey = ""; // hover/focus preview pending
     private boolean previewMuted = true;
+    private boolean expectPlayerReturn; // fullscreen live was opened
     private int previewFmt;
     private boolean previewRendered; // a frame actually showed
     private int previewVideoW, previewVideoH;
@@ -883,6 +884,92 @@ public class MainActivity extends Activity {
     }
 
     
+    /** Preview listener with a fresh generation: the previous
+     *  generation (handed to fullscreen) stays inert forever. */
+    private void addPreviewListener(
+            androidx.media3.exoplayer.ExoPlayer pl) {
+        final int gen = ++previewPlayerGen;
+        pl.addListener(new androidx.media3.common.Player.Listener() {
+            @Override public void onRenderedFirstFrame() {
+                if (gen == previewPlayerGen) {
+                    previewRendered = true;
+                    ui.removeCallbacks(previewTimeout);
+                }
+            }
+            @Override public void onVideoSizeChanged(
+                    androidx.media3.common.VideoSize vs) {
+                if (gen != previewPlayerGen) return;
+                previewVideoW = vs.width; previewVideoH = vs.height;
+                applyPreviewAspect();
+            }
+            @Override public void onPlayerError(
+                    androidx.media3.common.PlaybackException e) {
+                if (gen != previewPlayerGen || previewPlayer == null)
+                    return;
+                ui.removeCallbacks(previewTimeout);
+                previewFailed();
+            }
+        });
+    }
+
+    /** Single player, return half (Ahmed): adopt the player
+     *  fullscreen handed back on Back — same player, same
+     *  connection, no restart. The channel may have changed by
+     *  zapping in fullscreen, so resolve it in the shown list.
+     *  Returns true when a hand-back was consumed (adopted or
+     *  released), so no second preview player is started. */
+    private boolean adoptReturnedPlayer() {
+        String key = Learn.carryKey();
+        if (key == null || key.isEmpty()) return false;
+        Item it = null;
+        if (previewItem != null && key.equals(previewItem.key()))
+            it = previewItem;
+        else for (Item s : shown)
+            if (key.equals(s.key())) { it = s; break; }
+        if (it == null || it.kind != 0 || !previewEnabled()
+                || screen != SCR_HOME || tab != 0 || itemLocked(it)) {
+            Learn.releaseCarry(); // never a second connection
+            return true;
+        }
+        AdaptiveLoadControl load = Learn.carryLoadControl();
+        String url = Learn.carryUrl();
+        androidx.media3.exoplayer.ExoPlayer back = Learn.adopt(key);
+        if (back == null) return true;
+        stopPreview(true); // any stale preview player goes first
+        previewPlayer = back;
+        previewLoadControl = load;
+        previewItem = it;
+        previewKey = key;
+        previewUrl = url;
+        previewClickKey = key; // press again = fullscreen
+        previewScheduledKey = "";
+        previewRetries = 0;
+        androidx.media3.common.VideoSize vs = back.getVideoSize();
+        previewVideoW = vs.width; previewVideoH = vs.height;
+        previewRendered = back.getPlaybackState()
+                == androidx.media3.common.Player.STATE_READY
+                && vs.width > 0;
+        addPreviewListener(back);
+        updatePreviewColumn();
+        if (previewTitle != null) previewTitle.setText(
+                it.name + "  \u00b7  preview"
+                + (previewMuted ? " (muted)" : "")
+                + "  \u00b7  press again for fullscreen");
+        if (previewSurface != null)
+            back.setVideoSurfaceView(previewSurface);
+        applyPreviewAspect();
+        back.setVolume(previewMuted ? 0f : 1f);
+        try { back.setPlaybackSpeed(Float.parseFloat(
+                store.setting("speed", "1.0"))); }
+        catch (Exception ignored) { }
+        back.play();
+        ui.removeCallbacks(previewTimeout);
+        if (!previewRendered)
+            ui.postDelayed(previewTimeout,
+                    StartLogic.PREVIEW_TIMEOUT_MS);
+        return true;
+    }
+
     private void playPreviewUrl(Item it) {
         try {
             if (previewPlayer == null) {
@@ -903,7 +990,6 @@ public class MainActivity extends Activity {
                 previewLoadControl = new AdaptiveLoadControl(
                         StartLogic.previewBufferDurationsMs(),
                         8 * 1024 * 1024, true);
-                final int gen = ++previewPlayerGen;
                 previewPlayer = new androidx.media3.exoplayer.ExoPlayer.Builder(
                         this, renderers)
                         .setMediaSourceFactory(
@@ -916,29 +1002,7 @@ public class MainActivity extends Activity {
                                                                 StartLogic.loadRetryCount(true))))
                         .setLoadControl(previewLoadControl)
                         .build();
-                previewPlayer.addListener(
-                        new androidx.media3.common.Player.Listener() {
-                    @Override public void onRenderedFirstFrame() {
-                        if (gen == previewPlayerGen) {
-                            previewRendered = true;
-                            ui.removeCallbacks(previewTimeout);
-                        }
-                    }
-                    @Override public void onVideoSizeChanged(
-                            androidx.media3.common.VideoSize vs) {
-                        if (gen != previewPlayerGen) return;
-                        previewVideoW = vs.width; previewVideoH = vs.height;
-                        applyPreviewAspect();
-                    }
-                    @Override public void onPlayerError(
-                            androidx.media3.common.PlaybackException e) {
-                        // Handed over to fullscreen: not ours any more.
-                        if (gen != previewPlayerGen || previewPlayer == null)
-                            return;
-                        ui.removeCallbacks(previewTimeout);
-                        previewFailed();
-                    }
-                });
+                addPreviewListener(previewPlayer);
             }
             previewVideoW = previewVideoH = 0;
             previewRendered = false;
@@ -1215,9 +1279,21 @@ public class MainActivity extends Activity {
         Updater.onResume(this); // restore blocking update box if needed
         new Updater(this).resumeCheck(); // re-check if last check >15 min old
         Servers.checkRemote(this); // silent encrypted server-list check
-        if (screen == SCR_HOME && tab == 0 && previewItem != null
-                && previewEnabled())
-            schedulePreview(previewItem);
+        boolean returned = adoptReturnedPlayer();
+        if (!returned && screen == SCR_HOME && tab == 0
+                && previewItem != null && previewEnabled()) {
+            if (expectPlayerReturn) {
+                // Player could not hand back (Built-in / error /
+                // movie): it releases in onDestroy, AFTER this
+                // resume. Restarting preview instantly would open
+                // a second connection beside the dying one.
+                previewScheduledKey = previewItem.key();
+                ui.removeCallbacks(previewStart);
+                ui.postDelayed(previewStart,
+                        StartLogic.PREVIEW_RETURN_DELAY_MS);
+            } else schedulePreview(previewItem);
+        }
+        expectPlayerReturn = false;
         // Back from player: Android default focus lands on the
         // first tab (Live) even when Movies is selected, so Live
         // looked selected/focused. Restore focus to where the
@@ -5829,6 +5905,7 @@ public class MainActivity extends Activity {
             setItemsLoading(false, null);
             stopPreview(true); // external player: no carry-over
             if (launchExternal(it, choice)) {
+                expectPlayerReturn = it.kind == 0;
                 store.addHistory(it.key(), it.name, it.kind);
                 return;
             }
@@ -5956,10 +6033,13 @@ public class MainActivity extends Activity {
         // Preview carry-over: hand the running player to fullscreen
         // instead of reconnecting. Detach locally first so onPause /
         // stopPreview cannot kill the handed-over player.
-        // Carry over only a preview whose picture actually showed;
-        // a black preview must not become a black fullscreen.
-        if (previewPlayer != null && it.key().equals(previewKey)
-                && previewRendered) {
+        // Single player (Ahmed): carry even before the first frame
+        // rendered — stopping and reconnecting is a second
+        // connection on a 1-connection account (timeout). A hung
+        // preview is handled by fullscreen watchdogs on this same
+        // player; an errored one restarts on the same player.
+        if (StartLogic.carryPreviewToFullscreen(
+                previewPlayer != null, previewKey, it.key())) {
             Learn.handOver(previewPlayer, previewLoadControl, it.key(), previewUrl);
             i.putExtra("carryKey", it.key());
             previewPlayerGen++; // preview listener goes inert
@@ -5972,6 +6052,7 @@ public class MainActivity extends Activity {
             stopPreview(true);
         }
         setItemsLoading(false, null);
+        expectPlayerReturn = it.kind == 0;
         try {
             startActivity(i);
             // History write after launch: never block channel start.

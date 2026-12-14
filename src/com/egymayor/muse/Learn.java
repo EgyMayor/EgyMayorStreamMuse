@@ -304,6 +304,8 @@ final class Learn {
 
     static synchronized String carryUrl() { return carryUrl; }
 
+    static synchronized String carryKey() { return carryKey; }
+
     /** Take the held player if the key matches (holder cleared), else null. */
     static synchronized ExoPlayer adopt(String key) {
         if (!hasCarry(key)) return null;

@@ -301,6 +301,22 @@ public final class LogicTest {
                         == StartLogic.PRESS_PREVIEW
                 && StartLogic.livePressAction(null, "a:0:1")
                         == StartLogic.PRESS_PREVIEW);
+        check("single player: preview carries even before first frame",
+                StartLogic.carryPreviewToFullscreen(true, "a:0:1", "a:0:1")
+                && !StartLogic.carryPreviewToFullscreen(true, "a:0:1", "a:0:2")
+                && !StartLogic.carryPreviewToFullscreen(false, "a:0:1", "a:0:1")
+                && !StartLogic.carryPreviewToFullscreen(true, null, "a:0:1"));
+        check("single player: hand back only healthy live Media3",
+                StartLogic.handBackToPreview(true, false, true, 3, false, false)
+                && StartLogic.handBackToPreview(true, false, true, 2, false, false)
+                && !StartLogic.handBackToPreview(true, false, true, 1, false, false)
+                && !StartLogic.handBackToPreview(true, false, true, 4, false, false)
+                && !StartLogic.handBackToPreview(true, false, true, 3, true, false)
+                && !StartLogic.handBackToPreview(true, false, true, 3, false, true)
+                && !StartLogic.handBackToPreview(false, false, true, 3, false, false)
+                && !StartLogic.handBackToPreview(true, true, true, 3, false, false)
+                && !StartLogic.handBackToPreview(true, false, false, 3, false, false)
+                && StartLogic.PREVIEW_RETURN_DELAY_MS >= 500);
         check("seek buttons clamp to stream bounds",
                 StartLogic.seekTargetMs(5000, -30000, 60000) == 0
                 && StartLogic.seekTargetMs(5000, -10000, 60000) == 0

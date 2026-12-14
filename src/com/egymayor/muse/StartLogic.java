@@ -83,6 +83,37 @@ final class StartLogic {
                 ? PRESS_FULLSCREEN : PRESS_PREVIEW;
     }
 
+    // ---- single player, one connection (Ahmed 2026-12-14) ------
+    // Preview -> fullscreen -> back must be ONE player on ONE
+    // connection: accounts are usually 1 connection, so a second
+    // player opening the same stream gets one of them kicked /
+    // timed out. Carry the preview player even before its first
+    // frame rendered (fullscreen watchdogs handle a hung/black
+    // stream on that same player); only a different channel's
+    // preview is stopped first.
+    static boolean carryPreviewToFullscreen(boolean hasPlayer,
+            String previewKey, String itemKey) {
+        return hasPlayer && itemKey != null
+                && itemKey.equals(previewKey);
+    }
+
+    /** Fullscreen -> preview hand-back: only a live Media3 player
+     *  still holding a healthy stream (buffering/ready, no error,
+     *  not given up). Anything else is released as before and the
+     *  preview restarts only after that release. state uses
+     *  Media3 values: 1 idle, 2 buffering, 3 ready, 4 ended. */
+    static boolean handBackToPreview(boolean live, boolean quran,
+            boolean media3, int state, boolean hasError,
+            boolean gaveUp) {
+        return live && !quran && media3 && !hasError && !gaveUp
+                && (state == 2 || state == 3);
+    }
+
+    /** Delay before restarting preview after a player that could
+     *  NOT hand back: Main resumes before Player onDestroy
+     *  releases, so an instant restart overlaps two connections. */
+    static final int PREVIEW_RETURN_DELAY_MS = 700;
+
     // ---- player bars + seek buttons ------------------------------
     /** Seek-button target clamped to [0, duration] (duration<=0: only >=0). */
     static long seekTargetMs(long posMs, long deltaMs, long durMs) {

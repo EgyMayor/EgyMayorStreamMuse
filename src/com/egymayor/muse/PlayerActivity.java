@@ -292,6 +292,15 @@ public class PlayerActivity extends Activity {
         builtLive = live; builtQuran = quran; builtSafe = false;
         applyCushion(false); // retune adopted preview cushion in place
         player.addListener(exoListener);
+        if (player.getPlayerError() != null
+                || player.getPlaybackState() == Player.STATE_IDLE
+                || player.getPlaybackState() == Player.STATE_ENDED) {
+            // Carried preview never got going: restart the stream
+            // on this SAME player (old connection already closed
+            // by the error), never a second player/connection.
+            startFresh(idx);
+            return;
+        }
         player.addAnalyticsListener(analytics);
         player.setVideoSurfaceView(surface);
         zapAt = System.nanoTime();
@@ -3272,6 +3281,28 @@ public class PlayerActivity extends Activity {
         super.onPause();
         if (!isInPictureInPictureMode()) resumed = false;
         savePos();
+        // Single player (Ahmed): Back hands the running live
+        // player back to the preview instead of releasing it
+        // while Main already restarted a second preview player
+        // (two connections on a 1-connection account = timeout).
+        // onPause runs before Main onResume, so the hand-back is
+        // waiting when Main resumes; onDestroy then has nothing
+        // to release. PiP / Home (not finishing) never hands back.
+        if (isFinishing() && player != null
+                && StartLogic.handBackToPreview(live, quran,
+                        !Learn.ENGINE_BUILTIN.equals(engine),
+                        player.getPlaybackState(),
+                        player.getPlayerError() != null, gaveUp)) {
+            try {
+                player.removeListener(exoListener);
+                player.removeAnalyticsListener(analytics);
+                player.clearVideoSurfaceView(surface);
+            } catch (Exception ignored) { }
+            Learn.handOver(player, loadControl,
+                    keys.get(idx), currentUrl());
+            player = null;
+            loadControl = null;
+        }
         if (!isInPictureInPictureMode()) {
             try {
                 if (mp != null && mp.isPlaying()) mp.pause();
