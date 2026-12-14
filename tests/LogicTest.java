@@ -344,7 +344,7 @@ public final class LogicTest {
         check("reconnect caps / user pause / gave up",
                 StartLogic.shouldReconnect(0, false, false)
                 && StartLogic.shouldReconnect(7, false, false)
-                && !StartLogic.shouldReconnect(8, false, false)
+                && StartLogic.shouldReconnect(8, false, false)
                 && !StartLogic.shouldReconnect(0, true, false)
                 && !StartLogic.shouldReconnect(0, false, true));
         check("transient why never marks dead",

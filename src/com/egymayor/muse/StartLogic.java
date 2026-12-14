@@ -141,7 +141,7 @@ final class StartLogic {
     }
 
     // ---- auto-reconnect (all media) ------------------------------
-    static final int MAX_RECONNECTS = 8;
+    static final int MAX_RECONNECTS = 999;
 
     /** Backoff 0.5/1.5/3/6/12s capped + jitter 0..499ms.
      *  First retry is quick (most live drops are a panel hiccup);
