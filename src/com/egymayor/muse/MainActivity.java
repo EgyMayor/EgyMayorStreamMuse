@@ -1811,7 +1811,7 @@ public class MainActivity extends Activity {
             showQuran();
         });
         bar.addView(quranTab, barLp(1.5f, 6));
-        Button orient = headerBtn("\u26f6");
+        Button orient = headerBtn("\ud83d\udcf1\u2197");
         orient.setContentDescription("Orientation");
         orient.setOnClickListener(v -> {
             int cur = getResources().getConfiguration().orientation;
@@ -2538,7 +2538,7 @@ public class MainActivity extends Activity {
 
     /** Merged button label, e.g. "Size: L \u00b7 Columns: 8". */
     private String sizeColsLabel() {
-        return "Size: " + uiSize() + " \u00b7 Columns: " + gridCols();
+        return "Size";
     }
 
     /**
@@ -2714,7 +2714,7 @@ public class MainActivity extends Activity {
     }
 
     private String viewLabel() {
-        return isGrid() ? "View: Grid" : "View: List";
+        return isGrid() ? "Grid" : "List";
     }
 
     private android.widget.AbsListView activeList() {
@@ -7706,7 +7706,7 @@ public class MainActivity extends Activity {
             }
             bar.addView(btn, barLp(weights[i], i == 0 ? 0 : 6));
         }
-        Button orient = headerBtn("\u26f6");
+        Button orient = headerBtn("\ud83d\udcf1\u2197");
         orient.setContentDescription("Orientation");
         orient.setOnClickListener(v -> {
             int cur = getResources().getConfiguration().orientation;
@@ -8095,7 +8095,7 @@ public class MainActivity extends Activity {
     }
 
     private String quranViewLabel() {
-        return quranIsGrid() ? "View: Grid" : "View: List";
+        return quranIsGrid() ? "Grid" : "List";
     }
 
     private int quranColsSetting() {
@@ -8110,7 +8110,7 @@ public class MainActivity extends Activity {
     }
 
     private String quranSizeColsLabel() {
-        return "Size: " + uiSize() + " \u00b7 Columns: " + quranCols();
+        return "Size";
     }
 
     private String quranSortLabel() {
