@@ -1264,7 +1264,7 @@ public class MainActivity extends Activity {
         EditText nameF = Ui.field(this, "Account name", false);
         EditText server = Ui.field(this, "Server  e.g. host:8080", false);
         EditText user = Ui.field(this, "Username", false);
-        EditText pass = Ui.field(this, "Password", true);
+        EditText pass = Ui.field(this, "Password (long-press to show)", true);
         EditText m3u = Ui.field(this, "…or M3U playlist URL", false);
         // URL speeds tested in background, serial per server.
         final java.util.Map<String, Long> urlSpeeds =
@@ -1524,8 +1524,20 @@ public class MainActivity extends Activity {
         Button imp = Ui.button(this, "Import accounts from file");
         imp.setOnClickListener(v -> importAccounts());
         card.addView(title); card.addView(sub);
+        Button showPass = Ui.button(this, "Show password");
+        showPass.setOnClickListener(v -> {
+            boolean shown = pass.getInputType()
+                    == android.text.InputType.TYPE_CLASS_TEXT;
+            pass.setInputType(shown
+                    ? android.text.InputType.TYPE_CLASS_TEXT
+                            | android.text.InputType
+                                    .TYPE_TEXT_VARIATION_PASSWORD
+                    : android.text.InputType.TYPE_CLASS_TEXT);
+            showPass.setText(shown ? "Show password" : "Hide password");
+            pass.setSelection(pass.getText().length());
+        });
         java.util.List<View> loginViews = new ArrayList<>(
-                java.util.Arrays.asList(srvBtn, urlBtn, nameF, server, user, pass, m3u, go, imp));
+                java.util.Arrays.asList(srvBtn, urlBtn, nameF, server, user, pass, showPass, m3u, go, imp));
         Button backBtn = Ui.button(this, "← Back");
         backBtn.setOnClickListener(v -> handleBack());
         loginViews.add(backBtn);
@@ -1763,6 +1775,15 @@ public class MainActivity extends Activity {
         sortBtn.setOnClickListener(v -> sortDialog());
         bar.addView(sortBtn, barLp(2.1f, 6));
         // Settings is the LAST button in row 1 (Ahmed), far right.
+        Button orient = headerBtn("Orientation");
+        orient.setOnClickListener(v -> {
+            int cur = getResources().getConfiguration().orientation;
+            setRequestedOrientation(cur
+                    == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                    ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
+        });
+        bar.addView(orient, barLp(1.6f, 6));
         Button settings = headerBtn("Settings");
         settings.setNextFocusDownId(idSearch);
         settings.setOnClickListener(v -> settingsDialog());
@@ -1772,7 +1793,7 @@ public class MainActivity extends Activity {
         android.widget.HorizontalScrollView barScroll =
                 new android.widget.HorizontalScrollView(this);
         barScroll.setHorizontalScrollBarEnabled(false);
-        bar.setMinimumWidth(Ui.dp(this, 900));
+        bar.setLayoutParams(new android.widget.FrameLayout.LayoutParams(Ui.dp(this, 900), ViewGroup.LayoutParams.WRAP_CONTENT));
         barScroll.addView(bar);
         root.addView(barScroll);
 
@@ -5864,7 +5885,7 @@ public class MainActivity extends Activity {
 
     private void promptPassword(String title,
             java.util.function.Consumer<char[]> ok) {
-        EditText in = Ui.field(this, "Password", true);
+        EditText in = Ui.field(this, "Password (long-press to show)", true);
         Ui.dialog(this).setTitle(title).setView(in)
                 .setPositiveButton("OK", (d, w) -> {
                     String pw = in.getText().toString();
@@ -6800,7 +6821,7 @@ public class MainActivity extends Activity {
         Button share = Ui.primaryButton(this, "Share");
         Button copy = Ui.button(this, "Copy");
         Button del = Ui.button(this, "Delete");
-        Button close = Ui.button(this, "Close");
+        Button close = Ui.button(this, "← Back");
         for (Button b : new Button[]{share, copy, del, close}) {
             b.setTextSize(17);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -7251,7 +7272,7 @@ public class MainActivity extends Activity {
                     + (wait / 1000 + 1) + "s", Toast.LENGTH_LONG).show();
             return;
         }
-        android.widget.EditText in = Ui.field(this, "Enter PIN", true);
+        android.widget.EditText in = Ui.field(this, "Enter PIN (long-press to show)", true);
         in.setInputType(android.text.InputType.TYPE_CLASS_NUMBER
                 | android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD);
         Ui.dialog(this).setTitle("Parental PIN").setView(in)
@@ -7290,7 +7311,7 @@ public class MainActivity extends Activity {
             return;
         }
         android.widget.EditText in = Ui.field(this,
-                store.hasPin() ? "New PIN (empty = remove)" : "Choose a PIN (4+ digits)", true);
+                store.hasPin() ? "New PIN, empty = remove (long-press to show)" : "Choose a PIN, 4+ digits (long-press to show)", true);
         in.setInputType(android.text.InputType.TYPE_CLASS_NUMBER
                 | android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD);
         Ui.dialog(this).setTitle("Parental PIN").setView(in)
@@ -7466,6 +7487,15 @@ public class MainActivity extends Activity {
         quranSortBtn.setNextFocusDownId(idItemList);
         quranSortBtn.setOnClickListener(v -> quranSortDialog());
         bar.addView(quranSortBtn, barLp(2.1f, 6));
+        Button orient = headerBtn("Orientation");
+        orient.setOnClickListener(v -> {
+            int cur = getResources().getConfiguration().orientation;
+            setRequestedOrientation(cur
+                    == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                    ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
+        });
+        bar.addView(orient, barLp(1.6f, 6));
         Button settings = headerBtn("Settings");
         settings.setNextFocusDownId(idSearch);
         settings.setOnClickListener(v -> settingsDialog());
@@ -7475,7 +7505,7 @@ public class MainActivity extends Activity {
         android.widget.HorizontalScrollView barScroll =
                 new android.widget.HorizontalScrollView(this);
         barScroll.setHorizontalScrollBarEnabled(false);
-        bar.setMinimumWidth(Ui.dp(this, 900));
+        bar.setLayoutParams(new android.widget.FrameLayout.LayoutParams(Ui.dp(this, 900), ViewGroup.LayoutParams.WRAP_CONTENT));
         barScroll.addView(bar);
         root.addView(barScroll);
 
@@ -9103,8 +9133,8 @@ public class MainActivity extends Activity {
             quranCatSearch.requestFocus();
             return;
         }
-        lastBackAt = 0;
         if (quranLevel == QLV_SURAHS) {
+            lastBackAt = 0;
             if (quranFromRecitations && quranReciter != null) {
                 quranLevel = QLV_RECITATIONS;
                 quranBindCats();

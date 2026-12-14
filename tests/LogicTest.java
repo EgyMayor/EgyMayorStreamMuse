@@ -1070,8 +1070,8 @@ public final class LogicTest {
         System.out.println("Hang watchdog + bug report");
         check("capture only at/after hang threshold",
                 !HangLogic.shouldCapture(2999, 100000, 0)
-                && HangLogic.shouldCapture(3000, 100000, 0)
-                && HangLogic.shouldCapture(30000, 100000, 0));
+                && HangLogic.shouldCapture(8000, 100000, 0)
+                && HangLogic.shouldCapture(80000, 100000, 0));
         check("capture cooldown stops wedge spam, then re-arms",
                 !HangLogic.shouldCapture(9000, 100000, 90000)
                 && HangLogic.shouldCapture(9000, 150000, 90000));

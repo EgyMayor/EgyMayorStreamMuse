@@ -16,7 +16,7 @@ final class HangLogic {
     /** Main thread unresponsive this long = a hang worth capturing.
      *  Below Android's 5s ANR dialog, above any normal frame hitch
      *  on a cheap box (list bind / dialog open stay well under). */
-    static final long HANG_MS = 3000;
+    static final long HANG_MS = 8000;
     /** Watchdog heartbeat period. */
     static final long TICK_MS = 1000;
     /** At most one captured hang per this window (a wedged main

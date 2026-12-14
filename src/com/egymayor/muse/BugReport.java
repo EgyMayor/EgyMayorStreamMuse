@@ -103,7 +103,7 @@ final class BugReport {
                     // an idle main thread captures nothing.
                     if (captureHang(elapsed)) {
                         lastCaptureAtMs = now;
-                        capturePendingNotify = true;
+                        capturePendingNotify = true; // auto-show once
                     } else {
                         lastAckMs = now;
                         capturePendingNotify = false;
@@ -350,7 +350,7 @@ final class BugReport {
         ctx.getSharedPreferences("bugreport", Context.MODE_PRIVATE)
                 .edit().putBoolean("hang_unseen", false)
                 .putLong("crash_seen_at", System.currentTimeMillis())
-                .apply();
+                .commit();
     }
 
     static String hangSummary(Context ctx) {

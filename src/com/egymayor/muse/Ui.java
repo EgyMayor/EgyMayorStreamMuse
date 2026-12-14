@@ -339,7 +339,7 @@ final class Ui {
         b.setMinHeight(dp(c, 38)); b.setMinimumHeight(dp(c, 38));
         b.setMinWidth(0); b.setMinimumWidth(0);
         noGlow(b);
-        b.setFocusable(true); b.setFocusableInTouchMode(true);
+        b.setFocusable(true);
         // Mouse hover moves focus, same highlight as remote.
         b.setOnHoverListener((v, e) -> {
             if (e.getAction() == android.view.MotionEvent.ACTION_HOVER_ENTER)
@@ -366,8 +366,33 @@ final class Ui {
         e.setMinHeight(dp(c, 38)); e.setMinimumHeight(dp(c, 38));
         e.setSingleLine(true);
         noGlow(e);
-        if (password) e.setInputType(android.text.InputType.TYPE_CLASS_TEXT
-                | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        if (password) {
+            e.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                    | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            // Long-press shows/hides, every password field in the app
+            // (account, encrypted export/import, PIN). Preserves the
+            // input class, so a numeric PIN stays numeric.
+            e.setOnLongClickListener(v -> {
+                int type = e.getInputType();
+                int variation = type
+                        & android.text.InputType.TYPE_MASK_VARIATION;
+                boolean hidden = variation
+                        == android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+                        || variation == android.text.InputType
+                                .TYPE_NUMBER_VARIATION_PASSWORD;
+                int base = type & ~android.text.InputType.TYPE_MASK_VARIATION;
+                if (hidden) e.setInputType(base);
+                else e.setInputType(base | ((base
+                        & android.text.InputType.TYPE_MASK_CLASS)
+                        == android.text.InputType.TYPE_CLASS_NUMBER
+                        ? android.text.InputType
+                                .TYPE_NUMBER_VARIATION_PASSWORD
+                        : android.text.InputType
+                                .TYPE_TEXT_VARIATION_PASSWORD));
+                e.setSelection(e.getText().length());
+                return true;
+            });
+        }
         return e;
     }
 
