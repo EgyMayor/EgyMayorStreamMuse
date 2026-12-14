@@ -222,6 +222,11 @@ public class MainActivity extends Activity {
         ui.post(() -> Crash.noteCleanExit(this));
     }
 
+    @Override public void onWindowFocusChanged(boolean has) {
+        super.onWindowFocusChanged(has);
+        if (has) Ui.immersive(getWindow());
+    }
+
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         Crash.install(this);
@@ -2830,8 +2835,6 @@ public class MainActivity extends Activity {
     private void accountSwitcher() {
         java.util.List<Account> list = store.accounts();
         new Thread(() -> {
-            String[] labels = new String[list.size() + 3];
-            labels[0] = (allMode ? "● " : "") + "All accounts combined (" + list.size() + ")";
             // Parallel across servers; URLs of the same
             // server stay serial (Ahmed).
             java.util.concurrent.ExecutorService pool =
@@ -2851,59 +2854,250 @@ public class MainActivity extends Activity {
                 try { f.get(); } catch (Exception ignored) {}
             }
             pool.shutdown();
-            for (int i = 0; i < list.size(); i++) {
-                Account a = list.get(i);
-                long upd = db.lastRefresh(a.id);
-                String[] meta = db.meta(a.id);
-                labels[i + 1] = (!allMode && acct != null && a.id.equals(acct.id) ? "● " : "")
-                        + (i + 1) + ". " + a.name
-                        + "  ·  " + Servers.mask(a.isM3u() ? a.m3u : a.server)
-                        + respText(a.id)
-                        + (upd > 0 ? "  ·  " + ageText(upd) : "")
-                        + (!meta[0].isEmpty() ? "  ·  exp " + meta[0] : "")
-                        + (!Api.expiryWarning(meta[0]).isEmpty()
-                                ? "  ⚠ " + Api.expiryWarning(meta[0]) : "")
-                        + (!meta[1].isEmpty() ? "  ·  conn " + meta[1] : "");
-            }
-            ui.post(() -> showAccountSwitcher(list, labels));
+            String[] labels = switcherLabels(list, true);
+            ui.post(() -> showAccountSwitcher(list, labels, false, null));
         }, "acct-panel").start();
     }
 
-    private void showAccountSwitcher(java.util.List<Account> list, String[] labels) {
+    /** One Switch-account row label: name, masked URL, speed,
+     *  updated age, expiry, connections — one line, both copies
+     *  (main + Quran) built here so they can never drift. */
+    private String accountRowLabel(Account a, int i) {
+        long upd = db.lastRefresh(a.id);
+        String[] meta = db.meta(a.id);
+        return (!allMode && acct != null && a.id.equals(acct.id)
+                ? "● " : "")
+                + (i + 1) + ". " + a.name
+                + "  ·  " + Servers.mask(a.isM3u() ? a.m3u : a.server)
+                + respText(a.id)
+                + (upd > 0 ? "  ·  " + ageText(upd) : "")
+                + (!meta[0].isEmpty() ? "  ·  exp " + meta[0] : "")
+                + (!Api.expiryWarning(meta[0]).isEmpty()
+                        ? "  ⚠ " + Api.expiryWarning(meta[0]) : "")
+                + (!meta[1].isEmpty() ? "  ·  conn " + meta[1] : "");
+    }
+
+    private String[] switcherLabels(java.util.List<Account> list,
+            boolean importRow) {
+        String[] labels = new String[list.size() + (importRow ? 3 : 2)];
+        labels[0] = (allMode ? "● " : "")
+                + "All accounts combined (" + list.size() + ")";
+        for (int i = 0; i < list.size(); i++)
+            labels[i + 1] = accountRowLabel(list.get(i), i);
         labels[list.size() + 1] = "＋ Add account";
-        labels[list.size() + 2] = "Import / export / updates…";
-        android.widget.ArrayAdapter<String> ad =
-                new android.widget.ArrayAdapter<String>(this,
-                        android.R.layout.simple_list_item_1, labels) {
-                    @Override public View getView(int pos, View cv,
-                            ViewGroup parent) {
-                        View v = super.getView(pos, cv, parent);
-                        if (v instanceof TextView) {
-                            TextView t = (TextView) v;
-                            t.setSingleLine(true);
-                            t.setEllipsize(android.text.TextUtils
-                                    .TruncateAt.END);
-                            t.setTextSize(14f);
-                        }
-                        return v;
-                    }
-                };
-        Ui.showCyclic(Ui.dialog(this).setTitle("Switch account")
-                .setAdapter(ad, (d, w) -> {
-                    if (w == 0) {
-                        allMode = true; store.setActiveId("all");
-                        onAccountSwitched();
-                    } else if (w <= list.size()) {
-                        // Click a server -> its menu (Open / Edit /
-                        // Move up / Move down / Delete), resolved
-                        // by id so a reorder can never act stale.
-                        serverMenu(list.get(w - 1).id, false, null);
-                    } else if (w == list.size() + 1) {
-                        showLogin();
-                    } else {
-                        accountDialog();
-                    }
-                }));
+        if (importRow)
+            labels[list.size() + 2] = "Import / export / updates…";
+        return labels;
+    }
+
+    /** Move one account up/down (shared by the selectable
+     *  arrows and the server menu). Returns the new index, or
+     *  -1 when already first/last. Order persists and drives
+     *  category/item order everywhere. */
+    private int reorderAccount(String id, int dir, Button quranBtn) {
+        java.util.List<Account> list = store.accounts();
+        Account a = null; int at = -1;
+        for (int i = 0; i < list.size(); i++)
+            if (list.get(i).id.equals(id)) {
+                a = list.get(i); at = i; break;
+            }
+        if (a == null) return -1;
+        int target = ScrollLogic.accountMoveTarget(at, dir,
+                list.size());
+        if (target < 0) {
+            Toast.makeText(this, dir < 0
+                    ? "Already first." : "Already last.",
+                    Toast.LENGTH_SHORT).show();
+            return -1;
+        }
+        if (!store.moveAccount(a.id, dir)) return -1;
+        acctNames.clear();
+        catsCache.clear();
+        catsTotalCache.clear();
+        if (screen == SCR_HOME) {
+            preserveNextBind = true;
+            restoreOffset = baseOffset;
+            refreshCats();
+            refreshItems();
+        }
+        if (acctBtn != null) acctBtn.setText(acctLabel());
+        if (quranBtn != null) quranBtn.setText(acctLabel());
+        Toast.makeText(this, a.name + "  ·  "
+                + ScrollLogic.serverPositionLabel(target,
+                        list.size()),
+                Toast.LENGTH_SHORT).show();
+        return target;
+    }
+
+    /** Switch account with SELECTABLE ↑ ↓ arrows on every row
+     *  (Ahmed 2026-12-14: "No. Selectable arrows" — not
+     *  long-press, not arrows drawn in the row text). Each
+     *  arrow is its own button: tap/click moves that account
+     *  one step and the list rebuilds in place, focus staying
+     *  on the same arrow so repeated presses keep moving it.
+     *  Remote: Up/Down between rows (cyclic, menus wrap),
+     *  Left/Right main ↔ ↑ ↔ ↓, OK selects. Mouse hover and
+     *  touch use the same buttons. One implementation for
+     *  main and Quran. */
+    private void showAccountSwitcher(java.util.List<Account> list,
+            String[] labels, boolean fromQuran, Button quranBtn) {
+        android.widget.ScrollView sv =
+                new android.widget.ScrollView(this);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        int pad = Ui.dp(this, 12);
+        col.setPadding(pad, pad, pad, pad);
+        sv.addView(col);
+        AlertDialog d = Ui.dialog(this)
+                .setTitle("Switch account").setView(sv).create();
+        fillAccountSwitcher(col, d, list, labels, fromQuran,
+                quranBtn, null, 0);
+        d.show();
+    }
+
+    private void fillAccountSwitcher(LinearLayout col, AlertDialog d,
+            java.util.List<Account> list, String[] labels,
+            boolean fromQuran, Button quranBtn,
+            String focusId, int focusDir) {
+        col.removeAllViews();
+        java.util.List<Button[]> grid = new java.util.ArrayList<>();
+        Button focus = null;
+        Button all = switcherRowButton(labels[0]);
+        all.setOnClickListener(v -> {
+            d.dismiss();
+            allMode = true; store.setActiveId("all");
+            if (fromQuran) {
+                if (quranBtn != null)
+                    quranBtn.setText(acctLabel());
+                Toast.makeText(this,
+                        "MP3Quran does not need an account — "
+                        + "it keeps working as-is.",
+                        Toast.LENGTH_SHORT).show();
+            } else onAccountSwitched();
+        });
+        col.addView(all, switcherRowParams());
+        grid.add(new Button[]{all});
+        focus = all;
+        for (int i = 0; i < list.size(); i++) {
+            final Account a = list.get(i);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            Button main = switcherRowButton(labels[i + 1]);
+            main.setOnClickListener(v -> {
+                d.dismiss();
+                serverMenu(a.id, fromQuran, quranBtn);
+            });
+            LinearLayout.LayoutParams mlp =
+                    new LinearLayout.LayoutParams(0,
+                            ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            row.addView(main, mlp);
+            Button up = switcherArrowButton("↑",
+                    "Move " + a.name + " up", i == 0);
+            Button down = switcherArrowButton("↓",
+                    "Move " + a.name + " down",
+                    i == list.size() - 1);
+            up.setOnClickListener(v -> moveFromSwitcher(col, d,
+                    a.id, -1, fromQuran, quranBtn));
+            down.setOnClickListener(v -> moveFromSwitcher(col, d,
+                    a.id, 1, fromQuran, quranBtn));
+            row.addView(up, switcherArrowParams());
+            row.addView(down, switcherArrowParams());
+            col.addView(row, switcherRowParams());
+            grid.add(new Button[]{main, up, down});
+            if (a.id.equals(focusId))
+                focus = focusDir < 0 ? up
+                        : focusDir > 0 ? down : main;
+            else if (focusId == null && !allMode && acct != null
+                    && a.id.equals(acct.id))
+                focus = main;
+        }
+        Button add = switcherRowButton(labels[list.size() + 1]);
+        add.setOnClickListener(v -> {
+            d.dismiss();
+            showLogin();
+        });
+        col.addView(add, switcherRowParams());
+        grid.add(new Button[]{add});
+        if (!fromQuran) {
+            Button imp = switcherRowButton(labels[list.size() + 2]);
+            imp.setOnClickListener(v -> {
+                d.dismiss();
+                accountDialog();
+            });
+            col.addView(imp, switcherRowParams());
+            grid.add(new Button[]{imp});
+        }
+        // Remote: Up/Down rows cyclic, Left/Right within a row.
+        for (int r = 0; r < grid.size(); r++)
+            for (int c = 0; c < grid.get(r).length; c++) {
+                final int row = r, column = c;
+                grid.get(r)[c].setOnKeyListener((v, key, ev) -> {
+                    if (ev.getAction() != KeyEvent.ACTION_DOWN)
+                        return false;
+                    int nr = row, nc = column;
+                    if (key == KeyEvent.KEYCODE_DPAD_DOWN)
+                        nr = (row + 1) % grid.size();
+                    else if (key == KeyEvent.KEYCODE_DPAD_UP)
+                        nr = (row - 1 + grid.size()) % grid.size();
+                    else if (key == KeyEvent.KEYCODE_DPAD_RIGHT)
+                        nc = Math.min(column + 1,
+                                grid.get(row).length - 1);
+                    else if (key == KeyEvent.KEYCODE_DPAD_LEFT)
+                        nc = Math.max(column - 1, 0);
+                    else return false;
+                    nc = Math.min(nc, grid.get(nr).length - 1);
+                    grid.get(nr)[nc].requestFocus();
+                    return true;
+                });
+            }
+        final Button f = focus;
+        if (f != null) col.post(() -> f.requestFocus());
+    }
+
+    private void moveFromSwitcher(LinearLayout col, AlertDialog d,
+            String id, int dir, boolean fromQuran,
+            Button quranBtn) {
+        if (reorderAccount(id, dir, quranBtn) < 0) return;
+        java.util.List<Account> fresh = store.accounts();
+        fillAccountSwitcher(col, d, fresh,
+                switcherLabels(fresh, !fromQuran),
+                fromQuran, quranBtn, id, dir);
+    }
+
+    private Button switcherRowButton(String label) {
+        Button b = Ui.button(this, label);
+        b.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
+        b.setMinHeight(Ui.dp(this, 44));
+        b.setMinimumHeight(Ui.dp(this, 44));
+        return b;
+    }
+
+    private Button switcherArrowButton(String label, String desc,
+            boolean atEnd) {
+        Button b = Ui.button(this, label);
+        b.setContentDescription(desc);
+        b.setTextSize(18);
+        b.setPadding(0, 0, 0, 0);
+        b.setMinHeight(Ui.dp(this, 44));
+        b.setMinimumHeight(Ui.dp(this, 44));
+        if (atEnd) b.setTextColor(Ui.FAINT);
+        return b;
+    }
+
+    private LinearLayout.LayoutParams switcherRowParams() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, Ui.dp(this, 3), 0, Ui.dp(this, 3));
+        return lp;
+    }
+
+    private LinearLayout.LayoutParams switcherArrowParams() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                Ui.dp(this, 48),
+                ViewGroup.LayoutParams.MATCH_PARENT);
+        lp.setMargins(Ui.dp(this, 6), 0, 0, 0);
+        return lp;
     }
 
 
@@ -2949,36 +3143,8 @@ public class MainActivity extends Activity {
                     } else if (w == 1) { // Edit (id + order stay)
                         showLogin(a);
                     } else if (w == 2 || w == 3) { // order up/down
-                        int dir = w == 2 ? -1 : 1;
-                        int target = ScrollLogic.accountMoveTarget(
-                                at, dir, count);
-                        if (target < 0) {
-                            Toast.makeText(this, dir < 0
-                                    ? "Already first." : "Already last.",
-                                    Toast.LENGTH_SHORT).show();
-                        } else if (store.moveAccount(a.id, dir)) {
-                            acctNames.clear();
-                            // Server order = category/item order
-                            // everywhere: drop cached category
-                            // lists and re-query in the new order
-                            // behind the menu, keeping the window.
-                            catsCache.clear();
-                            catsTotalCache.clear();
-                            if (screen == SCR_HOME) {
-                                preserveNextBind = true;
-                                restoreOffset = baseOffset;
-                                refreshCats();
-                                refreshItems();
-                            }
-                            if (acctBtn != null)
-                                acctBtn.setText(acctLabel());
-                            if (quranBtn != null)
-                                quranBtn.setText(acctLabel());
-                            Toast.makeText(this, a.name + " \u00b7 "
-                                    + ScrollLogic.serverPositionLabel(
-                                            target, count),
-                                    Toast.LENGTH_SHORT).show();
-                        }
+                        reorderAccount(a.id, w == 2 ? -1 : 1,
+                                quranBtn);
                         serverMenu(a.id, fromQuran, quranBtn);
                     } else { // Delete, confirmed
                         Ui.dialog(this)
@@ -7835,57 +8001,12 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Account switch from MP3Quran: relabel only, tab unaffected. */
+    /** Account switch from MP3Quran: relabel only, tab
+     *  unaffected. Same selectable-arrow switcher as main. */
     private void quranAccountSwitcher(Button btn) {
         java.util.List<Account> list = store.accounts();
-        String[] labels = new String[list.size() + 2];
-        labels[0] = (allMode ? "● " : "") + "All accounts combined ("
-                + list.size() + ")";
-        for (int i = 0; i < list.size(); i++) {
-            Account a = list.get(i);
-            long upd = db.lastRefresh(a.id);
-            String[] meta = db.meta(a.id);
-            labels[i + 1] = (!allMode && acct != null
-                    && a.id.equals(acct.id) ? "● " : "")
-                    + (i + 1) + ". " + a.name + "  ·  "
-                    + Servers.mask(a.isM3u() ? a.m3u : a.server)
-                    + respText(a.id)
-                    + (upd > 0 ? "  ·  " + ageText(upd) : "")
-                    + (!meta[0].isEmpty() ? "  ·  exp " + meta[0] : "")
-                    + (!meta[1].isEmpty() ? "  ·  conn " + meta[1] : "");
-        }
-        labels[list.size() + 1] = "＋ Add account";
-        android.widget.ArrayAdapter<String> ad =
-                new android.widget.ArrayAdapter<String>(this,
-                        android.R.layout.simple_list_item_1, labels) {
-                    @Override public View getView(int pos, View cv,
-                            ViewGroup parent) {
-                        View v = super.getView(pos, cv, parent);
-                        if (v instanceof TextView) {
-                            TextView t = (TextView) v;
-                            t.setSingleLine(true);
-                            t.setEllipsize(android.text.TextUtils
-                                    .TruncateAt.END);
-                            t.setTextSize(14f);
-                        }
-                        return v;
-                    }
-                };
-        Ui.showCyclic(Ui.dialog(this).setTitle("Switch account")
-                .setAdapter(ad, (d, w) -> {
-                    if (w == 0) {
-                        allMode = true; store.setActiveId("all");
-                        btn.setText(acctLabel());
-                        Toast.makeText(this,
-                                "MP3Quran does not need an account \u2014 "
-                                + "it keeps working as-is.",
-                                Toast.LENGTH_SHORT).show();
-                    } else if (w <= list.size()) {
-                        serverMenu(list.get(w - 1).id, true, btn);
-                    } else {
-                        showLogin();
-                    }
-                }));
+        showAccountSwitcher(list, switcherLabels(list, false),
+                true, btn);
     }
 
     private boolean quranIsGrid() {

@@ -202,6 +202,11 @@ public class PlayerActivity extends Activity {
     };
 
     // ------------------------------------------------------------------
+    @Override public void onWindowFocusChanged(boolean has) {
+        super.onWindowFocusChanged(has);
+        if (has) Ui.immersive(getWindow());
+    }
+
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         Crash.install(this);

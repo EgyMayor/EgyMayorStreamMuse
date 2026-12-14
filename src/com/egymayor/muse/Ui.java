@@ -55,6 +55,54 @@ final class Ui {
         return (int) (v * c.getResources().getDisplayMetrics().density + 0.5f);
     }
 
+    /** True fullscreen (Ahmed 2026-12-14, photo: status + nav
+     *  bars over the player on Android 16). The deprecated
+     *  SYSTEM_UI flags alone no longer hide the bars on new
+     *  Android, so API 30+ goes through WindowInsetsController
+     *  (swipe shows them transiently), API 28+ lays out into
+     *  the display cutout, and the flags stay as the pre-30
+     *  path. Called on window-focus gain and for every dialog
+     *  window, so opening a menu never brings the bars back. */
+    static void immersive(android.view.Window w) {
+        immersive(w, true);
+    }
+
+    static void immersive(android.view.Window w,
+            boolean decorFits) {
+        if (w == null) return;
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                android.view.WindowManager.LayoutParams lp =
+                        w.getAttributes();
+                lp.layoutInDisplayCutoutMode =
+                        android.view.WindowManager.LayoutParams
+                                .LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                w.setAttributes(lp);
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                if (decorFits) w.setDecorFitsSystemWindows(false);
+                android.view.WindowInsetsController ctl =
+                        w.getInsetsController();
+                if (ctl != null) {
+                    ctl.hide(android.view.WindowInsets.Type
+                            .statusBars()
+                            | android.view.WindowInsets.Type
+                                    .navigationBars());
+                    ctl.setSystemBarsBehavior(
+                            android.view.WindowInsetsController
+                                    .BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                }
+            }
+            w.getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    | View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+        } catch (Exception ignored) { }
+    }
+
     static TextView text(Context c, String s, float sp, int color, boolean bold) {
         TextView t = new TextView(c);
         t.setText(s); t.setTextSize(sp); t.setTextColor(color);
@@ -536,6 +584,7 @@ final class Ui {
     static void styleDialog(android.app.AlertDialog d) {
         if (d == null) return;
         Context c = d.getContext();
+        immersive(d.getWindow(), false);
         try {
             android.view.Window w = d.getWindow();
             if (w != null) {
