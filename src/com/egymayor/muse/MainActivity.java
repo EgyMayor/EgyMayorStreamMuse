@@ -42,6 +42,8 @@ public class MainActivity extends Activity {
     private boolean allMode;
     private Button acctBtn;
     private final List<Button> tabBtns = new ArrayList<>();
+    private final java.util.List<LinearLayout> headerBars =
+            new java.util.ArrayList<>();
     private long catTotal;
     private Db db;
     private Db.Query query;
@@ -225,6 +227,33 @@ public class MainActivity extends Activity {
     @Override public void onWindowFocusChanged(boolean has) {
         super.onWindowFocusChanged(has);
         if (has) Ui.immersive(getWindow());
+    }
+
+    /** Top bar covers the full screen width (Ahmed); in portrait
+     *  it stays wide enough for full labels and scrolls sideways
+     *  instead of squeezing to dots. */
+    private int headerBarWidth() {
+        int w = getResources().getDisplayMetrics().widthPixels;
+        boolean portrait = getResources().getConfiguration()
+                .orientation
+                == android.content.res.Configuration
+                        .ORIENTATION_PORTRAIT;
+        return portrait ? Math.max(w, Ui.dp(this, 900)) : w - Ui.dp(this, 48);
+    }
+
+    @Override public void onConfigurationChanged(
+            android.content.res.Configuration cfg) {
+        super.onConfigurationChanged(cfg);
+        // configChanges keeps the activity alive on rotation, so
+        // the fixed-width top bar must follow the new width.
+        int w = headerBarWidth();
+        for (LinearLayout bar : headerBars) {
+            ViewGroup.LayoutParams lp = bar.getLayoutParams();
+            if (lp != null && lp.width != w) {
+                lp.width = w;
+                bar.setLayoutParams(lp);
+            }
+        }
     }
 
     @Override protected void onCreate(Bundle b) {
@@ -1881,7 +1910,8 @@ public class MainActivity extends Activity {
         android.widget.HorizontalScrollView barScroll =
                 new android.widget.HorizontalScrollView(this);
         barScroll.setHorizontalScrollBarEnabled(false);
-        bar.setLayoutParams(new android.widget.FrameLayout.LayoutParams(getResources().getDisplayMetrics().widthPixels, ViewGroup.LayoutParams.WRAP_CONTENT));
+        bar.setLayoutParams(new android.widget.FrameLayout.LayoutParams(headerBarWidth(), ViewGroup.LayoutParams.WRAP_CONTENT));
+        headerBars.add(bar);
         barScroll.addView(bar);
         root.addView(barScroll);
 
@@ -5326,13 +5356,6 @@ public class MainActivity extends Activity {
                     h.row.addView(h.star);
                     h.row.setTag(h);
                     // Listeners wired once; they read holder.current.
-                    h.row.setOnHoverListener((v, e) -> {
-                        if (e.getAction() == MotionEvent.ACTION_HOVER_ENTER
-                                && tab == 0 && h.current != null
-                                && h.current.kind == 0 && !itemFlinging)
-                            schedulePreview(h.current);
-                        return false;
-                    });
                     h.row.setOnClickListener(v -> onItemClicked(h.pos));
                     guaranteedPress(h.row, 0,
                             () -> h.current == null ? null : h.current.key(),
@@ -7757,7 +7780,8 @@ public class MainActivity extends Activity {
         android.widget.HorizontalScrollView barScroll =
                 new android.widget.HorizontalScrollView(this);
         barScroll.setHorizontalScrollBarEnabled(false);
-        bar.setLayoutParams(new android.widget.FrameLayout.LayoutParams(getResources().getDisplayMetrics().widthPixels, ViewGroup.LayoutParams.WRAP_CONTENT));
+        bar.setLayoutParams(new android.widget.FrameLayout.LayoutParams(headerBarWidth(), ViewGroup.LayoutParams.WRAP_CONTENT));
+        headerBars.add(bar);
         barScroll.addView(bar);
         root.addView(barScroll);
 

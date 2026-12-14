@@ -2093,7 +2093,7 @@ public class PlayerActivity extends Activity {
         String[] opts = quran
                 ? new String[]{Learn.ENGINE_AUTO, Learn.ENGINE_MEDIA3}
                 : new String[]{Learn.ENGINE_AUTO, Learn.ENGINE_MEDIA3,
-                        Learn.ENGINE_BUILTIN, "VLC", "MX Player", "External"};
+                        Learn.ENGINE_BUILTIN, "External"};
         String cur = store.setting("engine", Learn.ENGINE_AUTO);
         int sel = 0;
         for (int i = 0; i < opts.length; i++) if (opts[i].equals(cur)) sel = i;
@@ -2102,9 +2102,9 @@ public class PlayerActivity extends Activity {
                         "Auto (Media3 for Quran audio)", "Media3"}
                         : new String[]{
                         "Auto (Media3 first, Built-in rescue, learned per channel)",
-                        "Media3", "Built-in (platform player)", "VLC", "MX Player", "External (choose app)", "Apply player to all live"}, sel, (d, w) -> {
+                        "Media3", "Built-in (platform player)", "External (choose app)", "Apply player (" + engine + ") to all live", "List type: TS", "List type: M3U (HLS)", "List type: TS first", "List type: M3U first"}, sel, (d, w) -> {
                     d.dismiss();
-                    if (w==6 && !quran) { store.setSetting("engine", engine); msg.setText("Player applied to all live"); return; } if (w>=3 && !quran) { external(); return; }
+                    if (w>=5 && !quran) { String[] lf={"TS only","HLS only","TS first","HLS first"}; store.setSetting("live_format", lf[w-5]); msg.setText("List type: "+lf[w-5]); startEngine(); return; } if (w==4 && !quran) { store.setSetting("engine", engine); msg.setText("Player applied to all live"); return; } if (w>=3 && !quran) { external(); return; }
                     store.setSetting("engine", opts[w]);
                     // A manual pick is a fresh open: one rescue switch is
                     // armed again, and the choice is learned for this item.
@@ -2494,18 +2494,36 @@ public class PlayerActivity extends Activity {
                     Toast.LENGTH_SHORT).show();
             return;
         }
-        // Distinct categories in first-seen order + counts.
-        java.util.LinkedHashMap<String, Integer> catCounts =
-                new java.util.LinkedHashMap<>();
+        final int kind = getIntent().getIntExtra("kind", live ? 0 : 1);
+        // Dialog playlist: starts as the current list; picking
+        // another category loads that category from the catalogue
+        // (Ahmed: show ALL categories, not only the current one —
+        // the player only receives the current category's items).
+        final ArrayList<String> dUrls = new ArrayList<>(urls);
+        final ArrayList<String> dNames = new ArrayList<>(names);
+        final ArrayList<String> dKeys = new ArrayList<>(keys);
+        final ArrayList<String> dCats = new ArrayList<>();
+        final ArrayList<String> dServers = new ArrayList<>();
         for (int i = 0; i < names.size(); i++) {
-            String c = catOf(i);
-            catCounts.put(c, catCounts.containsKey(c)
-                    ? catCounts.get(c) + 1 : 1);
+            dCats.add(catOf(i));
+            dServers.add(servers != null && i < servers.size()
+                    ? servers.get(i) : "");
         }
-        java.util.List<String> catNames =
-                new java.util.ArrayList<>(catCounts.keySet());
-        final String[] selCat = {catOf(idx)};
-        if (!catNames.contains(selCat[0])) selCat[0] = null;
+        final boolean[] dIsCurrent = {true};
+        final String curKey = idx >= 0 && idx < keys.size()
+                ? keys.get(idx) : "";
+        // Category entries: [0]=All/current list, then every
+        // catalogue category for this kind across all accounts.
+        final java.util.List<String> catLabels =
+                new java.util.ArrayList<>();
+        final java.util.List<String> catIds =
+                new java.util.ArrayList<>(); // acctId|rawCat, null=All
+        catLabels.add("All  ·  " + names.size());
+        catIds.add(null);
+        final String[] selCatId = {null};
+        final boolean[] selIsCurrentCat = {false};
+        final java.util.List<Integer> catShown =
+                new java.util.ArrayList<>();
         final java.util.List<Integer> shown =
                 new java.util.ArrayList<>();
 
@@ -2514,7 +2532,7 @@ public class PlayerActivity extends Activity {
         root.setBackgroundColor(Ui.SURF);
         root.setPadding(Ui.dp(this, 18), Ui.dp(this, 12),
                 Ui.dp(this, 18), Ui.dp(this, 12));
-        // Search row with small clear.
+        // Two search bars (Ahmed): categories + channels.
         LinearLayout searchRow = new LinearLayout(this);
         searchRow.setOrientation(LinearLayout.HORIZONTAL);
         searchRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -2574,45 +2592,160 @@ public class PlayerActivity extends Activity {
                 .setTitle(live ? "Channels" : quran ? "Surahs" : "List")
                 .setView(root)
                 .setNegativeButton("Close", null).create();
+        final boolean[] dialogOpen = {true};
+        dialog.setOnDismissListener(d -> dialogOpen[0] = false);
 
-        // Category rows: All + each category with count.
-        java.util.List<String> catLabels = new java.util.ArrayList<>();
-        catLabels.add("All  ·  " + names.size());
-        for (String c : catNames)
-            catLabels.add(c + "  ·  " + catCounts.get(c));
-        final Runnable[] rebuild = new Runnable[1];
-        android.widget.ArrayAdapter<String> catAdapter =
-                new android.widget.ArrayAdapter<String>(this,
+        final Runnable[] rebuildChans = new Runnable[1];
+        final Runnable[] rebuildCats = new Runnable[1];
+        final java.util.function.Consumer<Integer> pickCat =
+                new java.util.function.Consumer<Integer>() {
+            @Override public void accept(Integer entry) {
+                if (entry == null || entry < 0
+                        || entry >= catIds.size()) return;
+                String id = catIds.get(entry);
+                selCatId[0] = id;
+                selIsCurrentCat[0] = false;
+                if (id == null) { // All = the list we came from
+                    dUrls.clear(); dUrls.addAll(urls);
+                    dNames.clear(); dNames.addAll(names);
+                    dKeys.clear(); dKeys.addAll(keys);
+                    dCats.clear(); dServers.clear();
+                    for (int i = 0; i < names.size(); i++) {
+                        dCats.add(catOf(i));
+                        dServers.add(servers != null
+                                && i < servers.size()
+                                ? servers.get(i) : "");
+                    }
+                    dIsCurrent[0] = true;
+                    rebuildCats[0].run(); rebuildChans[0].run();
+                    return;
+                }
+                // Load this category from the catalogue off-thread.
+                dNames.clear(); dNames.add("Loading…");
+                dUrls.clear(); dUrls.add("");
+                dKeys.clear(); dKeys.add("");
+                dCats.clear(); dCats.add("");
+                dServers.clear(); dServers.add("");
+                dIsCurrent[0] = false;
+                rebuildCats[0].run(); rebuildChans[0].run();
+                final String wantId = id;
+                new Thread(() -> {
+                    ArrayList<String> u = new ArrayList<>(),
+                            n = new ArrayList<>(), k = new ArrayList<>(),
+                            c = new ArrayList<>(), sv = new ArrayList<>();
+                    try {
+                        int bar = wantId.indexOf('|');
+                        String acctId = wantId.substring(0, bar);
+                        String rawCat = wantId.substring(bar + 1);
+                        Account acct = null;
+                        java.util.Map<String, Account> byId =
+                                new java.util.HashMap<>();
+                        for (Account a : store.accounts()) {
+                            byId.put(a.id, a);
+                            if (a.id.equals(acctId)) acct = a;
+                        }
+                        Db db = new Db(PlayerActivity.this);
+                        Db.Query q = new Db.Query();
+                        q.where = "acctId=? AND kind=? AND cat=?";
+                        q.args = new ArrayList<>(java.util.Arrays
+                                .asList(acctId, String.valueOf(kind),
+                                        rawCat));
+                        q.acctOrder = new ArrayList<>(
+                                java.util.Collections
+                                        .singletonList(acctId));
+                        String label = catLabels.get(entry);
+                        int dot = label.lastIndexOf("  ·  ");
+                        if (dot > 0) label = label.substring(0, dot);
+                        for (Item it : db.page(q, 0, 1000)) {
+                            if (it.kind == 2 && (it.url == null
+                                    || it.url.isEmpty())) continue;
+                            Account a = byId.get(it.acctId);
+                            String url = it.url != null
+                                    && it.url.length() > 0 ? it.url
+                                    : a == null ? ""
+                                    : new Api(a).streamUrl(it);
+                            if (url == null || url.isEmpty()) continue;
+                            u.add(url); n.add(it.name); k.add(it.key());
+                            c.add(label);
+                            sv.add(a == null ? "" : a.name);
+                        }
+                        db.close();
+                    } catch (Exception ignored) { }
+                    ui.post(() -> {
+                        if (!dialogOpen[0]
+                                || !wantId.equals(selCatId[0])) return;
+                        if (n.isEmpty()) {
+                            n.add("Nothing in this category");
+                            u.add(""); k.add(""); c.add(""); sv.add("");
+                        }
+                        dUrls.clear(); dUrls.addAll(u);
+                        dNames.clear(); dNames.addAll(n);
+                        dKeys.clear(); dKeys.addAll(k);
+                        dCats.clear(); dCats.addAll(c);
+                        dServers.clear(); dServers.addAll(sv);
+                        rebuildChans[0].run();
+                        chanList.setSelectionFromTop(0, 0);
+                    });
+                }).start();
+            }
+        };
+
+        android.widget.ArrayAdapter<Integer> catAdapter =
+                new android.widget.ArrayAdapter<Integer>(this,
                         android.R.layout.simple_list_item_1,
-                        catLabels) {
+                        catShown) {
             @Override public View getView(int pos, View convert,
                     ViewGroup parent) {
                 android.widget.CheckedTextView row =
                         dialogRowView(convert);
-                row.setText(getItem(pos));
-                boolean sel = pos == 0 ? selCat[0] == null
-                        : catNames.get(pos - 1).equals(selCat[0]);
-                row.setChecked(sel);
+                int entry = getItem(pos);
+                row.setText(entry < 0
+                        ? "Nothing matches — clear search"
+                        : catLabels.get(entry));
+                String id = entry < 0 ? "" : catIds.get(entry);
+                row.setChecked(entry >= 0 && (selIsCurrentCat[0]
+                        ? id != null && id.equals(selCatId[0])
+                        : (id == null && selCatId[0] == null)
+                        || (id != null && id.equals(selCatId[0]))));
+                row.setContentDescription(String.valueOf(entry));
                 row.setOnClickListener(v -> {
-                    selCat[0] = pos == 0 ? null
-                            : catNames.get(pos - 1);
-                    rebuild[0].run();
+                    if (entry >= 0) pickCat.accept(entry);
                 });
-                row.setContentDescription(pos == 0 ? ""
-                        : catNames.get(pos - 1));
                 guaranteedRowPress(row, key -> {
-                    selCat[0] = key.isEmpty() ? null : key;
-                    rebuild[0].run();
+                    try { pickCat.accept(Integer.parseInt(key)); }
+                    catch (Exception ignored) { }
                 });
                 return row;
             }
         };
         catList.setAdapter(catAdapter);
         catList.setOnItemClickListener((p, v, pos, id) -> {
-            selCat[0] = pos == 0 ? null : catNames.get(pos - 1);
-            rebuild[0].run();
+            if (pos >= 0 && pos < catShown.size())
+                pickCat.accept(catShown.get(pos));
         });
 
+        final java.util.function.IntConsumer zapDialog = pos -> {
+            if (pos < 0 || pos >= dNames.size()
+                    || dKeys.get(pos).isEmpty()) return;
+            dialog.dismiss();
+            if (dIsCurrent[0]) {
+                if (pos != idx) zapTo(pos);
+                return;
+            }
+            // Another category: swap the playlist, then zap.
+            // Save the old item's resume point first.
+            savePos();
+            urls = new ArrayList<>(dUrls);
+            names = new ArrayList<>(dNames);
+            keys = new ArrayList<>(dKeys);
+            cats = new ArrayList<>(dCats);
+            servers = new ArrayList<>(dServers);
+            altUrls = null;
+            prevIdx = -1;
+            startFresh(pos);
+            store.addHistory(keys.get(pos), names.get(pos), kind);
+            showBar();
+        };
         android.widget.ArrayAdapter<Integer> chanAdapter =
                 new android.widget.ArrayAdapter<Integer>(this,
                         android.R.layout.simple_list_item_1, shown) {
@@ -2621,81 +2754,157 @@ public class PlayerActivity extends Activity {
                 android.widget.CheckedTextView row =
                         dialogRowView(convert);
                 int i = getItem(pos);
+                boolean cur = i >= 0 && i < dKeys.size()
+                        && curKey.equals(dKeys.get(i))
+                        && !curKey.isEmpty();
                 row.setText(i < 0 ? "Nothing matches — clear search"
-                        : (i == idx ? "▶ " : "")
+                        : (cur ? "▶ " : "")
                         + QuranLogic.numberedLabel(i + 1,
-                                names.get(i)));
-                row.setChecked(i == idx);
-                row.setOnClickListener(v -> {
-                    if (i < 0) return;
-                    dialog.dismiss();
-                    if (i != idx) zapTo(i);
-                });
+                                dNames.get(i)));
+                row.setChecked(cur);
+                row.setOnClickListener(v -> zapDialog.accept(i));
                 row.setContentDescription(String.valueOf(i));
                 guaranteedRowPress(row, key -> {
-                    int want;
-                    try { want = Integer.parseInt(key); }
-                    catch (Exception ex) { return; }
-                    if (want < 0) return;
-                    dialog.dismiss();
-                    if (want != idx) zapTo(want);
+                    try { zapDialog.accept(Integer.parseInt(key)); }
+                    catch (Exception ignored) { }
                 });
                 return row;
             }
         };
         chanList.setAdapter(chanAdapter);
         chanList.setOnItemClickListener((p, v, pos, id) -> {
-            if (pos < 0 || pos >= shown.size()) return;
-            int i = shown.get(pos);
-            dialog.dismiss();
-            if (i != idx) zapTo(i);
+            if (pos >= 0 && pos < shown.size())
+                zapDialog.accept(shown.get(pos));
         });
 
-        rebuild[0] = () -> {
+        rebuildCats[0] = () -> {
+            String q = SearchIndex.normalize(
+                    catSearch.getText().toString().trim());
+            catShown.clear();
+            for (int i = 0; i < catLabels.size(); i++) {
+                if (!q.isEmpty() && !SearchIndex.normalize(
+                        catLabels.get(i)).contains(q)) continue;
+                catShown.add(i);
+            }
+            if (catShown.isEmpty()) catShown.add(-1);
+            catAdapter.notifyDataSetChanged();
+        };
+        rebuildChans[0] = () -> {
             String q = SearchIndex.normalize(
                     search.getText().toString().trim());
             shown.clear();
-            for (int i = 0; i < names.size(); i++) {
-                if (selCat[0] != null
-                        && !selCat[0].equals(catOf(i))) continue;
+            for (int i = 0; i < dNames.size(); i++) {
                 if (!q.isEmpty() && !SearchIndex.normalize(
-                        names.get(i)).contains(q)) continue;
+                        dNames.get(i)).contains(q)) continue;
                 shown.add(i);
             }
             if (shown.isEmpty()) shown.add(-1);
             chanAdapter.notifyDataSetChanged();
-            catAdapter.notifyDataSetChanged();
-            int cur = shown.indexOf(idx);
+            int cur = -1;
+            for (int i = 0; i < shown.size(); i++) {
+                int s = shown.get(i);
+                if (s >= 0 && s < dKeys.size()
+                        && curKey.equals(dKeys.get(s))) cur = i;
+            }
             chanList.setSelectionFromTop(Math.max(0, cur), 0);
         };
-        // Empty-result row must not zap: guard in click paths.
-        chanList.setOnItemClickListener((p, v, pos, id) -> {
-            if (pos < 0 || pos >= shown.size()
-                    || shown.get(pos) < 0) return;
-            int i = shown.get(pos);
-            dialog.dismiss();
-            if (i != idx) zapTo(i);
-        });
-        search.addTextChangedListener(
+        android.text.TextWatcher watcher =
                 new android.text.TextWatcher() {
             @Override public void afterTextChanged(
-                    android.text.Editable e) { rebuild[0].run(); }
+                    android.text.Editable e) {
+                rebuildCats[0].run(); rebuildChans[0].run();
+            }
             @Override public void beforeTextChanged(CharSequence a,
                     int b, int c, int d) { }
             @Override public void onTextChanged(CharSequence a,
                     int b, int c, int d) { }
-        });
+        };
+        catSearch.addTextChangedListener(watcher);
+        search.addTextChangedListener(watcher);
         clear.setOnClickListener(v -> {
+            catSearch.setText("");
             search.setText("");
-            rebuild[0].run();
+            rebuildCats[0].run(); rebuildChans[0].run();
         });
-        rebuild[0].run();
+        rebuildCats[0].run();
+        rebuildChans[0].run();
         dialog.show();
         chanList.post(() -> {
             int cur = shown.indexOf(idx);
             chanList.setSelectionFromTop(Math.max(0, cur), 0);
             chanList.requestFocus();
         });
+
+        // All categories from the catalogue (not just the current
+        // list's), off-thread; hidden and PIN-locked categories
+        // stay out, except the one already playing.
+        if (!quran && kind >= 0 && kind <= 2) {
+            new Thread(() -> {
+                java.util.List<String> labels =
+                        new java.util.ArrayList<>();
+                java.util.List<String> ids =
+                        new java.util.ArrayList<>();
+                String curCatLabel = catOf(idx);
+                String matchId = null;
+                try {
+                    java.util.List<Account> accts = store.accounts();
+                    java.util.List<String> acctIds =
+                            new java.util.ArrayList<>();
+                    java.util.Map<String, String> acctNames =
+                            new java.util.HashMap<>();
+                    for (Account a : accts) {
+                        acctIds.add(a.id);
+                        acctNames.put(a.id, a.name);
+                    }
+                    if (!acctIds.isEmpty()) {
+                        Db db = new Db(this);
+                        java.util.Set<String> hidden =
+                                store.hiddenCats();
+                        for (Cat c : db.cats(acctIds, kind,
+                                accts.size() > 1, acctNames)) {
+                            boolean isCur = c.name != null
+                                    && (c.name.equals(curCatLabel)
+                                    || curCatLabel.endsWith(
+                                            " · " + c.name)
+                                    || c.name.endsWith(
+                                            " · " + curCatLabel));
+                            if (!isCur && hidden.contains(c.id))
+                                continue;
+                            if (!isCur && store.hasPin()
+                                    && store.settingBool(
+                                            "lock_" + c.id, false))
+                                continue;
+                            if (isCur && matchId == null)
+                                matchId = c.id;
+                            labels.add(c.name + "  ·  " + c.count);
+                            ids.add(c.id);
+                        }
+                        db.close();
+                    }
+                } catch (Exception ignored) { }
+                final String foundMatch = matchId;
+                ui.post(() -> {
+                    if (!dialogOpen[0] || labels.isEmpty()) return;
+                    catLabels.clear();
+                    catIds.clear();
+                    catLabels.add("All  ·  " + names.size());
+                    catIds.add(null);
+                    catLabels.addAll(labels);
+                    catIds.addAll(ids);
+                    if (selCatId[0] == null && foundMatch != null) {
+                        // Mark the playing category; the channel
+                        // list stays the current list until the
+                        // user picks a category.
+                        selCatId[0] = foundMatch;
+                        selIsCurrentCat[0] = true;
+                    }
+                    rebuildCats[0].run();
+                    int sel = catIds.indexOf(selCatId[0]);
+                    int at = catShown.indexOf(sel);
+                    if (at > 0) catList.setSelectionFromTop(at, 0);
+                });
+            }).start();
+        }
     }
 
     private String catOf(int i) {

@@ -388,12 +388,7 @@ final class Ui {
         b.setMinWidth(0); b.setMinimumWidth(0);
         noGlow(b);
         b.setFocusable(true);
-        // Mouse hover moves focus, same highlight as remote.
-        b.setOnHoverListener((v, e) -> {
-            if (e.getAction() == android.view.MotionEvent.ACTION_HOVER_ENTER)
-                v.requestFocus();
-            return false;
-        });
+        // Mouse hover never selects/focuses (Ahmed): click only.
         return b;
     }
 
