@@ -229,6 +229,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        Ui.immersive(getWindow());
         Crash.install(this);
         BugReport.install(this); // hang watchdog + breadcrumbs
         Crash.noteStart(this);
@@ -1880,7 +1881,7 @@ public class MainActivity extends Activity {
         android.widget.HorizontalScrollView barScroll =
                 new android.widget.HorizontalScrollView(this);
         barScroll.setHorizontalScrollBarEnabled(false);
-        bar.setLayoutParams(new android.widget.FrameLayout.LayoutParams(Ui.dp(this, 900), ViewGroup.LayoutParams.WRAP_CONTENT));
+        bar.setLayoutParams(new android.widget.FrameLayout.LayoutParams(Ui.dp(this, 1200), ViewGroup.LayoutParams.WRAP_CONTENT));
         barScroll.addView(bar);
         root.addView(barScroll);
 
@@ -7760,7 +7761,7 @@ public class MainActivity extends Activity {
         android.widget.HorizontalScrollView barScroll =
                 new android.widget.HorizontalScrollView(this);
         barScroll.setHorizontalScrollBarEnabled(false);
-        bar.setLayoutParams(new android.widget.FrameLayout.LayoutParams(Ui.dp(this, 900), ViewGroup.LayoutParams.WRAP_CONTENT));
+        bar.setLayoutParams(new android.widget.FrameLayout.LayoutParams(Ui.dp(this, 1200), ViewGroup.LayoutParams.WRAP_CONTENT));
         barScroll.addView(bar);
         root.addView(barScroll);
 
