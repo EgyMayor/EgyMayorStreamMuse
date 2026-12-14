@@ -79,17 +79,35 @@ final class BugReport {
         Handler main = new Handler(Looper.getMainLooper());
         Runnable ack = () -> lastAckMs = System.currentTimeMillis();
         Thread watchdog = new Thread(() -> {
+            long lastTickMs = System.currentTimeMillis();
             while (true) {
                 try { Thread.sleep(HangLogic.TICK_MS); }
                 catch (InterruptedException e) { return; }
-                main.post(ack);
                 long now = System.currentTimeMillis();
+                long tickGap = now - lastTickMs;
+                lastTickMs = now;
+                if (HangLogic.watchdogWasFrozen(tickGap)) {
+                    // Process frozen / device slept: heartbeat gap
+                    // is not a hang. Re-baseline, capture nothing,
+                    // and do not auto-show any old report.
+                    lastAckMs = now;
+                    capturePendingNotify = false;
+                    main.post(ack);
+                    continue;
+                }
+                main.post(ack);
                 long elapsed = now - lastAckMs;
                 if (HangLogic.shouldCapture(elapsed, now,
                         lastCaptureAtMs)) {
-                    lastCaptureAtMs = now;
-                    captureHang(elapsed);
-                    capturePendingNotify = true;
+                    // Only a real capture may auto-show a report;
+                    // an idle main thread captures nothing.
+                    if (captureHang(elapsed)) {
+                        lastCaptureAtMs = now;
+                        capturePendingNotify = true;
+                    } else {
+                        lastAckMs = now;
+                        capturePendingNotify = false;
+                    }
                 } else if (capturePendingNotify
                         && elapsed < HangLogic.TICK_MS * 2) {
                     // Main thread answered again: show the report
@@ -121,12 +139,18 @@ final class BugReport {
         if (listener == l) listener = null;
     }
 
-    private static void captureHang(long elapsedMs) {
+    /** @return true only if a hang report was actually captured. */
+    private static boolean captureHang(long elapsedMs) {
         try {
             Thread mainThread = Looper.getMainLooper().getThread();
             Map<Thread, StackTraceElement[]> all =
                     Thread.getAllStackTraces();
             StackTraceElement[] mainStack = all.get(mainThread);
+            // Idle main thread is not a hang (false 52s reports).
+            if (mainStack != null && mainStack.length > 0
+                    && HangLogic.isIdleMain(
+                            mainStack[0].getMethodName()))
+                return false;
             String top = topFrame(mainStack);
             String code = codeFor(mainStack);
             String stamp = stamp();
@@ -172,8 +196,10 @@ final class BugReport {
                             prefs().getInt("hang_count", 0) + 1)
                     .apply();
             note("hang captured " + code);
+            return true;
         } catch (Throwable ignored) {
             // The watchdog must never die or worsen a hang.
+            return false;
         }
     }
 

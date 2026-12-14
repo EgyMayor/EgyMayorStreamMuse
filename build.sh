@@ -46,7 +46,7 @@ for d in libs/extracted/*/res; do
 done
 "$BT/aapt2" link -o build/unsigned.apk -I "$AJAR" \
   --manifest AndroidManifest.xml $RESZIPS \
-  --java build/gen --min-sdk-version 24 --target-sdk-version 34 \
+  --java build/gen --min-sdk-version 21 --target-sdk-version 34 \
   --extra-packages androidx.media3.exoplayer:androidx.core:androidx.annotation.experimental
 # Classpath: android.jar + every library classes.jar / jar
 CP="$AJAR"
@@ -70,7 +70,7 @@ if [ ! -f muse-debug.keystore ]; then
     -storepass android -keypass android -dname "CN=EgyMayorStreamMuse"
 fi
 "$BT/apksigner" sign --ks muse-debug.keystore --ks-pass pass:android \
-  --out EgyMayorStreamMuse-v0.9.56.apk build/aligned.apk
-"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.56.apk | head -n 2
-ls -lh EgyMayorStreamMuse-v0.9.56.apk
-sha256sum EgyMayorStreamMuse-v0.9.56.apk
+  --out EgyMayorStreamMuse-v0.9.57.apk build/aligned.apk
+"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.57.apk | head -n 2
+ls -lh EgyMayorStreamMuse-v0.9.57.apk
+sha256sum EgyMayorStreamMuse-v0.9.57.apk

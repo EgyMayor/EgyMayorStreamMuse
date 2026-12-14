@@ -1075,6 +1075,13 @@ public final class LogicTest {
         check("capture cooldown stops wedge spam, then re-arms",
                 !HangLogic.shouldCapture(9000, 100000, 90000)
                 && HangLogic.shouldCapture(9000, 150000, 90000));
+        check("idle main / frozen watchdog are not hangs",
+                HangLogic.isIdleMain("nativePollOnce")
+                && !HangLogic.isIdleMain("applyFilter")
+                && !HangLogic.isIdleMain(null)
+                && HangLogic.watchdogWasFrozen(52300)
+                && !HangLogic.watchdogWasFrozen(1000)
+                && !HangLogic.watchdogWasFrozen(5000));
         check("sanitize strips urls and secrets whole",
                 HangLogic.sanitize("open http://h:8080/live/u/p/1.ts ok")
                         .equals("open [url] ok")

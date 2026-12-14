@@ -1277,7 +1277,7 @@ public class MainActivity extends Activity {
             Servers.Group g = srvGroups.get(srvSel[0]);
             String pu = user.getText().toString().trim();
             String pp = pass.getText().toString();
-            if (pu.isEmpty()) { probing.set(false); return; }
+            if (pu.isEmpty() || pp.isEmpty()) { probing.set(false); return; }
             new Thread(() -> {
                 for (String u : g.urls)
                     urlSpeeds.put(u, Servers.probe(u, pu, pp));
@@ -1338,9 +1338,15 @@ public class MainActivity extends Activity {
             // Probe each URL one by one, fill in response speed.
             String pu = user.getText().toString().trim();
             String pp = pass.getText().toString();
-            if (!pu.isEmpty()) new Thread(() -> {
+            if (pu.isEmpty() || pp.isEmpty())
+                Toast.makeText(this,
+                        "Enter username/password first to test speed",
+                        Toast.LENGTH_LONG).show();
+            if (!pu.isEmpty() && !pp.isEmpty()) new Thread(() -> {
+                // Retest every open: never reuse old failed.
+                urlSpeeds.clear();
                 java.util.Map<String, Long> speeds =
-                        new java.util.HashMap<>(urlSpeeds);
+                        new java.util.HashMap<>();
                 // One by one only (Ahmed); background results
                 // already cached are reused instantly.
                 for (String u : g.urls) {
@@ -1444,7 +1450,7 @@ public class MainActivity extends Activity {
                 Servers.Group g = srvGroups.get(srvSel[0]);
                 String u = user.getText().toString().trim();
                 String pw = pass.getText().toString();
-                if (u.isEmpty()) {
+                if (u.isEmpty() || pw.isEmpty()) {
                     status.setText("Enter username and password for "
                             + g.id + ".");
                     return;
@@ -1534,7 +1540,9 @@ public class MainActivity extends Activity {
         root.addView(card);
         setContentView(root);
         noteCleanExitOnce();
-        server.requestFocus();
+        srvBtn.requestFocus();
+        // Server drop list shows automatically (Ahmed).
+        if (edit == null) srvBtn.post(() -> srvBtn.performClick());
     }
 
     /** Search field with a small ✕ INSIDE its end (Ahmed's request:
@@ -1759,7 +1767,14 @@ public class MainActivity extends Activity {
         settings.setNextFocusDownId(idSearch);
         settings.setOnClickListener(v -> settingsDialog());
         bar.addView(settings, barLp(1.35f, 6));
-        root.addView(bar);
+        // Phone portrait: header scrolls sideways, buttons keep
+        // full labels instead of squeezing to empty pills.
+        android.widget.HorizontalScrollView barScroll =
+                new android.widget.HorizontalScrollView(this);
+        barScroll.setHorizontalScrollBarEnabled(false);
+        bar.setMinimumWidth(Ui.dp(this, 900));
+        barScroll.addView(bar);
+        root.addView(barScroll);
 
         // Row 2: SEARCH ONLY. Category search over the 280dp
         // category column, content search over the items area,
@@ -7455,7 +7470,14 @@ public class MainActivity extends Activity {
         settings.setNextFocusDownId(idSearch);
         settings.setOnClickListener(v -> settingsDialog());
         bar.addView(settings, barLp(1.35f, 6));
-        root.addView(bar);
+        // Phone portrait: header scrolls sideways, buttons keep
+        // full labels instead of squeezing to empty pills.
+        android.widget.HorizontalScrollView barScroll =
+                new android.widget.HorizontalScrollView(this);
+        barScroll.setHorizontalScrollBarEnabled(false);
+        bar.setMinimumWidth(Ui.dp(this, 900));
+        barScroll.addView(bar);
+        root.addView(barScroll);
 
         // Row 2: search only, small ✕ inside, count + version pill.
         LinearLayout searchRow = new LinearLayout(this);

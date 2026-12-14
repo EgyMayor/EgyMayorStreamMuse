@@ -38,6 +38,23 @@ final class HangLogic {
                 || nowMs - lastCaptureAtMs >= CAPTURE_COOLDOWN_MS;
     }
 
+    /** Main thread parked in nativePollOnce is idle, not hung:
+     *  a heartbeat post would wake it. False 52.3s reports on
+     *  Xiaomi/Android 16 had exactly this top frame. */
+    static boolean isIdleMain(String topMethod) {
+        return topMethod != null
+                && topMethod.contains("nativePollOnce");
+    }
+
+    /** Watchdog itself did not tick for this long = process was
+     *  frozen / device slept (background, screen off), so the
+     *  heartbeat gap is not a main-thread hang. A real wedge
+     *  leaves the watchdog ticking every TICK_MS. Reset the
+     *  baseline instead of capturing. */
+    static boolean watchdogWasFrozen(long tickGapMs) {
+        return tickGapMs > TICK_MS * 5;
+    }
+
     /** Strip anything credential-shaped from a line of text:
      *  whole URLs, user:pass@, and key=value secrets. */
     static String sanitize(String s) {
