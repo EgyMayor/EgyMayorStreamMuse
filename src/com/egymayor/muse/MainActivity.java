@@ -6745,7 +6745,7 @@ public class MainActivity extends Activity {
             "Check for updates: " + Updater.lastCheckSummary(this),
             "Automatic update check: Always on",
             "Buffer: Automatic (app managed)",
-            "Live stream format: " + store.setting("live_format", "HLS first"),
+            "Live stream format: " + store.setting("live_format", "TS first"),
             "Preferred audio language: " + store.setting("audio_lang", "ar"),
             "Preferred subtitle language: " + store.setting("text_lang", "ar"),
             "Default playback speed: " + store.setting("speed", "1.0") + "x",
@@ -6814,7 +6814,7 @@ public class MainActivity extends Activity {
         final int cols = Math.max(3, Math.min(6, widthDp / 240));
         final int rows = (labels.length + cols - 1) / cols;
         // Root padding 48 + bar ~64 + spacing; keep a safety margin.
-        final int cardHdp = Math.max(28,
+        final int cardHdp = Math.max(52,
                 (heightDp - 48 - 72 - (rows - 1) * 10) / rows);
         final float titleSp = cardHdp >= 64 ? 15f : cardHdp >= 52 ? 14f
                 : cardHdp >= 44 ? 13f : cardHdp >= 36 ? 12f : 11f;

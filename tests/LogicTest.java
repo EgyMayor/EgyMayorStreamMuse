@@ -435,8 +435,8 @@ public final class LogicTest {
                 && StartLogic.liveMinSpeed() < 1f
                 && StartLogic.liveMaxSpeed() > 1f);
         check("live start timeout fast failover, later shorter",
-                StartLogic.startTimeoutMs(true, 1) == 5000
-                && StartLogic.startTimeoutMs(true, 2) == 3500
+                StartLogic.startTimeoutMs(true, 1) == 12000
+                && StartLogic.startTimeoutMs(true, 2) == 8000
                 && StartLogic.startTimeoutMs(false, 1) == 20000);
         check("preview/ladder waits short, no silent hang",
                 StartLogic.PREVIEW_DELAY_MS == 80
@@ -1011,7 +1011,7 @@ public final class LogicTest {
                 StartLogic.startTimeoutMs(true, 1, true) == 12000
                 && StartLogic.startTimeoutMs(true, 2, true) == 8000
                 && StartLogic.startTimeoutMs(false, 1, true) == 20000
-                && StartLogic.startTimeoutMs(true, 1, false) == 5000
+                && StartLogic.startTimeoutMs(true, 1, false) == 12000
                 && StartLogic.connectTimeoutMs(true, true) == 8000
                 && StartLogic.readTimeoutMs(true, true) == 15000
                 && StartLogic.connectTimeoutMs(true, false) == 3500);

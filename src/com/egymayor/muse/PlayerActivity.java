@@ -809,7 +809,7 @@ public class PlayerActivity extends Activity {
             } else player.setVideoSurfaceView(surface);
             player.setMediaItem(mediaItemFor(currentUrl()));
             player.prepare();
-            if (!userPaused) player.play();
+            player.play();
         }
     }
 
@@ -1419,14 +1419,14 @@ public class PlayerActivity extends Activity {
                 return base.substring(0, dot) + ".m3u8" + query;
             return base + ".m3u8" + query;
         }
-        boolean tsFirst = "TS first".equals(store.setting("live_format", "HLS first"));
+        boolean tsFirst = "TS first".equals(store.setting("live_format", "TS first"));
         String hls = base + query;
         String ts = base.endsWith(".m3u8")
                 ? base.substring(0, base.length() - 5) + ".ts" + query : url;
         String bare = base.endsWith(".m3u8")
                 ? base.substring(0, base.length() - 5) + query : url;
-        if (fmt == 0) return tsFirst ? ts : hls;
-        if (fmt == 1) return tsFirst ? hls : ts;
+        if (fmt == 0) return ts;
+        if (fmt == 1) return ts;
         return bare;
     }
 

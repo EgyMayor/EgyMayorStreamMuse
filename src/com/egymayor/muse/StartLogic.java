@@ -471,7 +471,7 @@ final class StartLogic {
         // in 7 s (5 s once warm) is hung, not slow — try the next
         // form/engine instead of making the user watch buffering.
         // The ladder + reconnect still bound the total wait.
-        if (live) return attempt <= 1 ? 5000 : 3500;
+        if (live) return attempt <= 1 ? 12000 : 8000;
         return attempt <= 1 ? 20000 : 15000;
     }
 
