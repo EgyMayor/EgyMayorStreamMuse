@@ -1911,7 +1911,8 @@ public class MainActivity extends Activity {
         android.widget.HorizontalScrollView barScroll =
                 new android.widget.HorizontalScrollView(this);
         barScroll.setHorizontalScrollBarEnabled(false);
-        bar.setLayoutParams(new android.widget.FrameLayout.LayoutParams(headerBarWidth(), ViewGroup.LayoutParams.WRAP_CONTENT));
+        barScroll.setFillViewport(true);
+        bar.setLayoutParams(new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         headerBars.add(bar);
         barScroll.addView(bar);
         root.addView(barScroll);
@@ -5505,8 +5506,6 @@ public class MainActivity extends Activity {
                         it.name + "  \u00b7  preview"
                         + (previewMuted ? " (muted)" : "")
                         + "  \u00b7  press again for fullscreen");
-                if (activeList().getSelectedItemPosition() != pos)
-                    activeList().setSelection(pos);
             }
             return;
         }
@@ -7782,7 +7781,8 @@ public class MainActivity extends Activity {
         android.widget.HorizontalScrollView barScroll =
                 new android.widget.HorizontalScrollView(this);
         barScroll.setHorizontalScrollBarEnabled(false);
-        bar.setLayoutParams(new android.widget.FrameLayout.LayoutParams(headerBarWidth(), ViewGroup.LayoutParams.WRAP_CONTENT));
+        barScroll.setFillViewport(true);
+        bar.setLayoutParams(new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         headerBars.add(bar);
         barScroll.addView(bar);
         root.addView(barScroll);
