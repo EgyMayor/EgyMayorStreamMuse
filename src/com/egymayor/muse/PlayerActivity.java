@@ -681,13 +681,6 @@ public class PlayerActivity extends Activity {
             } else showBar();
         });
         root.setOnContextClickListener(v -> { handleBack(); return true; });
-        root.setOnHoverListener((v, e) -> {
-            // Mouse move shows controls; click toggles hide.
-            if (e.getAction() == MotionEvent.ACTION_HOVER_ENTER
-                    || e.getAction() == MotionEvent.ACTION_HOVER_MOVE)
-                showBar();
-            return false;
-        });
         setContentView(root);
     }
 
@@ -1263,7 +1256,7 @@ public class PlayerActivity extends Activity {
                 switchEngine("unsupported audio codec");
             } else {
                 msg.setText("This channel's audio codec is not supported by this box. "
-                        + "Try External (VLC/MX).");
+                        + "Try External.");
             }
         } else if (!hasAudio) {
             msg.setText("This stream carries no audio track.");
@@ -1549,7 +1542,7 @@ public class PlayerActivity extends Activity {
                     ? "This Quran audio plays without sound on Media3. "
                         + "Try MENU → Retry or another reciter."
                     : "This stream plays without sound on both engines. "
-                        + "Try MENU → Retry, External (VLC/MX) or another channel.");
+                        + "Try MENU → Retry, External or another channel.");
             showBar();
             return;
         }
@@ -1699,7 +1692,7 @@ public class PlayerActivity extends Activity {
             dead = " Marked dead — zapping will skip it (reset in Settings).";
         }
         msg.setText("Could not play this stream (" + shortWhy(why) + ")." + dead
-                + " Press MENU → Retry, try External (VLC/MX),"
+                + " Press MENU → Retry, try External,"
                 + " zap to another channel, or press Back.");
         showBar();
     }
@@ -2100,9 +2093,12 @@ public class PlayerActivity extends Activity {
         Ui.showCyclic(Ui.dialog(this).setTitle("Playback engine")
                 .setSingleChoiceItems(quran ? new String[]{
                         "Auto (Media3 for Quran audio)", "Media3"}
+                        : live ? new String[]{
+                        "Auto (Media3 first, Built-in rescue, learned per channel)",
+                        "Media3", "Built-in (platform player)", "External (choose app)", "Apply player (" + engine + ") to all live", "List type: TS", "List type: M3U (HLS)", "List type: TS first", "List type: M3U first"}
                         : new String[]{
                         "Auto (Media3 first, Built-in rescue, learned per channel)",
-                        "Media3", "Built-in (platform player)", "External (choose app)", "Apply player (" + engine + ") to all live", "List type: TS", "List type: M3U (HLS)", "List type: TS first", "List type: M3U first"}, sel, (d, w) -> {
+                        "Media3", "Built-in (platform player)", "External (choose app)"}, sel, (d, w) -> {
                     d.dismiss();
                     if (w>=5 && !quran) { String[] lf={"TS only","HLS only","TS first","HLS first"}; store.setSetting("live_format", lf[w-5]); msg.setText("List type: "+lf[w-5]); startEngine(); return; } if (w==4 && !quran) { store.setSetting("engine", engine); msg.setText("Player applied to all live"); return; } if (w>=3 && !quran) { external(); return; }
                     store.setSetting("engine", opts[w]);
@@ -3300,7 +3296,7 @@ public class PlayerActivity extends Activity {
         try {
             startActivity(Intent.createChooser(i, "Play with"));
         } catch (Exception e) {
-            Toast.makeText(this, "No external player found. Install VLC or MX Player.",
+            Toast.makeText(this, "No external player found.",
                     Toast.LENGTH_LONG).show();
         }
     }

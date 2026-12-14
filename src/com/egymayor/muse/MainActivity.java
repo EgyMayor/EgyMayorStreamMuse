@@ -904,7 +904,7 @@ public class MainActivity extends Activity {
         previewItem = it;
         previewKey = it.key();
         previewScheduledKey = "";
-        previewFmt = 0;
+        previewFmt = store.setting("live_format", "TS only").startsWith("TS") ? 1 : 0;
         updatePreviewColumn();
         if (previewTitle != null)
             previewTitle.setText(it.name + "  ·  preview"
@@ -1111,7 +1111,7 @@ public class MainActivity extends Activity {
                 || previewItem.url.endsWith(".m3u8"))) {
             previewFmt = 1;
             playPreviewUrl(previewItem);
-        } else if (previewRetries < 3) {
+        } else if (previewRetries < 999) {
             previewRetries++;
             Item it = previewItem;
             if (previewTitle != null) previewTitle.setText(
@@ -5953,31 +5953,25 @@ public class MainActivity extends Activity {
 
     private String playerChoiceFor(int kind) {
         String key = kind == 0 ? "player_live" : kind == 1 ? "player_movie" : "player_series";
-        return store.setting(key, "Internal");
+        String v = store.setting(key, "Internal");
+        // VLC/MX removed (Ahmed): old saved choices become External.
+        return ("VLC".equals(v) || "MX Player".equals(v)) ? "External" : v;
     }
 
-    /** Launch VLC / MX / user-chosen external player. Returns success. */
+    /** Launch user-chosen / generic external player. Returns success. */
     private boolean launchExternal(Item it, String choice) {
         String url = it.url != null && it.url.length() > 0 ? it.url
                 : new Api(accountFor(it)).streamUrl(it);
         Intent i = new Intent(Intent.ACTION_VIEW);
         i.setDataAndType(android.net.Uri.parse(url), "video/*");
         i.putExtra("title", it.name);
-        if ("VLC".equals(choice)) i.setPackage("org.videolan.vlc");
-        else if ("MX Player".equals(choice)) i.setPackage("com.mxtech.videoplayer.ad");
-        else if ("Custom".equals(choice)) {
+        if ("Custom".equals(choice)) {
             String pkg = store.setting("ext_player_pkg", "");
             if (pkg.isEmpty()) return false;
             i.setPackage(pkg);
         }
         try { startActivity(i); return true; }
-        catch (Exception e) {
-            if ("MX Player".equals(choice)) {
-                i.setPackage("com.mxtech.videoplayer.pro");
-                try { startActivity(i); return true; } catch (Exception ignored) { }
-            }
-            return false;
-        }
+        catch (Exception e) { return false; }
     }
 
     /** Category labels built ONCE per launch. The old per-sibling
@@ -6773,9 +6767,9 @@ public class MainActivity extends Activity {
             "Player name (User-Agent): " + store.setting("ua", "EgyMayorStreamMuse"),
             "Sort channels/movies: " + store.setting("sort", "Provider order"),
             "Decoder (audio): " + store.setting("decoder", "Software (FFmpeg audio)"),
-            "Players per type: Live " + store.setting("player_live", "Internal")
-                    + " · Movies " + store.setting("player_movie", "Internal")
-                    + " · Series " + store.setting("player_series", "Internal"),
+            "Players per type: Live " + playerChoiceFor(0)
+                    + " · Movies " + playerChoiceFor(1)
+                    + " · Series " + playerChoiceFor(2),
             "Resume prompt: " + (store.settingBool("resume_prompt", true) ? "On" : "Off"),
             "Home & layout: " + (store.settingBool("dashboard", false) ? "Dashboard" : "Lists")
                     + " · " + store.setting("layout", "Grid"),
@@ -7252,9 +7246,9 @@ public class MainActivity extends Activity {
 
     private void playersDialog() {
         String[] opts = {
-            "Live player: " + store.setting("player_live", "Internal"),
-            "Movies player: " + store.setting("player_movie", "Internal"),
-            "Series player: " + store.setting("player_series", "Internal"),
+            "Live player: " + playerChoiceFor(0),
+            "Movies player: " + playerChoiceFor(1),
+            "Series player: " + playerChoiceFor(2),
             "Custom external player: " + store.setting("ext_player_label", "not chosen"),
         };
         String[] keys = {"player_live", "player_movie", "player_series"};
@@ -7262,9 +7256,9 @@ public class MainActivity extends Activity {
                 .setItems(opts, (d, w) -> {
                     if (w == 3) { pickCustomPlayer(this::settingsDialog); return; }
                     Ui.showCyclic(Ui.dialog(this).setTitle(opts[w])
-                            .setItems(new String[]{"Internal", "VLC", "MX Player", "Custom"},
+                            .setItems(new String[]{"Internal", "External", "Custom"},
                                     (d2, w2) -> {
-                                        String[] vals = {"Internal", "VLC", "MX Player", "Custom"};
+                                        String[] vals = {"Internal", "External", "Custom"};
                                         store.setSetting(keys[w], vals[w2]);
                                         if ("Custom".equals(vals[w2])
                                                 && store.setting("ext_player_pkg", "").isEmpty())
@@ -7417,7 +7411,7 @@ public class MainActivity extends Activity {
             opts.add(Learn.isDead(store, it.key())
                     ? "Clear dead mark" : "Mark as dead");
         if (it.kind == 0 && it.archiveDays > 0) opts.add("Catch-up ⟲ " + it.archiveDays + " days");
-        opts.add("Play in external player (VLC/MX)");
+        opts.add("Play in external player");
         Ui.dialog(this).setTitle(it.name)
                 .setItems(opts.toArray(new String[0]), (d, w) -> {
                     String o = opts.get(w);
@@ -7443,7 +7437,7 @@ public class MainActivity extends Activity {
     private void externalPlay(Item it) {
         String choice = playerChoiceFor(it.kind);
         if ("Internal".equals(choice)) choice =
-                store.setting("ext_player_pkg", "").isEmpty() ? "VLC" : "Custom";
+                store.setting("ext_player_pkg", "").isEmpty() ? "External" : "Custom";
         if (!launchExternal(it, choice)) {
             // Last resort: system chooser.
             String url = it.url != null && it.url.length() > 0 ? it.url
@@ -7453,7 +7447,7 @@ public class MainActivity extends Activity {
             i.putExtra("title", it.name);
             try { startActivity(Intent.createChooser(i, "Play with")); }
             catch (Exception e) {
-                Toast.makeText(this, "No external player found (install VLC or MX Player)",
+                Toast.makeText(this, "No external player found",
                         Toast.LENGTH_LONG).show();
             }
         }

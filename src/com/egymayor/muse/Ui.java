@@ -233,8 +233,10 @@ final class Ui {
             for (int st : state) {
                 if (st == android.R.attr.state_focused) {
                     f = true; active = true;
-                } else if (st == android.R.attr.state_hovered
-                        || st == android.R.attr.state_pressed) {
+                } else if (st == android.R.attr.state_pressed) {
+                    // Hover never claims the highlight (Ahmed:
+                    // mouse pointer must not select by hovering,
+                    // click selects). Only focus/press claim.
                     active = true;
                     if (st == android.R.attr.state_pressed)
                         pressed = true;
@@ -275,7 +277,7 @@ final class Ui {
                 View v = host();
                 if (v != null) {
                     focused = v.isFocused();
-                    if (focused || v.isHovered() || v.isPressed())
+                    if (focused || v.isPressed())
                         claim();
                 }
             }
