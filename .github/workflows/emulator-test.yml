@@ -1,8 +1,11 @@
 name: Emulator test
-# Tests the latest published EgyMayorStreamMuse APK on a KVM-accelerated
-# emulator (API 30 google_apis x86_64 = ARM translation, so the ARM-only
-# native lib installs). Runs manually, and on every published release.
-# No credentials needed: first screen + crash check only.
+# Full no-credentials test of the latest published EgyMayorStreamMuse APK
+# on a KVM-accelerated emulator (API 30 google_apis x86_64 = ARM translation,
+# so the ARM-only native lib installs). Runs manually, and on every
+# published release. Covers all tabs, Settings, Add account, Sort, Size,
+# List/Grid, search, Quran reciter -> surah -> player, remote keys and
+# rotation, with a screenshot + UI dump per screen and a crash check.
+# No effect on the APK: test only.
 on:
   workflow_dispatch:
   release:
@@ -25,7 +28,69 @@ jobs:
         run: |
           gh release download --repo "$GITHUB_REPOSITORY" --pattern '*.apk' --dir apk
           ls -lh apk
-      - name: Install, launch, screenshot, crash check
+      - name: Write full test script
+        run: |
+          cat > emulator-test.sh <<'EOS'
+          #!/bin/bash
+          set -u
+          mkdir -p out
+          FAIL=0
+          shot() { sleep "${2:-2}"; adb exec-out screencap -p > "out/$1.png"; adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb exec-out cat /sdcard/ui.xml > "out/$1.xml" 2>/dev/null || true; echo "shot $1"; }
+          size() { adb shell wm size | tr -d '\r' | grep -oE '[0-9]+x[0-9]+' | tail -1; }
+          tap() { S=$(size); W=${S%x*}; H=${S#*x}; adb shell input tap $((W*$1/100)) $((H*$2/100)); }
+          key() { adb shell input keyevent "$1"; }
+          expect() { if grep -q "$2" "out/$1.xml"; then echo "ok $1 contains $2"; else echo "MISSING $2 on $1"; FAIL=1; fi; }
+          adb install -r apk/*.apk | tee out/install.txt
+          grep -q Success out/install.txt || FAIL=1
+          adb logcat -c
+          adb shell am start -n com.egymayor.muse/.MainActivity
+          shot 01-launch 15
+          expect 01-launch Quran
+          expect 01-launch Settings
+          tap 6 9;  shot 02-live 3
+          tap 15 9; shot 03-movies 3
+          tap 25 9; shot 04-series 3
+          tap 36 9; shot 05-quran 3
+          expect 05-quran reciters
+          tap 93 9; shot 06-settings 3
+          key 4;    shot 07-settings-back 2
+          tap 62 9; shot 08-add-account 3
+          key 4;    shot 09-add-back 2
+          tap 36 9; shot 10-quran-again 2
+          tap 84 9; shot 11-sort 2
+          key 4;    shot 12-sort-back 2
+          tap 77 9; shot 13-size 2
+          key 4;    shot 14-size-back 2
+          tap 71 9; shot 15-list-grid 2
+          tap 71 9; shot 16-grid-list 2
+          tap 50 21; sleep 1; adb shell input text Ibrahim; shot 17-search 3
+          key 4; key 4; shot 18-search-back 2
+          tap 36 9; shot 19-quran-reset 2
+          tap 65 36; shot 20-surahs 3
+          expect 20-surahs surahs
+          tap 65 50; shot 21-player 6
+          tap 50 50; shot 22-player-tap 2
+          key 4;    shot 23-player-back 2
+          key 20; key 22; key 21; key 19; shot 24-dpad 2
+          key 66;   shot 25-ok 3
+          key 4;    shot 26-back 2
+          adb shell settings put system accelerometer_rotation 0
+          adb shell settings put system user_rotation 0
+          shot 27-portrait 3
+          adb shell settings put system user_rotation 1
+          shot 28-landscape 3
+          adb shell dumpsys activity activities | grep -i -m1 topResumedActivity | tee out/top-activity.txt
+          adb shell pidof com.egymayor.muse | tee out/pid.txt
+          test -s out/pid.txt || FAIL=1
+          adb logcat -d > out/logcat.txt
+          grep -iE "FATAL EXCEPTION|AndroidRuntime.*com.egymayor.muse" out/logcat.txt > out/crashes.txt || true
+          test ! -s out/crashes.txt || FAIL=1
+          echo "FAIL=$FAIL"
+          exit $FAIL
+          EOS
+          chmod +x emulator-test.sh
+          bash -n emulator-test.sh
+      - name: Install, full test, screenshots, crash check
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 30
@@ -34,26 +99,7 @@ jobs:
           profile: pixel_6
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           disable-animations: true
-          script: |
-            mkdir -p out
-            adb install -r apk/*.apk | tee out/install.txt
-            adb logcat -c
-            adb shell am start -n com.egymayor.muse/.MainActivity
-            sleep 15
-            adb exec-out screencap -p > out/01-launch.png
-            adb shell input keyevent 20
-            sleep 2
-            adb exec-out screencap -p > out/02-dpad-down.png
-            adb shell input keyevent 66
-            sleep 3
-            adb exec-out screencap -p > out/03-ok.png
-            adb shell input keyevent 4
-            sleep 2
-            adb exec-out screencap -p > out/04-back.png
-            adb shell dumpsys activity activities | grep -i -m1 "topResumedActivity" | tee out/top-activity.txt
-            adb logcat -d > out/logcat.txt
-            grep -iE "FATAL EXCEPTION|AndroidRuntime.*com.egymayor.muse" out/logcat.txt > out/crashes.txt || true
-            test ! -s out/crashes.txt
+          script: bash emulator-test.sh
       - name: Upload screenshots and logcat
         if: always()
         uses: actions/upload-artifact@v4
