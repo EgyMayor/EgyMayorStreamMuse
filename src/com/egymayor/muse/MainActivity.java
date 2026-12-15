@@ -447,6 +447,11 @@ public class MainActivity extends Activity {
         } else {
             restoreHomeState = true;
             showHome(false);
+            // Settings stopped the preview; restart it so the
+            // changed engine/list type/UA/decoder/speed/aspect
+            // is what actually previews now (schedulePreview
+            // guards screen/tab/enabled/locked).
+            if (previewItem != null) schedulePreview(previewItem);
         }
     }
 
@@ -853,6 +858,7 @@ public class MainActivity extends Activity {
     private TextView previewTitle;
     private Button previewMute;
     private androidx.media3.exoplayer.ExoPlayer previewPlayer;
+    private android.media.MediaPlayer previewMp;
     private String previewKey = "";
     private String previewUrl = ""; // actual URL the preview is playing
     private int previewPlayerGen;   // invalidates handed-over listener
@@ -867,6 +873,10 @@ public class MainActivity extends Activity {
     private int previewVideoW, previewVideoH;
     private int previewRetries;
     private int previewAttempt;
+    private String previewEngine = ""; // engine actually previewing
+    private boolean previewEngineSwitched; // Auto rescue used once
+    private int previewMpGen; // invalidates stale Built-in callbacks
+    private boolean previewSwAudio = true; // decoder setting baked in
     private final Runnable previewStart = () -> {
         if (previewItem != null) startPreview(previewItem);
     };
@@ -876,7 +886,8 @@ public class MainActivity extends Activity {
         // previewFailed keep a stale timer off a newer channel.
         // Ready is not picture: a black preview (ready, no frame)
         // fails over too instead of freezing black in the pane.
-        if (previewPlayer != null && previewItem != null
+        if ((previewPlayer != null || previewMp != null)
+                && previewItem != null
                 && previewItem.key().equals(previewKey)
                 && !previewRendered)
             previewFailed();
@@ -889,8 +900,7 @@ public class MainActivity extends Activity {
     private void schedulePreview(Item it) {
         if (!previewEnabled() || screen != SCR_HOME || tab != 0
                 || it == null || it.kind != 0 || itemLocked(it)) return;
-        if (it.key().equals(previewKey) && previewPlayer != null
-                && previewPlayer.isPlaying()) return;
+        if (it.key().equals(previewKey) && previewPlaying()) return;
         previewItem = it;
         previewScheduledKey = it.key();
         ui.removeCallbacks(previewStart);
@@ -900,11 +910,18 @@ public class MainActivity extends Activity {
     private void startPreview(Item it) {
         if (!previewEnabled() || screen != SCR_HOME || tab != 0
                 || previewBox == null || itemLocked(it)) return;
-        if (!it.key().equals(previewKey)) previewRetries = 0;
+        if (!it.key().equals(previewKey)) {
+            previewRetries = 0;
+            previewEngineSwitched = false;
+            previewEngine = "";
+        }
         previewItem = it;
         previewKey = it.key();
         previewScheduledKey = "";
-        previewFmt = store.setting("live_format", "TS only").startsWith("TS") ? 1 : 0;
+        // Same learned form fullscreen would start with (0/1/2);
+        // the list-type setting itself is applied in playPreviewUrl.
+        int lf = Learn.learnedFmt(store, it.key());
+        previewFmt = lf >= 0 && lf <= 2 ? lf : 0;
         updatePreviewColumn();
         if (previewTitle != null)
             previewTitle.setText(it.name + "  ·  preview"
@@ -924,6 +941,15 @@ public class MainActivity extends Activity {
                 if (gen == previewPlayerGen) {
                     previewRendered = true;
                     ui.removeCallbacks(previewTimeout);
+                    // Picture proven in preview: learn it, so the
+                    // next preview/fullscreen starts on the winner.
+                    if (previewItem != null) {
+                        Learn.rememberEngine(store, previewItem.key(),
+                                Learn.hostOf(previewUrl),
+                                Learn.ENGINE_MEDIA3);
+                        Learn.rememberFmt(store, previewItem.key(),
+                                previewFmt);
+                    }
                 }
             }
             @Override public void onVideoSizeChanged(
@@ -961,6 +987,55 @@ public class MainActivity extends Activity {
             Learn.releaseCarry(); // never a second connection
             return true;
         }
+        if (Learn.hasCarryMp(it.key())) {
+            String carriedUrl = Learn.carryUrl();
+            android.media.MediaPlayer backMp = Learn.adoptMp(it.key());
+            if (backMp == null) return true;
+            stopPreview(true); // any stale preview player goes first
+            previewMp = backMp;
+            previewEngine = Learn.ENGINE_BUILTIN;
+            // Fullscreen may have changed engine/list type/speed:
+            // preview state must describe the returned player,
+            // not the pre-fullscreen preview (stale rescue flag
+            // or fmt would misdirect the next preview failure).
+            previewEngineSwitched = false;
+            previewFmt = StartLogic.fmtForLiveUrl(url0(it),
+                    store.setting("live_format", "TS only"),
+                    carriedUrl, previewFmt);
+            previewItem = it;
+            previewKey = key;
+            previewUrl = carriedUrl;
+            previewClickKey = key;
+            previewScheduledKey = "";
+            previewRetries = 0;
+            previewVideoW = backMp.getVideoWidth();
+            previewVideoH = backMp.getVideoHeight();
+            boolean playing = false;
+            try { playing = backMp.isPlaying(); }
+            catch (Exception ignored) { }
+            previewRendered = playing && previewVideoW > 0;
+            attachPreviewMpListeners(backMp);
+            updatePreviewColumn();
+            if (previewTitle != null) previewTitle.setText(
+                    it.name + "  \u00b7  preview"
+                    + (previewMuted ? " (muted)" : "")
+                    + "  \u00b7  press again for fullscreen");
+            if (previewSurface != null) try {
+                backMp.setSurface(
+                        previewSurface.getHolder().getSurface());
+            } catch (Exception ignored) { }
+            applyPreviewAspect();
+            float v = previewMuted ? 0f : 1f;
+            try { backMp.setVolume(v, v); } catch (Exception ignored) { }
+            applyPreviewMpSpeed(backMp);
+            if (!playing) try { backMp.start(); }
+            catch (Exception ignored) { }
+            ui.removeCallbacks(previewTimeout);
+            if (!previewRendered)
+                ui.postDelayed(previewTimeout,
+                        StartLogic.PREVIEW_TIMEOUT_MS);
+            return true;
+        }
         AdaptiveLoadControl load = Learn.carryLoadControl();
         String url = Learn.carryUrl();
         androidx.media3.exoplayer.ExoPlayer back = Learn.adopt(key);
@@ -968,6 +1043,14 @@ public class MainActivity extends Activity {
         stopPreview(true); // any stale preview player goes first
         previewPlayer = back;
         previewLoadControl = load;
+        previewEngine = Learn.ENGINE_MEDIA3;
+        previewEngineSwitched = false;
+        previewFmt = StartLogic.fmtForLiveUrl(url0(it),
+                store.setting("live_format", "TS only"), url,
+                previewFmt);
+        previewSwAudio = StartLogic.swAudioFor(false,
+                store.setting("decoder",
+                        "Software (FFmpeg audio)"));
         previewItem = it;
         previewKey = key;
         previewUrl = url;
@@ -1000,72 +1083,225 @@ public class MainActivity extends Activity {
         return true;
     }
 
+    /** Raw stream address for a live item (before list type). */
+    private String url0(Item it) {
+        return it.url != null && it.url.length() > 0 ? it.url
+                : new Api(accountFor(it)).streamUrl(it);
+    }
+
+    private boolean previewPlaying() {
+        try {
+            if (previewPlayer != null && previewPlayer.isPlaying())
+                return true;
+        } catch (Exception ignored) { }
+        try {
+            return previewMp != null && previewMp.isPlaying();
+        } catch (Exception e) { return false; }
+    }
+
+    /** Stop/release ONLY the Built-in preview player. */
+    private void stopPreviewMp(boolean release) {
+        previewMpGen++; // stale callbacks go inert
+        if (previewMp == null) return;
+        try { previewMp.setOnPreparedListener(null); } catch (Exception ignored) { }
+        try { previewMp.setOnErrorListener(null); } catch (Exception ignored) { }
+        try { previewMp.setOnVideoSizeChangedListener(null); } catch (Exception ignored) { }
+        try { previewMp.setOnInfoListener(null); } catch (Exception ignored) { }
+        try { previewMp.setSurface(null); } catch (Exception ignored) { }
+        try { previewMp.stop(); } catch (Exception ignored) { }
+        try { previewMp.reset(); } catch (Exception ignored) { }
+        if (release) {
+            try { previewMp.release(); } catch (Exception ignored) { }
+            previewMp = null;
+        }
+    }
+
+    /** Stop/release ONLY the Media3 preview player. */
+    private void stopPreviewExo(boolean release) {
+        if (previewPlayer == null) return;
+        try {
+            previewPlayer.stop();
+            previewPlayer.clearMediaItems();
+            if (release) {
+                previewPlayerGen++;
+                previewPlayer.release();
+                previewPlayer = null;
+                previewLoadControl = null;
+            }
+        } catch (Exception ignored) { }
+    }
+
+    private void applyPreviewMpSpeed(android.media.MediaPlayer mp) {
+        // PlaybackParams is API 23+; Android 5/6 keep 1x in preview.
+        if (android.os.Build.VERSION.SDK_INT < 23) return;
+        try {
+            float s = Float.parseFloat(store.setting("speed", "1.0"));
+            mp.setPlaybackParams(mp.getPlaybackParams().setSpeed(s));
+        } catch (Exception ignored) { }
+    }
+
+    /** Built-in preview listeners, generation-guarded so a stopped
+     *  or handed-over player can never fail/restart a newer one. */
+    private void attachPreviewMpListeners(
+            android.media.MediaPlayer mp) {
+        final int gen = ++previewMpGen;
+        mp.setOnPreparedListener(p -> {
+            if (gen != previewMpGen) return;
+            previewVideoW = p.getVideoWidth();
+            previewVideoH = p.getVideoHeight();
+            applyPreviewAspect();
+            float v = previewMuted ? 0f : 1f;
+            try { p.setVolume(v, v); } catch (Exception ignored) { }
+            applyPreviewMpSpeed(p);
+            try { p.start(); } catch (Exception ignored) { }
+        });
+        mp.setOnVideoSizeChangedListener((p, w, h) -> {
+            if (gen != previewMpGen) return;
+            previewVideoW = w; previewVideoH = h;
+            applyPreviewAspect();
+        });
+        mp.setOnInfoListener((p, what, extra) -> {
+            if (gen == previewMpGen && what
+                    == android.media.MediaPlayer
+                            .MEDIA_INFO_VIDEO_RENDERING_START) {
+                previewRendered = true;
+                ui.removeCallbacks(previewTimeout);
+                if (previewItem != null) {
+                    Learn.rememberEngine(store, previewItem.key(),
+                            Learn.hostOf(previewUrl),
+                            Learn.ENGINE_BUILTIN);
+                    Learn.rememberFmt(store, previewItem.key(),
+                            previewFmt);
+                }
+            }
+            return true;
+        });
+        mp.setOnErrorListener((p, what, extra) -> {
+            if (gen != previewMpGen || previewMp == null) return true;
+            ui.removeCallbacks(previewTimeout);
+            previewFailed();
+            return true;
+        });
+    }
+
+    /**
+     * Preview linked with live settings (Ahmed): same engine
+     * choice as fullscreen (manual > learned per channel/host >
+     * Media3 first, Built-in rescue in Auto), same list type
+     * (TS / M3U / TS first / M3U first, only means only), same
+     * User-Agent (learned for host, else Player name setting),
+     * same speed and aspect. Exactly ONE preview player exists
+     * at a time: switching engine releases the other first, so
+     * preview never opens two connections on a 1-connection
+     * account and a stale player can never be carried over.
+     */
     private void playPreviewUrl(Item it) {
         try {
-            if (previewPlayer == null) {
-                androidx.media3.exoplayer.DefaultRenderersFactory renderers =
-                        new androidx.media3.exoplayer.DefaultRenderersFactory(this);
-                renderers.setExtensionRendererMode(
-                        androidx.media3.exoplayer.DefaultRenderersFactory
-                                .EXTENSION_RENDERER_MODE_PREFER)
-                        .setEnableDecoderFallback(true);
-                androidx.media3.datasource.DefaultHttpDataSource.Factory http =
-                        new androidx.media3.datasource.DefaultHttpDataSource.Factory()
-                                .setUserAgent("EgyMayorStreamMuse/0.1 (Android)")
-                                .setAllowCrossProtocolRedirects(true)
-                                .setConnectTimeoutMs(StartLogic.connectTimeoutMs(true))
-                                .setReadTimeoutMs(StartLogic.readTimeoutMs(true));
-                // Automatic buffer, fastest first frame; mutable so
-                // fullscreen carry-over can retune it without rebuild.
-                previewLoadControl = new AdaptiveLoadControl(
-                        StartLogic.previewBufferDurationsMs(),
-                        8 * 1024 * 1024, true);
-                previewPlayer = new androidx.media3.exoplayer.ExoPlayer.Builder(
-                        this, renderers)
-                        .setMediaSourceFactory(
-                                new androidx.media3.exoplayer.source
-                                        .DefaultMediaSourceFactory(this)
-                                        .setDataSourceFactory(http)
-                                        .setLoadErrorHandlingPolicy(
-                                                new androidx.media3.exoplayer.upstream
-                                                        .DefaultLoadErrorHandlingPolicy(
-                                                                StartLogic.loadRetryCount(true))))
-                        .setLoadControl(previewLoadControl)
-                        .build();
-                addPreviewListener(previewPlayer);
-            }
+            String raw = url0(it);
+            String host = Learn.hostOf(raw);
+            String manual = store.setting("engine", Learn.ENGINE_AUTO);
+            String engine = previewEngineSwitched
+                    && Learn.ENGINE_AUTO.equals(manual)
+                    && Learn.isEngine(previewEngine)
+                    ? previewEngine
+                    : StartLogic.engineFor(false, manual,
+                            Learn.learnedEngine(store, it.key(), host));
+            previewEngine = engine;
+            String url = StartLogic.liveVariant(raw,
+                    store.setting("live_format", "TS only"), previewFmt);
+            previewUrl = url;
+            String ua = StartLogic.userAgent(
+                    store.setting("ua", "EgyMayorStreamMuse"),
+                    Learn.learnedUa(store, host));
             previewVideoW = previewVideoH = 0;
             previewRendered = false;
             applyPreviewAspect();
-            if (previewSurface != null)
-                previewPlayer.setVideoSurfaceView(previewSurface);
-            previewPlayer.setVolume(previewMuted ? 0f : 1f);
-            try { previewPlayer.setPlaybackSpeed(Float.parseFloat(
-                    store.setting("speed", "1.0"))); }
-            catch (Exception ignored) { }
-            String url = it.url != null && it.url.length() > 0 ? it.url
-                    : new Api(accountFor(it)).streamUrl(it);
-            if (previewFmt == 1 && url.endsWith(".m3u8"))
-                url = url.substring(0, url.length() - 5) + ".ts";
-            previewUrl = url;
-            int[] lo = StartLogic.liveOffsetMs();
-            previewPlayer.setMediaItem(
-                    new androidx.media3.common.MediaItem.Builder()
-                            .setUri(android.net.Uri.parse(url))
-                            .setLiveTargetOffsetMs(lo[0])
-                            .setLiveMinOffsetMs(lo[1])
-                            .setLiveMaxOffsetMs(lo[2])
-                            .setLiveMinPlaybackSpeed(StartLogic.liveMinSpeed())
-                            .setLiveMaxPlaybackSpeed(StartLogic.liveMaxSpeed())
-                            .build());
-            previewPlayer.prepare();
-            previewPlayer.play();
+            if (Learn.ENGINE_BUILTIN.equals(engine)) {
+                stopPreviewExo(true); // one player, one connection
+                if (previewMp == null)
+                    previewMp = new android.media.MediaPlayer();
+                attachPreviewMpListeners(previewMp);
+                previewMp.reset();
+                if (previewSurface != null)
+                    previewMp.setSurface(
+                            previewSurface.getHolder().getSurface());
+                java.util.Map<String, String> h =
+                        new java.util.HashMap<>();
+                h.put("User-Agent", ua);
+                previewMp.setDataSource(this,
+                        android.net.Uri.parse(url), h);
+                float v = previewMuted ? 0f : 1f;
+                previewMp.setVolume(v, v);
+                previewMp.prepareAsync();
+            } else {
+                stopPreviewMp(true); // one player, one connection
+                boolean swAudio = StartLogic.swAudioFor(false,
+                        store.setting("decoder",
+                                "Software (FFmpeg audio)"));
+                if (previewPlayer != null && swAudio != previewSwAudio)
+                    stopPreviewExo(true); // decoder setting changed
+                if (previewPlayer == null) {
+                    previewSwAudio = swAudio;
+                    androidx.media3.exoplayer.DefaultRenderersFactory renderers =
+                            new androidx.media3.exoplayer.DefaultRenderersFactory(this);
+                    renderers.setExtensionRendererMode(swAudio
+                            ? androidx.media3.exoplayer.DefaultRenderersFactory
+                                    .EXTENSION_RENDERER_MODE_PREFER
+                            : androidx.media3.exoplayer.DefaultRenderersFactory
+                                    .EXTENSION_RENDERER_MODE_ON)
+                            .setEnableDecoderFallback(true);
+                    previewLoadControl = new AdaptiveLoadControl(
+                            StartLogic.previewBufferDurationsMs(),
+                            8 * 1024 * 1024, true);
+                    previewPlayer = new androidx.media3.exoplayer.ExoPlayer.Builder(
+                            this, renderers)
+                            .setLoadControl(previewLoadControl)
+                            .build();
+                    addPreviewListener(previewPlayer);
+                }
+                // UA is baked into the data source: rebuild it every
+                // play so a learned/setting UA change actually applies
+                // (the player itself and its connection are reused
+                // only via setMediaItem on the same player).
+                androidx.media3.datasource.DefaultHttpDataSource.Factory http =
+                        new androidx.media3.datasource.DefaultHttpDataSource.Factory()
+                                .setUserAgent(ua)
+                                .setAllowCrossProtocolRedirects(true)
+                                .setConnectTimeoutMs(StartLogic.connectTimeoutMs(true))
+                                .setReadTimeoutMs(StartLogic.readTimeoutMs(true));
+                androidx.media3.exoplayer.source.MediaSource src =
+                        new androidx.media3.exoplayer.source
+                                .DefaultMediaSourceFactory(this)
+                                .setDataSourceFactory(http)
+                                .setLoadErrorHandlingPolicy(
+                                        new androidx.media3.exoplayer.upstream
+                                                .DefaultLoadErrorHandlingPolicy(
+                                                        StartLogic.loadRetryCount(true)))
+                                .createMediaSource(
+                                        new androidx.media3.common.MediaItem.Builder()
+                                                .setUri(android.net.Uri.parse(url))
+                                                .setLiveTargetOffsetMs(StartLogic.liveOffsetMs()[0])
+                                                .setLiveMinOffsetMs(StartLogic.liveOffsetMs()[1])
+                                                .setLiveMaxOffsetMs(StartLogic.liveOffsetMs()[2])
+                                                .setLiveMinPlaybackSpeed(StartLogic.liveMinSpeed())
+                                                .setLiveMaxPlaybackSpeed(StartLogic.liveMaxSpeed())
+                                                .build());
+                if (previewSurface != null)
+                    previewPlayer.setVideoSurfaceView(previewSurface);
+                previewPlayer.setVolume(previewMuted ? 0f : 1f);
+                try { previewPlayer.setPlaybackSpeed(Float.parseFloat(
+                        store.setting("speed", "1.0"))); }
+                catch (Exception ignored) { }
+                previewPlayer.setMediaSource(src);
+                previewPlayer.prepare();
+                previewPlayer.play();
+            }
             previewAttempt++;
             ui.removeCallbacks(previewTimeout);
             ui.postDelayed(previewTimeout, StartLogic.PREVIEW_TIMEOUT_MS);
         } catch (Exception e) {
             if (previewTitle != null)
-                previewTitle.setText(it.name + "  ·  preview unavailable");
+                previewTitle.setText(it.name + "  \u00b7  preview unavailable");
         }
     }
 
@@ -1105,17 +1341,31 @@ public class MainActivity extends Activity {
     private void previewFailed() {
         if (previewItem == null
                 || !previewItem.key().equals(previewKey)) return;
-        if (previewFmt == 0
-                && (previewItem.url == null
-                || previewItem.url.isEmpty()
-                || previewItem.url.endsWith(".m3u8"))) {
+        String lf = store.setting("live_format", "TS only");
+        String raw = url0(previewItem);
+        if (previewFmt == 0 && StartLogic.liveAltAllowed(lf)
+                && !StartLogic.liveVariant(raw, lf, 1)
+                        .equals(StartLogic.liveVariant(raw, lf, 0))) {
+            // TS first / M3U first: try the other form, same engine.
+            // TS only / M3U only never reach here: only means only.
             previewFmt = 1;
+            playPreviewUrl(previewItem);
+        } else if (!previewEngineSwitched
+                && Learn.ENGINE_AUTO.equals(
+                        store.setting("engine", Learn.ENGINE_AUTO))
+                && Learn.isEngine(previewEngine)) {
+            // Auto rescue, same as fullscreen: one engine switch.
+            // A manual Built-in/Media3 choice is never overridden.
+            previewEngineSwitched = true;
+            previewEngine = Learn.ENGINE_BUILTIN.equals(previewEngine)
+                    ? Learn.ENGINE_MEDIA3 : Learn.ENGINE_BUILTIN;
+            previewFmt = 0;
             playPreviewUrl(previewItem);
         } else if (previewRetries < 999) {
             previewRetries++;
             Item it = previewItem;
             if (previewTitle != null) previewTitle.setText(
-                    it.name + "  ·  reconnecting preview…");
+                    it.name + "  \u00b7  reconnecting preview\u2026");
             ui.postDelayed(() -> {
                 if (it.key().equals(previewKey)
                         && screen == SCR_HOME && tab == 0)
@@ -1124,8 +1374,8 @@ public class MainActivity extends Activity {
                     previewRetries, System.nanoTime()));
         } else if (previewTitle != null) {
             previewTitle.setText(previewItem.name
-                    + "  ·  preview unavailable"
-                    + "  ·  OK for fullscreen");
+                    + "  \u00b7  preview unavailable"
+                    + "  \u00b7  OK for fullscreen");
         }
     }
 
@@ -1138,7 +1388,8 @@ public class MainActivity extends Activity {
         // No-op guard: this runs on every search keystroke; with
         // nothing previewing/scheduled it must not touch the
         // player, title or column (native stop can block).
-        if (previewPlayer == null && previewKey.isEmpty()
+        if (previewPlayer == null && previewMp == null
+                && previewKey.isEmpty()
                 && previewScheduledKey.isEmpty() && !release)
             return;
         ui.removeCallbacks(previewStart);
@@ -1147,16 +1398,8 @@ public class MainActivity extends Activity {
         previewKey = "";
         previewUrl = "";
         previewRendered = false;
-        if (previewPlayer != null) {
-            try {
-                previewPlayer.stop();
-                previewPlayer.clearMediaItems();
-                if (release) {
-                    previewPlayerGen++;
-                    previewPlayer.release(); previewPlayer = null; previewLoadControl = null;
-                }
-            } catch (Exception ignored) { }
-        }
+        stopPreviewMp(release);
+        stopPreviewExo(release);
         if (previewTitle != null && screen == SCR_HOME && tab == 0)
             setTextIfChanged(previewTitle, "Select a channel to preview"
                     + "  ·  OK / click again for fullscreen");
@@ -1913,6 +2156,7 @@ public class MainActivity extends Activity {
         barScroll.setHorizontalScrollBarEnabled(false);
         barScroll.setFillViewport(true);
         bar.setLayoutParams(new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        headerBars.clear(); // only the live bar follows rotation
         headerBars.add(bar);
         barScroll.addView(bar);
         root.addView(barScroll);
@@ -2060,6 +2304,39 @@ public class MainActivity extends Activity {
             }
         });
         previewSurface = new android.view.SurfaceView(this);
+        // Built-in preview has no surface lifecycle of its own
+        // (Media3 handles it): rotation / background / Back from
+        // fullscreen destroys and recreates this surface, and a
+        // MediaPlayer left on the dead surface shows black.
+        // Reattach on create, detach on destroy; stale holders
+        // from a rebuilt home screen must not touch the player.
+        previewSurface.getHolder().addCallback(
+                new android.view.SurfaceHolder.Callback() {
+            @Override public void surfaceCreated(
+                    android.view.SurfaceHolder h) {
+                if (previewSurface == null
+                        || h != previewSurface.getHolder()) return;
+                if (previewMp != null && !previewKey.isEmpty())
+                    try { previewMp.setSurface(h.getSurface()); }
+                    catch (Exception ignored) { }
+                applyPreviewAspect();
+            }
+            @Override public void surfaceChanged(
+                    android.view.SurfaceHolder h, int f,
+                    int w, int ht) {
+                if (previewSurface != null
+                        && h == previewSurface.getHolder())
+                    applyPreviewAspect();
+            }
+            @Override public void surfaceDestroyed(
+                    android.view.SurfaceHolder h) {
+                if (previewSurface == null
+                        || h != previewSurface.getHolder()) return;
+                if (previewMp != null)
+                    try { previewMp.setSurface(null); }
+                    catch (Exception ignored) { }
+            }
+        });
         previewBox.addView(previewSurface, new android.widget.FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER));
@@ -2078,11 +2355,18 @@ public class MainActivity extends Activity {
         previewMute.setMinimumHeight(Ui.dp(this, 28));
         previewMute.setOnClickListener(v -> {
             previewMuted = !previewMuted;
-            if (previewPlayer != null)
-                previewPlayer.setVolume(previewMuted ? 0f : 1f);
-            try { previewPlayer.setPlaybackSpeed(Float.parseFloat(
-                    store.setting("speed", "1.0"))); }
-            catch (Exception ignored) { }
+            float pv = previewMuted ? 0f : 1f;
+            if (previewPlayer != null) {
+                previewPlayer.setVolume(pv);
+                try { previewPlayer.setPlaybackSpeed(Float.parseFloat(
+                        store.setting("speed", "1.0"))); }
+                catch (Exception ignored) { }
+            }
+            if (previewMp != null) {
+                try { previewMp.setVolume(pv, pv); }
+                catch (Exception ignored) { }
+                applyPreviewMpSpeed(previewMp);
+            }
             previewMute.setText(previewMuted ? "Unmute" : "Mute");
             // No startPreview: toggling sound must not restart it.
         });
@@ -2878,7 +3162,7 @@ public class MainActivity extends Activity {
                 long upd = db.lastRefresh(a.id);
                 String[] meta = db.meta(a.id);
                 if (sb.length() > 0) sb.append("\n\n");
-                sb.append(a.name).append(a.isM3u() ? "  (M3U)" : "  " + a.base());
+                sb.append(a.name).append(a.isM3u() ? "  (M3U)" : "  " + Servers.mask(a.base()));
                 sb.append("\nLists: ").append(upd > 0 ? "updated " + ageText(upd) : "never updated");
                 if (!meta[0].isEmpty()) sb.append("  ·  Expires: ").append(meta[0]);
                 String warn = Api.expiryWarning(meta[0]);
@@ -2895,8 +3179,11 @@ public class MainActivity extends Activity {
                 "Import accounts from file", "Import local M3U file",
                 "Export history + favourites",
                 "Import history + favourites", "Remove account"};
+        android.widget.TextView infoTv = new android.widget.TextView(this);
+        infoTv.setText(info); infoTv.setTextColor(Ui.TXT); infoTv.setTextSize(14);
+        Ui.pad(infoTv, this, 16);
         Ui.dialog(this)
-                .setTitle("Account").setMessage(info)
+                .setTitle("Account").setView(infoTv)
                 .setItems(actions, (d, w) -> {
                     if (w == 0) new Updater(this).check(true);
                     else if (w == 1) exportAccounts();
@@ -5500,7 +5787,7 @@ public class MainActivity extends Activity {
                 // Already previewing from hover/focus: keep it
                 // playing, do not restart the stream.
                 boolean already = it.key().equals(previewKey)
-                        && previewPlayer != null;
+                        && (previewPlayer != null || previewMp != null);
                 if (!already) startPreview(it);
                 else if (previewTitle != null) previewTitle.setText(
                         it.name + "  \u00b7  preview"
@@ -5964,10 +6251,21 @@ public class MainActivity extends Activity {
         return ("VLC".equals(v) || "MX Player".equals(v)) ? "External" : v;
     }
 
-    /** Launch user-chosen / generic external player. Returns success. */
-    private boolean launchExternal(Item it, String choice) {
+    /** External-player address: live items follow the same list
+     *  type + learned form as preview/fullscreen. */
+    private String externalUrl(Item it) {
         String url = it.url != null && it.url.length() > 0 ? it.url
                 : new Api(accountFor(it)).streamUrl(it);
+        if (it.kind != 0) return url;
+        int lf = Learn.learnedFmt(store, it.key());
+        return StartLogic.liveVariant(url,
+                store.setting("live_format", "TS only"),
+                lf >= 0 && lf <= 2 ? lf : 0);
+    }
+
+    /** Launch user-chosen / generic external player. Returns success. */
+    private boolean launchExternal(Item it, String choice) {
+        String url = externalUrl(it);
         Intent i = new Intent(Intent.ACTION_VIEW);
         i.setDataAndType(android.net.Uri.parse(url), "video/*");
         i.putExtra("title", it.name);
@@ -6068,7 +6366,24 @@ public class MainActivity extends Activity {
             previewUrl = "";
             ui.removeCallbacks(previewStart);
             ui.removeCallbacks(previewTimeout);
-        } else if (previewPlayer != null) {
+        } else if (StartLogic.carryPreviewToFullscreen(
+                previewMp != null, previewKey, it.key())) {
+            // Built-in preview carries too: same player, same
+            // connection into fullscreen, never a second one.
+            previewMpGen++; // preview callbacks go inert
+            try { previewMp.setOnPreparedListener(null); } catch (Exception ignored) { }
+            try { previewMp.setOnErrorListener(null); } catch (Exception ignored) { }
+            try { previewMp.setOnVideoSizeChangedListener(null); } catch (Exception ignored) { }
+            try { previewMp.setOnInfoListener(null); } catch (Exception ignored) { }
+            try { previewMp.setSurface(null); } catch (Exception ignored) { }
+            Learn.handOverMp(previewMp, it.key(), previewUrl);
+            i.putExtra("carryKey", it.key());
+            previewMp = null;
+            previewKey = "";
+            previewUrl = "";
+            ui.removeCallbacks(previewStart);
+            ui.removeCallbacks(previewTimeout);
+        } else if (previewPlayer != null || previewMp != null) {
             stopPreview(true);
         }
         setItemsLoading(false, null);
@@ -6079,14 +6394,44 @@ public class MainActivity extends Activity {
             store.addHistory(it.key(), it.name, it.kind);
         }
         catch (Exception e) {
-            // Player never opened: take the preview player back.
+            // Player never opened: take the preview player back,
+            // either engine, with listeners/surface reattached
+            // (a carried Built-in player left in Learn would leak
+            // its connection; a listener-less Media3 preview
+            // could never fail over again).
+            expectPlayerReturn = false;
+            String backUrl = Learn.carryUrl();
             androidx.media3.exoplayer.ExoPlayer back =
                     Learn.adopt(it.key());
+            android.media.MediaPlayer backMp = back == null
+                    ? Learn.adoptMp(it.key()) : null;
             if (back != null) {
                 previewPlayer = back;
+                previewEngine = Learn.ENGINE_MEDIA3;
+                previewItem = it;
                 previewKey = it.key();
+                previewUrl = backUrl;
+                addPreviewListener(back);
                 if (previewSurface != null)
                     previewPlayer.setVideoSurfaceView(previewSurface);
+                back.setVolume(previewMuted ? 0f : 1f);
+                back.play();
+            } else if (backMp != null) {
+                previewMp = backMp;
+                previewEngine = Learn.ENGINE_BUILTIN;
+                previewItem = it;
+                previewKey = it.key();
+                previewUrl = backUrl;
+                attachPreviewMpListeners(backMp);
+                if (previewSurface != null) try {
+                    backMp.setSurface(
+                            previewSurface.getHolder().getSurface());
+                } catch (Exception ignored) { }
+                float v = previewMuted ? 0f : 1f;
+                try { backMp.setVolume(v, v); }
+                catch (Exception ignored) { }
+                applyPreviewMpSpeed(backMp);
+                try { backMp.start(); } catch (Exception ignored) { }
             }
             playError("Could not open player", e);
         }
@@ -7445,18 +7790,28 @@ public class MainActivity extends Activity {
         String choice = playerChoiceFor(it.kind);
         if ("Internal".equals(choice)) choice =
                 store.setting("ext_player_pkg", "").isEmpty() ? "External" : "Custom";
-        if (!launchExternal(it, choice)) {
-            // Last resort: system chooser.
-            String url = it.url != null && it.url.length() > 0 ? it.url
-                    : new Api(accountFor(it)).streamUrl(it);
-            Intent i = new Intent(Intent.ACTION_VIEW);
-            i.setDataAndType(android.net.Uri.parse(url), "video/*");
-            i.putExtra("title", it.name);
-            try { startActivity(Intent.createChooser(i, "Play with")); }
-            catch (Exception e) {
-                Toast.makeText(this, "No external player found",
-                        Toast.LENGTH_LONG).show();
-            }
+        // Same one-connection rule as play(): preview must let go
+        // before the external app opens the stream, and returning
+        // must wait out the dying external connection.
+        stopPreview(true);
+        if (launchExternal(it, choice)) {
+            expectPlayerReturn = it.kind == 0;
+            store.addHistory(it.key(), it.name, it.kind);
+            return;
+        }
+        // Last resort: system chooser.
+        String url = externalUrl(it);
+        Intent i = new Intent(Intent.ACTION_VIEW);
+        i.setDataAndType(android.net.Uri.parse(url), "video/*");
+        i.putExtra("title", it.name);
+        try {
+            startActivity(Intent.createChooser(i, "Play with"));
+            expectPlayerReturn = it.kind == 0;
+            store.addHistory(it.key(), it.name, it.kind);
+        } catch (Exception e) {
+            Toast.makeText(this, "No external player found",
+                    Toast.LENGTH_LONG).show();
+            if (previewItem != null) schedulePreview(previewItem);
         }
     }
 
@@ -7783,6 +8138,7 @@ public class MainActivity extends Activity {
         barScroll.setHorizontalScrollBarEnabled(false);
         barScroll.setFillViewport(true);
         bar.setLayoutParams(new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        headerBars.clear(); // only the live bar follows rotation
         headerBars.add(bar);
         barScroll.addView(bar);
         root.addView(barScroll);

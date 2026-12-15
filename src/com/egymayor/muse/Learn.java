@@ -274,6 +274,7 @@ final class Learn {
     // when the intent's carryKey matches. Exactly one holder at a time;
     // handing over a new player releases any previous un-adopted one.
     private static ExoPlayer carryPlayer;
+    private static android.media.MediaPlayer carryMp;
     private static AdaptiveLoadControl carryLoad;
     private static String carryKey = "";
     private static String carryUrl = "";
@@ -299,7 +300,31 @@ final class Learn {
     }
 
     static synchronized boolean hasCarry(String key) {
-        return carryPlayer != null && key != null && key.equals(carryKey);
+        return (carryPlayer != null || carryMp != null)
+                && key != null && key.equals(carryKey);
+    }
+
+    /** Built-in preview player hand-over: same one-player /
+     *  one-connection rule as the Media3 carry. */
+    static synchronized void handOverMp(
+            android.media.MediaPlayer player, String key, String url) {
+        releaseCarryLocked();
+        carryMp = player;
+        carryKey = key == null ? "" : key;
+        carryUrl = url == null ? "" : url;
+    }
+
+    static synchronized boolean hasCarryMp(String key) {
+        return carryMp != null && key != null && key.equals(carryKey);
+    }
+
+    static synchronized android.media.MediaPlayer adoptMp(String key) {
+        if (!hasCarryMp(key)) return null;
+        android.media.MediaPlayer p = carryMp;
+        carryMp = null;
+        carryKey = "";
+        carryUrl = "";
+        return p;
     }
 
     static synchronized String carryUrl() { return carryUrl; }
@@ -323,7 +348,11 @@ final class Learn {
         if (carryPlayer != null) {
             try { carryPlayer.release(); } catch (Exception ignored) { }
         }
+        if (carryMp != null) {
+            try { carryMp.release(); } catch (Exception ignored) { }
+        }
         carryPlayer = null;
+        carryMp = null;
         carryLoad = null;
         carryKey = "";
         carryUrl = "";

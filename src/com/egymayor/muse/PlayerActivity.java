@@ -95,12 +95,8 @@ import java.util.Map;
  * the start item's key; see Learn.handOver).
  */
 public class PlayerActivity extends Activity {
-    private static final String[] UAS = {
-            "EgyMayorStreamMuse/0.1 (Android)",
-            "ExoPlayerLib/2.18.6",
-            "VLC/3.0.20 LibVLC/3.0.20",
-            "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36"
-    };
+    // UA table shared with the preview (StartLogic.UAS).
+    private static final String[] UAS = StartLogic.UAS;
 
     private static final int KIND_ERROR = 0, KIND_STALL = 1, KIND_SILENT = 2,
             KIND_NOPICTURE = 3, KIND_ENDED = 4, KIND_RUNTIME = 5;
@@ -168,6 +164,7 @@ public class PlayerActivity extends Activity {
     private LoudnessEnhancer loudness;
     private int loudnessSession = -1;
 
+    private boolean externalReturn; // internal stopped for external
     private String digitBuf = "";
     private boolean resumed = true, mpBuffering;
     private String lastErrorHint = "";
@@ -220,9 +217,7 @@ public class PlayerActivity extends Activity {
         String uaName = store.setting("ua", "EgyMayorStreamMuse");
         // Explicit mapping: "Browser" matched none of the UA strings
         // and silently fell back to the default.
-        defaultUaIdx = "ExoPlayer".equals(uaName) ? 1
-                : "VLC".equals(uaName) ? 2
-                : "Browser".equals(uaName) ? 3 : 0;
+        defaultUaIdx = StartLogic.defaultUaIndex(uaName);
         uaIdx = defaultUaIdx;
         urls = getIntent().getStringArrayListExtra("urls");
         altUrls = getIntent().getStringArrayListExtra("altUrls");
@@ -265,9 +260,16 @@ public class PlayerActivity extends Activity {
                             ? Learn.carryLoadControl() : null;
             ExoPlayer carried = carryKey != null && carryKey.equals(keys.get(idx))
                     ? Learn.adopt(carryKey) : null;
+            android.media.MediaPlayer carriedMp = carried == null
+                    && carryKey != null && carryKey.equals(keys.get(idx))
+                    ? Learn.adoptMp(carryKey) : null;
             if (carried != null) loadControl = carriedLoad;
-            if (carried == null) Learn.releaseCarry();
-            if (carried != null) adoptCarried(carried);
+            if (carried == null && carriedMp == null)
+                Learn.releaseCarry();
+            String carriedUrl = Learn.carryUrl();
+            if (carried != null) adoptCarried(carried, carriedUrl);
+            else if (carriedMp != null)
+                adoptCarriedMp(carriedMp, carriedUrl);
             else startFresh(idx);
         } catch (Exception e) {
             Toast.makeText(this, "Player failed to start: "
@@ -281,8 +283,15 @@ public class PlayerActivity extends Activity {
     }
 
     /** Preview carry-over: take over the running player, no reconnect. */
-    private void adoptCarried(ExoPlayer carried) {
+    private void adoptCarried(ExoPlayer carried, String carriedUrl) {
         resetOpenState(idx);
+        // The preview may be on the alt form (not yet learned):
+        // fmtIdx must match the stream actually playing, or
+        // currentUrl/external/hand-back report the wrong form.
+        if (live && !quran) fmtIdx = StartLogic.fmtForLiveUrl(
+                urls.get(idx),
+                store.setting("live_format", "TS only"),
+                carriedUrl, fmtIdx);
         engine = Learn.ENGINE_MEDIA3;
         adopted = true;
         player = carried;
@@ -324,6 +333,53 @@ public class PlayerActivity extends Activity {
             msg.setText("Loading…");
         }
         player.play();
+        updateEngineBtn();
+        updateSeekRow();
+    }
+
+    /** Built-in preview carry-over: same MediaPlayer, same
+     *  connection into fullscreen, no reconnect. Listeners are
+     *  re-attached; if it is still preparing, onPrepared fires
+     *  here, if it is already playing we adopt it as ready. */
+    private void adoptCarriedMp(android.media.MediaPlayer carried,
+            String carriedUrl) {
+        resetOpenState(idx);
+        if (live && !quran) fmtIdx = StartLogic.fmtForLiveUrl(
+                urls.get(idx),
+                store.setting("live_format", "TS only"),
+                carriedUrl, fmtIdx);
+        engine = Learn.ENGINE_BUILTIN;
+        adopted = true;
+        mp = carried;
+        attachMpListeners();
+        pendingBuiltIn = false;
+        if (surfaceReady) try {
+            mp.setSurface(surface.getHolder().getSurface());
+        } catch (Exception ignored) { }
+        zapAt = System.nanoTime();
+        startAt = lastAdvanceAt = System.currentTimeMillis();
+        lastPos = -1;
+        videoW = mp.getVideoWidth();
+        videoH = mp.getVideoHeight();
+        applyAspect();
+        title.setText((idx + 1) + ". " + names.get(idx)
+                + (live ? "   \u25cf LIVE" : ""));
+        boolean playing = false;
+        try { playing = mp.isPlaying(); } catch (Exception ignored) { }
+        if (playing && videoW > 0) {
+            Learn.rememberEngine(store, keys.get(idx), host,
+                    Learn.ENGINE_BUILTIN);
+            readyOnce = true;
+            readyAt = System.currentTimeMillis();
+            renderedFrame = true;
+            msg.setText("");
+        } else {
+            msg.setText("Loading\u2026");
+            if (!playing) try { mp.start(); }
+            catch (Exception ignored) { /* still preparing */ }
+        }
+        try { mp.setVolume(1f, 1f); } catch (Exception ignored) { }
+        setSpeedNow();
         updateEngineBtn();
         updateSeekRow();
     }
@@ -1274,6 +1330,12 @@ public class PlayerActivity extends Activity {
                 .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
                 .build());
+        attachMpListeners();
+    }
+
+    /** (Re)attach fullscreen listeners: fresh player, or the
+     *  Built-in preview player carried over from Main. */
+    private void attachMpListeners() {
         mp.setOnPreparedListener(p -> {
             if (!Learn.ENGINE_BUILTIN.equals(engine) || gaveUp) return;
             videoW = p.getVideoWidth();
@@ -1413,17 +1475,10 @@ public class PlayerActivity extends Activity {
                 return base.substring(0, dot) + ".m3u8" + query;
             return base + ".m3u8" + query;
         }
-        String lf=store.setting("live_format", "TS only"); boolean tsFirst = lf.startsWith("TS");
-        String hls = base + query;
-        String ts = base.endsWith(".m3u8")
-                ? base.substring(0, base.length() - 5) + ".ts" + query : url;
-        String bare = base.endsWith(".m3u8")
-                ? base.substring(0, base.length() - 5) + query : url;
-        if ("TS only".equals(lf)) return ts;
-        if ("HLS only".equals(lf)) return hls;
-        if (fmt == 0) return tsFirst ? ts : hls;
-        if (fmt == 1) return tsFirst ? hls : ts;
-        return bare;
+        // Shared with preview: TS/M3U only means only, first
+        // allows the other form, both directions swap.
+        return StartLogic.liveVariant(url,
+                store.setting("live_format", "TS only"), fmt);
     }
 
     /** URL for this attempt: alternate-quality Quran link once the
@@ -3316,12 +3371,26 @@ public class PlayerActivity extends Activity {
 
     private void external() {
         savePos();
+        if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
         Intent i = new Intent(Intent.ACTION_VIEW);
         i.setDataAndType(Uri.parse(variant(urls.get(idx), fmtIdx)),
                 "video/*");
         i.putExtra("title", names.get(idx));
         try {
             startActivity(Intent.createChooser(i, "Play with"));
+            // One connection: a paused internal player still
+            // holds the stream, so the external app can fail on
+            // a 1-connection account. Stop internal now; on
+            // return it reconnects fresh (see onResume).
+            externalReturn = true;
+            try {
+                if (player != null) {
+                    player.pause();
+                    player.stop();
+                    player.clearMediaItems();
+                }
+            } catch (Exception ignored) { }
+            stopBuiltIn();
         } catch (Exception e) {
             Toast.makeText(this, "No external player found.",
                     Toast.LENGTH_LONG).show();
@@ -3546,7 +3615,16 @@ public class PlayerActivity extends Activity {
         resumed = true;
         readyAt = startAt = lastAdvanceAt = System.currentTimeMillis();
         lastPos = -1;
-        // onPause paused us (external player, settings, Home):
+        if (externalReturn) {
+            // Internal was stopped to free the connection for
+            // the external player: reconnect fresh on return.
+            externalReturn = false;
+            gaveUp = false;
+            reconnects = 0;
+            startEngine();
+            return;
+        }
+        // onPause paused us (settings, Home):
         // resume unless the user paused deliberately.
         if (!userPaused && !gaveUp && !isPlayingNow()) {
             try {
@@ -3582,6 +3660,19 @@ public class PlayerActivity extends Activity {
                     keys.get(idx), currentUrl());
             player = null;
             loadControl = null;
+        } else if (isFinishing() && live && !quran && mp != null
+                && Learn.ENGINE_BUILTIN.equals(engine)
+                && readyOnce && !gaveUp) {
+            // Built-in hand-back: preview adopts the same player /
+            // connection instead of reopening the stream.
+            try { mp.setOnPreparedListener(null); } catch (Exception ignored) { }
+            try { mp.setOnErrorListener(null); } catch (Exception ignored) { }
+            try { mp.setOnVideoSizeChangedListener(null); } catch (Exception ignored) { }
+            try { mp.setOnInfoListener(null); } catch (Exception ignored) { }
+            try { mp.setOnCompletionListener(null); } catch (Exception ignored) { }
+            try { mp.setSurface(null); } catch (Exception ignored) { }
+            Learn.handOverMp(mp, keys.get(idx), currentUrl());
+            mp = null;
         }
         if (!isInPictureInPictureMode()) {
             try {

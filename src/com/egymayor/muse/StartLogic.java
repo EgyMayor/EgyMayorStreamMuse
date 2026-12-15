@@ -392,6 +392,77 @@ final class StartLogic {
      *  Built-in win, or an automatic rescue switch must never put
      *  Quran on Built-in. Non-Quran keeps manual > learned >
      *  Media3-first (Built-in is its one rescue switch). */
+    // ---- live list type (TS / M3U), shared preview + fullscreen --
+    /** Live URL in the form the list-type setting asks for.
+     *  fmt 0 = preferred form, 1 = other form, 2 = bare (no ext).
+     *  "TS only"/"HLS only" ignore fmt: only means only, in the
+     *  preview exactly as in fullscreen (Ahmed: link preview with
+     *  live settings). Both directions swap (.m3u8<->.ts) and any
+     *  query string (panel token) is preserved. */
+    static String liveVariant(String url, String liveFormat, int fmt) {
+        if (url == null) return "";
+        String base = url, query = "";
+        int q = url.indexOf('?');
+        if (q >= 0) { base = url.substring(0, q); query = url.substring(q); }
+        String ts = base.endsWith(".m3u8")
+                ? base.substring(0, base.length() - 5) + ".ts" + query
+                : url;
+        String hls = base.endsWith(".ts")
+                ? base.substring(0, base.length() - 3) + ".m3u8" + query
+                : url;
+        String bare = base.endsWith(".m3u8")
+                ? base.substring(0, base.length() - 5) + query
+                : base.endsWith(".ts")
+                ? base.substring(0, base.length() - 3) + query : url;
+        if ("TS only".equals(liveFormat)) return ts;
+        if ("HLS only".equals(liveFormat)) return hls;
+        boolean tsFirst = liveFormat == null || liveFormat.startsWith("TS");
+        if (fmt == 1) return tsFirst ? hls : ts;
+        if (fmt == 2) return bare;
+        return tsFirst ? ts : hls;
+    }
+
+    /** Which fmt an actually-playing live URL is, so a player
+     *  carried preview<->fullscreen keeps reporting/trying the
+     *  form it is really on (alt form not yet learned), instead
+     *  of the stale learned fmt. Fallback when unrecognised. */
+    static int fmtForLiveUrl(String url, String liveFormat,
+            String actual, int fallback) {
+        if (url == null || actual == null || actual.isEmpty())
+            return fallback;
+        for (int f = 0; f <= 2; f++)
+            if (liveVariant(url, liveFormat, f).equals(actual))
+                return f;
+        return fallback;
+    }
+
+    /** True when the list type allows trying the other form. */
+    static boolean liveAltAllowed(String liveFormat) {
+        return liveFormat != null && liveFormat.endsWith("first");
+    }
+
+    // ---- User-Agent, shared preview + fullscreen ----------------
+    static final String[] UAS = {
+            "EgyMayorStreamMuse/0.1 (Android)",
+            "ExoPlayerLib/2.18.6",
+            "VLC/3.0.20 LibVLC/3.0.20",
+            "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36"
+    };
+
+    static int defaultUaIndex(String uaName) {
+        return "ExoPlayer".equals(uaName) ? 1
+                : "VLC".equals(uaName) ? 2
+                : "Browser".equals(uaName) ? 3 : 0;
+    }
+
+    /** UA the live player would use: learned-for-host wins over
+     *  the Player name setting. Preview uses the same one. */
+    static String userAgent(String uaName, int learnedIdx) {
+        int i = learnedIdx >= 0 && learnedIdx < UAS.length
+                ? learnedIdx : defaultUaIndex(uaName);
+        return UAS[i];
+    }
+
     static String engineFor(boolean quran, String manual, String learned) {
         if (quran) return "Media3";
         if ("Media3".equals(manual) || "Built-in".equals(manual))

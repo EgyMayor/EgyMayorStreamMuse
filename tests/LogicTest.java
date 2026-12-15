@@ -951,6 +951,46 @@ public final class LogicTest {
                         .equals("Built-in")
                 && StartLogic.engineFor(false, "Auto", "")
                         .equals("Media3"));
+        System.out.println("Preview linked with live settings (Ahmed)");
+        check("list type only means only, both directions, query kept",
+                StartLogic.liveVariant("http://h/live/1.m3u8?t=x",
+                        "TS only", 1).equals("http://h/live/1.ts?t=x")
+                && StartLogic.liveVariant("http://h/live/1.ts?t=x",
+                        "HLS only", 1).equals("http://h/live/1.m3u8?t=x")
+                && StartLogic.liveVariant("http://h/live/1.ts",
+                        "TS only", 0).equals("http://h/live/1.ts")
+                && StartLogic.liveVariant("http://h/live/1.m3u8",
+                        "HLS only", 0).equals("http://h/live/1.m3u8"));
+        check("list type first: preferred then other form",
+                StartLogic.liveVariant("http://h/1.m3u8", "TS first", 0)
+                        .equals("http://h/1.ts")
+                && StartLogic.liveVariant("http://h/1.m3u8", "TS first", 1)
+                        .equals("http://h/1.m3u8")
+                && StartLogic.liveVariant("http://h/1.ts", "HLS first", 0)
+                        .equals("http://h/1.m3u8")
+                && StartLogic.liveVariant("http://h/1.ts", "HLS first", 1)
+                        .equals("http://h/1.ts")
+                && StartLogic.liveAltAllowed("TS first")
+                && StartLogic.liveAltAllowed("HLS first")
+                && !StartLogic.liveAltAllowed("TS only")
+                && !StartLogic.liveAltAllowed("HLS only"));
+        check("preview UA: learned host wins, else Player name setting",
+                StartLogic.userAgent("VLC", -1).contains("VLC")
+                && StartLogic.userAgent("VLC", 1).contains("ExoPlayer")
+                && StartLogic.userAgent("Browser", 99).contains("Mozilla")
+                && StartLogic.userAgent("EgyMayorStreamMuse", -1)
+                        .contains("EgyMayorStreamMuse"));
+        check("carried player keeps its actual form, not stale fmt",
+                StartLogic.fmtForLiveUrl("http://h/1.m3u8", "TS first",
+                        "http://h/1.m3u8", 0) == 1
+                && StartLogic.fmtForLiveUrl("http://h/1.m3u8", "TS first",
+                        "http://h/1.ts", 1) == 0
+                && StartLogic.fmtForLiveUrl("http://h/1.ts?t=x",
+                        "HLS first", "http://h/1?t=x", 0) == 2
+                && StartLogic.fmtForLiveUrl("http://h/1.ts", "TS only",
+                        "http://other/9.ts", 1) == 1
+                && StartLogic.fmtForLiveUrl("http://h/1.ts", "TS only",
+                        "", 2) == 2);
         check("quran never auto-switches engine, others once",
                 !StartLogic.shouldSwitchEngine(true, false)
                 && !StartLogic.shouldSwitchEngine(true, true)
