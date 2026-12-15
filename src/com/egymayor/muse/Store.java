@@ -326,12 +326,25 @@ final class Store {
                 list.subList(0, Math.min(list.size(), 200)));
     }
 
-    void removeHistory(String key) {
+    boolean inHistory(String key) {
+        for (Hist h : history()) if (h.key.equals(key)) return true;
+        return false;
+    }
+
+    /** Remove history + resume for every key; returns rows removed.
+     *  A series needs this: Continue holds its EPISODES (kind 3),
+     *  never the series row itself (kind 2), so removing only the
+     *  series key removed nothing. */
+    int removeHistoryKeys(java.util.Set<String> keys) {
         java.util.List<Hist> list = history();
+        int removed = 0;
         for (java.util.Iterator<Hist> it = list.iterator(); it.hasNext();)
-            if (it.next().key.equals(key)) it.remove();
-        saveHistory(list);
-        sp.edit().remove("pos_" + key).apply();
+            if (keys.contains(it.next().key)) { it.remove(); removed++; }
+        if (removed > 0) saveHistory(list);
+        SharedPreferences.Editor e = sp.edit();
+        for (String k : keys) e.remove("pos_" + k);
+        e.apply();
+        return removed;
     }
 
     void mergeFavsWatched(java.util.Set<String> f, java.util.Set<String> w) {

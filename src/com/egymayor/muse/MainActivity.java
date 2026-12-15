@@ -7794,8 +7794,13 @@ public class MainActivity extends Activity {
         java.util.List<String> opts = new ArrayList<>();
         opts.add(it.kind == 2 ? "▶ Open series" : "▶ Play");
         opts.add(store.favs.contains(it.key()) ? "Remove from favourites" : "★ Add to favourites");
-        if (it.kind == 1 || it.kind == 2)
-            opts.add("Remove this " + (it.kind == 2 ? "series" : "movie")
+        // Series always offered: its Continue rows are episodes,
+        // so presence cannot be known from the series key alone.
+        // Movie/episode only when actually in Continue.
+        if (it.kind == 2 || ((it.kind == 1 || it.kind == 3)
+                && store.inHistory(it.key())))
+            opts.add("Remove this " + (it.kind == 2 ? "series"
+                    : it.kind == 3 ? "episode" : "movie")
                     + " from Continue watching");
         if (it.kind == 0)
             opts.add(Learn.isDead(store, it.key())
@@ -7809,14 +7814,14 @@ public class MainActivity extends Activity {
                         int idx = shown.indexOf(it);
                         open(it, baseOffset + Math.max(0, idx));
                     } else if (o.contains("Continue watching")) {
-                        store.removeHistory(it.key());
-                        Toast.makeText(this, "Removed from Continue: " + it.name,
-                                Toast.LENGTH_SHORT).show();
-                        refreshItems();
+                        removeFromContinue(it);
                     } else if (o.contains("favourites")) {
                         boolean now = store.toggleFav(it.key());
                         Toast.makeText(this, (now ? "★ Added: " : "Removed: ") + it.name,
                                 Toast.LENGTH_SHORT).show();
+                        cachedFavCount = favCountFor(tab);
+                        applyCatFilter();
+                        preserveNextBind = true;
                         refreshItems();
                     } else if (o.startsWith("Clear dead")) {
                         Learn.clearDead(store, it.key());
@@ -7827,6 +7832,66 @@ public class MainActivity extends Activity {
                     } else if (o.startsWith("Catch-up")) catchup(it);
                     else externalPlay(it);
                 }).show();
+    }
+
+    /** Long-select remove from Continue (Ahmed photo 2026-12-15).
+     *  Movie/episode: its own key. Series: Continue holds EPISODE
+     *  keys (kind 3), so every episode of the series must go,
+     *  resume points included; episode ids come from the cache
+     *  or one get_series_info fetch, so old entries remove too.
+     *  Honest toast: removed only if a row actually went. */
+    private void removeFromContinue(Item it) {
+        if (it.kind != 2) {
+            java.util.Set<String> keys =
+                    new java.util.HashSet<>();
+            keys.add(it.key());
+            finishRemoveFromContinue(it,
+                    store.removeHistoryKeys(keys));
+            return;
+        }
+        java.util.Set<String> keys = new java.util.HashSet<>();
+        keys.add(it.key());
+        List<Item> cached = episodeCache.get(
+                it.acctId + ":" + it.id);
+        Account owner = accountFor(it);
+        if (cached != null && !cached.isEmpty()) {
+            for (Item ep : cached) keys.add(ep.key());
+            finishRemoveFromContinue(it,
+                    store.removeHistoryKeys(keys));
+            return;
+        }
+        if (owner == null || owner.isM3u()) {
+            finishRemoveFromContinue(it,
+                    store.removeHistoryKeys(keys));
+            return;
+        }
+        Toast.makeText(this, "Removing from Continue: " + it.name,
+                Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            try {
+                List<Item> eps = new Api(owner).episodes(it.id);
+                for (Item ep : eps)
+                    keys.add(owner.id + ":3:" + ep.id);
+                ui.post(() -> finishRemoveFromContinue(it,
+                        store.removeHistoryKeys(keys)));
+            } catch (Exception e) {
+                ui.post(() -> Toast.makeText(this,
+                        "Could not remove — server did not answer. "
+                        + "Try again.", Toast.LENGTH_LONG).show());
+            }
+        }, "remove-continue").start();
+    }
+
+    private void finishRemoveFromContinue(Item it, int removed) {
+        Toast.makeText(this, removed > 0
+                ? "Removed from Continue: " + it.name
+                : "Not in Continue: " + it.name,
+                Toast.LENGTH_SHORT).show();
+        if (removed == 0) return;
+        cachedContCount = continueCountFor(tab);
+        applyCatFilter();
+        preserveNextBind = true;
+        refreshItems();
     }
 
     private void externalPlay(Item it) {
