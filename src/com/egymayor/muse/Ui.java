@@ -587,7 +587,10 @@ final class Ui {
     static void styleDialog(android.app.AlertDialog d) {
         if (d == null) return;
         Context c = d.getContext();
-        immersive(d.getWindow(), false);
+        // No immersive on dialog: it caused ghost/double dialog
+        // frames on Ahmed's phone. Dim behind instead.
+        try { d.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            d.getWindow().setDimAmount(0.6f); } catch (Exception ignored) {}
         try {
             android.view.Window w = d.getWindow();
             if (w != null) {
