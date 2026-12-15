@@ -7783,6 +7783,9 @@ public class MainActivity extends Activity {
         java.util.List<String> opts = new ArrayList<>();
         opts.add(it.kind == 2 ? "▶ Open series" : "▶ Play");
         opts.add(store.favs.contains(it.key()) ? "Remove from favourites" : "★ Add to favourites");
+        if (it.kind == 1 || it.kind == 2)
+            opts.add("Remove this " + (it.kind == 2 ? "series" : "movie")
+                    + " from Continue watching");
         if (it.kind == 0)
             opts.add(Learn.isDead(store, it.key())
                     ? "Clear dead mark" : "Mark as dead");
@@ -7794,6 +7797,11 @@ public class MainActivity extends Activity {
                     if (o.startsWith("▶")) {
                         int idx = shown.indexOf(it);
                         open(it, baseOffset + Math.max(0, idx));
+                    } else if (o.contains("Continue watching")) {
+                        store.removeHistory(it.key());
+                        Toast.makeText(this, "Removed from Continue: " + it.name,
+                                Toast.LENGTH_SHORT).show();
+                        refreshItems();
                     } else if (o.contains("favourites")) {
                         boolean now = store.toggleFav(it.key());
                         Toast.makeText(this, (now ? "★ Added: " : "Removed: ") + it.name,

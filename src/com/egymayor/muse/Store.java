@@ -326,6 +326,14 @@ final class Store {
                 list.subList(0, Math.min(list.size(), 200)));
     }
 
+    void removeHistory(String key) {
+        java.util.List<Hist> list = history();
+        for (java.util.Iterator<Hist> it = list.iterator(); it.hasNext();)
+            if (it.next().key.equals(key)) it.remove();
+        saveHistory(list);
+        sp.edit().remove("pos_" + key).apply();
+    }
+
     void mergeFavsWatched(java.util.Set<String> f, java.util.Set<String> w) {
         favs.addAll(f); watched.addAll(w);
         saveSet("favs", favs); saveSet("watched", watched);
