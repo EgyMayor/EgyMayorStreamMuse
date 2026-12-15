@@ -3412,6 +3412,17 @@ public class MainActivity extends Activity {
                     a.id, -1, fromQuran, quranBtn));
             down.setOnClickListener(v -> moveFromSwitcher(col, d,
                     a.id, 1, fromQuran, quranBtn));
+            // Mouse click must work even if ScrollView steals it.
+            for (Button ar : new Button[]{up, down}) {
+                final int dir = ar == up ? -1 : 1;
+                ar.setOnTouchListener((v, e) -> {
+                    if (e.getAction() == android.view.MotionEvent.ACTION_UP
+                            && e.getToolType(0) == android.view.MotionEvent.TOOL_TYPE_MOUSE) {
+                        v.performClick(); return true;
+                    }
+                    return false;
+                });
+            }
             row.addView(up, switcherArrowParams());
             row.addView(down, switcherArrowParams());
             col.addView(row, switcherRowParams());
