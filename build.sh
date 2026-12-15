@@ -23,6 +23,7 @@ javac -encoding UTF-8 -d /tmp/muse-test \
   src/com/egymayor/muse/StorageLogic.java \
   src/com/egymayor/muse/HangLogic.java \
   src/com/egymayor/muse/CacheLogic.java \
+  src/com/egymayor/muse/NameLogic.java \
   src/com/egymayor/muse/Qr.java \
   tests/LogicTest.java
 java -cp /tmp/muse-test com.egymayor.muse.LogicTest
@@ -70,7 +71,7 @@ if [ ! -f muse-debug.keystore ]; then
     -storepass android -keypass android -dname "CN=EgyMayorStreamMuse"
 fi
 "$BT/apksigner" sign --ks muse-debug.keystore --ks-pass pass:android \
-  --out EgyMayorStreamMuse-v0.9.73.apk build/aligned.apk
-"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.73.apk | head -n 2
-ls -lh EgyMayorStreamMuse-v0.9.73.apk
-sha256sum EgyMayorStreamMuse-v0.9.73.apk
+  --out EgyMayorStreamMuse-v0.9.74.apk build/aligned.apk
+"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.74.apk | head -n 2
+ls -lh EgyMayorStreamMuse-v0.9.74.apk
+sha256sum EgyMayorStreamMuse-v0.9.74.apk

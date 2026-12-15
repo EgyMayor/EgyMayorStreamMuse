@@ -166,8 +166,9 @@ final class Store {
             if (same) {
                 a.id = e.id;
                 // Re-login/import must not erase a custom name.
-                if ("My account".equals(a.name)
-                        && e.name != null && !e.name.isEmpty())
+                if (e.name != null && !e.name.isEmpty()
+                        && ("My account".equals(a.name)
+                            || NameLogic.sameStem(a.name, e.name)))
                     a.name = e.name;
                 list.set(list.indexOf(e), a);
                 saveAccounts(list);

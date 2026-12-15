@@ -1793,7 +1793,15 @@ public class MainActivity extends Activity {
                 urlBtn.setText("Connected URL: Fastest (auto)");
                 // Always follow selected group (was: Hydra stuck
                 // when cycling to N). User can edit after.
-                nameF.setText(g.id);
+                if (edit != null && NameLogic.isVariant(edit.name, g.id))
+                    nameF.setText(edit.name);
+                else {
+                    java.util.List<String> taken = new ArrayList<>();
+                    for (Account a : store.accounts())
+                        if (edit == null || !a.id.equals(edit.id))
+                            taken.add(a.name);
+                    nameF.setText(NameLogic.unique(g.id, taken));
+                }
             }
                     }));
         });
@@ -1833,7 +1841,15 @@ public class MainActivity extends Activity {
                         }
                         Account a = edit != null ? edit : new Account();
                         String nm = nameF.getText().toString().trim();
-                        a.name = nm.isEmpty() ? g.id : nm;
+                        if (nm.isEmpty() || NameLogic.isVariant(nm, g.id)) {
+                            java.util.List<String> taken = new ArrayList<>();
+                            for (Account o : store.accounts())
+                                if (edit == null || !o.id.equals(edit.id))
+                                    taken.add(o.name);
+                            // Keep this account's own U2 on edit.
+                            a.name = edit != null && nm.equals(edit.name)
+                                    ? nm : NameLogic.unique(g.id, taken);
+                        } else a.name = nm;
                         a.server = chosen; a.user = u; a.pass = pw;
                         a.m3u = "";
                         acct = edit != null ? store.updateAccount(a)
@@ -6778,7 +6794,15 @@ public class MainActivity extends Activity {
 
     private void pickImported(java.util.List<Account> list) {
         java.util.List<Account> saved = new ArrayList<>();
-        for (Account a : list) saved.add(store.upsertAccount(a));
+        for (Account a : list) {
+            Servers.Group g = Servers.groupFor(this, a);
+            if (g != null && NameLogic.isVariant(a.name, g.id)) {
+                java.util.List<String> taken = new ArrayList<>();
+                for (Account o : store.accounts()) taken.add(o.name);
+                a.name = NameLogic.unique(g.id, taken);
+            }
+            saved.add(store.upsertAccount(a));
+        }
         if (saved.size() == 1) { useImported(saved.get(0)); return; }
         String[] labels = new String[saved.size() + 1];
         labels[0] = "All accounts combined (" + saved.size() + " imported)";

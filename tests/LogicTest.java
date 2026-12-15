@@ -21,6 +21,7 @@ import java.util.Random;
      src/com/egymayor/muse/StorageLogic.java \
      src/com/egymayor/muse/HangLogic.java \
      src/com/egymayor/muse/CacheLogic.java \
+     src/com/egymayor/muse/NameLogic.java \
      src/com/egymayor/muse/Qr.java \
  *     tests/LogicTest.java
  *   java -cp /tmp/muse-test com.egymayor.muse.LogicTest
@@ -1212,6 +1213,23 @@ public final class LogicTest {
                 && CacheLogic.dbCacheKb(true) == -4000
                 && CacheLogic.dbMmapBytes(true) < CacheLogic.dbMmapBytes(false)
                 && CacheLogic.posterPrefetchMax(true) < CacheLogic.posterPrefetchMax(false));
+
+        System.out.println("NameLogic (U, U2, U3...)");
+        check("first U, then U2, U3, gap filled, case/space",
+                "U".equals(NameLogic.unique("U", Arrays.asList("H")))
+                && "U2".equals(NameLogic.unique("U", Arrays.asList("U")))
+                && "U3".equals(NameLogic.unique("U", Arrays.asList("U", "U2")))
+                && "U2".equals(NameLogic.unique("U", Arrays.asList(" u ", "U3")))
+                && "MH2".equals(NameLogic.unique("MH", Arrays.asList("MH"))));
+        check("variants U/U2/U10 yes, U home no",
+                NameLogic.isVariant("U", "U") && NameLogic.isVariant("u2", "U")
+                && NameLogic.isVariant("U10", "U")
+                && !NameLogic.isVariant("U home", "U")
+                && !NameLogic.isVariant("MH2", "M"));
+        check("same stem keeps name on re-add",
+                NameLogic.sameStem("U2", "U") && NameLogic.sameStem("MH3", "MH2")
+                && !NameLogic.sameStem("U2", "H")
+                && !NameLogic.sameStem("My 2", "My"));
 
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");

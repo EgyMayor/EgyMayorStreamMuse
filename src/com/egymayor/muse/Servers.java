@@ -141,7 +141,7 @@ final class Servers {
         }
         for (Group g : groups(ctx)) {
             String id = g.id.toUpperCase();
-            if (nm.equals(id) || nm.startsWith(id + "2")
+            if (NameLogic.isVariant(nm, id)
                     || nm.startsWith(id + " ") || nm.startsWith(id + "-"))
                 return g;
         }
