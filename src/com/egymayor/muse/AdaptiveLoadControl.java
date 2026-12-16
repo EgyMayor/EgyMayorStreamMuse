@@ -48,6 +48,10 @@ final class AdaptiveLoadControl implements LoadControl {
     private volatile int startupMs;
     private volatile int rebufferMs;
     private volatile int byteCap;
+    // User seek in flight: resume at the startup threshold
+    // (StartLogic.shouldStartPlaybackMs seekResume), cleared
+    // by the player on READY / seek complete / new attempt.
+    private volatile boolean seekResume;
 
     AdaptiveLoadControl(int[] durationsMs, int byteCap, boolean live) {
         this.backBufferUs = live ? 0 : 5_000_000L;
@@ -68,6 +72,10 @@ final class AdaptiveLoadControl implements LoadControl {
     int cushionMs() { return cushionMs; }
     int startupMs() { return startupMs; }
     int rebufferMs() { return rebufferMs; }
+
+    void setSeekResume(boolean seekResume) {
+        this.seekResume = seekResume;
+    }
 
     @Override public Allocator getAllocator() { return allocator; }
 
@@ -116,7 +124,7 @@ final class AdaptiveLoadControl implements LoadControl {
     @Override public boolean shouldStartPlayback(Parameters p) {
         long bufferedMs = p.bufferedDurationUs / 1000;
         if (StartLogic.shouldStartPlaybackMs(bufferedMs, p.rebuffering,
-                startupMs, rebufferMs))
+                seekResume, startupMs, rebufferMs))
             return true;
         // Live: if we already hold everything up to the target live
         // offset, waiting for more only adds latency.
@@ -145,7 +153,7 @@ final class AdaptiveLoadControl implements LoadControl {
             boolean rebuffering, long targetLiveOffsetUs) {
         long bufferedMs = bufferedDurationUs / 1000;
         if (StartLogic.shouldStartPlaybackMs(bufferedMs, rebuffering,
-                startupMs, rebufferMs))
+                seekResume, startupMs, rebufferMs))
             return true;
         long targetMs = targetLiveOffsetUs / 1000;
         return targetMs > 0 && bufferedMs >= targetMs;

@@ -93,9 +93,9 @@ final class Store {
         SharedPreferences.Editor e = sp.edit();
         // Resume from 10 s for everything (Ahmed: episodes showed
         // no continue mark — the old 120 s floor meant a short
-        // watch stored nothing). The resume PROMPT still only
-        // appears past 2 min (MainActivity.play), so storing
-        // early never nags.
+        // watch stored nothing). Movies/episodes auto-resume
+        // from it with no prompt (Ahmed); storing early is
+        // what makes a short watch continue correctly.
         if (pos > 10_000 && (dur <= 0 || pos < dur - 60_000))
             e.putLong("pos_" + key, pos);
         else e.remove("pos_" + key);

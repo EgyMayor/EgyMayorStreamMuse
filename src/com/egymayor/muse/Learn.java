@@ -273,6 +273,14 @@ final class Learn {
     private static String carryUrl = "";
     private static boolean carryVideoSw; // carried player decoder mode
     private static boolean carrySwAudio = true; // carried audio mode
+    // Decoder names of the carried player: analytics init events
+    // fired on the OTHER side (preview/fullscreen) never refire
+    // for the adopter, so without carrying the names the top
+    // bar V/A lines vanish on every preview->fullscreen open
+    // (Ahmed: flickering videos, no video decoder info).
+    private static String carryVideoDecoder = "";
+    private static String carryAudioDecoder = "";
+    private static String carryAudioMime = "";
 
     static synchronized void handOver(ExoPlayer player, String key, String url) {
         handOver(player, null, key, url);
@@ -300,13 +308,42 @@ final class Learn {
     static synchronized void handOver(ExoPlayer player,
             AdaptiveLoadControl load, String key, String url,
             boolean videoSw, boolean swAudio) {
-        releaseCarryLocked();
+        handOver(player, load, key, url, videoSw, swAudio,
+                "", "", "");
+    }
+
+    static synchronized void handOver(ExoPlayer player,
+            AdaptiveLoadControl load, String key, String url,
+            boolean videoSw, boolean swAudio,
+            String videoDecoder, String audioDecoder,
+            String audioMime) {
+        // Re-handing the SAME instance must not release it first
+        // and then store a dead player in the holder.
+        if (carryPlayer != player) releaseCarryLocked();
+        else if (carryMp != null) {
+            try { carryMp.release(); } catch (Exception ignored) { }
+            carryMp = null;
+        }
         carryPlayer = player;
         carryLoad = load;
         carryKey = key == null ? "" : key;
         carryUrl = url == null ? "" : url;
         carryVideoSw = videoSw;
         carrySwAudio = swAudio;
+        carryVideoDecoder = videoDecoder == null ? "" : videoDecoder;
+        carryAudioDecoder = audioDecoder == null ? "" : audioDecoder;
+        carryAudioMime = audioMime == null ? "" : audioMime;
+    }
+
+    /** Decoder names of the carried player (call before adopt). */
+    static synchronized String carryVideoDecoder() {
+        return carryVideoDecoder;
+    }
+    static synchronized String carryAudioDecoder() {
+        return carryAudioDecoder;
+    }
+    static synchronized String carryAudioMime() {
+        return carryAudioMime;
     }
 
     /** Decoder modes of the carried player (call before adopt). */
@@ -327,7 +364,11 @@ final class Learn {
      *  one-connection rule as the Media3 carry. */
     static synchronized void handOverMp(
             android.media.MediaPlayer player, String key, String url) {
-        releaseCarryLocked();
+        if (carryMp != player) releaseCarryLocked();
+        else if (carryPlayer != null) {
+            try { carryPlayer.release(); } catch (Exception ignored) { }
+            carryPlayer = null; carryLoad = null;
+        }
         carryMp = player;
         carryKey = key == null ? "" : key;
         carryUrl = url == null ? "" : url;
@@ -345,6 +386,9 @@ final class Learn {
         carryUrl = "";
         carryVideoSw = false;
         carrySwAudio = true;
+        carryVideoDecoder = "";
+        carryAudioDecoder = "";
+        carryAudioMime = "";
         return p;
     }
 
@@ -362,6 +406,9 @@ final class Learn {
         carryUrl = "";
         carryVideoSw = false;
         carrySwAudio = true;
+        carryVideoDecoder = "";
+        carryAudioDecoder = "";
+        carryAudioMime = "";
         return p;
     }
 
@@ -381,5 +428,8 @@ final class Learn {
         carryUrl = "";
         carryVideoSw = false;
         carrySwAudio = true;
+        carryVideoDecoder = "";
+        carryAudioDecoder = "";
+        carryAudioMime = "";
     }
 }

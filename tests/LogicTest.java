@@ -377,6 +377,13 @@ public final class LogicTest {
                 && !StartLogic.shouldMarkDead("silent audio")
                 && !StartLogic.shouldMarkDead("audio codec unsupported")
                 && !StartLogic.shouldMarkDead("player internal error"));
+        check("auto resume movies/episodes: point kept, floor/last-min/live dropped",
+                StartLogic.autoResumeMs(false, 1800000, 5400000) == 1800000
+                && StartLogic.autoResumeMs(false, 1800000, 0) == 1800000
+                && StartLogic.autoResumeMs(false, 5000, 5400000) == 0
+                && StartLogic.autoResumeMs(false, 5350000, 5400000) == 0
+                && StartLogic.autoResumeMs(true, 1800000, 5400000) == 0
+                && StartLogic.autoResumeMs(false, 0, 5400000) == 0);
         check("reconnect resume: live edge, VOD/Quran position kept",
                 StartLogic.reconnectResumeMs(true, 60000, 0) == 0
                 && StartLogic.reconnectResumeMs(false, 60000, 0) == 60000
@@ -1198,6 +1205,30 @@ public final class LogicTest {
                 && !StartLogic.disableMatroskaCues(false, false, 60000)
                 && StartLogic.disableMatroskaCues(false, true, 60000)
                 && !StartLogic.disableMatroskaCues(true, false, 0));
+        check("4K seek: cue index on first MKV seek, tolerance, patience",
+                StartLogic.seekNeedsCueIndex(false, false, true, false,
+                        600000, "http://h:80/movie/u/p/1.mkv")
+                && StartLogic.seekNeedsCueIndex(false, false, true,
+                        false, 600000, "http://h/movie/u/p/1.MKV?x=1")
+                && !StartLogic.seekNeedsCueIndex(false, false, false,
+                        false, 600000, "http://h/movie/u/p/1.mkv")
+                && !StartLogic.seekNeedsCueIndex(false, false, true,
+                        true, 600000, "http://h/movie/u/p/1.mkv")
+                && !StartLogic.seekNeedsCueIndex(false, false, true,
+                        false, 0, "http://h/movie/u/p/1.mkv")
+                && !StartLogic.seekNeedsCueIndex(false, false, true,
+                        false, 600000, "http://h/movie/u/p/1.mp4")
+                && !StartLogic.seekNeedsCueIndex(true, false, true,
+                        false, 600000, "http://h/live/u/p/1.mkv")
+                && StartLogic.seekToleranceUs(false) == 2_000_000L
+                && StartLogic.seekToleranceUs(true) == 0
+                && StartLogic.seekStallLimitMs(false) == 30000
+                && StartLogic.seekStallLimitMs(false)
+                        > StartLogic.stallLimitMs(false, true, false)
+                && StartLogic.shouldStartPlaybackMs(500, true, true,
+                        500, 2500)
+                && !StartLogic.shouldStartPlaybackMs(500, true, false,
+                        500, 2500));
         check("runtime recovery plain player runs at 1x, pick kept",
                 StartLogic.effectiveSpeed(1.5f, true) == 1f
                 && StartLogic.effectiveSpeed(1.5f, false) == 1.5f
@@ -1261,6 +1292,23 @@ public final class LogicTest {
                 && "start 1.4s".equals(StartLogic.startLabel("1.4s"))
                 && "".equals(StartLogic.startLabel(""))
                 && "".equals(StartLogic.startLabel(null)));
+        check("decoder name kept on same-item reuse, blank on rebuild/zap",
+                "OMX.allwinner.video.decoder.avc".equals(
+                        StartLogic.decoderNameAfterAttempt(
+                                "OMX.allwinner.video.decoder.avc",
+                                true, true))
+                && "".equals(StartLogic.decoderNameAfterAttempt(
+                        "OMX.allwinner.video.decoder.avc",
+                        false, true))
+                && "".equals(StartLogic.decoderNameAfterAttempt(
+                        "OMX.allwinner.video.decoder.avc",
+                        true, false))
+                && "".equals(StartLogic.decoderNameAfterAttempt(
+                        null, true, true))
+                && StartLogic.afrSwitchNeeded(7, 0)
+                && StartLogic.afrSwitchNeeded(7, 3)
+                && !StartLogic.afrSwitchNeeded(7, 7)
+                && !StartLogic.afrSwitchNeeded(0, 7));
         check("continue one series, episodes E01 E02 E03 collapse",
                 ScrollLogic.continueGroupKey(3, "a:3:11",
                         "a:2:99", "DOCTOR.S1.E03").equals(

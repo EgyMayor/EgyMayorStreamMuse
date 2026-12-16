@@ -202,6 +202,52 @@ final class StartLogic {
         return !live && pendingSeekMs <= 0;
     }
 
+    /** Matroska container by URL extension (query/fragment cut):
+     *  Xtream VOD URLs end .mkv, the cue-index decision needs it. */
+    static boolean isMatroskaUrl(String url) {
+        if (url == null) return false;
+        String u = url.toLowerCase(java.util.Locale.ROOT);
+        int q = u.indexOf('?'), h = u.indexOf('#');
+        int cut = q < 0 ? h : h < 0 ? q : Math.min(q, h);
+        if (cut >= 0) u = u.substring(0, cut);
+        return u.endsWith(".mkv") || u.endsWith(".mka")
+                || u.endsWith(".webm");
+    }
+
+    /** First user seek in a cue-less Matroska VOD: binary-search
+     *  seeking over HTTP is ~15-20 range probes on a 4K file, so
+     *  the seek buffers for seconds, the stall watchdog ladders
+     *  it, and only the rebuild (cues on, because pendingSeek>0)
+     *  seeks well — Ahmed 2026-12-16 "couldn't seek, after a
+     *  couple of tries could seek". Rebuild once WITH the cue
+     *  index at the seek target instead: fast start kept, first
+     *  seek pays one cue read, every later seek is indexed.
+     *  No-Range hosts cannot read cues, so they keep binary
+     *  search; seek to 0 needs no index. */
+    static boolean seekNeedsCueIndex(boolean live, boolean quran,
+            boolean cuesOff, boolean noRange, long targetMs,
+            String url) {
+        return !live && !quran && cuesOff && !noRange
+                && targetMs > 0 && isMatroskaUrl(url);
+    }
+
+    /** VOD/Quran seek tolerance: exact seek makes the 4K hardware
+     *  decoder decode-and-discard from the keyframe to the exact
+     *  frame (seconds on a weak box); landing on a sync frame
+     *  within 2s is instant and invisible for skip/scrub. Live
+     *  keeps exact (live-edge seeks are not user seeks). */
+    static long seekToleranceUs(boolean live) {
+        return live ? 0 : 2_000_000L;
+    }
+
+    /** A user seek buffering is not a stall: cue read / binary
+     *  search / 4K refill legitimately takes longer than the 12s
+     *  frozen-position limit, and laddering it cancels the seek
+     *  and burns a retry. Seek gets its own patience. */
+    static long seekStallLimitMs(boolean live) {
+        return live ? stallLimitMs(true, true, false) : 30000;
+    }
+
     static float nextSpeed(float speed) {
         return SPEEDS[Math.min(speedIndex(speed) + 1,
                 SPEEDS.length - 1)];
@@ -364,6 +410,19 @@ final class StartLogic {
 
     /** Position to resume after a drop: VOD/Quran keep position,
      *  live/radio rejoin at the live edge (0). */
+    /** Auto resume (Ahmed 2026-12-16: series/movies resume
+     *  automatically, no prompt): stored point wins unless it
+     *  is inside the 10 s save floor or the last minute
+     *  (finished in all but name — replaying the credits /
+     *  auto-nexting instantly is never the intent). Live
+     *  never resumes. Duration 0 = unknown, point kept. */
+    static long autoResumeMs(boolean live, long resumeMs,
+            long durMs) {
+        if (live || resumeMs <= 10_000) return 0;
+        if (durMs > 0 && resumeMs >= durMs - 60_000) return 0;
+        return resumeMs;
+    }
+
     static long reconnectResumeMs(boolean live, long posMs,
             long pendingMs) {
         if (live) return 0;
@@ -734,6 +793,20 @@ final class StartLogic {
     static boolean shouldStartPlaybackMs(long bufferedMs, boolean rebuffering,
             int startupMs, int rebufferThresholdMs) {
         return bufferedMs >= (rebuffering ? rebufferThresholdMs : startupMs);
+    }
+
+    /** After a user seek, resume at the startup threshold, not
+     *  the rebuffer one: 2.5s of 4K is ~8MB before the picture
+     *  moves, so the seek looked dead and got pressed again
+     *  (restarting the load). The cushion keeps filling behind
+     *  the picture; a genuine rebuffer after that still uses
+     *  the full threshold and grows the cushion. */
+    static boolean shouldStartPlaybackMs(long bufferedMs,
+            boolean rebuffering, boolean seekResume,
+            int startupMs, int rebufferThresholdMs) {
+        return shouldStartPlaybackMs(bufferedMs,
+                rebuffering && !seekResume,
+                startupMs, rebufferThresholdMs);
     }
 
     static boolean shouldContinueLoadingMs(long bufferedMs, int cushionMs,
@@ -1170,6 +1243,35 @@ final class StartLogic {
         if (name == null || name.length() == 0) return "—";
         String kind = decoderKind(name);
         return kind.length() == 0 ? name : name + " (" + kind + ")";
+    }
+
+    /** Decoder name across a new attempt: Media3 reuses the
+     *  same MediaCodec decoder on zap/retry when the format is
+     *  unchanged and then never refires decoder-initialized,
+     *  so clearing the name every attempt blanked the V/A
+     *  lines on exactly the flickering/retrying streams Ahmed
+     *  was inspecting. Same player + same item (retry) = same
+     *  decoder until analytics says otherwise; a rebuilt player
+     *  or a zap to another item starts blank (keeping it showed
+     *  the previous channel's decoder/codec on the new one until
+     *  init, and forever if the new one died first; the tracks
+     *  resolver refills the blank on zap). */
+    static String decoderNameAfterAttempt(String old,
+            boolean samePlayerInstance, boolean sameItem) {
+        return samePlayerInstance && sameItem && old != null
+                ? old : "";
+    }
+
+    /** AFR mode switch only when the pick is not already the
+     *  current mode: re-applying it on every tracks/size
+     *  callback re-triggers the HDMI mode change (blank/
+     *  flicker) mid-play. Compare against CURRENT, not the
+     *  last applied id: if the system dropped our forced mode
+     *  (focus/PiP/orientation), pick == applied but current
+     *  differs and the switch must run again. */
+    static boolean afrSwitchNeeded(int pickModeId,
+            int currentModeId) {
+        return pickModeId > 0 && pickModeId != currentModeId;
     }
 
     /** Start/response time for the top bar's FIRST line, beside

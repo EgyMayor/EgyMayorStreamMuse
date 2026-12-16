@@ -380,6 +380,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         stopPreview(true);
+        Learn.releaseCarry(); // held player must not leak
         Updater.onDestroy(this);
         super.onDestroy();
     }
@@ -395,7 +396,7 @@ public class MainActivity extends Activity {
         if (action == CacheLogic.TRIM_ALL) {
             episodeCache.clear();
             catsCache.clear(); catsTotalCache.clear();
-            stopPreview(false);
+            stopPreview(true); // memory pressure: free decoder too
         }
     }
 
@@ -855,6 +856,12 @@ public class MainActivity extends Activity {
     private int previewHttpCode; // Media3 HTTP status, 0 = none
     private int previewAttempt;
     private String previewEngine = ""; // engine actually previewing
+    // Decoder names from preview analytics, carried into
+    // fullscreen (init events never refire for the adopter).
+    private String previewVideoDecoder = "";
+    private String previewAudioDecoder = "";
+    private String previewAudioMime = "";
+    private String previewDecoderKey = ""; // item names belong to
     private int previewMpGen; // invalidates stale Built-in callbacks
     private boolean previewSwAudio = true; // decoder mode baked in
     private boolean previewPassthrough; // audio sink baked in
@@ -994,6 +1001,24 @@ public class MainActivity extends Activity {
     private void addPreviewListener(
             androidx.media3.exoplayer.ExoPlayer pl) {
         final int gen = ++previewPlayerGen;
+        pl.addAnalyticsListener(
+                new androidx.media3.exoplayer.analytics
+                        .AnalyticsListener() {
+            @Override public void onVideoDecoderInitialized(
+                    EventTime t, String name, long a, long b) {
+                if (gen == previewPlayerGen) {
+                    previewVideoDecoder = name;
+                    previewDecoderKey = previewKey;
+                }
+            }
+            @Override public void onAudioDecoderInitialized(
+                    EventTime t, String name, long a, long b) {
+                if (gen == previewPlayerGen) {
+                    previewAudioDecoder = name;
+                    previewDecoderKey = previewKey;
+                }
+            }
+        });
         pl.addListener(new androidx.media3.common.Player.Listener() {
             @Override public void onRenderedFirstFrame() {
                 if (gen == previewPlayerGen) {
@@ -1025,6 +1050,22 @@ public class MainActivity extends Activity {
                             StartLogic.targetBufferBytesFor(
                                     previewCushionMs, 0, true));
                 applyPreviewAspect();
+            }
+            @Override public void onTracksChanged(
+                    androidx.media3.common.Tracks tracks) {
+                if (gen != previewPlayerGen) return;
+                for (androidx.media3.common.Tracks.Group g
+                        : tracks.getGroups()) {
+                    if (g.getType() != androidx.media3.common.C
+                            .TRACK_TYPE_AUDIO) continue;
+                    for (int i = 0; i < g.length; i++)
+                        if (g.isTrackSelected(i)
+                                && g.getTrackFormat(i)
+                                        .sampleMimeType != null)
+                        { previewAudioMime = g.getTrackFormat(i)
+                                    .sampleMimeType;
+                          previewDecoderKey = previewKey; }
+                }
             }
             @Override public void onPlaybackStateChanged(int state) {
                 if (gen != previewPlayerGen) return;
@@ -1163,6 +1204,9 @@ public class MainActivity extends Activity {
         String url = Learn.carryUrl();
         boolean backVideoSw = Learn.carryVideoSw();
         boolean backSwAudio = Learn.carrySwAudio();
+        String backVDec = Learn.carryVideoDecoder();
+        String backADec = Learn.carryAudioDecoder();
+        String backAMime = Learn.carryAudioMime();
         androidx.media3.exoplayer.ExoPlayer back = Learn.adopt(key);
         if (back == null) return true;
         stopPreview(true); // any stale preview player goes first
@@ -1186,6 +1230,10 @@ public class MainActivity extends Activity {
                 StartLogic.targetBufferBytesFor(pc, 0, true));
         stampPreviewAnchor(back.getCurrentPosition());
         previewEngine = Learn.ENGINE_MEDIA3;
+        previewVideoDecoder = backVDec;
+        previewAudioDecoder = backADec;
+        previewAudioMime = backAMime;
+        previewDecoderKey = key;
         previewFmt = StartLogic.fmtForLiveUrl(url0(it),
                 store.setting("live_format", "TS only"), url,
                 previewFmt);
@@ -1211,6 +1259,15 @@ public class MainActivity extends Activity {
         previewRendered = back.getPlaybackState()
                 == androidx.media3.common.Player.STATE_READY
                 && vs.width > 0;
+        // State callbacks fired in fullscreen never refire for
+        // the returned player: seed ready/rebuffer, else the
+        // timeout black-suspect and rebuffer cushion grow
+        // read stale preview state until the next transition.
+        previewReady = back.getPlaybackState()
+                == androidx.media3.common.Player.STATE_READY;
+        previewInRebuffer = back.getPlaybackState()
+                == androidx.media3.common.Player.STATE_BUFFERING
+                && previewRendered;
         addPreviewListener(back);
         updatePreviewColumn();
         if (previewTitle != null) previewTitle.setText(
@@ -1364,11 +1421,17 @@ public class MainActivity extends Activity {
         try {
             previewPlayer.stop();
             previewPlayer.clearMediaItems();
+            if (previewSurface != null)
+                previewPlayer.clearVideoSurfaceView(previewSurface);
             if (release) {
                 previewPlayerGen++;
                 previewPlayer.release();
                 previewPlayer = null;
                 previewLoadControl = null;
+                previewVideoDecoder = "";
+                previewAudioDecoder = "";
+                previewAudioMime = "";
+                previewDecoderKey = "";
             }
         } catch (Exception ignored) { }
     }
@@ -1563,6 +1626,17 @@ public class MainActivity extends Activity {
             Posters.setPlaybackPaused(true); // stream first
             previewRendered = false;
             previewReady = false;
+            // Reused preview player, new channel: decoder names
+            // from the previous channel must not be carried
+            // into fullscreen if OK is pressed before the new
+            // decoder-init fires. Same-channel retry keeps them
+            // (decoder reuse never refires init).
+            if (!it.key().equals(previewDecoderKey)) {
+                previewVideoDecoder = "";
+                previewAudioDecoder = "";
+                previewAudioMime = "";
+                previewDecoderKey = it.key();
+            }
             previewDecoderSuspect = false;
             previewStartedAtMs = 0; previewStartPosMs = 0;
             applyPreviewAspect();
@@ -1688,6 +1762,14 @@ public class MainActivity extends Activity {
                                     previewCushionMs, 0, true));
                 if (previewSurface != null)
                     previewPlayer.setVideoSurfaceView(previewSurface);
+                // Stop + clear before the new channel, like
+                // fullscreen zap: reconfiguring the same
+                // hardware decoder in place across formats is
+                // the green/corrupt frame on switching media.
+                try {
+                    previewPlayer.stop();
+                    previewPlayer.clearMediaItems();
+                } catch (Exception ignored) { }
                 previewPlayer.setVolume(previewMuted ? 0f : 1f);
                 try { previewPlayer.setPlaybackSpeed(
                         StartLogic.initialSpeed()); }
@@ -1876,7 +1958,13 @@ public class MainActivity extends Activity {
         super.onPause();
         BugReport.clearListener(bugListener);
         saveUiState();
-        stopPreview(false); // backgrounded: no preview playback
+        // Release, not just stop: fullscreen (non-carry) or
+        // another app opens its decoder next, and a stopped
+        // preview player frees its hardware decoder only
+        // asynchronously beside it (green/black frames).
+        // Carry-over already nulled the fields, so the handed
+        // player is untouched. Resume rebuilds preview.
+        stopPreview(true);
     }
 
     private boolean uiStateRestored;
@@ -7078,19 +7166,12 @@ public class MainActivity extends Activity {
             Toast.makeText(this, choice + " player not found — using internal player",
                     Toast.LENGTH_LONG).show();
         }
-        // Resume prompt for movies/episodes.
-        long resume = (it.kind == 1 || it.kind == 3) ? store.resume(it.key()) : 0;
-        if (resume > 120_000 && store.settingBool("resume_prompt", true)) {
-            setItemsLoading(false, null);
-            String at = ScrollLogic.formatClockMs(resume);
-            Ui.dialog(this).setTitle(it.name)
-                    .setItems(new String[]{"▶ Continue from " + at, "↺ Start over"},
-                            (d, w) -> {
-                                if (w == 1) store.setResume(it.key(), 0, 0);
-                                playInternal(it, siblings);
-                            }).show();
-            return;
-        }
+        // Auto resume (Ahmed): movies/episodes always continue
+        // from the stored point, no prompt. Player applies it
+        // as the initial position; start over is long-select
+        // "Play from start" / player MENU. Every entry funnels
+        // here: catalogue, search, favourites, Continue,
+        // seasons Continue button, episode rows.
         playInternal(it, siblings);
       } catch (Exception e) {
         playError("Could not play " + it.name, e);
@@ -7137,6 +7218,13 @@ public class MainActivity extends Activity {
         Intent i = new Intent(Intent.ACTION_VIEW);
         i.setDataAndType(android.net.Uri.parse(url), "video/*");
         i.putExtra("title", it.name);
+        // Auto resume in external players too (MX/VLC honour
+        // the "position" ms extra; others ignore it).
+        if (it.kind != 0) {
+            long pos = StartLogic.autoResumeMs(false,
+                    store.resume(it.key()), store.duration(it.key()));
+            if (pos > 0) i.putExtra("position", (int) pos);
+        }
         if ("Custom".equals(choice)) {
             String pkg = store.setting("ext_player_pkg", "");
             if (pkg.isEmpty()) return false;
@@ -7236,7 +7324,9 @@ public class MainActivity extends Activity {
         if (StartLogic.carryPreviewToFullscreen(
                 previewPlayer != null, previewKey, it.key())) {
             Learn.handOver(previewPlayer, previewLoadControl, it.key(),
-                    previewUrl, previewVideoSw, previewSwAudio);
+                    previewUrl, previewVideoSw, previewSwAudio,
+                    previewVideoDecoder, previewAudioDecoder,
+                    previewAudioMime);
             i.putExtra("carryKey", it.key());
             previewPlayerGen++; // preview listener goes inert
             previewPlayer = null; previewLoadControl = null;
@@ -7289,6 +7379,9 @@ public class MainActivity extends Activity {
             expectPlayerReturn = false;
             String backUrl = Learn.carryUrl();
             boolean backSwAudio = Learn.carrySwAudio();
+            String backVDec = Learn.carryVideoDecoder();
+            String backADec = Learn.carryAudioDecoder();
+            String backAMime = Learn.carryAudioMime();
             androidx.media3.exoplayer.ExoPlayer back =
                     Learn.adopt(it.key());
             android.media.MediaPlayer backMp = back == null
@@ -7296,6 +7389,10 @@ public class MainActivity extends Activity {
             if (back != null) {
                 previewPlayer = back;
                 previewEngine = Learn.ENGINE_MEDIA3;
+                previewVideoDecoder = backVDec;
+                previewAudioDecoder = backADec;
+                previewAudioMime = backAMime;
+                previewDecoderKey = it.key();
                 previewSwAudio = backSwAudio;
                 previewAudioFlip = backSwAudio
                         != StartLogic.swAudioFor(false,
@@ -8033,7 +8130,7 @@ public class MainActivity extends Activity {
             "Players per type: Live " + playerChoiceFor(0)
                     + " · Movies " + playerChoiceFor(1)
                     + " · Series " + playerChoiceFor(2),
-            "Resume prompt: " + (store.settingBool("resume_prompt", true) ? "On" : "Off"),
+            "Resume prompt (Quran): " + (store.settingBool("resume_prompt", true) ? "On" : "Off"),
             "Home & layout: " + (store.settingBool("dashboard", false) ? "Dashboard" : "Lists")
                     + " · " + store.setting("layout", "Grid"),
             "Background: daily update " + (store.settingBool("daily_update", false) ? "On" : "Off")
@@ -8720,6 +8817,11 @@ public class MainActivity extends Activity {
             Runnable beforePlay, Runnable afterChange) {
         java.util.List<String> opts = new ArrayList<>();
         opts.add(it.kind == 2 ? "▶ Open series" : "▶ Play");
+        // Auto resume is the default press; start over lives
+        // here (movie/episode with a stored point), same as
+        // Quran's long menu.
+        if (it.kind != 0 && store.resume(it.key()) > 0)
+            opts.add("↺ Play from start");
         opts.add(store.favs.contains(it.key()) ? "Remove from favourites" : "★ Add to favourites");
         // Series always offered: its Continue rows are episodes,
         // so presence cannot be known from the series key alone.
@@ -8739,6 +8841,15 @@ public class MainActivity extends Activity {
                 .setItems(opts.toArray(new String[0]), (d, w) -> {
                     String o = opts.get(w);
                     if (o.startsWith("▶")) {
+                        if (siblings != null) {
+                            if (beforePlay != null) beforePlay.run();
+                            play(it, siblings);
+                        } else {
+                            int idx = shown.indexOf(it);
+                            open(it, baseOffset + Math.max(0, idx));
+                        }
+                    } else if (o.contains("from start")) {
+                        store.setResume(it.key(), 0, 0);
                         if (siblings != null) {
                             if (beforePlay != null) beforePlay.run();
                             play(it, siblings);
@@ -8853,6 +8964,11 @@ public class MainActivity extends Activity {
         Intent i = new Intent(Intent.ACTION_VIEW);
         i.setDataAndType(android.net.Uri.parse(url), "video/*");
         i.putExtra("title", it.name);
+        if (it.kind != 0) {
+            long pos = StartLogic.autoResumeMs(false,
+                    store.resume(it.key()), store.duration(it.key()));
+            if (pos > 0) i.putExtra("position", (int) pos);
+        }
         try {
             startActivity(Intent.createChooser(i, "Play with"));
             expectPlayerReturn = it.kind == 0;
