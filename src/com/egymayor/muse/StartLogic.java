@@ -1016,22 +1016,86 @@ final class StartLogic {
     }
 
     /** Form order for a list type: preferred first, then the
-     *  other forms, bare (no extension) last. "Only" has one
-     *  form: only means only, preview exactly as fullscreen.
-     *  Initial + exactly 3 retries can try all four forms. */
-    private static String[] liveFormExts(String liveFormat) {
+     *  other forms, bare (no extension) last. "Only" starts
+     *  and normally retries ONLY the picked form (nextStreamFmt
+     *  is gated); indices past 0 are the proven-bad-form
+     *  rescue order (nextRescueFmt), never a normal retry.
+     *  TS only on a series episode dead-ended exactly there
+     *  (Ahmed video 2026-12-16): panel does not serve series
+     *  as .ts, Built-in error -38/0, Media3
+     *  ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED, and "only"
+     *  blocked the original container, so both UA retries and
+     *  the reconnect repeated the same dead .ts form.
+     *  Rescue order: movies/series go straight to the
+     *  original container ("" = .mkv/.mp4 as given, the form
+     *  that played before list type covered VOD); live goes
+     *  to the other stream forms, bare last. */
+    private static String[] liveFormExts(String liveFormat,
+            boolean live) {
         if ("HLS only".equals(liveFormat))
-            return new String[]{".m3u8"};
+            return live ? new String[]{".m3u8", ".ts", ".mpeg", ""}
+                    : new String[]{".m3u8", "", ".ts", ".mpeg"};
         if ("MPEG only".equals(liveFormat))
-            return new String[]{".mpeg"};
+            return live ? new String[]{".mpeg", ".ts", ".m3u8", ""}
+                    : new String[]{".mpeg", "", ".ts", ".m3u8"};
         if ("TS only".equals(liveFormat))
-            return new String[]{".ts"};
+            return live ? new String[]{".ts", ".m3u8", ".mpeg", ""}
+                    : new String[]{".ts", "", ".m3u8", ".mpeg"};
+        // "First" on movies/series: original container SECOND,
+        // not last. TS first movie on Built-in died before the
+        // original was reached: TS -> HLS -> MPEG burned all
+        // 3 retries on forms the panel does not serve for VOD
+        // (or Built-in cannot parse), original never tried
+        // (Ahmed 2026-12-16). Live keeps bare last: there is
+        // no original container, only stream forms.
         if ("HLS first".equals(liveFormat))
-            return new String[]{".m3u8", ".ts", ".mpeg", ""};
+            return live ? new String[]{".m3u8", ".ts", ".mpeg", ""}
+                    : new String[]{".m3u8", "", ".ts", ".mpeg"};
         if ("MPEG first".equals(liveFormat))
-            return new String[]{".mpeg", ".ts", ".m3u8", ""};
+            return live ? new String[]{".mpeg", ".ts", ".m3u8", ""}
+                    : new String[]{".mpeg", "", ".ts", ".m3u8"};
         // TS first, and unknown/null (old behaviour).
-        return new String[]{".ts", ".m3u8", ".mpeg", ""};
+        return live ? new String[]{".ts", ".m3u8", ".mpeg", ""}
+                : new String[]{".ts", "", ".m3u8", ".mpeg"};
+    }
+
+    /** Extension token of form fmt in this list type's order
+     *  ("" = bare live / original VOD container). Learned form
+     *  is stored as this token, never as the raw index: the
+     *  index meaning changes with the list type (TS only
+     *  rescue 1 = original container for a series, TS first
+     *  1 = HLS), so a learned index read back after Ahmed
+     *  changed List type started the opposite form. */
+    static String formExt(String format, int fmt, boolean live) {
+        String[] exts = liveFormExts(format, live);
+        int i = fmt < 0 ? 0 : fmt >= exts.length ? exts.length - 1 : fmt;
+        return exts[i];
+    }
+
+    /** Index of a learned extension token in the CURRENT
+     *  list type's order, or -1. */
+    static int fmtForExt(String format, String ext, boolean live) {
+        if (ext == null) return -1;
+        String[] exts = liveFormExts(format, live);
+        for (int i = 0; i < exts.length; i++)
+            if (exts[i].equals(ext)) return i;
+        return -1;
+    }
+
+    /** Catch-up / timeshift address: a live channel archive,
+     *  served as .ts. It plays with live=false (seek bar, no
+     *  resume), but its form family is LIVE: the VOD order
+     *  read the channel's learned live index as a different
+     *  form (learned .mpeg = 2, VOD 2 = .m3u8 timeshift 404)
+     *  and learning catch-up overwrote the live form. */
+    static boolean isTimeshiftUrl(String url) {
+        return url != null && url.toLowerCase(java.util.Locale.US)
+                .contains("/timeshift/");
+    }
+
+    /** Form family for a URL: live, or catch-up archive. */
+    static boolean formLive(boolean live, String url) {
+        return live || isTimeshiftUrl(url);
     }
 
     /** Live URL in the form the list-type setting asks for. */
@@ -1042,10 +1106,11 @@ final class StartLogic {
     /** URL in the form the one List type setting asks for,
      *  Live, Movies and Series alike (Ahmed 2026-12-16: use
      *  for all). fmt = index into the form order (0 preferred);
-     *  "first" then tries the other forms, last form is bare
-     *  for live and the ORIGINAL container (.mkv/.mp4/...) for
-     *  movies/series, so a "first" setting can always land
-     *  back on the file as given within the 3 retries.
+     *  "first" then tries the ORIGINAL container
+     *  (.mkv/.mp4/...) second for movies/series (bare last
+     *  for live), so a "first" setting lands back on the
+     *  file as given on retry 1, not after HLS+MPEG burned
+     *  the whole budget (Built-in TS first movie dead).
      *  Query string (panel token) is preserved.
      *  Where not applicable the URL is left as given:
      *  live with no known extension (direct M3U channel), and
@@ -1078,15 +1143,35 @@ final class StartLogic {
                 origExt = base.substring(dot);
             } else stem = base;
         }
-        String[] exts = liveFormExts(format);
+        String[] exts = liveFormExts(format, live);
         int i = fmt < 0 ? 0 : fmt >= exts.length ? exts.length - 1 : fmt;
         String ext = exts[i];
         if (!live && ext.isEmpty()) ext = origExt;
         return stem + ext + query;
     }
 
-    /** Next untried form for any type (see nextLiveFmt). */
+    /** Next untried form for any type (see nextLiveFmt).
+     *  Normal retries: "only" means only, no form flip. */
     static int nextStreamFmt(String url, String format,
+            int currentFmt, boolean[] tried, boolean live) {
+        if (!liveAltAllowed(format)) {
+            if (tried != null && currentFmt >= 0
+                    && currentFmt < tried.length)
+                tried[currentFmt] = true;
+            return -1;
+        }
+        return nextRescueFmt(url, format, currentFmt, tried, live);
+    }
+
+    /** Next untried form when the current form is PROVEN bad
+     *  (container parsing failure, Built-in -38 on a forced
+     *  form, HTTP 404 on a forced form, malformed manifest):
+     *  even an "only" list type escapes, in rescue order,
+     *  inside the same exact 3 retries. Repeating a form the
+     *  server demonstrably does not serve (series .ts) with a
+     *  new player name cannot play; the original container
+     *  can. Same engine, never an auto-switch. */
+    static int nextRescueFmt(String url, String format,
             int currentFmt, boolean[] tried, boolean live) {
         if (tried == null || tried.length < 4) return -1;
         if (currentFmt >= 0 && currentFmt < 4)
@@ -1129,10 +1214,23 @@ final class StartLogic {
         return nextStreamFmt(url, liveFormat, currentFmt, tried, true);
     }
 
-    /** Index of the HLS form in this list type's order, or
-     *  -1 (HLS only / TS only / MPEG only have no alternate). */
+    /** True when the picked form rewrites the URL as given:
+     *  a failure on it can be the form's fault, so escaping
+     *  to another form is a material change. False when the
+     *  form IS the URL as given (nothing to escape to). */
+    static boolean forcedFormDiffers(String url, String format,
+            int fmt, boolean live) {
+        return url != null
+                && !streamVariant(url, format, fmt, live).equals(url);
+    }
+
+    /** Index of the HLS form in this list type's order. */
     static int hlsFmtIndex(String liveFormat) {
-        String[] exts = liveFormExts(liveFormat);
+        return hlsFmtIndex(liveFormat, true);
+    }
+
+    static int hlsFmtIndex(String liveFormat, boolean live) {
+        String[] exts = liveFormExts(liveFormat, live);
         for (int i = 0; i < exts.length; i++)
             if (".m3u8".equals(exts[i])) return i;
         return -1;
@@ -1418,6 +1516,25 @@ final class StartLogic {
                         .equals(errorCodeName);
     }
 
+    /** Container itself unparseable/unsupported (3001/3003,
+     *  manifest unsupported 3004): the bytes served for this
+     *  URL form are not that form -- e.g. series episode
+     *  forced to .ts by TS only, panel serves no TS for VOD
+     *  (Ahmed video 2026-12-16, dead after 3 retries on
+     *  Media3, UA retries on the same .ts). The form is
+     *  proven bad; escape it (nextRescueFmt) before any UA
+     *  rotation, which cannot change the bytes. Manifest
+     *  malformed (3002) keeps its own handling above. */
+    static boolean isContainerParsingFailure(int errorCode,
+            String errorCodeName) {
+        if (errorCode == 3001 || errorCode == 3003
+                || errorCode == 3004) return true;
+        return errorCodeName != null
+                && (errorCodeName.contains("PARSING_CONTAINER")
+                    || errorCodeName.equals(
+                        "ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED"));
+    }
+
     // Audio rescue steps, in order, inside the 3 retries.
     // Each changes one material audio thing; form/UA never
     // runs while an audio step remains.
@@ -1487,16 +1604,39 @@ final class StartLogic {
         return "Built-in".equals(engine) ? "Media3" : "Built-in";
     }
 
-    /** Channel cap to claim in our AudioCapabilities: the
-     *  DEVICE's real maximum, never a blanket 8. Claiming 8
-     *  on a stereo box made the sink open a 5.1/7.1
-     *  AudioTrack for surround movies, which the box rejects
-     *  (ERROR_CODE_AUDIO_TRACK_INIT_FAILED) instead of
-     *  downmixing to what it can play. Unknown (<=0) = stereo,
-     *  the safe floor every box opens. */
-    static int audioMaxChannels(int deviceMax) {
+    /** Channel cap to claim in our AudioCapabilities.
+     *  Passthrough OFF (decoded PCM): stereo, always. The
+     *  "device-true" cap was not true: on Android 9
+     *  AudioCapabilities.getCapabilities reads the HDMI plug
+     *  intent, whose MAX_CHANNEL_COUNT defaults to 10 when
+     *  absent (verified in shipped Media3 1.8.1), so a TV
+     *  reporting 8 made the sink open a 5.1/7.1 LPCM
+     *  AudioTrack the box rejects --
+     *  ERROR_CODE_AUDIO_TRACK_INIT_FAILED, retry 1/3
+     *  "without tunneling/passthrough", same surround track
+     *  re-opened (Ahmed screenshot 2026-12-16). Surround PCM
+     *  now downmixes to stereo in the sink, like Built-in
+     *  on a stereo TV; encoded surround is the passthrough
+     *  setting's job. Passthrough ON: device cap (clamped
+     *  2..8, unknown = stereo) for the encoded track. */
+    static int audioMaxChannels(int deviceMax,
+            boolean passthrough) {
+        if (!passthrough) return 2;
         if (deviceMax <= 0) return 2;
         return deviceMax < 2 ? 2 : deviceMax > 8 ? 8 : deviceMax;
+    }
+
+    /** Built-in (MediaPlayer) error on a FORCED form before
+     *  it ever became ready: the form is suspect whatever
+     *  the code -- -38, but also 1/UNKNOWN with -1004 (IO),
+     *  -1007 (malformed), -1010 (unsupported) when the panel
+     *  does not serve a movie as .ts. Only -38 escaped, so
+     *  TS first movies burned UA/reconnect retries on the
+     *  same dead form and died (Ahmed 2026-12-16). Error
+     *  after ready on the URL as given proves nothing. */
+    static boolean builtInFormSuspect(int what,
+            boolean readyOnce, boolean forcedDiffers) {
+        return forcedDiffers && (!readyOnce || what == -38);
     }
 
     /** Mime to query platform decoders with when the stream

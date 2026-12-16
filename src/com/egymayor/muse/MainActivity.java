@@ -872,10 +872,12 @@ public class MainActivity extends Activity {
     private boolean previewBuiltVideoSw; // mode baked into previewPlayer
     private boolean previewDecoderSuspect; // HW decoder failed/black
     private boolean previewAudioSuspect; // audio decoder rejected stream
+    private boolean previewAudioTrackSuspect; // AudioTrack rejected
     private boolean previewAudioFlip; // this channel: flipped audio mode
     private boolean previewTunnelingOff; // this channel: tunneling failed
     private boolean previewPassthroughOff; // passthrough sink failed
     private boolean previewManifestMalformed; // current form proven bad
+    private boolean previewContainerBad; // form bytes unparseable
     private boolean previewFormBad; // alt form malformed, never again
     private boolean previewReady; // READY but no frame = black suspect
     private long previewStartedAtMs; // old-scene drift anchor
@@ -985,10 +987,12 @@ public class MainActivity extends Activity {
             for (int k = 0; k < 4; k++) previewFmtTried[k] = false;
             previewDecoderSuspect = false;
             previewAudioSuspect = false;
+            previewAudioTrackSuspect = false;
             previewAudioFlip = false;
             previewTunnelingOff = false;
             previewPassthroughOff = false;
             previewManifestMalformed = false;
+            previewContainerBad = false;
             previewFormBad = false;
             previewReady = false;
         }
@@ -997,7 +1001,8 @@ public class MainActivity extends Activity {
         previewScheduledKey = "";
         // Same learned form fullscreen would start with (0/1/2);
         // the list-type setting itself is applied in playPreviewUrl.
-        int lf = Learn.learnedFmt(store, it.key());
+        int lf = Learn.learnedFmt(store, it.key(),
+                store.setting("live_format", "TS only"), true);
         previewFmt = lf >= 0 && lf <= 3 ? lf : 0;
         updatePreviewColumn();
         if (previewTitle != null)
@@ -1044,7 +1049,9 @@ public class MainActivity extends Activity {
                     // next preview/fullscreen starts on the winner.
                     if (previewItem != null)
                         Learn.rememberFmt(store, previewItem.key(),
-                                previewFmt);
+                                store.setting("live_format",
+                                        "TS only"),
+                                previewFmt, true);
                 }
             }
             @Override public void onVideoSizeChanged(
@@ -1129,8 +1136,14 @@ public class MainActivity extends Activity {
                 previewAudioSuspect = StartLogic.audioDecoderFailure(
                         e.errorCode, e.getErrorCodeName(),
                         cause.toString());
+                previewAudioTrackSuspect =
+                        StartLogic.isAudioTrackFailure(
+                                e.errorCode, e.getErrorCodeName());
                 previewManifestMalformed = StartLogic
                         .isManifestMalformed(e.errorCode,
+                                e.getErrorCodeName());
+                previewContainerBad = StartLogic
+                        .isContainerParsingFailure(e.errorCode,
                                 e.getErrorCodeName());
                 ui.removeCallbacks(previewTimeout);
                 previewFailed();
@@ -1175,6 +1188,18 @@ public class MainActivity extends Activity {
             previewClickKey = key;
             previewScheduledKey = "";
             previewRetries = 0;
+            // Same reset as the Media3 hand-back: stale form
+            // flags from before fullscreen (tried forms,
+            // malformed/container-bad, HTTP code) must not
+            // steer the returned preview's first retry.
+            for (int k = 0; k < 4; k++) previewFmtTried[k] = false;
+            previewManifestMalformed = false;
+            previewContainerBad = false;
+            previewFormBad = false;
+            previewDecoderSuspect = false;
+            previewAudioSuspect = false;
+            previewAudioTrackSuspect = false;
+            previewHttpCode = 0;
             previewVideoW = backMp.getVideoWidth();
             previewVideoH = backMp.getVideoHeight();
             boolean playing = false;
@@ -1260,9 +1285,12 @@ public class MainActivity extends Activity {
         previewAudioFlip = backSwAudio != StartLogic.swAudioFor(false,
                 store.setting("decoder", StartLogic.DECODER_AUTO));
         previewAudioSuspect = false;
+        previewAudioTrackSuspect = false;
         previewPassthroughOff = backPassthroughOff;
         previewManifestMalformed = false;
+        previewContainerBad = false;
         previewFormBad = false;
+        previewHttpCode = 0;
         previewPassthrough = store.settingBool("passthrough", false)
                 && !previewPassthroughOff;
         previewVideoSw = StartLogic.videoSwFor(
@@ -1518,7 +1546,8 @@ public class MainActivity extends Activity {
                 ui.removeCallbacks(previewTimeout);
                 if (previewItem != null)
                     Learn.rememberFmt(store, previewItem.key(),
-                            previewFmt);
+                            store.setting("live_format", "TS only"),
+                            previewFmt, true);
                 checkPreviewBuiltInAudio();
             } else if (what == android.media.MediaPlayer
                     .MEDIA_INFO_BUFFERING_START) {
@@ -1549,6 +1578,17 @@ public class MainActivity extends Activity {
         mp.setOnErrorListener((p, what, extra) -> {
             if (gen != previewMpGen || previewMp == null) return true;
             ui.removeCallbacks(previewTimeout);
+            // Error on a forced form before a frame showed:
+            // form suspect whatever the code (same rule as
+            // fullscreen; only -38 escaped before).
+            previewContainerBad = previewItem != null
+                    && StartLogic.builtInFormSuspect(what,
+                            previewRendered,
+                            StartLogic.forcedFormDiffers(
+                                    url0(previewItem),
+                                    store.setting("live_format",
+                                            "TS only"),
+                                    previewFmt, true));
             previewFailed();
             return true;
         });
@@ -1624,7 +1664,8 @@ public class MainActivity extends Activity {
                         .VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF);
         Ui.applyMedia3TrackPrefs(previewPlayer, audio, text,
                 store.settingBool("tunneling", true)
-                        && !previewTunnelingOff,
+                        && !previewTunnelingOff
+                        && !Learn.tunnelingBroken(store),
                 StartLogic.initialSpeed(), previewSwAudio);
     }
 
@@ -1913,11 +1954,27 @@ public class MainActivity extends Activity {
             } else {
                 // Non-HLS malformed manifest: HLS is the same
                 // manifest, mark it tried, keep this form.
-                int hi = StartLogic.hlsFmtIndex(lf);
+                int hi = StartLogic.hlsFmtIndex(lf, true);
                 if (hi >= 0) previewFmtTried[hi] = true;
+                // "Only": forced form served a manifest, escape
+                // to the rescue form on this retry.
+                if (!StartLogic.liveAltAllowed(lf)) {
+                    int k = StartLogic.nextRescueFmt(raw, lf,
+                            previewFmt, previewFmtTried, true);
+                    if (k >= 0) previewFmt = k;
+                }
                 skipForm = true;
             }
         }
+        // Proven-bad form (container parsing, Built-in -38 on
+        // a forced form, HTTP 404 on a forced form): escape
+        // even under "only", same as fullscreen -- repeating
+        // the dead form cannot play.
+        boolean rescueForm = previewContainerBad
+                || (previewHttpCode == 404
+                    && StartLogic.forcedFormDiffers(raw, lf,
+                            previewFmt, true));
+        previewContainerBad = false;
         // Hardware video decoder failed/black on this channel:
         // first retry rebuilds preview on software video decoder
         // (same engine, counts in the 3), remembered per channel
@@ -1927,7 +1984,8 @@ public class MainActivity extends Activity {
         // before software video / audio flip. AudioTrack
         // failure is not a form problem.
         boolean sinkSuspect = (store.settingBool("tunneling", true)
-                        && !previewTunnelingOff)
+                        && !previewTunnelingOff
+                        && !Learn.tunnelingBroken(store))
                 || (store.settingBool("passthrough", false)
                         && !previewPassthroughOff);
         boolean tunnelingFallback = (previewDecoderSuspect
@@ -1938,6 +1996,12 @@ public class MainActivity extends Activity {
         if (tunnelingFallback) {
             previewTunnelingOff = true;
             previewPassthroughOff = true;
+            // AudioTrack rejected, tunneling on, passthrough
+            // off: this box cannot tunnel, learn device-wide
+            // (same rule as fullscreen).
+            if (previewAudioTrackSuspect
+                    && !store.settingBool("passthrough", false))
+                Learn.rememberTunnelingBroken(store);
         }
         boolean decoderFallback = previewDecoderSuspect
                 && !tunnelingFallback
@@ -1959,6 +2023,7 @@ public class MainActivity extends Activity {
                 && !tunnelingFallback
                 && Learn.ENGINE_MEDIA3.equals(previewEngine);
         previewAudioSuspect = false;
+        previewAudioTrackSuspect = false;
         if (audioFallback) previewAudioFlip = true;
         // TS/HLS/MPEG first: retries try the other forms in
         // order (TS -> HLS -> MPEG -> bare), same engine,
@@ -1968,17 +2033,23 @@ public class MainActivity extends Activity {
         // trap as fullscreen UA retries, Ahmed 2026-12-16).
         if (!decoderFallback && !audioFallback
                 && !tunnelingFallback && !skipForm && !previewFormBad
-                && StartLogic.liveAltAllowed(lf)) {
-            int nf = StartLogic.nextLiveFmt(raw, lf,
-                    previewFmt, previewFmtTried);
+                && (StartLogic.liveAltAllowed(lf) || rescueForm)) {
+            int nf = rescueForm
+                    ? StartLogic.nextRescueFmt(raw, lf,
+                            previewFmt, previewFmtTried, true)
+                    : StartLogic.nextLiveFmt(raw, lf,
+                            previewFmt, previewFmtTried);
             if (nf >= 0) previewFmt = nf;
-            else {
+            else if (StartLogic.liveAltAllowed(lf)) {
                 previewFmt = 0;
                 previewFormBad = true;
             }
+            // Rescue exhausted under "only": stay on the last
+            // rescue form, never revert to the proven-bad one.
         } else if (!decoderFallback && !audioFallback
                 && !tunnelingFallback && previewFmt != 0
-                && previewFormBad) {
+                && previewFormBad
+                && StartLogic.liveAltAllowed(lf)) {
             previewFmt = 0;
         }
         previewRetries++;
@@ -7471,7 +7542,9 @@ public class MainActivity extends Activity {
     private String externalUrl(Item it) {
         String url = it.url != null && it.url.length() > 0 ? it.url
                 : new Api(accountFor(it)).streamUrl(it);
-        int lf = Learn.learnedFmt(store, it.key());
+        int lf = Learn.learnedFmt(store, it.key(),
+                store.setting("live_format", "TS only"),
+                it.kind == 0);
         return StartLogic.streamVariant(url,
                 store.setting("live_format", "TS only"),
                 lf >= 0 && lf <= 3 ? lf : 0, it.kind == 0);
@@ -7667,8 +7740,10 @@ public class MainActivity extends Activity {
                                 store.setting("decoder",
                                         StartLogic.DECODER_AUTO));
                 previewAudioSuspect = false;
+                previewAudioTrackSuspect = false;
                 previewPassthroughOff = backPassthroughOff2;
                 previewManifestMalformed = false;
+                previewContainerBad = false;
                 previewFormBad = false;
                 previewPassthrough =
                         store.settingBool("passthrough", false)
@@ -7689,6 +7764,12 @@ public class MainActivity extends Activity {
             } else if (backMp != null) {
                 previewMp = backMp;
                 previewEngine = Learn.ENGINE_BUILTIN;
+                for (int k = 0; k < 4; k++)
+                    previewFmtTried[k] = false;
+                previewManifestMalformed = false;
+                previewContainerBad = false;
+                previewFormBad = false;
+                previewHttpCode = 0;
                 previewItem = it;
                 previewKey = it.key();
                 previewUrl = backUrl;
@@ -8411,7 +8492,9 @@ public class MainActivity extends Activity {
             "Unhide all categories",
             "Audio passthrough (AC3/DTS to TV/AVR): " + (store.settingBool("passthrough", false) ? "On" : "Off"),
             "Match screen refresh rate (AFR): " + (store.settingBool("afr", true) ? "On" : "Off"),
-            "Tunneling (smoother live/4K): " + (store.settingBool("tunneling", true) ? "On" : "Off"),
+            "Tunneling (smoother live/4K): " + (!store.settingBool("tunneling", true) ? "Off"
+                    : Learn.tunnelingBroken(store)
+                        ? "Off on this box (tap to retry)" : "On"),
             "Clear watch history",
             "Clear favourites",
             "About EgyMayorStreamMuse",
@@ -8582,8 +8665,7 @@ public class MainActivity extends Activity {
                                     "Buffer is automatic: fast start, cushion adapts per channel",
                                     Toast.LENGTH_SHORT).show();
                             break;
-                        case 3: pickSetting("Stream format (Live/Movies/Series)", "live_format",
-                                StartLogic.LIVE_FORMAT_VALUES); break;
+                        case 3: pickListTypeSetting(); break;
                         case 4: pickSetting("Preferred audio language", "audio_lang",
                                 new String[]{"ar", "en", "fr", "tr", "hi", "ur"}); break;
                         case 5: pickSetting("Preferred subtitle language", "text_lang",
@@ -8621,7 +8703,15 @@ public class MainActivity extends Activity {
                             store.setSettingBool("afr", !store.settingBool("afr", true));
                             settingsDialog(); break;
                         case 19:
-                            store.setSettingBool("tunneling", !store.settingBool("tunneling", true));
+                            // Learned broken on this box: tap
+                            // retries tunneling (clears learned).
+                            if (Learn.tunnelingBroken(store)
+                                    && store.settingBool(
+                                            "tunneling", true))
+                                Learn.clearTunnelingBroken(store);
+                            else store.setSettingBool("tunneling",
+                                    !store.settingBool(
+                                            "tunneling", true));
                             settingsDialog(); break;
                         case 20:
                             Ui.confirm(this, "Clear watch history?",
@@ -9085,6 +9175,20 @@ public class MainActivity extends Activity {
                     Ui.applyTheme(ThemeLogic.name(w));
                     Toast.makeText(this, "Theme colour: "
                             + ThemeLogic.name(w), Toast.LENGTH_SHORT).show();
+                    settingsDialog();
+                }));
+    }
+
+    /** Settings List type: same labels as the player menu
+     *  (TS / HLS (M3U) / MPEG / ... first); raw stored values
+     *  ("TS only") were shown here, a different name for the
+     *  same setting on the duplicate surface. */
+    private void pickListTypeSetting() {
+        Ui.showCyclic(Ui.dialog(this)
+                .setTitle("Stream format (Live/Movies/Series)")
+                .setItems(StartLogic.LIVE_FORMAT_LABELS, (d, w) -> {
+                    store.setSetting("live_format",
+                            StartLogic.LIVE_FORMAT_VALUES[w]);
                     settingsDialog();
                 }));
     }

@@ -64,14 +64,26 @@ final class Learn {
     }
 
     // ---- URL form + User-Agent --------------------------------------
-    /** Winning format index for an item; -1 when unknown. */
-    static int learnedFmt(Store st, String key) {
-        try { return Integer.parseInt(st.setting("learn_fmt_" + san(key), "-1")); }
+    /** Winning form for an item as an index into the CURRENT
+     *  list type's order; -1 when unknown. Stored as the
+     *  extension token ("ext:.ts", "ext:" = bare/original):
+     *  a raw index changes meaning when Ahmed changes List
+     *  type. Legacy numeric values (pre-token) are read as an
+     *  index into the current order once and rewritten as a
+     *  token on the next proven play. */
+    static int learnedFmt(Store st, String key, String format,
+            boolean live) {
+        String v = st.setting("learn_fmt_" + san(key), "");
+        if (v.startsWith("ext:"))
+            return StartLogic.fmtForExt(format, v.substring(4), live);
+        try { return Integer.parseInt(v); }
         catch (Exception e) { return -1; }
     }
 
-    static void rememberFmt(Store st, String key, int fmtIdx) {
-        st.setSetting("learn_fmt_" + san(key), Integer.toString(fmtIdx));
+    static void rememberFmt(Store st, String key, String format,
+            int fmtIdx, boolean live) {
+        st.setSetting("learn_fmt_" + san(key),
+                "ext:" + StartLogic.formExt(format, fmtIdx, live));
     }
 
     /** Winning UA index for a host; -1 when unknown. */
@@ -112,6 +124,26 @@ final class Learn {
     static void rememberVideoSw(Store st, String key) {
         if (key != null && key.length() > 0)
             st.setSetting("learn_videosw_" + san(key), "1");
+    }
+
+    // ---- tunneling broken on THIS box -------------------------------
+    /** AudioTrack init failed while tunneling was allowed and
+     *  passthrough off: this box's tunneled AudioTrack (HW AV
+     *  sync) is rejected, whatever the decoder advertises.
+     *  Per-item tunnelingOff repeated the same retry 1/3 on
+     *  every movie (Ahmed screenshot 2026-12-16); learned
+     *  device-wide, next items start untunneled. Settings
+     *  toggle clears it (tap to retry tunneling). */
+    static boolean tunnelingBroken(Store st) {
+        return "1".equals(st.setting("learn_tunneling_broken", ""));
+    }
+
+    static void rememberTunnelingBroken(Store st) {
+        st.setSetting("learn_tunneling_broken", "1");
+    }
+
+    static void clearTunnelingBroken(Store st) {
+        st.setSetting("learn_tunneling_broken", "");
     }
 
     // ---- no-Range safe mode per host --------------------------------

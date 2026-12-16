@@ -707,7 +707,7 @@ final class Ui {
                                 .AudioCapabilities
                                 .getCapabilities(c);
                 int maxCh = StartLogic.audioMaxChannels(
-                        device.getMaxChannelCount());
+                        device.getMaxChannelCount(), passthrough);
                 if (passthrough) {
                     // User explicitly wants AC3/E-AC3/DTS
                     // passthrough -- only encodings the device
@@ -736,7 +736,10 @@ final class Ui {
                 } else {
                     // Auto: force AC3/E-AC3/DTS/TrueHD to decoded PCM;
                     // passthrough played silent on real boxes.
-                    // Surround PCM downmixes to the device cap.
+                    // Surround PCM downmixes to STEREO (maxCh=2):
+                    // HDMI-reported 8ch LPCM AudioTracks are
+                    // rejected by real boxes (audio track init
+                    // failed); encoded surround = passthrough.
                     b.setAudioCapabilities(
                             new androidx.media3.exoplayer.audio
                                     .AudioCapabilities(new int[]{

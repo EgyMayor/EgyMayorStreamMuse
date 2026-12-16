@@ -1143,11 +1143,11 @@ public final class LogicTest {
                 && StartLogic.engineSettingKey(0, true)
                         .equals("engine_quran"));
         System.out.println("Preview linked with live settings (Ahmed)");
-        check("list type only means only, both directions, query kept",
+        check("list type only: preferred form, query kept",
                 StartLogic.liveVariant("http://h/live/1.m3u8?t=x",
-                        "TS only", 1).equals("http://h/live/1.ts?t=x")
+                        "TS only", 0).equals("http://h/live/1.ts?t=x")
                 && StartLogic.liveVariant("http://h/live/1.ts?t=x",
-                        "HLS only", 1).equals("http://h/live/1.m3u8?t=x")
+                        "HLS only", 0).equals("http://h/live/1.m3u8?t=x")
                 && StartLogic.liveVariant("http://h/live/1.ts",
                         "TS only", 0).equals("http://h/live/1.ts")
                 && StartLogic.liveVariant("http://h/live/1.m3u8",
@@ -1170,7 +1170,7 @@ public final class LogicTest {
                 && StartLogic.liveVariant("http://h/1.m3u8?t=x",
                         "MPEG only", 0).equals("http://h/1.mpeg?t=x")
                 && StartLogic.liveVariant("http://h/1.mpeg",
-                        "TS only", 2).equals("http://h/1.ts")
+                        "TS only", 2).equals("http://h/1.mpeg")
                 && StartLogic.liveVariant("http://h/1.ts",
                         "MPEG first", 0).equals("http://h/1.mpeg")
                 && StartLogic.liveVariant("http://h/1.ts",
@@ -1193,7 +1193,8 @@ public final class LogicTest {
                         .equals("HLS (M3U)")
                 && StartLogic.hlsFmtIndex("TS first") == 1
                 && StartLogic.hlsFmtIndex("MPEG first") == 2
-                && StartLogic.hlsFmtIndex("TS only") == -1);
+                && StartLogic.hlsFmtIndex("TS only") == 1
+                && StartLogic.hlsFmtIndex("TS only", false) == 2);
         check("list type all: movies/series TS HLS MPEG + original",
                 StartLogic.streamVariant(
                         "http://h/movie/u/p/9.mkv?t=x",
@@ -1209,11 +1210,11 @@ public final class LogicTest {
                         .equals("http://h/movie/u/p/9.mpeg")
                 && StartLogic.streamVariant(
                         "http://h/movie/u/p/9.mkv",
-                        "MPEG first", 3, false)
+                        "MPEG first", 1, false)
                         .equals("http://h/movie/u/p/9.mkv")
                 && StartLogic.streamVariant(
                         "http://h/movie/u/p/9",
-                        "TS first", 3, false)
+                        "TS first", 1, false)
                         .equals("http://h/movie/u/p/9")
                 // Direct file, not Xtream: not applicable.
                 && StartLogic.streamVariant(
@@ -1223,6 +1224,97 @@ public final class LogicTest {
                 && StartLogic.nextStreamFmt(
                         "http://h/movie/u/p/9.mkv", "TS only",
                         0, new boolean[4], false) == -1);
+        // Ahmed video 2026-12-16: TS only series episode dead
+        // (Built-in -38, Media3 container unsupported) because
+        // "only" blocked the original container and UA retries
+        // repeated the dead .ts. Proven-bad form escapes:
+        // VOD straight to original, live to next stream form,
+        // normal retries still only-means-only.
+        check("proven-bad form rescue: only escapes to original",
+                StartLogic.isContainerParsingFailure(3003,
+                        "ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED")
+                && StartLogic.isContainerParsingFailure(3001, null)
+                && !StartLogic.isContainerParsingFailure(3002,
+                        "ERROR_CODE_PARSING_MANIFEST_MALFORMED")
+                && StartLogic.forcedFormDiffers(
+                        "http://h/series/u/p/9.mkv", "TS only", 0, false)
+                && !StartLogic.forcedFormDiffers(
+                        "http://h/series/u/p/9.ts", "TS only", 0, false)
+                && StartLogic.streamVariant(
+                        "http://h/series/u/p/9.mkv", "TS only", 1, false)
+                        .equals("http://h/series/u/p/9.mkv")
+                && StartLogic.nextRescueFmt(
+                        "http://h/series/u/p/9.mkv", "TS only",
+                        0, new boolean[4], false) == 1
+                && StartLogic.nextRescueFmt(
+                        "http://h/movie/u/p/9.mp4", "HLS only",
+                        0, new boolean[4], false) == 1
+                && StartLogic.nextRescueFmt(
+                        "http://h/live/1.ts", "TS only",
+                        0, new boolean[4], true) == 1
+                && StartLogic.liveVariant("http://h/live/1.ts",
+                        "TS only", 1).equals("http://h/live/1.m3u8")
+                && StartLogic.nextStreamFmt(
+                        "http://h/live/1.ts", "TS only",
+                        0, new boolean[4], true) == -1);
+        // Built-in TS first movie dead: original container
+        // was last, TS->HLS->MPEG burned all 3 retries.
+        // Original is second for every VOD list type, and
+        // any Built-in error before ready on a forced form
+        // escapes it (not only -38).
+        check("VOD original second, Built-in form escape",
+                StartLogic.streamVariant(
+                        "http://h/movie/u/p/9.mp4",
+                        "TS first", 1, false)
+                        .equals("http://h/movie/u/p/9.mp4")
+                && StartLogic.nextStreamFmt(
+                        "http://h/movie/u/p/9.mp4", "TS first",
+                        0, new boolean[4], false) == 1
+                && StartLogic.nextRescueFmt(
+                        "http://h/movie/u/p/9.mp4", "TS first",
+                        0, new boolean[4], false) == 1
+                && StartLogic.hlsFmtIndex("TS first", false) == 2
+                && StartLogic.hlsFmtIndex("TS first", true) == 1
+                && StartLogic.builtInFormSuspect(1, false, true)
+                && StartLogic.builtInFormSuspect(-38, true, true)
+                && !StartLogic.builtInFormSuspect(1, true, true)
+                && !StartLogic.builtInFormSuspect(1, false, false));
+        // Learned form is an extension token, not a raw index:
+        // series rescue original (TS only VOD fmt 1) must still
+        // be the original after switching to TS first (original
+        // second there too), and live HLS learned under TS only
+        // rescue must stay HLS under HLS first / MPEG first.
+        check("learned form token survives list type change",
+                StartLogic.formExt("TS only", 1, false).equals("")
+                && StartLogic.fmtForExt("TS first", "", false) == 1
+                && StartLogic.streamVariant(
+                        "http://h/series/u/p/9.mkv", "TS first",
+                        StartLogic.fmtForExt("TS first", "", false),
+                        false).equals("http://h/series/u/p/9.mkv")
+                && StartLogic.formExt("TS only", 1, true)
+                        .equals(".m3u8")
+                && StartLogic.fmtForExt("HLS first", ".m3u8", true)
+                        == 0
+                && StartLogic.fmtForExt("MPEG first", ".m3u8", true)
+                        == 2
+                && StartLogic.fmtForExt("TS only", ".junk", true)
+                        == -1);
+        // Catch-up archive: live form family even though it
+        // plays seekable (live=false), so the channel learned
+        // form and the ladder order match live, not VOD.
+        check("catch-up timeshift uses live form family",
+                StartLogic.isTimeshiftUrl(
+                        "http://h/timeshift/u/p/720/2026-12-16:10-00/9.ts")
+                && !StartLogic.isTimeshiftUrl(
+                        "http://h/movie/u/p/9.mkv")
+                && StartLogic.formLive(false,
+                        "http://h/timeshift/u/p/720/x/9.ts")
+                && !StartLogic.formLive(false,
+                        "http://h/series/u/p/9.mkv")
+                && StartLogic.streamVariant(
+                        "http://h/timeshift/u/p/720/x/9.ts",
+                        "TS only", 1, true)
+                        .equals("http://h/timeshift/u/p/720/x/9.m3u8"));
         check("next live form tries all, identical skipped",
                 nextFmtSeq());
         check("video decoder Auto Hardware Software",
@@ -1549,11 +1641,16 @@ public final class LogicTest {
                 && StartLogic.audioRescueStep(false, false,
                         true, true, true)
                         == StartLogic.AUDIO_RESCUE_NONE
-                && StartLogic.audioMaxChannels(0) == 2
-                && StartLogic.audioMaxChannels(2) == 2
-                && StartLogic.audioMaxChannels(6) == 6
-                && StartLogic.audioMaxChannels(8) == 8
-                && StartLogic.audioMaxChannels(12) == 8);
+                // Decoded PCM: stereo always (HDMI 8ch LPCM
+                // AudioTrack rejected, audio track init
+                // failed). Passthrough: device cap clamped.
+                && StartLogic.audioMaxChannels(8, false) == 2
+                && StartLogic.audioMaxChannels(6, false) == 2
+                && StartLogic.audioMaxChannels(0, true) == 2
+                && StartLogic.audioMaxChannels(2, true) == 2
+                && StartLogic.audioMaxChannels(6, true) == 6
+                && StartLogic.audioMaxChannels(8, true) == 8
+                && StartLogic.audioMaxChannels(12, true) == 8);
         check("dead switch line only engine-specific death",
                 "Media3".equals(StartLogic.deadSwitchTarget(
                         "Built-in", "Built-in player error -38/0",
