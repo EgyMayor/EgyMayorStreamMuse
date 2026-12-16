@@ -848,6 +848,7 @@ public class MainActivity extends Activity {
     private boolean previewMuted = true;
     private boolean expectPlayerReturn; // fullscreen live was opened
     private int previewFmt;
+    private final boolean[] previewFmtTried = new boolean[4];
     private boolean previewRendered; // a frame actually showed
     private int previewVideoW, previewVideoH;
     private int previewRetries;
@@ -978,7 +979,10 @@ public class MainActivity extends Activity {
             previewRetries = 0;
             previewHttpCode = 0;
             previewEngine = "";
-            previewVideoSw = Learn.learnedVideoSw(store, it.key());
+            previewVideoSw = StartLogic.videoSwFor(
+                    store.setting("video_decoder", "Auto"),
+                    Learn.learnedVideoSw(store, it.key()));
+            for (int k = 0; k < 4; k++) previewFmtTried[k] = false;
             previewDecoderSuspect = false;
             previewAudioSuspect = false;
             previewAudioFlip = false;
@@ -994,7 +998,7 @@ public class MainActivity extends Activity {
         // Same learned form fullscreen would start with (0/1/2);
         // the list-type setting itself is applied in playPreviewUrl.
         int lf = Learn.learnedFmt(store, it.key());
-        previewFmt = lf >= 0 && lf <= 2 ? lf : 0;
+        previewFmt = lf >= 0 && lf <= 3 ? lf : 0;
         updatePreviewColumn();
         if (previewTitle != null)
             previewTitle.setText(it.name + "  ·  preview"
@@ -1261,9 +1265,11 @@ public class MainActivity extends Activity {
         previewFormBad = false;
         previewPassthrough = store.settingBool("passthrough", false)
                 && !previewPassthroughOff;
-        previewVideoSw = backVideoSw
-                || Learn.learnedVideoSw(store, key);
-        previewBuiltVideoSw = previewVideoSw;
+        previewVideoSw = StartLogic.videoSwFor(
+                store.setting("video_decoder", "Auto"),
+                backVideoSw || Learn.learnedVideoSw(store, key));
+        previewBuiltVideoSw = backVideoSw;
+        for (int k = 0; k < 4; k++) previewFmtTried[k] = false;
         previewDecoderSuspect = false;
         previewTunnelingOff = backTunnelingOff;
         previewItem = it;
@@ -1592,7 +1598,7 @@ public class MainActivity extends Activity {
      * Preview linked with live settings (Ahmed): same player
      * as fullscreen Live (per-type manual pick, default
      * Built-in, never auto-switched), same list type
-     * (TS / M3U / TS first / M3U first, only means only), same
+     * (TS / HLS / MPEG, only or first, only means only), same
      * User-Agent (learned for host, else Player name setting),
      * same speed and aspect. Exactly ONE preview player exists
      * at a time: switching engine releases the other first, so
@@ -1671,7 +1677,7 @@ public class MainActivity extends Activity {
                     previewMp = new android.media.MediaPlayer();
                 attachPreviewMpListeners(previewMp);
                 previewMp.reset();
-                Ui.configureBuiltIn(previewMp);
+                Ui.configureBuiltIn(this, previewMp);
                 if (previewSurface != null)
                     previewMp.setSurface(
                             previewSurface.getHolder().getSurface());
@@ -1886,12 +1892,29 @@ public class MainActivity extends Activity {
             if (q >= 0) base = base.substring(0, q);
             boolean hls = base.toLowerCase(java.util.Locale.US)
                     .endsWith(".m3u8");
-            if (hls && previewFmt == 1) {
-                previewFmt = 0;
-                previewFormBad = true;
+            previewFmtTried[previewFmt] = true;
+            if (hls) {
+                // HLS form proven bad: retry on the next
+                // non-HLS form, no further flip this retry.
+                for (int k = 0; k < 4; k++) {
+                    String v = StartLogic.liveVariant(raw, lf, k);
+                    int qq = v.indexOf('?');
+                    if (qq >= 0) v = v.substring(0, qq);
+                    if (!v.toLowerCase(java.util.Locale.US)
+                                    .endsWith(".m3u8")
+                            && !StartLogic.liveVariant(raw, lf, k)
+                                    .equals(cur)) {
+                        previewFmt = k;
+                        break;
+                    }
+                    previewFmtTried[k] = true;
+                }
                 skipForm = true;
-            } else if (!hls) {
-                previewFormBad = true;
+            } else {
+                // Non-HLS malformed manifest: HLS is the same
+                // manifest, mark it tried, keep this form.
+                int hi = StartLogic.hlsFmtIndex(lf);
+                if (hi >= 0) previewFmtTried[hi] = true;
                 skipForm = true;
             }
         }
@@ -1919,6 +1942,8 @@ public class MainActivity extends Activity {
         boolean decoderFallback = previewDecoderSuspect
                 && !tunnelingFallback
                 && !previewVideoSw
+                && StartLogic.videoSwFlipAllowed(
+                        store.setting("video_decoder", "Auto"))
                 && Learn.ENGINE_MEDIA3.equals(previewEngine);
         previewDecoderSuspect = false;
         if (decoderFallback) {
@@ -1935,16 +1960,27 @@ public class MainActivity extends Activity {
                 && Learn.ENGINE_MEDIA3.equals(previewEngine);
         previewAudioSuspect = false;
         if (audioFallback) previewAudioFlip = true;
-        // TS first / M3U first: first retry tries the other
-        // form, same engine (only means only: never here).
-        // Later retries reconnect the same form/engine.
+        // TS/HLS/MPEG first: retries try the other forms in
+        // order (TS -> HLS -> MPEG -> bare), same engine,
+        // only means only. All forms tried: revert to the
+        // preferred form for remaining retries instead of
+        // reconnecting an alternate that just failed (same
+        // trap as fullscreen UA retries, Ahmed 2026-12-16).
         if (!decoderFallback && !audioFallback
                 && !tunnelingFallback && !skipForm && !previewFormBad
-                && previewFmt == 0
-                && StartLogic.liveAltAllowed(lf)
-                && !StartLogic.liveVariant(raw, lf, 1)
-                        .equals(StartLogic.liveVariant(raw, lf, 0)))
-            previewFmt = 1;
+                && StartLogic.liveAltAllowed(lf)) {
+            int nf = StartLogic.nextLiveFmt(raw, lf,
+                    previewFmt, previewFmtTried);
+            if (nf >= 0) previewFmt = nf;
+            else {
+                previewFmt = 0;
+                previewFormBad = true;
+            }
+        } else if (!decoderFallback && !audioFallback
+                && !tunnelingFallback && previewFmt != 0
+                && previewFormBad) {
+            previewFmt = 0;
+        }
         previewRetries++;
         Item it = previewItem;
         if (previewTitle != null) previewTitle.setText(
@@ -7429,16 +7465,16 @@ public class MainActivity extends Activity {
         return ("VLC".equals(v) || "MX Player".equals(v)) ? "External" : v;
     }
 
-    /** External-player address: live items follow the same list
-     *  type + learned form as preview/fullscreen. */
+    /** External-player address: Live, Movies and Series all
+     *  follow the same List type + learned form as fullscreen
+     *  (direct files not applicable are left as given). */
     private String externalUrl(Item it) {
         String url = it.url != null && it.url.length() > 0 ? it.url
                 : new Api(accountFor(it)).streamUrl(it);
-        if (it.kind != 0) return url;
         int lf = Learn.learnedFmt(store, it.key());
-        return StartLogic.liveVariant(url,
+        return StartLogic.streamVariant(url,
                 store.setting("live_format", "TS only"),
-                lf >= 0 && lf <= 2 ? lf : 0);
+                lf >= 0 && lf <= 3 ? lf : 0, it.kind == 0);
     }
 
     /** Launch user-chosen / generic external player. Returns success. */
@@ -8354,7 +8390,7 @@ public class MainActivity extends Activity {
             "Check for updates: " + Updater.lastCheckSummary(this),
             "Automatic update check: Always on",
             "Buffer: Automatic (app managed)",
-            "Live stream format: " + store.setting("live_format", "TS first"),
+            "Stream format (Live/Movies/Series): " + StartLogic.listTypeLabel(store.setting("live_format", "TS only")),
             "Preferred audio language: " + store.setting("audio_lang", "ar"),
             "Preferred subtitle language: " + store.setting("text_lang", "ar"),
             "Playback speed: starts 1.00x",
@@ -8546,8 +8582,8 @@ public class MainActivity extends Activity {
                                     "Buffer is automatic: fast start, cushion adapts per channel",
                                     Toast.LENGTH_SHORT).show();
                             break;
-                        case 3: pickSetting("Live stream format", "live_format",
-                                new String[]{"TS only", "HLS only", "TS first", "HLS first"}); break;
+                        case 3: pickSetting("Stream format (Live/Movies/Series)", "live_format",
+                                StartLogic.LIVE_FORMAT_VALUES); break;
                         case 4: pickSetting("Preferred audio language", "audio_lang",
                                 new String[]{"ar", "en", "fr", "tr", "hi", "ur"}); break;
                         case 5: pickSetting("Preferred subtitle language", "text_lang",

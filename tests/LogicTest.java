@@ -41,6 +41,22 @@ public final class LogicTest {
         try { t.run(); return false; } catch (Exception e) { return true; }
     }
 
+    private static boolean nextFmtSeq() {
+        boolean[] tried = new boolean[4];
+        int a = StartLogic.nextLiveFmt("http://h/1.m3u8",
+                "TS first", 0, tried);
+        int b = StartLogic.nextLiveFmt("http://h/1.m3u8",
+                "TS first", a, tried);
+        int c = StartLogic.nextLiveFmt("http://h/1.m3u8",
+                "TS first", b, tried);
+        int d = StartLogic.nextLiveFmt("http://h/1.m3u8",
+                "TS first", c, tried);
+        boolean[] only = new boolean[4];
+        int e = StartLogic.nextLiveFmt("http://h/1.m3u8",
+                "MPEG only", 0, only);
+        return a == 1 && b == 2 && c == 3 && d == -1 && e == -1;
+    }
+
     public static void main(String[] args) throws Exception {
         System.out.println("BackupCrypto");
         String plain = "{\"accounts\":[{\"name\":\"قنوات\",\"server\":\"http://x:8080\","
@@ -1149,6 +1165,76 @@ public final class LogicTest {
                 && StartLogic.liveAltAllowed("HLS first")
                 && !StartLogic.liveAltAllowed("TS only")
                 && !StartLogic.liveAltAllowed("HLS only"));
+        check("list type all: TS HLS MPEG, only + first order",
+                StartLogic.LIVE_FORMAT_VALUES.length == 6
+                && StartLogic.liveVariant("http://h/1.m3u8?t=x",
+                        "MPEG only", 0).equals("http://h/1.mpeg?t=x")
+                && StartLogic.liveVariant("http://h/1.mpeg",
+                        "TS only", 2).equals("http://h/1.ts")
+                && StartLogic.liveVariant("http://h/1.ts",
+                        "MPEG first", 0).equals("http://h/1.mpeg")
+                && StartLogic.liveVariant("http://h/1.ts",
+                        "MPEG first", 1).equals("http://h/1.ts")
+                && StartLogic.liveVariant("http://h/1.ts",
+                        "MPEG first", 2).equals("http://h/1.m3u8")
+                && StartLogic.liveVariant("http://h/1.ts",
+                        "MPEG first", 3).equals("http://h/1")
+                && StartLogic.liveVariant("http://h/1.m3u8",
+                        "TS first", 2).equals("http://h/1.mpeg")
+                && StartLogic.liveVariant("http://h/1.m3u8",
+                        "HLS first", 2).equals("http://h/1.mpeg")
+                && StartLogic.liveVariant("http://h/chan",
+                        "MPEG only", 0).equals("http://h/chan")
+                && StartLogic.liveAltAllowed("MPEG first")
+                && !StartLogic.liveAltAllowed("MPEG only")
+                && StartLogic.listTypeLabel("MPEG only")
+                        .equals("MPEG")
+                && StartLogic.listTypeLabel("HLS only")
+                        .equals("HLS (M3U)")
+                && StartLogic.hlsFmtIndex("TS first") == 1
+                && StartLogic.hlsFmtIndex("MPEG first") == 2
+                && StartLogic.hlsFmtIndex("TS only") == -1);
+        check("list type all: movies/series TS HLS MPEG + original",
+                StartLogic.streamVariant(
+                        "http://h/movie/u/p/9.mkv?t=x",
+                        "TS only", 0, false)
+                        .equals("http://h/movie/u/p/9.ts?t=x")
+                && StartLogic.streamVariant(
+                        "http://h/series/u/p/9.mp4",
+                        "HLS only", 0, false)
+                        .equals("http://h/series/u/p/9.m3u8")
+                && StartLogic.streamVariant(
+                        "http://h/movie/u/p/9.mkv",
+                        "MPEG first", 0, false)
+                        .equals("http://h/movie/u/p/9.mpeg")
+                && StartLogic.streamVariant(
+                        "http://h/movie/u/p/9.mkv",
+                        "MPEG first", 3, false)
+                        .equals("http://h/movie/u/p/9.mkv")
+                && StartLogic.streamVariant(
+                        "http://h/movie/u/p/9",
+                        "TS first", 3, false)
+                        .equals("http://h/movie/u/p/9")
+                // Direct file, not Xtream: not applicable.
+                && StartLogic.streamVariant(
+                        "http://cdn.example/film.mkv",
+                        "TS only", 0, false)
+                        .equals("http://cdn.example/film.mkv")
+                && StartLogic.nextStreamFmt(
+                        "http://h/movie/u/p/9.mkv", "TS only",
+                        0, new boolean[4], false) == -1);
+        check("next live form tries all, identical skipped",
+                nextFmtSeq());
+        check("video decoder Auto Hardware Software",
+                StartLogic.videoSwFor("Auto", true)
+                && !StartLogic.videoSwFor("Auto", false)
+                && !StartLogic.videoSwFor("Hardware", true)
+                && StartLogic.videoSwFor("Software", false)
+                && StartLogic.videoSwFlipAllowed("Auto")
+                && !StartLogic.videoSwFlipAllowed("Hardware")
+                && !StartLogic.videoSwFlipAllowed("Software")
+                && StartLogic.videoDecoderLabel("junk")
+                        .equals("Auto"));
         check("preview UA: learned host wins, else Player name setting",
                 StartLogic.userAgent("VLC", -1).contains("VLC")
                 && StartLogic.userAgent("VLC", 1).contains("ExoPlayer")
@@ -1161,7 +1247,7 @@ public final class LogicTest {
                 && StartLogic.fmtForLiveUrl("http://h/1.m3u8", "TS first",
                         "http://h/1.ts", 1) == 0
                 && StartLogic.fmtForLiveUrl("http://h/1.ts?t=x",
-                        "HLS first", "http://h/1?t=x", 0) == 2
+                        "HLS first", "http://h/1?t=x", 0) == 3
                 && StartLogic.fmtForLiveUrl("http://h/1.ts", "TS only",
                         "http://other/9.ts", 1) == 1
                 && StartLogic.fmtForLiveUrl("http://h/1.ts", "TS only",
@@ -1455,11 +1541,33 @@ public final class LogicTest {
                 && StartLogic.audioRescueStep(true, true,
                         true, true)
                         == StartLogic.AUDIO_RESCUE_NONE
+                // Sink never suspect: flip + plain spend 2,
+                // third retry is stereo, never form/UA.
+                && StartLogic.audioRescueStep(false, false,
+                        true, true, false)
+                        == StartLogic.AUDIO_RESCUE_STEREO
+                && StartLogic.audioRescueStep(false, false,
+                        true, true, true)
+                        == StartLogic.AUDIO_RESCUE_NONE
                 && StartLogic.audioMaxChannels(0) == 2
                 && StartLogic.audioMaxChannels(2) == 2
                 && StartLogic.audioMaxChannels(6) == 6
                 && StartLogic.audioMaxChannels(8) == 8
                 && StartLogic.audioMaxChannels(12) == 8);
+        check("dead switch line only engine-specific death",
+                "Media3".equals(StartLogic.deadSwitchTarget(
+                        "Built-in", "Built-in player error -38/0",
+                        false))
+                && "Built-in".equals(StartLogic.deadSwitchTarget(
+                        "Media3",
+                        "ERROR_CODE_AUDIO_TRACK_INIT_FAILED",
+                        false))
+                && "".equals(StartLogic.deadSwitchTarget(
+                        "Built-in", "HTTP 403 — login", false))
+                && "".equals(StartLogic.deadSwitchTarget(
+                        "Media3", "stall", false))
+                && "".equals(StartLogic.deadSwitchTarget(
+                        "Media3", "audio decoder failed", true)));
         check("AFR integer multiple, never up-switch resolution",
                 StartLogic.refreshRateMatches(25f, 50f)
                 && StartLogic.refreshRateMatches(30f, 60f)
@@ -1541,6 +1649,9 @@ public final class LogicTest {
                 && !StartLogic.dropOutputBuffer(-99_000L, false)
                 && StartLogic.dropOutputBuffer(-150_000L, false)
                 && !StartLogic.dropOutputBuffer(-150_000L, true)
+                && StartLogic.dropOutputBuffer(-40_000L, false, true)
+                && !StartLogic.dropOutputBuffer(-40_000L, false, false)
+                && !StartLogic.dropOutputBuffer(-40_000L, true, true)
                 && StartLogic.decoderOperatingRate(100f, 576, 25f)
                     == 100f
                 && StartLogic.decoderFrameRateHint(576, 25f) == 50

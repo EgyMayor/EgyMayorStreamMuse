@@ -606,14 +606,30 @@ final class Ui {
                     format.height, format.frameRate);
         }
 
+        private volatile boolean softwareDecoder;
+
+        @Override protected void onCodecInitialized(
+                String decoderName,
+                androidx.media3.exoplayer.mediacodec
+                        .MediaCodecAdapter.Configuration config,
+                long initializedTimestampMs,
+                long initializationDurationMs) {
+            super.onCodecInitialized(decoderName, config,
+                    initializedTimestampMs,
+                    initializationDurationMs);
+            softwareDecoder = StartLogic.softwareVideoDecoder(
+                    decoderName, false, true);
+        }
+
         @Override protected boolean shouldDropOutputBuffer(
                 long earlyUs, long elapsedRealtimeUs,
                 boolean isLastBuffer) {
-            // Present late frames like Built-in; Media3's
-            // -30ms drop judders on weak decoders (see
-            // StartLogic.dropOutputBuffer).
+            // Hardware: present late frames like Built-in
+            // (100ms). Software: framedrop at 30ms so a CPU
+            // decoder behind resyncs instead of bursting
+            // (Smarters/IJK framedrop; StartLogic).
             return StartLogic.dropOutputBuffer(earlyUs,
-                    isLastBuffer);
+                    isLastBuffer, softwareDecoder);
         }
 
         @Override protected androidx.media3.exoplayer.mediacodec
@@ -863,6 +879,15 @@ final class Ui {
             androidx.media3.exoplayer.ExoPlayer player,
             String audioLang, String textLang,
             boolean tunneling, float speed, boolean ffmpegFirst) {
+        applyMedia3TrackPrefs(player, audioLang, textLang,
+                tunneling, speed, ffmpegFirst, false);
+    }
+
+    static void applyMedia3TrackPrefs(
+            androidx.media3.exoplayer.ExoPlayer player,
+            String audioLang, String textLang,
+            boolean tunneling, float speed, boolean ffmpegFirst,
+            boolean forceStereo) {
         if (player == null || !(player.getTrackSelector()
                 instanceof androidx.media3.exoplayer.trackselection
                         .DefaultTrackSelector)) return;
@@ -887,6 +912,15 @@ final class Ui {
         // Seamless switches (same mime, adaptive codec) stay.
         b.setAllowVideoNonSeamlessAdaptiveness(false);
         b.setAllowAudioNonSeamlessAdaptiveness(false);
+        // Audio rescue last step: stereo track only. A
+        // surround track whose channel configuration the
+        // box's AudioTrack rejects (init failed through
+        // sink-off, FFmpeg flip and plain player) must not
+        // be selected again; stereo is the floor every box
+        // opens. Explicit MAX otherwise: a reused player
+        // must not keep a previous item's stereo cap.
+        b.setMaxAudioChannelCount(forceStereo ? 2
+                : Integer.MAX_VALUE);
         ts.setParameters(b);
     }
 
@@ -896,7 +930,15 @@ final class Ui {
      *  audio attributes, and a preview player carried into
      *  fullscreen kept the bare setup. Call after reset(),
      *  before setDataSource/prepareAsync, on every start. */
-    static void configureBuiltIn(android.media.MediaPlayer mp) {
+    /** Built-in setup shared preview/fullscreen: movie audio
+     *  attributes + network wake mode. Media3 got
+     *  WAKE_MODE_NETWORK, Built-in (the Live default) had
+     *  none: CPU could doze/throttle mid-play on a TV box
+     *  (Smarters holds WAKE_LOCK). MediaPlayer holds the
+     *  lock only while playing, releases on pause/stop.
+     *  WAKE_LOCK is in the manifest. */
+    static void configureBuiltIn(Context ctx,
+            android.media.MediaPlayer mp) {
         if (mp == null) return;
         try {
             mp.setAudioAttributes(
@@ -907,6 +949,10 @@ final class Ui {
                                     .AudioAttributes
                                     .CONTENT_TYPE_MOVIE)
                             .build());
+        } catch (Exception ignored) { }
+        try {
+            if (ctx != null) mp.setWakeMode(ctx,
+                    android.os.PowerManager.PARTIAL_WAKE_LOCK);
         } catch (Exception ignored) { }
     }
 

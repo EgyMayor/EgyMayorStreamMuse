@@ -108,8 +108,10 @@ public class PlayerActivity extends Activity {
     private boolean surfaceReady, pendingBuiltIn;
     private TextView title, msg, timeCur, timeDur;
     private LinearLayout bar, seekRow, topBar, volWrap, brightWrap, chevCol;
-    private LinearLayout audioLine; // Built-in silent-audio one-tap line
+    private LinearLayout audioLine; // one-tap player-switch line
     private TextView audioLineText;
+    private Button audioSwitchBtn;
+    private String switchTarget = Learn.ENGINE_MEDIA3;
     private SeekBar seekBar;
     private TextView volumePct, brightnessPct, infoTv, startTv, clockTv, seekLabel;
     private TextView bigGlyph, speakerBtn;
@@ -143,7 +145,7 @@ public class PlayerActivity extends Activity {
 
     // Per-open ladder state (reset on every fresh item, never loops).
     private String engine = Learn.ENGINE_MEDIA3;
-    private boolean silentFlipDone, vodAltDone, noRangeDone;
+    private boolean silentFlipDone, noRangeDone;
     private boolean runtimeFlipDone, safePlayer, safePlayerDone, altUrlDone;
     private boolean videoSwFallback; // this file: software video decoder
     private boolean videoDecoderSuspect; // HW decoder failed/black/hung
@@ -151,12 +153,14 @@ public class PlayerActivity extends Activity {
     private boolean runtimeSpeedReset; // recovery attempts at 1x
     private boolean tunnelingOff; // this item: tunneling failed, off
     private boolean passthroughOff; // this item: passthrough sink failed
+    private boolean forceStereo; // audio rescue: stereo track only
+    private boolean stereoDone;
     private boolean manifestMalformed; // current form proven bad
     private boolean learnedDone, healthDone, adopted;
     private boolean handedBack; // player lives in Learn holder
     private int contentKind; // 0 live 1 movie 2 series 3 episode
     private int uaRotations, reconnects, stallCount;
-    private final boolean[] fmtTried = new boolean[3];
+    private final boolean[] fmtTried = new boolean[4];
     private String host = "", acctKey = "";
     // Fully automatic buffer: learned cushion ms, retuned live in
     // place via the mutable load control (no manual setting, no
@@ -345,8 +349,10 @@ public class PlayerActivity extends Activity {
         passthroughOff = carriedPassthroughOff;
         // Preview already fell back for this file: keep its mode,
         // do not rebuild/retry hardware in fullscreen.
-        videoSwFallback = carriedVideoSw
-                || Learn.learnedVideoSw(store, keys.get(idx));
+        videoSwFallback = StartLogic.videoSwFor(
+                store.setting("video_decoder", "Auto"),
+                carriedVideoSw
+                        || Learn.learnedVideoSw(store, keys.get(idx)));
         // The preview may be on the alt form (not yet learned):
         // fmtIdx must match the stream actually playing, or
         // currentUrl/external/hand-back report the wrong form.
@@ -370,7 +376,10 @@ public class PlayerActivity extends Activity {
         builtUa = uaIdx; builtSw = swAudio;
         builtNoRange = Learn.noRange(store, host);
         builtLive = live; builtQuran = quran; builtSafe = false;
-        builtVideoSw = videoSwFallback;
+        // Fingerprint = mode actually baked into the carried
+        // player; if the Video decoder setting changed since
+        // preview built it, ensureExo rebuilds on next start.
+        builtVideoSw = carriedVideoSw;
         builtPassthrough = passthroughSetting();
         applyCushion(false); // retune adopted preview cushion in place
         player.addListener(exoListener);
@@ -559,18 +568,21 @@ public class PlayerActivity extends Activity {
         audioLineText.setEllipsize(android.text.TextUtils.TruncateAt.END);
         audioLine.addView(audioLineText, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        Button audioSwitch = Ui.primaryButton(this, "Switch");
-        audioSwitch.setContentDescription(
+        audioSwitchBtn = Ui.primaryButton(this, "Switch");
+        audioSwitchBtn.setContentDescription(
                 "Switch to Media3 player for audio");
-        audioSwitch.setTextSize(13);
-        audioSwitch.setMinHeight(Ui.dp(this, 36));
-        audioSwitch.setMinimumHeight(Ui.dp(this, 36));
-        audioSwitch.setOnClickListener(v ->
-                manualSwitchEngine(Learn.ENGINE_MEDIA3));
+        audioSwitchBtn.setTextSize(13);
+        audioSwitchBtn.setMinHeight(Ui.dp(this, 36));
+        audioSwitchBtn.setMinimumHeight(Ui.dp(this, 36));
+        // Target is set by whoever shows the line: silent
+        // Built-in audio -> Media3; dead on a decoder/
+        // container error -> the other player, one tap.
+        audioSwitchBtn.setOnClickListener(v ->
+                manualSwitchEngine(switchTarget));
         LinearLayout.LayoutParams asLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 36));
         asLp.leftMargin = Ui.dp(this, 10);
-        audioLine.addView(audioSwitch, asLp);
+        audioLine.addView(audioSwitchBtn, asLp);
         audioLine.setVisibility(View.GONE);
         FrameLayout.LayoutParams alLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -962,17 +974,20 @@ public class PlayerActivity extends Activity {
         String acct = getIntent().getStringExtra("acctId");
         acctKey = acct != null && acct.length() > 0 ? acct
                 : host.length() > 0 ? host : "default";
-        silentFlipDone = vodAltDone = noRangeDone = false;
+        silentFlipDone = noRangeDone = false;
         // Per file only: a file whose hardware video decoder
         // proved bad starts software; every other file hardware.
-        videoSwFallback = !quran
-                && Learn.learnedVideoSw(store, keys.get(idx));
+        videoSwFallback = !quran && StartLogic.videoSwFor(
+                store.setting("video_decoder", "Auto"),
+                Learn.learnedVideoSw(store, keys.get(idx)));
         videoDecoderSuspect = false;
         audioDecoderSuspect = false;
         runtimeFlipDone = safePlayerDone = altUrlDone = false;
         runtimeSpeedReset = false;
         tunnelingOff = false;
         passthroughOff = false;
+        forceStereo = false;
+        stereoDone = false;
         manifestMalformed = false;
         // Plain/safe player is ONLY runtime-recovery step 2, never
         // the default: as default it meant DefaultLoadControl
@@ -985,8 +1000,7 @@ public class PlayerActivity extends Activity {
         uaRotations = reconnects = stallCount = 0;
         for (int k = 0; k < fmtTried.length; k++) fmtTried[k] = false;
         int learnedFmt = Learn.learnedFmt(store, keys.get(idx));
-        fmtIdx = learnedFmt >= 0 && learnedFmt <= 2 ? learnedFmt : 0;
-        if (!live && fmtIdx > 1) fmtIdx = 0;
+        fmtIdx = learnedFmt >= 0 && learnedFmt <= 3 ? learnedFmt : 0;
         int learnedUa = Learn.learnedUa(store, host);
         uaIdx = learnedUa >= 0 && learnedUa < UAS.length ? learnedUa : defaultUaIdx;
         cushionMs = Learn.learnedCushionMs(store, keys.get(idx), acctKey);
@@ -1040,11 +1054,36 @@ public class PlayerActivity extends Activity {
         runtimeSpeedReset = false;
         tunnelingOff = false;
         passthroughOff = false;
+        forceStereo = false;
+        stereoDone = false;
         manifestMalformed = false;
         safePlayer = false;
         silentFlipDone = false;
         swAudio = StartLogic.swAudioFor(quran,
                 store.setting("decoder", StartLogic.DECODER_AUTO));
+    }
+
+    /** Manual restart also starts from the proven form and
+     *  player name, not wherever the failed ladder ended.
+     *  Player switch reset the form FLAGS but not fmtIdx:
+     *  dead on alternate HLS, Ahmed switched Built-in ->
+     *  Media3 and Media3 restarted on that same alternate
+     *  HLS form, manifest malformed, burned retry 1/3 on a
+     *  UA rotation before reverting and playing (video
+     *  2026-12-16). Same trap in Retry, list-type change,
+     *  external return, network revive and dead-seek. */
+    private void resetFormAndUa() {
+        uaRotations = 0;
+        manifestMalformed = false;
+        lastHttpCode = 0;
+        for (int k = 0; k < fmtTried.length; k++)
+            fmtTried[k] = false;
+        int learnedFmt = Learn.learnedFmt(store, keys.get(idx));
+        fmtIdx = learnedFmt >= 0 && learnedFmt <= 3
+                ? learnedFmt : 0;
+        int learnedUa = Learn.learnedUa(store, host);
+        uaIdx = learnedUa >= 0 && learnedUa < UAS.length
+                ? learnedUa : defaultUaIdx;
     }
 
     private String engineKey() {
@@ -1753,7 +1792,7 @@ public class PlayerActivity extends Activity {
         Ui.applyMedia3TrackPrefs(player, curAudioLang, curTextLang,
                 tunnelingSetting(),
                 StartLogic.effectiveSpeed(speed, runtimeSpeedReset),
-                swAudio);
+                swAudio, forceStereo);
     }
 
     /** Speed change must re-gate tunneling in place (no rebuild,
@@ -1845,7 +1884,7 @@ public class PlayerActivity extends Activity {
     private void ensureMp() {
         if (mp != null) return;
         mp = new MediaPlayer();
-        Ui.configureBuiltIn(mp); // same setup as preview
+        Ui.configureBuiltIn(this, mp); // same setup as preview
         attachMpListeners();
     }
 
@@ -1942,7 +1981,7 @@ public class PlayerActivity extends Activity {
         ensureMp();
         try {
             mp.reset();
-            Ui.configureBuiltIn(mp);
+            Ui.configureBuiltIn(this, mp);
             mp.setSurface(surface.getHolder().getSurface());
             Map<String, String> headers = new HashMap<>();
             headers.put("User-Agent", UAS[uaIdx]);
@@ -1987,13 +2026,24 @@ public class PlayerActivity extends Activity {
      *  an OK meant for Pause must not switch player. Remote
      *  Left/Right cycles onto Switch (moveControlFocus). */
     private void showAudioLine(String line) {
-        if (audioLine == null) return;
         if (line == null || line.length() == 0
                 || !Learn.ENGINE_BUILTIN.equals(engine) || gaveUp) {
-            audioLine.setVisibility(View.GONE);
+            hideAudioLine();
             return;
         }
+        showSwitchLine(line, Learn.ENGINE_MEDIA3);
+    }
+
+    /** One-tap player switch, never auto-switch, never
+     *  steals focus (Left/Right cycles onto Switch, OK
+     *  presses it; mouse/touch tap it). */
+    private void showSwitchLine(String line, String target) {
+        if (audioLine == null) return;
+        switchTarget = target;
         audioLineText.setText(line);
+        if (audioSwitchBtn != null)
+            audioSwitchBtn.setContentDescription(
+                    "Switch to " + target + " player");
         audioLine.setVisibility(View.VISIBLE);
     }
 
@@ -2078,30 +2128,15 @@ public class PlayerActivity extends Activity {
     // URL forms
     // ------------------------------------------------------------------
     /**
-     * Live variants: preferred form, other form, bare URL
-     * (fmt 0/1 swap with the live_format setting). VOD: 0 = as given,
-     * 1 = alternate container↔.m3u8 transcode form.
+     * One List type for Live, Movies and Series (Ahmed:
+     * use for all): preferred form, other forms, then bare
+     * (live) / original container (movies/series).
+     * Quran audio/radio: as given.
      */
     private String variant(String url, int fmt) {
-        if (quran) return url; // mp3quran audio/radio: as given
-        // Preserve any query string (panel tokens) across form swaps.
-        String base = url, query = "";
-        int q = url.indexOf('?');
-        if (q >= 0) { base = url.substring(0, q); query = url.substring(q); }
-        if (!live) {
-            if (fmt == 0) return url;
-            if (base.endsWith(".m3u8"))
-                return base.substring(0, base.length() - 5) + ".mp4" + query;
-            int dot = base.lastIndexOf('.');
-            int slash = base.lastIndexOf('/');
-            if (dot > slash && dot > 0)
-                return base.substring(0, dot) + ".m3u8" + query;
-            return base + ".m3u8" + query;
-        }
-        // Shared with preview: TS/M3U only means only, first
-        // allows the other form, both directions swap.
-        return StartLogic.liveVariant(url,
-                store.setting("live_format", "TS only"), fmt);
+        if (quran) return url;
+        return StartLogic.streamVariant(url,
+                store.setting("live_format", "TS only"), fmt, live);
     }
 
     /** URL for this attempt: alternate-quality Quran link once the
@@ -2122,8 +2157,13 @@ public class PlayerActivity extends Activity {
 
     private String formLabel() {
         String u = variant(urls.get(idx), fmtIdx);
-        if (u.endsWith(".m3u8")) return "HLS (.m3u8)";
-        if (u.endsWith(".ts")) return "TS (.ts)";
+        int q = u.indexOf('?');
+        if (q >= 0) u = u.substring(0, q);
+        String low = u.toLowerCase(Locale.US);
+        if (low.endsWith(".m3u8")) return "HLS (.m3u8)";
+        if (low.endsWith(".mpeg") || low.endsWith(".mpg"))
+            return "MPEG (.mpeg)";
+        if (low.endsWith(".ts")) return "TS (.ts)";
         int dot = u.lastIndexOf('.'), slash = u.lastIndexOf('/');
         return dot > slash ? u.substring(dot) + " container" : "direct";
     }
@@ -2209,7 +2249,7 @@ public class PlayerActivity extends Activity {
                     || passthroughSetting();
             int step = StartLogic.audioRescueStep(sinkSuspect,
                     tunnelingOff && passthroughOff,
-                    silentFlipDone, safePlayerDone);
+                    silentFlipDone, safePlayerDone, stereoDone);
             if (step != StartLogic.AUDIO_RESCUE_NONE) {
                 if (!claimRetry(cleanWhy)) return;
                 audioDecoderSuspect = false;
@@ -2233,7 +2273,8 @@ public class PlayerActivity extends Activity {
                             + (swAudio ? "software (FFmpeg)"
                                     : "hardware")
                             + " audio decoder…");
-                } else {
+                } else if (step
+                        == StartLogic.AUDIO_RESCUE_SAFE) {
                     safePlayerDone = true;
                     safePlayer = true;
                     silentFlipDone = true;
@@ -2245,6 +2286,25 @@ public class PlayerActivity extends Activity {
                             + reconnects + "/"
                             + StartLogic.MAX_RECONNECTS
                             + ", trying the plain player…");
+                } else {
+                    // Last audio step, budget permitting:
+                    // full player again, stereo track only,
+                    // tunneling/passthrough off, FFmpeg audio
+                    // (platform already rejected it, or the
+                    // flip landed on FFmpeg and plain reset
+                    // it). Never form/UA: same surround
+                    // AudioTrack would be re-opened and die.
+                    stereoDone = true;
+                    forceStereo = true;
+                    safePlayer = false;
+                    silentFlipDone = true;
+                    tunnelingOff = true;
+                    passthroughOff = true;
+                    swAudio = true;
+                    msg.setText("Audio track failed — retry "
+                            + reconnects + "/"
+                            + StartLogic.MAX_RECONNECTS
+                            + ", trying stereo audio…");
                 }
                 scheduleRetryStart(true);
                 return;
@@ -2284,6 +2344,8 @@ public class PlayerActivity extends Activity {
         // only covers decoder-init failure; decoding failure,
         // runtime check and black screen retried hardware forever.
         if (videoDecoderSuspect && !videoSwFallback && !quran
+                && StartLogic.videoSwFlipAllowed(
+                        store.setting("video_decoder", "Auto"))
                 && Learn.ENGINE_MEDIA3.equals(engine)) {
             if (!claimRetry(cleanWhy)) return;
             videoDecoderSuspect = false;
@@ -2404,28 +2466,39 @@ public class PlayerActivity extends Activity {
         // ERROR / ENDED: form → UA → reconnect same engine → dead.
         // HTTP auth/limit (401/403/429/511) reverses the first
         // steps: UA rotation first, form flip is wasted there.
-        if (StartLogic.httpAuthOrLimit(lastHttpCode)
-                && tryUaRotation(cleanWhy)) return;
-        if (live && !skipForm && nextFmt()) {
+        if (StartLogic.httpAuthOrLimit(lastHttpCode)) {
+            revertAltFormForUa();
+            if (tryUaRotation(cleanWhy)) return;
+        }
+        if (!quran && !skipForm && nextFmt()) {
             if (!claimRetry(cleanWhy)) return;
+            if (!live && pendingSeekMs == 0)
+                pendingSeekMs = curPosMs();
             msg.setText("Retry " + reconnects + "/" + StartLogic.MAX_RECONNECTS
                     + ": trying " + formLabel() + " (" + shortWhy(cleanWhy) + ")…");
             scheduleRetryStart(kind != KIND_SILENT);
             return;
         }
-        if (!live && !skipForm && !vodAltDone && !variant(urls.get(idx), 1).equals(urls.get(idx))) {
-            if (!claimRetry(cleanWhy)) return;
-            vodAltDone = true;
-            fmtIdx = 1;
-            if (pendingSeekMs == 0) pendingSeekMs = curPosMs();
-            msg.setText("Retry " + reconnects + "/" + StartLogic.MAX_RECONNECTS
-                    + ": trying alternate form " + formLabel()
-                    + " (" + shortWhy(cleanWhy) + ")…");
-            scheduleRetryStart(kind != KIND_SILENT);
-            return;
-        }
+        revertAltFormForUa();
         if (tryUaRotation(cleanWhy)) return;
         reconnect(shortWhy(cleanWhy));
+    }
+
+    /** Alternate form already failed: UA retries must retest
+     *  the ORIGINAL/preferred form with the new player name,
+     *  not spend both UA rotations on the alternate form that
+     *  just failed (series episode on Built-in: original
+     *  -38/0, alternate HLS -38/0, then UA ExoPlayer and UA
+     *  VLC both on the alternate HLS, dead -- the original
+     *  container was never retried with a new name, Ahmed
+     *  video 2026-12-16). Learned alternate form is proven
+     *  for this item, keep it. Live: preferred form again
+     *  once every form was tried. */
+    private void revertAltFormForUa() {
+        if (quran) return;
+        if (fmtIdx != 0
+                && Learn.learnedFmt(store, keys.get(idx)) != fmtIdx)
+            fmtIdx = 0;
     }
 
     /** Manifest-malformed form handling. Returns true when
@@ -2439,30 +2512,35 @@ public class PlayerActivity extends Activity {
     private boolean consumeManifestMalformed() {
         if (!manifestMalformed) return false;
         manifestMalformed = false;
+        if (quran) return true;
         String cur = variant(urls.get(idx), fmtIdx);
         String base = cur;
         int q = base.indexOf('?');
         if (q >= 0) base = base.substring(0, q);
         boolean hls = base.toLowerCase(Locale.US)
                 .endsWith(".m3u8");
-        if (!live) {
-            if (fmtIdx == 1) {
-                vodAltDone = true;
-                fmtIdx = 0;
-                return true;
-            }
-            if (!hls) {
-                vodAltDone = true;
-                return true;
-            }
-            return false;
-        }
         fmtTried[fmtIdx] = true;
-        for (int k = 0; k < 3; k++)
-            if (!variant(urls.get(idx), k).equals(cur)) {
-                fmtIdx = k;
-                break;
+        String lf = store.setting("live_format", "TS only");
+        if (hls) {
+            // HLS form proven bad: next form that is not HLS
+            // (original container for movies/series).
+            for (int k = 0; k < 4; k++) {
+                String v = variant(urls.get(idx), k);
+                int qq = v.indexOf('?');
+                if (qq >= 0) v = v.substring(0, qq);
+                if (!v.toLowerCase(Locale.US).endsWith(".m3u8")
+                        && !variant(urls.get(idx), k).equals(cur)) {
+                    fmtIdx = k;
+                    break;
+                }
+                fmtTried[k] = true;
             }
+        } else {
+            // Non-HLS serving a malformed manifest: the HLS
+            // form is the same manifest, never try it.
+            int hi = StartLogic.hlsFmtIndex(lf);
+            if (hi >= 0) fmtTried[hi] = true;
+        }
         return true;
     }
 
@@ -2499,16 +2577,12 @@ public class PlayerActivity extends Activity {
     }
 
     private boolean nextFmt() {
-        fmtTried[fmtIdx] = true;
-        String cur = variant(urls.get(idx), fmtIdx);
-        for (int k = 0; k < 3; k++) {
-            if (!fmtTried[k]
-                    && !variant(urls.get(idx), k).equals(cur)) {
-                fmtIdx = k; return true;
-            }
-            fmtTried[k] = true; // identical URL: not a new attempt
-        }
-        return false;
+        int k = StartLogic.nextStreamFmt(urls.get(idx),
+                store.setting("live_format", "TS only"),
+                fmtIdx, fmtTried, live);
+        if (k < 0) return false;
+        fmtIdx = k;
+        return true;
     }
 
     private void reconnect(String why) {
@@ -2549,6 +2623,18 @@ public class PlayerActivity extends Activity {
                     ? " Press MENU → Retry, try another reciter, or Back."
                     : " Switch player in the Player menu, press "
                         + "MENU → Retry, try External, or Back."));
+        // Decoder/container/audio death is engine-specific:
+        // one tap to the other player right here, instead of
+        // only naming the Player menu (Ahmed had to open it
+        // and pick Media3 by hand after Built-in -38/0 dead;
+        // Media3 then played the same episode). His tap,
+        // never an auto-switch. HTTP/network death: no line,
+        // the other engine gets the same refusal.
+        String target = StartLogic.deadSwitchTarget(engine,
+                why, quran);
+        if (target.length() > 0)
+            showSwitchLine(engine + " cannot play this. "
+                    + "Switch to " + target + "?", target);
         showBar();
     }
 
@@ -2800,6 +2886,7 @@ public class PlayerActivity extends Activity {
                 gaveUp = false;
                 reconnects = 0;
                 resetRecovery();
+                resetFormAndUa();
                 startEngine();
                 seekPending = true;
                 seekTargetMs = target;
@@ -3221,10 +3308,8 @@ public class PlayerActivity extends Activity {
         }
         gaveUp = false;
         resetRecovery();
-        vodAltDone = false;
-        uaRotations = reconnects = stallCount = 0;
-        for (int k = 0; k < fmtTried.length; k++)
-            fmtTried[k] = false;
+        resetFormAndUa();
+        reconnects = stallCount = 0;
         engine = picked;
         if (!live && pendingSeekMs == 0)
             pendingSeekMs = curPosMs();
@@ -3259,12 +3344,13 @@ public class PlayerActivity extends Activity {
                         "Built-in (platform player)",
                         "External (choose app)",
                         "Apply player (" + engine
-                                + ") to all movies and series"};
+                                + ") to all movies and series",
+                        "List type: " + listTypeLabel() + " \u25be"};
         Ui.showCyclic(Ui.dialog(this)
                 .setTitle("Player \u2014 " + type)
                 .setSingleChoiceItems(labels, sel, (d, w) -> {
                     d.dismiss();
-                    if (live && !quran && w == 4) {
+                    if (!quran && w == 4) {
                         pickListType(); return;
                     }
                     if (!quran && w == 3) {
@@ -3286,19 +3372,20 @@ public class PlayerActivity extends Activity {
                 }));
     }
 
-    /** Current list type as Ahmed reads it: TS / M3U. */
+    /** Current list type as Ahmed reads it: TS / HLS / MPEG. */
     private String listTypeLabel() {
-        String lf = store.setting("live_format", "TS only");
-        if ("HLS only".equals(lf)) return "M3U (HLS)";
-        if ("HLS first".equals(lf)) return "M3U first";
-        return lf; // TS only / TS first
+        return StartLogic.listTypeLabel(
+                store.setting("live_format", "TS only"));
     }
 
-    /** List type drop list (Ahmed): TS, M3U, TS first, M3U first.
-     *  Applies to all live and to the preview (same setting). */
+    /** List type drop list, all options (Ahmed): TS, HLS
+     *  (M3U), MPEG, TS first, HLS first, MPEG first.
+     *  "First" tries the other forms on retry (original
+     *  container last for movies/series); only means only.
+     *  One setting for Live, Movies, Series and preview. */
     private void pickListType() {
-        String[] labels = {"TS", "M3U (HLS)", "TS first", "M3U first"};
-        String[] values = {"TS only", "HLS only", "TS first", "HLS first"};
+        String[] labels = StartLogic.LIVE_FORMAT_LABELS;
+        String[] values = StartLogic.LIVE_FORMAT_VALUES;
         String cur = store.setting("live_format", "TS only");
         int sel = 0;
         for (int i = 0; i < values.length; i++)
@@ -3311,7 +3398,44 @@ public class PlayerActivity extends Activity {
                     gaveUp = false;
                     reconnects = 0;
                     resetRecovery();
+                    resetFormAndUa();
+                    fmtIdx = 0; // preferred form of new setting
+                    if (!live && pendingSeekMs == 0)
+                        pendingSeekMs = curPosMs();
                     startEngine();
+                    showBar();
+                }));
+    }
+
+    /** Video decoder drop list (Smarters HW/SW lesson):
+     *  Auto / Hardware / Software, Media3 + preview.
+     *  Software plays channels the vendor hardware decoder
+     *  flickers on; Hardware never falls back. */
+    private void pickVideoDecoder() {
+        String[] values = StartLogic.VIDEO_DECODER_VALUES;
+        String cur = StartLogic.videoDecoderLabel(
+                store.setting("video_decoder", "Auto"));
+        int sel = 0;
+        for (int i = 0; i < values.length; i++)
+            if (values[i].equals(cur)) sel = i;
+        Ui.showCyclic(Ui.dialog(this).setTitle("Video decoder")
+                .setSingleChoiceItems(values, sel, (d, w) -> {
+                    d.dismiss();
+                    store.setSetting("video_decoder", values[w]);
+                    msg.setText("Video decoder: " + values[w]);
+                    if (Learn.ENGINE_MEDIA3.equals(engine)
+                            && !quran) {
+                        videoSwFallback = StartLogic.videoSwFor(
+                                values[w],
+                                Learn.learnedVideoSw(store,
+                                        keys.get(idx)));
+                        gaveUp = false;
+                        reconnects = 0;
+                        resetRecovery();
+                        if (!live && pendingSeekMs == 0)
+                            pendingSeekMs = curPosMs();
+                        startEngine();
+                    }
                     showBar();
                 }));
     }
@@ -4292,11 +4416,23 @@ public class PlayerActivity extends Activity {
         menu.add("Sleep timer"); menu.add("Picture in picture");
         menu.add("Info"); menu.add("External player");
         menu.add("Retry"); menu.add("Mute / Unmute");
+        if (!quran) menu.add("Video decoder: "
+                + StartLogic.videoDecoderLabel(
+                        store.setting("video_decoder", "Auto"))
+                + " \u25be");
         menu.add("Back to list");
         String[] opts = menu.toArray(new String[0]);
         Ui.showCyclic(Ui.dialog(this).setTitle("MENU")
                 .setItems(opts, (d, w) -> {
                     String picked = opts[w];
+                    if (picked.startsWith("Video decoder")) {
+                        pickVideoDecoder();
+                        return;
+                    }
+                    if (picked.equals("Back to list")) {
+                        savePos(); finish(); showBar();
+                        return;
+                    }
                     if (picked.contains("from start")) {
                         store.setResume(keys.get(idx), 0, 0);
                         endedIdx = -1;
@@ -4336,14 +4472,8 @@ public class PlayerActivity extends Activity {
     private void retryNow() {
         gaveUp = false;
         reconnects = 0;
-        uaRotations = stallCount = 0;
-        vodAltDone = false;
-        for (int k = 0; k < fmtTried.length; k++)
-            fmtTried[k] = false;
-        int learnedFmt = Learn.learnedFmt(store, keys.get(idx));
-        fmtIdx = learnedFmt >= 0 && learnedFmt <= 2
-                ? learnedFmt : 0;
-        if (!live && fmtIdx > 1) fmtIdx = 0;
+        stallCount = 0;
+        resetFormAndUa();
         resetRecovery();
         if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
         msg.setText("Reconnecting…");
@@ -5001,6 +5131,7 @@ public class PlayerActivity extends Activity {
             gaveUp = false;
             reconnects = 0;
             resetRecovery();
+            resetFormAndUa();
             startEngine();
             return;
         }
@@ -5115,6 +5246,7 @@ public class PlayerActivity extends Activity {
                             if (gaveUp) {
                                 reconnects = 0;
                                 resetRecovery();
+                                resetFormAndUa();
                             }
                             gaveUp = false;
                             if (!live && pendingSeekMs == 0)

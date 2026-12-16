@@ -238,7 +238,19 @@ final class StartLogic {
      *  force-render at -30ms (default) shows late frames
      *  immediately instead of holding them. */
     static boolean dropOutputBuffer(long earlyUs, boolean isLast) {
-        return earlyUs < -100_000L && !isLast;
+        return dropOutputBuffer(earlyUs, isLast, false);
+    }
+
+    /** Software video decode (Smarters/IJK framedrop lesson):
+     *  a CPU decoder already behind cannot catch up by
+     *  presenting every late frame -- each one delays the
+     *  next and motion stutters in bursts. Drop at Media3's
+     *  30ms there so it resyncs to audio; hardware keeps the
+     *  100ms present-late rule above. */
+    static boolean dropOutputBuffer(long earlyUs, boolean isLast,
+            boolean softwareDecoder) {
+        return earlyUs < (softwareDecoder ? -30_000L : -100_000L)
+                && !isLast;
     }
 
     /** KEY_FRAME_RATE hint for decoder configure: field rate
@@ -985,34 +997,108 @@ final class StartLogic {
     /** Quran is Media3 only (Built-in error -38/0). Other types
      *  use the stored per-type manual pick, else the default.
      *  Learned engines and Auto rescue are gone. */
-    // ---- live list type (TS / M3U), shared preview + fullscreen --
-    /** Live URL in the form the list-type setting asks for.
-     *  fmt 0 = preferred form, 1 = other form, 2 = bare (no ext).
-     *  "TS only"/"HLS only" ignore fmt: only means only, in the
-     *  preview exactly as in fullscreen (Ahmed: link preview with
-     *  live settings). Both directions swap (.m3u8<->.ts) and any
-     *  query string (panel token) is preserved. */
+    // ---- list type (TS / HLS / MPEG): Live + Movies + Series --
+    /** All list types Ahmed can pick, in drop-list order.
+     *  Labels are what he reads; values are stored. */
+    static final String[] LIVE_FORMAT_LABELS = {
+            "TS", "HLS (M3U)", "MPEG",
+            "TS first", "HLS first", "MPEG first"};
+    static final String[] LIVE_FORMAT_VALUES = {
+            "TS only", "HLS only", "MPEG only",
+            "TS first", "HLS first", "MPEG first"};
+
+    /** Stored value -> label he reads. Unknown = TS. */
+    static String listTypeLabel(String liveFormat) {
+        for (int i = 0; i < LIVE_FORMAT_VALUES.length; i++)
+            if (LIVE_FORMAT_VALUES[i].equals(liveFormat))
+                return LIVE_FORMAT_LABELS[i];
+        return "TS";
+    }
+
+    /** Form order for a list type: preferred first, then the
+     *  other forms, bare (no extension) last. "Only" has one
+     *  form: only means only, preview exactly as fullscreen.
+     *  Initial + exactly 3 retries can try all four forms. */
+    private static String[] liveFormExts(String liveFormat) {
+        if ("HLS only".equals(liveFormat))
+            return new String[]{".m3u8"};
+        if ("MPEG only".equals(liveFormat))
+            return new String[]{".mpeg"};
+        if ("TS only".equals(liveFormat))
+            return new String[]{".ts"};
+        if ("HLS first".equals(liveFormat))
+            return new String[]{".m3u8", ".ts", ".mpeg", ""};
+        if ("MPEG first".equals(liveFormat))
+            return new String[]{".mpeg", ".ts", ".m3u8", ""};
+        // TS first, and unknown/null (old behaviour).
+        return new String[]{".ts", ".m3u8", ".mpeg", ""};
+    }
+
+    /** Live URL in the form the list-type setting asks for. */
     static String liveVariant(String url, String liveFormat, int fmt) {
+        return streamVariant(url, liveFormat, fmt, true);
+    }
+
+    /** URL in the form the one List type setting asks for,
+     *  Live, Movies and Series alike (Ahmed 2026-12-16: use
+     *  for all). fmt = index into the form order (0 preferred);
+     *  "first" then tries the other forms, last form is bare
+     *  for live and the ORIGINAL container (.mkv/.mp4/...) for
+     *  movies/series, so a "first" setting can always land
+     *  back on the file as given within the 3 retries.
+     *  Query string (panel token) is preserved.
+     *  Where not applicable the URL is left as given:
+     *  live with no known extension (direct M3U channel), and
+     *  a direct movie/series file that is not an Xtream
+     *  /movie/ or /series/ address and not already a stream
+     *  form -- inventing .ts there would 404 a working file. */
+    static String streamVariant(String url, String format,
+            int fmt, boolean live) {
         if (url == null) return "";
         String base = url, query = "";
         int q = url.indexOf('?');
         if (q >= 0) { base = url.substring(0, q); query = url.substring(q); }
-        String ts = base.endsWith(".m3u8")
-                ? base.substring(0, base.length() - 5) + ".ts" + query
-                : url;
-        String hls = base.endsWith(".ts")
-                ? base.substring(0, base.length() - 3) + ".m3u8" + query
-                : url;
-        String bare = base.endsWith(".m3u8")
-                ? base.substring(0, base.length() - 5) + query
-                : base.endsWith(".ts")
-                ? base.substring(0, base.length() - 3) + query : url;
-        if ("TS only".equals(liveFormat)) return ts;
-        if ("HLS only".equals(liveFormat)) return hls;
-        boolean tsFirst = liveFormat == null || liveFormat.startsWith("TS");
-        if (fmt == 1) return tsFirst ? hls : ts;
-        if (fmt == 2) return bare;
-        return tsFirst ? ts : hls;
+        String low = base.toLowerCase(java.util.Locale.US);
+        String stem = null, origExt = "";
+        for (String ext : new String[]{".m3u8", ".mpeg", ".mpg", ".ts"})
+            if (low.endsWith(ext)) {
+                stem = base.substring(0, base.length() - ext.length());
+                origExt = ext;
+                break;
+            }
+        if (stem == null) {
+            if (live) return url;
+            int dot = base.lastIndexOf('.');
+            int slash = base.lastIndexOf('/');
+            boolean xtream = low.contains("/movie/")
+                    || low.contains("/series/");
+            if (!xtream) return url;
+            if (dot > slash && dot > 0) {
+                stem = base.substring(0, dot);
+                origExt = base.substring(dot);
+            } else stem = base;
+        }
+        String[] exts = liveFormExts(format);
+        int i = fmt < 0 ? 0 : fmt >= exts.length ? exts.length - 1 : fmt;
+        String ext = exts[i];
+        if (!live && ext.isEmpty()) ext = origExt;
+        return stem + ext + query;
+    }
+
+    /** Next untried form for any type (see nextLiveFmt). */
+    static int nextStreamFmt(String url, String format,
+            int currentFmt, boolean[] tried, boolean live) {
+        if (tried == null || tried.length < 4) return -1;
+        if (currentFmt >= 0 && currentFmt < 4)
+            tried[currentFmt] = true;
+        String cur = streamVariant(url, format, currentFmt, live);
+        for (int k = 0; k < 4; k++) {
+            if (!tried[k]
+                    && !streamVariant(url, format, k, live).equals(cur))
+                return k;
+            tried[k] = true; // identical URL: not a new attempt
+        }
+        return -1;
     }
 
     /** Which fmt an actually-playing live URL is, so a player
@@ -1023,15 +1109,33 @@ final class StartLogic {
             String actual, int fallback) {
         if (url == null || actual == null || actual.isEmpty())
             return fallback;
-        for (int f = 0; f <= 2; f++)
+        for (int f = 0; f < 4; f++)
             if (liveVariant(url, liveFormat, f).equals(actual))
                 return f;
         return fallback;
     }
 
-    /** True when the list type allows trying the other form. */
+    /** True when the list type allows trying other forms. */
     static boolean liveAltAllowed(String liveFormat) {
         return liveFormat != null && liveFormat.endsWith("first");
+    }
+
+    /** Next untried form index whose URL really differs, or
+     *  -1. Marks current + identical-URL forms tried. Shared
+     *  preview/fullscreen so both try TS/HLS/MPEG/bare in the
+     *  same order within the same 3-retry budget. */
+    static int nextLiveFmt(String url, String liveFormat,
+            int currentFmt, boolean[] tried) {
+        return nextStreamFmt(url, liveFormat, currentFmt, tried, true);
+    }
+
+    /** Index of the HLS form in this list type's order, or
+     *  -1 (HLS only / TS only / MPEG only have no alternate). */
+    static int hlsFmtIndex(String liveFormat) {
+        String[] exts = liveFormExts(liveFormat);
+        for (int i = 0; i < exts.length; i++)
+            if (".m3u8".equals(exts[i])) return i;
+        return -1;
     }
 
     // ---- User-Agent, shared preview + fullscreen ----------------
@@ -1209,6 +1313,37 @@ final class StartLogic {
         return DECODER_FFMPEG_FIRST.equals(decoderSetting);
     }
 
+    // ---- video decoder choice (Smarters HW/SW lesson) -------------
+    /** Auto: hardware first, per-file software fallback on
+     *  failure (learned). Hardware: never software. Software:
+     *  always software video (the IJK default that plays
+     *  channels a vendor hardware decoder flickers on).
+     *  Visible in player MENU; preview follows the same
+     *  setting (Ahmed: preview linked with live settings). */
+    static final String[] VIDEO_DECODER_VALUES = {
+            "Auto", "Hardware", "Software"};
+
+    static String videoDecoderLabel(String stored) {
+        for (String v : VIDEO_DECODER_VALUES)
+            if (v.equals(stored)) return v;
+        return "Auto";
+    }
+
+    /** Software video for this item under the setting. */
+    static boolean videoSwFor(String setting, boolean learnedSw) {
+        if ("Software".equals(setting)) return true;
+        if ("Hardware".equals(setting)) return false;
+        return learnedSw;
+    }
+
+    /** Ladder may flip hardware -> software only in Auto:
+     *  Hardware is the user's explicit pick, Software is
+     *  already software. */
+    static boolean videoSwFlipAllowed(String setting) {
+        return !"Hardware".equals(setting)
+                && !"Software".equals(setting);
+    }
+
     // ---- video decoder fallback (Allwinner theory) ----------------
     // setEnableDecoderFallback(true) only falls to the next decoder
     // when decoder *initialisation* fails. A vendor hardware decoder
@@ -1290,17 +1425,66 @@ final class StartLogic {
     static final int AUDIO_RESCUE_SINK = 1; // tunneling/passthrough off
     static final int AUDIO_RESCUE_FLIP = 2; // platform <-> FFmpeg
     static final int AUDIO_RESCUE_SAFE = 3; // plain player, default sink
+    static final int AUDIO_RESCUE_STEREO = 4; // stereo track only
 
     /** Next audio rescue step. sinkSuspect = tunneling was
      *  actually allowed on this attempt, or passthrough is on:
      *  both open a special AudioTrack that can be rejected
-     *  while plain PCM stereo would play. */
+     *  while plain PCM stereo would play. Stereo is last:
+     *  when the sink was never suspect, flip + plain spend
+     *  only 2 of the 3 retries, and the remaining one must
+     *  change the audio configuration (stereo track, full
+     *  player, tunneling/passthrough off), not fall through
+     *  to form/UA retries that re-open the same rejected
+     *  surround AudioTrack and die (Ahmed 2026-12-16). */
     static int audioRescueStep(boolean sinkSuspect,
             boolean sinkDone, boolean flipDone, boolean safeDone) {
+        return audioRescueStep(sinkSuspect, sinkDone, flipDone,
+                safeDone, true);
+    }
+
+    static int audioRescueStep(boolean sinkSuspect,
+            boolean sinkDone, boolean flipDone, boolean safeDone,
+            boolean stereoDone) {
         if (sinkSuspect && !sinkDone) return AUDIO_RESCUE_SINK;
         if (!flipDone) return AUDIO_RESCUE_FLIP;
         if (!safeDone) return AUDIO_RESCUE_SAFE;
+        if (!stereoDone) return AUDIO_RESCUE_STEREO;
         return AUDIO_RESCUE_NONE;
+    }
+
+    /** One-tap switch target when dead after the 3 retries,
+     *  or "" when switching cannot help. Decoder/container/
+     *  audio rejection is engine-specific (Built-in error
+     *  -38/0 on a series episode Media3 then played; Media3
+     *  AudioTrack init Built-in's platform downmix opens):
+     *  offer the other player as ONE tap on the dead screen
+     *  instead of only telling Ahmed to find the Player
+     *  menu. Never auto-switch (his rule): he taps, or not.
+     *  HTTP/network death is server-side, both engines get
+     *  the same refusal, so no switch line there. Quran is
+     *  Media3-only, never offered Built-in. */
+    static String deadSwitchTarget(String engine, String why,
+            boolean quran) {
+        if (quran || engine == null) return "";
+        String w = why == null ? ""
+                : why.toLowerCase(java.util.Locale.US)
+                        .replace('_', ' ');
+        if (w.contains("http 4") || w.contains("http 5"))
+            return "";
+        boolean engineSpecific =
+                w.contains("built-in player error")
+                || w.contains("audio track")
+                || w.contains("audio decoder")
+                || w.contains("audio codec unsupported")
+                || w.contains("decoder")
+                || w.contains("malformed")
+                || w.contains("unsupported")
+                || w.contains("no picture")
+                || w.contains("no sound")
+                || w.contains("player internal error");
+        if (!engineSpecific) return "";
+        return "Built-in".equals(engine) ? "Media3" : "Built-in";
     }
 
     /** Channel cap to claim in our AudioCapabilities: the
