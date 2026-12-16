@@ -986,6 +986,7 @@ public class MainActivity extends Activity {
                 || previewBox == null) return;
         if (!it.key().equals(previewKey)) {
             previewRetries = 0;
+            previewAttempt = 0;
             previewHttpCode = 0;
             previewEngine = "";
             previewVideoSw = StartLogic.videoSwFor(
@@ -1052,6 +1053,7 @@ public class MainActivity extends Activity {
                         stampPreviewAnchor(
                                 previewPlayer.getCurrentPosition());
                     previewRetries = 0; // healthy preview resets budget
+                previewAttempt = 1;
                     ui.removeCallbacks(previewTimeout);
                     // Picture proven in preview: learn it, so the
                     // next preview/fullscreen starts on the winner.
@@ -1202,6 +1204,7 @@ public class MainActivity extends Activity {
             previewClickKey = key;
             previewScheduledKey = "";
             previewRetries = 0;
+            previewAttempt = 1;
             // Same reset as the Media3 hand-back: stale form
             // flags from before fullscreen (tried forms,
             // malformed/container-bad, HTTP code) must not
@@ -1323,6 +1326,7 @@ public class MainActivity extends Activity {
         previewUrl = url;
         previewClickKey = key; // press again = fullscreen
         previewScheduledKey = "";
+        previewAttempt = 1;
         previewRetries = 0;
         androidx.media3.common.VideoSize vs = back.getVideoSize();
         previewVideoW = vs.width; previewVideoH = vs.height;
@@ -1562,6 +1566,7 @@ public class MainActivity extends Activity {
                     .MEDIA_INFO_VIDEO_RENDERING_START) {
                 previewRendered = true;
                 previewRetries = 0; // healthy preview resets budget
+                previewAttempt = 1;
                 stampPreviewAnchor(p.getCurrentPosition());
                 ui.removeCallbacks(previewTimeout);
                 if (previewItem != null)
@@ -1635,6 +1640,8 @@ public class MainActivity extends Activity {
     private void showPreviewAudioLine(String line) {
         if (previewAudioLine == null) return;
         if (line == null || line.length() == 0
+                || !StartLogic.media3Supported(
+                        android.os.Build.VERSION.SDK_INT)
                 || !Learn.ENGINE_BUILTIN.equals(previewEngine)) {
             hidePreviewAudioLine();
             return;
@@ -2036,21 +2043,13 @@ public class MainActivity extends Activity {
                     .endsWith(".m3u8");
             previewFmtTried[previewFmt] = true;
             if (hls) {
-                // HLS form proven bad: retry on the next
-                // non-HLS form, no further flip this retry.
-                for (int k = 0; k < 4; k++) {
-                    String v = StartLogic.liveVariant(raw, lf, k);
-                    int qq = v.indexOf('?');
-                    if (qq >= 0) v = v.substring(0, qq);
-                    if (!v.toLowerCase(java.util.Locale.US)
-                                    .endsWith(".m3u8")
-                            && !StartLogic.liveVariant(raw, lf, k)
-                                    .equals(cur)) {
-                        previewFmt = k;
-                        break;
-                    }
-                    previewFmtTried[k] = true;
-                }
+                // HLS form proven bad: next UNTRIED non-HLS
+                // form (same rule as fullscreen; reverting to
+                // fmt 0 retested the form that just failed).
+                // None untried: preferred form, UA/reconnect.
+                int k = StartLogic.nextNonHlsFmt(raw, lf,
+                        previewFmt, previewFmtTried, true);
+                previewFmt = k >= 0 ? k : 0;
                 skipForm = true;
             } else {
                 // Non-HLS malformed manifest: HLS is the same
@@ -3316,6 +3315,7 @@ public class MainActivity extends Activity {
             // Manual switch, remembered for Live; preview and
             // fullscreen share it. One player: playPreviewUrl
             // releases the Built-in player first.
+            previewAttempt = 0;
             store.setSetting("engine_live", Learn.ENGINE_MEDIA3);
             previewRetries = 0;
             hidePreviewAudioLine();
@@ -7632,14 +7632,14 @@ public class MainActivity extends Activity {
     private String engineForKind(int kind, boolean quran) {
         return StartLogic.engineForType(kind, quran,
                 store.setting(StartLogic.engineSettingKey(kind, quran),
-                        ""));
+                        ""), android.os.Build.VERSION.SDK_INT);
     }
 
     private String enginesSummary() {
         return "Live " + engineForKind(0, false)
                 + " \u00b7 Movies " + engineForKind(1, false)
                 + " \u00b7 Series " + engineForKind(2, false)
-                + " \u00b7 Quran Media3";
+                + " \u00b7 Quran " + engineForKind(0, true);
     }
 
     private String playerChoiceFor(int kind) {
@@ -9105,20 +9105,32 @@ public class MainActivity extends Activity {
         String[] opts = new String[4];
         for (int k = 0; k < 3; k++)
             opts[k] = names[k] + " player: " + engineForKind(k, false);
-        opts[3] = "Quran player: Media3";
+        opts[3] = "Quran player: " + engineForKind(0, true);
         Ui.showCyclic(Ui.dialog(this).setTitle("Player per type")
                 .setItems(opts, (d, w) -> {
                     if (w == 3) { settingsDialog(); return; }
-                    String[] vals = {Learn.ENGINE_MEDIA3,
-                            Learn.ENGINE_BUILTIN};
+                    boolean modern = StartLogic.media3Supported(
+                            android.os.Build.VERSION.SDK_INT);
+                    String[] vals = modern
+                            ? new String[]{Learn.ENGINE_MEDIA3,
+                                    Learn.ENGINE_BUILTIN}
+                            : new String[]{Learn.ENGINE_BUILTIN};
                     int sel = vals[0].equals(engineForKind(w, false))
-                            ? 0 : 1;
+                            ? 0 : vals.length - 1;
                     // Same apply-to-all as the fullscreen
                     // Player menu (Ahmed): Movies/Series apply
                     // to all movies and series, Live to all
                     // live, using that type's current player.
                     String cur = engineForKind(w, false);
-                    String[] sub = w == 0
+                    String[] sub = !modern
+                            ? new String[]{
+                                    "Built-in (platform player)",
+                                    "Apply player (" + cur
+                                            + (w == 0
+                                                    ? ") to all live"
+                                                    : ") to all movies"
+                                                            + " and series")}
+                            : w == 0
                             ? new String[]{"Media3",
                                     "Built-in (platform player)",
                                     "Apply player (" + cur
@@ -9132,7 +9144,7 @@ public class MainActivity extends Activity {
                             .setTitle(names[w] + " player")
                             .setSingleChoiceItems(sub,
                                     sel, (d2, w2) -> { d2.dismiss();
-                                        if (w2 == 2) {
+                                        if (w2 == sub.length - 1) {
                                             for (String k : StartLogic
                                                     .applyPlayerKeys(
                                                             w, false))

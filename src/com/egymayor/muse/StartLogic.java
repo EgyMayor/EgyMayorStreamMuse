@@ -307,25 +307,31 @@ final class StartLogic {
      *  Ahmed video 2026-12-17, episode at 0:12, seek, back
      *  at 0:02. VOD therefore always reads the cue index
      *  (one range trip at start; seek then lands in place).
-     *  Live stays cue-less (no user seek), and no-Range
-     *  hosts cannot read cues at file end, so they stay
-     *  cue-less and seek falls back to the HLS form. */
+     *  Live stays cue-less (no user seek), and proven
+     *  no-Range hosts cannot read cues at file end. An
+     *  unseekable VOD seek restarts the ORIGINAL container
+     *  with cues forced on at the target, never an invented
+     *  HLS form (panel answers it malformed). */
     static boolean disableMatroskaCues(boolean live, boolean noRange,
             long pendingSeekMs) {
         return live || noRange;
     }
 
-    /** Unseekable VOD (no-Range Matroska): seekTo would reset
-     *  to 0, never do it. Restart on the HLS form at the
-     *  target instead (segment seek); -1 when already HLS
-     *  or the HLS variant is the same URL. */
-    static int seekFallbackHlsFmt(String url, String format,
-            int fmt) {
-        int hi = hlsFmtIndex(format, false);
-        if (hi < 0 || hi == fmt || url == null) return -1;
-        String cur = streamVariant(url, format, fmt, false);
-        String hls = streamVariant(url, format, hi, false);
-        return hls.equals(cur) ? -1 : hi;
+    /** Explicit no-Range evidence only. The old test matched
+     *  any error mentioning "matroska" or "seek", so one
+     *  generic MKV error learned the host no-Range forever:
+     *  cues off, every VOD unseekable, seek restarted on an
+     *  invented HLS form the panel answers with non-manifest
+     *  bytes (#EXTM3U malformed, Ahmed 2026-12-17). Only an
+     *  HTTP 416 / range-not-satisfiable answer proves the
+     *  host refuses Range. */
+    static boolean noRangeEvidence(int httpCode, String why) {
+        if (httpCode == 416) return true;
+        String w = why == null ? ""
+                : why.toLowerCase(java.util.Locale.US);
+        return w.contains("416")
+                || w.contains("range not satisfiable")
+                || w.contains("requested range");
     }
 
     /** Built-in (platform MediaPlayer) VOD START form:
@@ -1370,9 +1376,26 @@ final class StartLogic {
     }
 
     /** Next untried form for any type (see nextLiveFmt).
-     *  Normal retries: "only" means only, no form flip. */
+     *  Normal retries: "only" means only, no form flip.
+     *  Movies/series NEVER flip on a normal error: the
+     *  original container is the form the panel serves, and
+     *  cycling invented TS -> HLS -> MPEG on a network/
+     *  timeout error burned the 3 retries on forms that
+     *  answer manifest-malformed / -38 while the .mkv that
+     *  played was never retried (Ahmed 2026-12-17, Doctor
+     *  E08: Attempts 6, last error HLS #EXTM3U malformed,
+     *  stream back on .mkv). VOD flips only when the
+     *  current form is PROVEN bad (nextRescueFmt: container
+     *  parsing, HTTP 404, manifest escape); list type then
+     *  orders those rescue forms. Live flips as before. */
     static int nextStreamFmt(String url, String format,
             int currentFmt, boolean[] tried, boolean live) {
+        if (!live) {
+            if (tried != null && currentFmt >= 0
+                    && currentFmt < tried.length)
+                tried[currentFmt] = true;
+            return -1;
+        }
         if (!liveAltAllowed(format)) {
             if (tried != null && currentFmt >= 0
                     && currentFmt < tried.length)
@@ -1401,6 +1424,36 @@ final class StartLogic {
                     && !streamVariant(url, format, k, live).equals(cur))
                 return k;
             tried[k] = true; // identical URL: not a new attempt
+        }
+        return -1;
+    }
+
+    /** HLS manifest malformed: next UNTRIED non-HLS form,
+     *  or -1 when every non-HLS form was already tried.
+     *  The old revert picked fmt 0 even when fmt 0 was the
+     *  form that had just failed and driven the ladder to
+     *  HLS, so the last retry retested a proven-bad form
+     *  instead of the untried MPEG form. Marks current +
+     *  HLS + identical-URL forms tried. Shared preview +
+     *  fullscreen. Caller falls back to fmt 0 (UA/reconnect
+     *  on the preferred form) only when this returns -1. */
+    static int nextNonHlsFmt(String url, String format,
+            int currentFmt, boolean[] tried, boolean live) {
+        if (tried == null || tried.length < 4) return -1;
+        if (currentFmt >= 0 && currentFmt < 4)
+            tried[currentFmt] = true;
+        String cur = streamVariant(url, format, currentFmt, live);
+        for (int k = 0; k < 4; k++) {
+            String v = streamVariant(url, format, k, live);
+            String base = v;
+            int q = base.indexOf('?');
+            if (q >= 0) base = base.substring(0, q);
+            if (base.toLowerCase(java.util.Locale.US)
+                    .endsWith(".m3u8") || v.equals(cur)) {
+                tried[k] = true;
+                continue;
+            }
+            if (!tried[k]) return k;
         }
         return -1;
     }
@@ -1513,7 +1566,25 @@ final class StartLogic {
         return new String[]{"engine_movie", "engine_series"};
     }
 
+    /** Media3 1.11.1 (latest stable) runs on Android 8+
+     *  (API 26+) in this app (Ahmed 2026-12-17). Older
+     *  Android (5-7, API 21-25) never loads Media3: the
+     *  other player, Built-in (platform MediaPlayer), is
+     *  forced for every type incl. Quran, External stays
+     *  available in the Player menu. One APK, minSdk 21. */
+    static final int MEDIA3_MIN_SDK = 26;
+
+    static boolean media3Supported(int sdk) {
+        return sdk >= MEDIA3_MIN_SDK;
+    }
+
     static String defaultEngine(int kind, boolean quran) {
+        return defaultEngine(kind, quran, MEDIA3_MIN_SDK);
+    }
+
+    static String defaultEngine(int kind, boolean quran,
+            int sdk) {
+        if (!media3Supported(sdk)) return "Built-in";
         return !quran && kind == 0 ? "Built-in" : "Media3";
     }
 
@@ -1531,10 +1602,19 @@ final class StartLogic {
 
     static String engineForType(int kind, boolean quran,
             String stored) {
+        return engineForType(kind, quran, stored,
+                MEDIA3_MIN_SDK);
+    }
+
+    static String engineForType(int kind, boolean quran,
+            String stored, int sdk) {
+        // Old Android: Built-in is the player, stored Media3
+        // picks (incl. Quran) must never load Media3 there.
+        if (!media3Supported(sdk)) return "Built-in";
         if (quran) return "Media3"; // Built-in fails Quran -38/0
         if ("Media3".equals(stored) || "Built-in".equals(stored))
             return stored;
-        return defaultEngine(kind, quran);
+        return defaultEngine(kind, quran, sdk);
     }
 
     /** Never auto-switch engine: stall/error reconnects the
@@ -1849,7 +1929,17 @@ final class StartLogic {
      *  stall stays server-side: no line. */
     static String deadSwitchTarget(String engine, String why,
             boolean quran, boolean vod) {
+        return deadSwitchTarget(engine, why, quran, vod,
+                MEDIA3_MIN_SDK);
+    }
+
+    static String deadSwitchTarget(String engine, String why,
+            boolean quran, boolean vod, int sdk) {
         if (quran || engine == null) return "";
+        // Old Android has no Media3 to switch to; External
+        // is already named in the dead message/menu.
+        if (!media3Supported(sdk)
+                && "Built-in".equals(engine)) return "";
         String w = why == null ? ""
                 : why.toLowerCase(java.util.Locale.US)
                         .replace('_', ' ');

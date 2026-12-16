@@ -25,6 +25,7 @@ import androidx.media3.exoplayer.upstream.DefaultAllocator;
  * Back buffer is 0 for live (nothing to seek back into) and small
  * for VOD, set at construction.
  *
+ * Media3 1.11.1 (Android 8+; old Android uses Built-in).
  * Media3 1.8 trap (root of "player internal error — trying the
  * plain player" on every full/preview Media3 start since the
  * 1.4.1 -> 1.8.1 upgrade, at any speed): LoadControl's new
@@ -77,7 +78,14 @@ final class AdaptiveLoadControl implements LoadControl {
         this.seekResume = seekResume;
     }
 
-    @Override public Allocator getAllocator() { return allocator; }
+    // 1.8.1 form; 1.11.1 uses getAllocator(PlayerId) below.
+    public Allocator getAllocator() { return allocator; }
+
+    // Media3 1.11.1: allocator is per PlayerId. No @Override
+    // so the same source still compiles against 1.8.1.
+    public Allocator getAllocator(PlayerId playerId) {
+        return allocator;
+    }
 
     // ---- lifecycle: every 1.8 overload, explicitly (see above) --
     @Override public void onPrepared(PlayerId playerId) { }
@@ -141,7 +149,9 @@ final class AdaptiveLoadControl implements LoadControl {
                 false, startupMs, rebufferMs);
     }
 
-    @Override public boolean shouldContinuePreloading(Timeline timeline,
+    // Removed from LoadControl in Media3 1.11.1; kept
+    // (no @Override) for 1.8.1 source compatibility.
+    public boolean shouldContinuePreloading(Timeline timeline,
             MediaSource.MediaPeriodId mediaPeriodId,
             long bufferedDurationUs) {
         return false; // preloading never enabled

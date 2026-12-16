@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Lean manual build: aapt2 + javac + d8 + zipalign + apksigner.
 # Requires JDK 17, Android SDK platform 34 / build-tools 34, libs/ AARs.
+# Media3 1.11.1 latest stable: Android 8+ (API 26+) player.
+# Older Android (API 21-25) uses Built-in; one APK, minSdk 21.
 set -euo pipefail
 cd "$(dirname "$0")"
 export JAVA_HOME="${JAVA_HOME:-$HOME/workspace/toolchain/jdk-17.0.21.1+2}"
@@ -27,6 +29,7 @@ javac -encoding UTF-8 -d /tmp/muse-test \
   src/com/egymayor/muse/Qr.java \
   tests/LogicTest.java
 java -cp /tmp/muse-test com.egymayor.muse.LogicTest
+./fetch-media3.sh
 rm -rf build && mkdir -p build/classes build/dex build/gen
 # Extract AARs (clean first: stale extracted AARs were still
 # dexed after removal, e.g. dash/rtsp/smoothstreaming)
@@ -59,7 +62,7 @@ javac -encoding UTF-8 -source 17 -target 17 -cp "$CP" -d build/classes @build/so
 # Dex app + libraries
 INPUTS="$(find build/classes -name '*.class')"
 for j in libs/extracted/*/classes.jar libs/*.jar; do INPUTS="$INPUTS $j"; done
-# R8 shrink (Media3 1.8.1 = last Android 5/API21 compatible; 1.11.1 needs API23)
+# R8 shrink (Media3 1.11.1, gated to API 26+ at runtime)
 # Consumer rules shipped in each AAR (reflection constructors)
 # must reach R8; manual build previously dropped them.
 PG="--pg-conf proguard-rules.pro"
@@ -92,7 +95,7 @@ if [ ! -f muse-debug.keystore ]; then
     -storepass android -keypass android -dname "CN=EgyMayorStreamMuse"
 fi
 "$BT/apksigner" sign --ks muse-debug.keystore --ks-pass pass:android \
-  --out EgyMayorStreamMuse-v0.9.103.apk build/aligned.apk
-"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.103.apk | head -n 2
-ls -lh EgyMayorStreamMuse-v0.9.103.apk
-sha256sum EgyMayorStreamMuse-v0.9.103.apk
+  --out EgyMayorStreamMuse-v0.9.104.apk build/aligned.apk
+"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.104.apk | head -n 2
+ls -lh EgyMayorStreamMuse-v0.9.104.apk
+sha256sum EgyMayorStreamMuse-v0.9.104.apk

@@ -149,6 +149,7 @@ public class PlayerActivity extends Activity {
     // Per-open ladder state (reset on every fresh item, never loops).
     private String engine = Learn.ENGINE_MEDIA3;
     private boolean silentFlipDone, noRangeDone;
+    private boolean cuesForced; // seek: cues on despite no-Range mark
     private boolean runtimeFlipDone, safePlayer, safePlayerDone, altUrlDone;
     private boolean videoSwFallback; // this file: software video decoder
     private boolean videoDecoderSuspect; // HW decoder failed/black/hung
@@ -1027,6 +1028,7 @@ public class PlayerActivity extends Activity {
         acctKey = acct != null && acct.length() > 0 ? acct
                 : host.length() > 0 ? host : "default";
         silentFlipDone = noRangeDone = false;
+        cuesForced = false;
         // Per file only: a file whose hardware video decoder
         // proved bad starts software; every other file hardware.
         videoSwFallback = !quran && StartLogic.videoSwFor(
@@ -1153,7 +1155,8 @@ public class PlayerActivity extends Activity {
         // Per-type manual pick, else default. No Auto, no learned
         // engine, no rescue switch (Ahmed 2026-12-16).
         return StartLogic.engineForType(contentKind, quran,
-                store.setting(engineKey(), ""));
+                store.setting(engineKey(), ""),
+                android.os.Build.VERSION.SDK_INT);
     }
 
     private void startFresh(int i) {
@@ -1176,7 +1179,12 @@ public class PlayerActivity extends Activity {
     private void startEngine() {
         reconnectPending = false;
         hideAudioLine(); // stale line never survives an attempt
-        if (quran) engine = Learn.ENGINE_MEDIA3; // never Built-in
+        if (quran && StartLogic.media3Supported(
+                android.os.Build.VERSION.SDK_INT))
+            engine = Learn.ENGINE_MEDIA3; // never Built-in (modern)
+        else if (!StartLogic.media3Supported(
+                android.os.Build.VERSION.SDK_INT))
+            engine = Learn.ENGINE_BUILTIN; // old Android player
         attemptGen++;
         attemptsThisItem++;
         readyOnce = false;
@@ -1375,6 +1383,7 @@ public class PlayerActivity extends Activity {
             } catch (Exception ignored) { /* restart below */ }
         }
         msg.setText("Live \u2014 catching up\u2026");
+        attemptsThisItem = reconnects; // invariant
         startEngine(); // same engine, fresh edge, fast startup
         return true;
     }
@@ -1655,8 +1664,14 @@ public class PlayerActivity extends Activity {
         }
     }
 
+    /** Learned no-Range, unless a seek forced cues on for
+     *  this item (unseekable restart on original container). */
+    private boolean effectiveNoRange() {
+        return Learn.noRange(store, host) && !cuesForced;
+    }
+
     private void ensureExo() {
-        boolean noRange = Learn.noRange(store, host);
+        boolean noRange = effectiveNoRange();
         // Buffer is NOT in the fingerprint: the mutable load control
         // retunes in place, so zapping never rebuilds for buffering.
         // Live/Quran are part of the fingerprint: timeouts and the
@@ -1693,7 +1708,7 @@ public class PlayerActivity extends Activity {
      * step 2: if our configuration is what throws inside Media3,
      * this removes every suspect at once.
      */
-    private void buildSafePlayer() {
+    private void buildSafePlayer(boolean noRange) {
         DefaultHttpDataSource.Factory http =
                 new DefaultHttpDataSource.Factory()
                         .setUserAgent(UAS[uaIdx])
@@ -1738,8 +1753,8 @@ public class PlayerActivity extends Activity {
         loadControl = null;
         int[] safeD = StartLogic.adaptiveDurationsMs(cushionMs, live, quran);
         DefaultExtractorsFactory safeExtractors = Ui.media3Extractors(
-                StartLogic.disableMatroskaCues(live,
-                        Learn.noRange(store, host), pendingSeekMs));
+                StartLogic.disableMatroskaCues(live, noRange,
+                        pendingSeekMs));
         player = new ExoPlayer.Builder(this, renderers)
                 .setWakeMode(androidx.media3.common.C
                         .WAKE_MODE_NETWORK)
@@ -1768,7 +1783,7 @@ public class PlayerActivity extends Activity {
     }
 
     private void buildPlayer(boolean noRange) {
-        if (safePlayer) { buildSafePlayer(); return; }
+        if (safePlayer) { buildSafePlayer(noRange); return; }
         if (bandwidthMeter == null)
             // Default initial estimate (~1Mb/s) made ABR start on
             // the lowest variant and climb; 5Mb/s is a sane IPTV
@@ -2084,7 +2099,8 @@ public class PlayerActivity extends Activity {
             if (!Learn.ENGINE_BUILTIN.equals(engine) || gaveUp
                     || reconnectPending)
                 return true;
-            if (quran) {
+            if (quran && StartLogic.media3Supported(
+                    android.os.Build.VERSION.SDK_INT)) {
                 // Unreachable by construction (Quran is Media3 only);
                 // defensive restart still counts in the 3 retries.
                 logError("Playback error",
@@ -2216,6 +2232,8 @@ public class PlayerActivity extends Activity {
      *  Left/Right cycles onto Switch (moveControlFocus). */
     private void showAudioLine(String line) {
         if (line == null || line.length() == 0
+                || !StartLogic.media3Supported(
+                        android.os.Build.VERSION.SDK_INT)
                 || !Learn.ENGINE_BUILTIN.equals(engine) || gaveUp) {
             hideAudioLine();
             return;
@@ -2732,6 +2750,10 @@ public class PlayerActivity extends Activity {
             // reconnecting the same black form until dead.
             // Same engine, counts in the 3, never auto-switch.
             if (!quran && !renderedFrame
+                    // VOD original container black: decoder flip
+                    // above / reconnect, never invented forms
+                    // (TS -> HLS malformed cycle, 2026-12-17).
+                    && (formLive() || fmtIdx != 0)
                     && StartLogic.formEscapeWorth(urls.get(idx),
                             store.setting("live_format", "TS only"),
                             fmtIdx, formLive())
@@ -2838,19 +2860,15 @@ public class PlayerActivity extends Activity {
         fmtTried[fmtIdx] = true;
         String lf = store.setting("live_format", "TS only");
         if (hls) {
-            // HLS form proven bad: next form that is not HLS
-            // (original container for movies/series).
-            for (int k = 0; k < 4; k++) {
-                String v = variant(urls.get(idx), k);
-                int qq = v.indexOf('?');
-                if (qq >= 0) v = v.substring(0, qq);
-                if (!v.toLowerCase(Locale.US).endsWith(".m3u8")
-                        && !variant(urls.get(idx), k).equals(cur)) {
-                    fmtIdx = k;
-                    break;
-                }
-                fmtTried[k] = true;
-            }
+            // HLS form proven bad: next UNTRIED non-HLS form.
+            // Reverting to fmt 0 retested the form that had
+            // just failed and driven the ladder to HLS; only
+            // when every non-HLS form was tried does this
+            // retry go back to the preferred/original form
+            // (UA/reconnect there, budget still exact).
+            int k = StartLogic.nextNonHlsFmt(urls.get(idx), lf,
+                    fmtIdx, fmtTried, formLive());
+            fmtIdx = k >= 0 ? k : 0;
         } else {
             // Non-HLS serving a malformed manifest: the HLS
             // form is the same manifest, never try it.
@@ -2895,17 +2913,19 @@ public class PlayerActivity extends Activity {
         return w.length() > 90 ? w.substring(0, 90) + "…" : w;
     }
 
-    private static boolean looksNoRange(String why) {
-        String w = why.toLowerCase(Locale.US);
-        return w.contains("matroska") || w.contains("range")
-                || w.contains("416") || w.contains("seek");
+    private boolean looksNoRange(String why) {
+        // Explicit evidence only: generic Matroska/seek text
+        // learned the host no-Range forever, cues off, seek
+        // unseekable, invented HLS malformed (2026-12-17).
+        return StartLogic.noRangeEvidence(lastHttpCode, why);
     }
 
     private boolean nextFmt(boolean rescue) {
         String lf = store.setting("live_format", "TS only");
-        // Built-in VOD: TS/MPEG rescue forms are guaranteed
-        // -38/0 on the platform player; original/HLS only.
-        int k = Learn.ENGINE_BUILTIN.equals(engine)
+        // Built-in VOD rescue (proven-bad form only, like
+        // Media3): all forms in list-type order. Ordinary
+        // error after ready must not cycle invented forms.
+        int k = rescue && Learn.ENGINE_BUILTIN.equals(engine)
                 && !formLive() && !quran
                 ? StartLogic.nextBuiltInVodFmt(urls.get(idx), lf,
                         fmtIdx, fmtTried)
@@ -2968,7 +2988,8 @@ public class PlayerActivity extends Activity {
         // never an auto-switch. HTTP/network death: no line,
         // the other engine gets the same refusal.
         String target = StartLogic.deadSwitchTarget(engine,
-                why, quran, !live);
+                why, quran, !live,
+                android.os.Build.VERSION.SDK_INT);
         if (target.length() > 0)
             showSwitchLine(engine + " cannot play this. "
                     + "Switch to " + target + "?", target, true);
@@ -3020,6 +3041,7 @@ public class PlayerActivity extends Activity {
                     && StartLogic.pictureProven(renderedFrame, quran)) {
                 learnedDone = true;
                 reconnects = 0; // healthy: next incident gets 3 retries
+                attemptsThisItem = 1; // Attempts = this incident only
                 if (audioMime.length() > 0
                         && Learn.ENGINE_MEDIA3.equals(engine) && probeBytes > 0
                         && probePeak >= 32)
@@ -3251,6 +3273,7 @@ public class PlayerActivity extends Activity {
                 // same engine (never auto-switch).
                 gaveUp = false;
                 reconnects = 0;
+                attemptsThisItem = 0;
                 resetRecovery();
                 resetFormAndUa();
                 if (toOriginal) fmtIdx = 0;
@@ -3274,6 +3297,7 @@ public class PlayerActivity extends Activity {
             if (toOriginal) {
                 fmtIdx = 0;
                 pendingSeekMs = target;
+                attemptsThisItem = reconnects; // invariant
                 startEngine();
                 seekPending = true;
                 seekTargetMs = target;
@@ -3296,26 +3320,18 @@ public class PlayerActivity extends Activity {
                 // sync-frame tolerance + fast seek-resume.
                 if (!player.isCurrentMediaItemSeekable()
                         && target > 0) {
-                    // Unseekable (no-Range Matroska): seekTo
-                    // resets to 0. Restart on HLS at target,
-                    // or say so -- never silently reset.
-                    int hi = StartLogic.seekFallbackHlsFmt(
-                            urls.get(idx),
-                            store.setting("live_format",
-                                    "TS only"), fmtIdx);
-                    if (hi >= 0) {
-                        fmtIdx = hi;
-                        pendingSeekMs = target;
-                        startEngine();
-                        seekPending = true;
-                        seekTargetMs = target;
-                        if (msg != null)
-                            msg.setText("Seeking\u2026");
-                        lastAdvanceAt =
-                                System.currentTimeMillis();
-                        if (loadControl != null)
-                            loadControl.setSeekResume(true);
-                    } else {
+                    // Unseekable (cue-less Matroska): seekTo
+                    // resets to 0, never do it. Restart the
+                    // ORIGINAL container at the target with
+                    // cues forced on (initial position reads
+                    // the cue index). Never an invented HLS
+                    // form: the panel answers VOD .m3u8 with
+                    // non-manifest bytes, #EXTM3U malformed,
+                    // and the ladder then burned retries
+                    // (Doctor E08, Attempts 6, 2026-12-17).
+                    // Already cues-on + still unseekable (no
+                    // cue index in file): say so, keep playing.
+                    if (cuesForced || !effectiveNoRange()) {
                         seekDone();
                         pendingSeekMs = 0;
                         logError("Seek failed",
@@ -3325,9 +3341,26 @@ public class PlayerActivity extends Activity {
                         Toast.makeText(this,
                                 "Seek not supported on this stream",
                                 Toast.LENGTH_SHORT).show();
+                        return;
                     }
+                    cuesForced = true;
+                    fmtIdx = 0; // original container
+                    pendingSeekMs = target;
+                    attemptsThisItem = reconnects; // invariant
+                    startEngine();
+                    seekPending = true;
+                    seekTargetMs = target;
+                    if (msg != null)
+                        msg.setText("Seeking\u2026");
+                    lastAdvanceAt = System.currentTimeMillis();
+                    if (loadControl != null)
+                        loadControl.setSeekResume(true);
                     return;
                 }
+                // Seekable VOD proves Range/cues work on this
+                // host: heal a stale no-Range mark.
+                if (!live && !quran)
+                    Learn.clearNoRange(store, host);
                 player.seekTo(target);
             }
         } catch (Exception e) {
@@ -3774,6 +3807,10 @@ public class PlayerActivity extends Activity {
             boolean fromDead) {
         String type = quran ? "Quran" : contentKind == 0 ? "Live"
                 : contentKind == 1 ? "Movies" : "Series";
+        if (Learn.ENGINE_MEDIA3.equals(picked)
+                && !StartLogic.media3Supported(
+                        android.os.Build.VERSION.SDK_INT))
+            picked = Learn.ENGINE_BUILTIN;
         store.setSetting(engineKey(), picked);
         hideAudioLine();
         if (picked.equals(engine) && !gaveUp) {
@@ -3790,6 +3827,7 @@ public class PlayerActivity extends Activity {
         if (fromDead && !live && !quran && !formLive())
             fmtIdx = 0;
         reconnects = stallCount = 0;
+        attemptsThisItem = 0;
         engine = picked;
         if (!live) {
             // Never carry an absurd/end position into the
@@ -3813,10 +3851,16 @@ public class PlayerActivity extends Activity {
     private void pickEngine() {
         // Manual switch only (Ahmed 2026-12-16): no Auto option.
         // Pick is remembered per type (Live/Movies/Series/Quran).
-        // Quran is Media3-only (Built-in error -38/0).
+        // Modern (Android 8+): Quran is Media3-only.
+        // Old Android: Media3 never loads; Built-in is the
+        // player, External stays available for every type.
         String type = quran ? "Quran" : contentKind == 0 ? "Live"
                 : contentKind == 1 ? "Movies" : "Series";
-        String[] opts = quran
+        boolean modern = StartLogic.media3Supported(
+                android.os.Build.VERSION.SDK_INT);
+        String[] opts = !modern
+                ? new String[]{Learn.ENGINE_BUILTIN, "External"}
+                : quran
                 ? new String[]{Learn.ENGINE_MEDIA3}
                 : new String[]{Learn.ENGINE_MEDIA3,
                         Learn.ENGINE_BUILTIN, "External"};
@@ -3824,9 +3868,19 @@ public class PlayerActivity extends Activity {
         int sel = 0;
         for (int i = 0; i < opts.length; i++)
             if (opts[i].equals(cur)) sel = i;
-        String[] labels = quran
+        String[] labels = !modern && quran
+                ? new String[]{"Built-in (old Android player)",
+                        "External (choose app)"}
+                : !modern ? new String[]{
+                        "Built-in (old Android player)",
+                        "External (choose app)",
+                        "Apply player (" + engine + ") to all "
+                                + (live ? "live"
+                                        : "movies and series"),
+                        "List type: " + listTypeLabel() + " \u25be"}
+                : quran
                 ? new String[]{"Media3 (Quran player)"}
-                : live && !quran ? new String[]{
+                : live ? new String[]{
                         "Media3", "Built-in (platform player)",
                         "External (choose app)",
                         "Apply player (" + engine + ") to all live",
@@ -3841,12 +3895,10 @@ public class PlayerActivity extends Activity {
                 .setTitle("Player \u2014 " + type)
                 .setSingleChoiceItems(labels, sel, (d, w) -> {
                     d.dismiss();
-                    if (!quran && w == 4) {
+                    if (!quran && w == labels.length - 1) {
                         pickListType(); return;
                     }
-                    if (!quran && w == 3) {
-                        // Apply current player to all of this
-                        // group: live, or movies+series.
+                    if (!quran && w == labels.length - 2) {
                         for (String k : StartLogic
                                 .applyPlayerKeys(contentKind,
                                         quran))
@@ -3858,7 +3910,10 @@ public class PlayerActivity extends Activity {
                                         + " and series: " + engine);
                         showBar(); return;
                     }
-                    if (!quran && w == 2) { external(); return; }
+                    if (w < opts.length
+                            && "External".equals(opts[w])) {
+                        external(); return;
+                    }
                     manualSwitchEngine(opts[w]);
                 }));
     }
@@ -3889,6 +3944,7 @@ public class PlayerActivity extends Activity {
                     msg.setText("List type: " + labels[w]);
                     gaveUp = false;
                     reconnects = 0;
+                    attemptsThisItem = 0;
                     resetRecovery();
                     resetFormAndUa();
                     fmtIdx = 0; // preferred form of new setting
@@ -3928,6 +3984,7 @@ public class PlayerActivity extends Activity {
                                         keys.get(idx)));
                         gaveUp = false;
                         reconnects = 0;
+                        attemptsThisItem = 0;
                         resetRecovery();
                         if (!live && pendingSeekMs == 0)
                             pendingSeekMs = curPosMs();
@@ -4969,6 +5026,7 @@ public class PlayerActivity extends Activity {
     private void retryNow() {
         gaveUp = false;
         reconnects = 0;
+        attemptsThisItem = 0;
         stallCount = 0;
         resetFormAndUa();
         resetRecovery();
@@ -5596,6 +5654,7 @@ public class PlayerActivity extends Activity {
             externalReturn = false;
             gaveUp = false;
             reconnects = 0;
+            attemptsThisItem = 0;
             resetRecovery();
             resetFormAndUa();
             startEngine();
@@ -5711,6 +5770,7 @@ public class PlayerActivity extends Activity {
                         if (!userPaused && (gaveUp || reconnectPending)) {
                             if (gaveUp) {
                                 reconnects = 0;
+                                attemptsThisItem = 0;
                                 resetRecovery();
                                 resetFormAndUa();
                             }

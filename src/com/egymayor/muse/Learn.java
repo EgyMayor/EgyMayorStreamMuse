@@ -173,6 +173,14 @@ final class Learn {
             st.setSetting("learn_norange_" + san(host), "1");
     }
 
+    /** Host proved seekable (cues read / seek landed): a
+     *  stale no-Range mark from the old broad error match
+     *  must not keep every VOD on that host unseekable. */
+    static void clearNoRange(Store st, String host) {
+        if (host != null && host.length() > 0)
+            st.setSetting("learn_norange_" + san(host), "");
+    }
+
     // ---- buffer cushion: Auto learned, or manual size ---------------
     /** Manual buffer size ms from the player top bar; 0 = Auto. */
     static int manualBufferMs(Store st) {

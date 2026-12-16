@@ -1143,6 +1143,22 @@ public final class LogicTest {
                 // does not keep MKV movies dead (Store).
                 && StartLogic.migrateVodMedia3Default(false)
                 && !StartLogic.migrateVodMedia3Default(true));
+        check("old Android Built-in only, Media3 Android 8+",
+                !StartLogic.media3Supported(21)
+                && !StartLogic.media3Supported(25)
+                && StartLogic.media3Supported(26)
+                && StartLogic.engineForType(1, false, "Media3", 25)
+                        .equals("Built-in")
+                && StartLogic.engineForType(0, true, "Media3", 21)
+                        .equals("Built-in")
+                && StartLogic.engineForType(1, false, "", 26)
+                        .equals("Media3")
+                && StartLogic.deadSwitchTarget("Built-in",
+                        "decoder unsupported", false, true, 25)
+                        .equals("")
+                && StartLogic.deadSwitchTarget("Built-in",
+                        "decoder unsupported", false, true, 26)
+                        .equals("Media3"));
         check("apply player to all: live, movies+series, quran none",
                 java.util.Arrays.equals(
                         StartLogic.applyPlayerKeys(0, false),
@@ -1326,9 +1342,15 @@ public final class LogicTest {
                         "http://h/movie/u/p/9.mp4",
                         "TS first", 1, false)
                         .equals("http://h/movie/u/p/9.ts")
+                // Normal VOD error never cycles invented
+                // forms (TS -> HLS malformed, Attempts 6);
+                // rescue below still flips proven-bad.
                 && StartLogic.nextStreamFmt(
                         "http://h/movie/u/p/9.mp4", "TS first",
-                        0, new boolean[4], false) == 1
+                        0, new boolean[4], false) == -1
+                && StartLogic.nextStreamFmt(
+                        "http://h/movie/u/p/9.mp4", "TS first",
+                        1, new boolean[4], false) == -1
                 && StartLogic.nextRescueFmt(
                         "http://h/movie/u/p/9.mp4", "TS first",
                         0, new boolean[4], false) == 1
@@ -1525,13 +1547,35 @@ public final class LogicTest {
                 && !StartLogic.shouldStartPlaybackMs(500, true, false,
                         500, 2500));
         check("seek reset + built-in vod forms",
-                // TS first VOD: 0 original, 1 .ts, 2 .m3u8, 3 .mpeg
-                StartLogic.seekFallbackHlsFmt(
-                        "http://h/movie/u/p/1.mkv", "TS first", 0) == 2
-                && StartLogic.seekFallbackHlsFmt(
-                        "http://h/movie/u/p/1.mkv", "TS first", 2) == -1
-                && StartLogic.seekFallbackHlsFmt(
-                        "http://h/files/1.mkv", "TS first", 0) == -1
+                // No-Range learned only on explicit evidence:
+                // generic Matroska/seek text must not disable
+                // cues host-wide (unseekable -> invented HLS
+                // malformed, Doctor E08 Attempts 6).
+                StartLogic.noRangeEvidence(416, "")
+                && StartLogic.noRangeEvidence(0,
+                        "HTTP 416 range not satisfiable")
+                && !StartLogic.noRangeEvidence(0,
+                        "MatroskaExtractor seek failed")
+                && !StartLogic.noRangeEvidence(404, "range")
+                // HLS malformed: next UNTRIED non-HLS form,
+                // never back to the form that just failed.
+                // TS first VOD: 0 orig, 1 .ts, 2 .m3u8, 3 .mpeg
+                && StartLogic.nextNonHlsFmt(
+                        "http://h/series/u/p/1.mkv", "TS first", 2,
+                        new boolean[]{true, true, false, false},
+                        false) == 3
+                && StartLogic.nextNonHlsFmt(
+                        "http://h/series/u/p/1.mkv", "TS first", 2,
+                        new boolean[]{true, true, false, true},
+                        false) == -1
+                && StartLogic.nextNonHlsFmt(
+                        "http://h/series/u/p/1.mkv", "TS first", 2,
+                        new boolean[4], false) == 0
+                // Live TS first: 0 .ts, 1 .m3u8, 2 .mpeg, 3 bare
+                && StartLogic.nextNonHlsFmt(
+                        "http://h/live/u/p/1.ts", "TS first", 1,
+                        new boolean[]{true, false, false, false},
+                        true) == 2
                 && StartLogic.builtInVodFormAllowed("TS first", 0)
                 && !StartLogic.builtInVodFormAllowed("TS first", 1)
                 && StartLogic.builtInVodFormAllowed("TS first", 2)
