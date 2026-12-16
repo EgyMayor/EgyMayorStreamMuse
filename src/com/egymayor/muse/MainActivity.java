@@ -141,14 +141,6 @@ public class MainActivity extends Activity {
     private String selCat = null;
     private int selSpecial; // 0 none, 1 favourites, 2 continue (per section)
     private long searchGen;
-    // PIN: locked category ids ("acctId|catId", the lock_<id> setting
-    // keys) known from category loads; a category unlocked by PIN this
-    // session stays visible to search/favourites, others never leak.
-    private final java.util.Set<String> lockedCatIds =
-            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
-    private final java.util.Set<String> unlockedCatIds =
-            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
-    private boolean pinUnlockedThisSession;
     // Enter in search = search every account until the query is cleared.
     private boolean searchAllAccounts;
     private String posterMode = "Idle";
@@ -750,20 +742,6 @@ public class MainActivity extends Activity {
             if (catSearch != null) catSearch.setText("");
             return;
         }
-        if (isLockedCat(c.id)) {
-            if (fromFocus) {
-                if (status != null) status.setText(
-                        "🔒 " + c.name.trim() + " — press OK to unlock");
-                return;
-            }
-            final long seq = catStateSeq;
-            askPin(c.id, () -> {
-                // Apply only if nothing else was selected meanwhile.
-                if (seq == catStateSeq)
-                    applyCategory(c.id, c.name, pos, 0);
-            });
-            return;
-        }
         applyCategory(c.id, c.name, pos, 0);
     }
 
@@ -777,25 +755,12 @@ public class MainActivity extends Activity {
         return "Category";
     }
 
-    /** Locked = lock_<acctId|catId> set, PIN exists, not unlocked yet. */
-    private boolean isLockedCat(String catId) {
-        return catId != null && store.hasPin()
-                && !unlockedCatIds.contains(catId)
-                && (lockedCatIds.contains(catId)
-                        || store.settingBool("lock_" + catId, false));
-    }
-
-    /** Item.cat is "acctId|catId", same shape as Cat.id. */
-    private boolean itemLocked(Item it) {
-        return it != null && isLockedCat(it.cat);
-    }
-
     private void applyCategory(String newSel, String label, int pos,
             int special) {
         catStateSeq++;
         searchAllAccounts = false;
         selCat = newSel;
-        selSpecial = special; // only now: a cancelled PIN changes nothing
+        selSpecial = special;
         // A fresh selection always starts at the top of its list: a
         // background publish must not lend it its scroll offset.
         restoreOffset = 0;
@@ -909,7 +874,7 @@ public class MainActivity extends Activity {
 
     private void schedulePreview(Item it) {
         if (!previewEnabled() || screen != SCR_HOME || tab != 0
-                || it == null || it.kind != 0 || itemLocked(it)) return;
+                || it == null || it.kind != 0) return;
         if (it.key().equals(previewKey) && previewPlaying()) {
             // Back on the previewing channel: cancel any pending
             // preview of another channel (browsed away and back
@@ -933,7 +898,7 @@ public class MainActivity extends Activity {
 
     private void startPreview(Item it) {
         if (!previewEnabled() || screen != SCR_HOME || tab != 0
-                || previewBox == null || itemLocked(it)) return;
+                || previewBox == null) return;
         if (!it.key().equals(previewKey)) {
             previewRetries = 0;
             previewEngine = "";
@@ -1014,7 +979,7 @@ public class MainActivity extends Activity {
         else for (Item s : shown)
             if (key.equals(s.key())) { it = s; break; }
         if (it == null || it.kind != 0 || !previewEnabled()
-                || screen != SCR_HOME || tab != 0 || itemLocked(it)) {
+                || screen != SCR_HOME || tab != 0) {
             Learn.releaseCarry(); // never a second connection
             return true;
         }
@@ -3027,29 +2992,6 @@ public class MainActivity extends Activity {
             searchAllAccounts = true;
             if (status != null) status.setText(
                     "Searching all accounts for “" + q + "”…");
-            // Locked categories of the other accounts are not in
-            // lockedCatIds yet (only the selected account's list was
-            // loaded): learn them first or search would leak them.
-            final int t = tab;
-            setItemsLoading(true, "Searching all accounts…");
-            new Thread(() -> {
-                try {
-                    for (Cat c : db.cats(allIds(), t, false,
-                            acctNameMap())) {
-                        if (store.settingBool("lock_" + c.id, false))
-                            lockedCatIds.add(c.id);
-                    }
-                } catch (Exception ignored) { }
-                ui.post(() -> {
-                    // Only if the query is still the one in the box:
-                    // a category click meanwhile cleared it.
-                    if (searchAllAccounts && search != null
-                            && q.equals(search.getText().toString().trim()))
-                        doSearch(q);
-                    else setItemsLoading(false, null);
-                });
-            }, "search-all-cats").start();
-            return;
         }
         doSearch(q);
     }
@@ -3412,17 +3354,15 @@ public class MainActivity extends Activity {
 
     private void catMenu(Cat c) {
         Ui.dialog(this).setTitle(c.name)
-                .setItems(new String[]{"Hide this category", "Lock with PIN"}, (d, w) -> {
-                    if (w == 0) {
-                        store.setCatHidden(c.id, true); catsCache.clear();
-                        if (c.id.equals(selCat)) {
-                            selCat = null; selSpecial = 0; catStateSeq++;
-                        }
-                        refreshCats(); refreshItems();
-                        Toast.makeText(this, "Hidden: " + c.name.trim()
-                                + " (unhide in Settings)",
-                                Toast.LENGTH_SHORT).show();
-                    } else lockCat(c);
+                .setItems(new String[]{"Hide this category"}, (d, w) -> {
+                    store.setCatHidden(c.id, true); catsCache.clear();
+                    if (c.id.equals(selCat)) {
+                        selCat = null; selSpecial = 0; catStateSeq++;
+                    }
+                    refreshCats(); refreshItems();
+                    Toast.makeText(this, "Hidden: " + c.name.trim()
+                            + " (unhide in Settings)",
+                            Toast.LENGTH_SHORT).show();
                 }).show();
     }
 
@@ -4770,11 +4710,6 @@ public class MainActivity extends Activity {
                 // scan (thousands of categories x thousands) plus a
                 // SharedPreferences read per category: that was the
                 // "categories take long to show" stall.
-                for (Cat c : cats) {
-                    if (store.settingBool("lock_" + c.id, false))
-                        lockedCatIds.add(c.id);
-                    else lockedCatIds.remove(c.id);
-                }
                 java.util.Set<String> hidden = store.hiddenCats();
                 List<Cat> visible = new ArrayList<>();
                 for (Cat c : cats) if (!hidden.contains(c.id)) visible.add(c);
@@ -4892,10 +4827,8 @@ public class MainActivity extends Activity {
 
     /**
      * Build the SQL query for the current tab/category/search.
-     * Hidden categories and PIN-locked categories (not unlocked this
-     * session) are excluded in every branch — search included, which
-     * was the PIN leak. The one exception is explicitly opening a
-     * locked category after entering the PIN (selCat branch).
+     * Hidden categories are excluded in every branch, search
+     * included.
      */
     private Db.Query buildQuery(String searchQ) {
         Db.Query q = new Db.Query();
@@ -4918,9 +4851,8 @@ public class MainActivity extends Activity {
                 args.add("%" + tok + "%");
                 args.add("%" + tok + "%");
             }
-            excludeHiddenLocked(w, args, null);
+            excludeHidden(w, args, null);
         } else if (selCat != null && selCat.indexOf('|') > 0
-                && !isLockedCat(selCat)
                 && !store.hiddenCats().contains(selCat)
                 && ids.contains(selCat.substring(0, selCat.indexOf('|')))) {
             int bar = selCat.indexOf('|');
@@ -4936,11 +4868,11 @@ public class MainActivity extends Activity {
                     .append(Db.marks(catIds.size())).append(")");
             args.add(selCat.substring(0, bar));
             args.addAll(catIds);
-            // Still hide hidden/locked sub-categories of this parent,
-            // except the category the user just unlocked/opened.
-            excludeHiddenLocked(w, args, selCat);
+            // Still hide hidden sub-categories of this parent,
+            // except the category the user just opened.
+            excludeHidden(w, args, selCat);
         } else {
-            excludeHiddenLocked(w, args, null);
+            excludeHidden(w, args, null);
         }
         if (store.settingBool("dedupe_titles", false)) {
             // Query-level dedupe (Db.Query is where/args/order only):
@@ -4975,19 +4907,10 @@ public class MainActivity extends Activity {
         return q;
     }
 
-    /** Append NOT(acctId,cat) exclusions for hidden + locked cats. */
-    private void excludeHiddenLocked(StringBuilder w, List<String> args,
+    /** Append NOT(acctId,cat) exclusions for hidden cats. */
+    private void excludeHidden(StringBuilder w, List<String> args,
             String exceptCatId) {
-        java.util.Set<String> excluded = new java.util.HashSet<>(
-                store.hiddenCats());
-        if (store.hasPin()) {
-            for (String id : lockedCatIds)
-                if (!unlockedCatIds.contains(id)) excluded.add(id);
-            // Locked cats of accounts/tabs whose category list has not
-            // loaded yet are unknown here; refreshCats records them
-            // as soon as any list loads, and itemLocked() guards
-            // favourites/continue/clicks in the meantime.
-        }
+        java.util.Set<String> excluded = store.hiddenCats();
         for (String h : excluded) {
             if (h == null || h.equals(exceptCatId)) continue;
             int bar = h.indexOf('|');
@@ -5297,7 +5220,7 @@ public class MainActivity extends Activity {
                     if (!kindInSection(keyKind(k)) || !keyInScope(k))
                         continue;
                     Item it = itemForKey(k);
-                    if (it != null && !itemLocked(it)) out.add(it);
+                    if (it != null) out.add(it);
                     if (out.size() >= 1000) break;
                 }
             } else {
@@ -5305,7 +5228,7 @@ public class MainActivity extends Activity {
                     if (!kindInSection(keyKind(h.key))
                             || !keyInScope(h.key)) continue;
                     Item it = itemForKey(h.key);
-                    if (it != null && !itemLocked(it)) {
+                    if (it != null) {
                         out.add(it);
                         synchronized (histAtByKey) {
                             histAtByKey.put(h.key, h.at);
@@ -5364,7 +5287,7 @@ public class MainActivity extends Activity {
                         if (!kindInSection(keyKind(k))
                                 || !keyInScope(k)) continue;
                         Item it = itemForKey(k);
-                        if (it != null && !itemLocked(it)
+                        if (it != null
                                 && SearchIndex.normalize(it.name).contains(nq))
                             out.add(it);
                     }
@@ -5373,7 +5296,7 @@ public class MainActivity extends Activity {
                         if (!kindInSection(keyKind(h.key))
                                 || !keyInScope(h.key)) continue;
                         Item it = itemForKey(h.key);
-                        if (it != null && !itemLocked(it)
+                        if (it != null
                                 && SearchIndex.normalize(it.name).contains(nq)) {
                             out.add(it);
                             synchronized (histAtByKey) {
@@ -6116,16 +6039,6 @@ public class MainActivity extends Activity {
                 previewClickKey = "";
                 lastOkKeyAt = 0;
                 open(it, baseOffset + pos); // carry-over, no restart
-            } else if (itemLocked(it)) {
-                // PIN first; a correct PIN counts as the first
-                // press and previews (never previews locked).
-                askPin(it.cat, () -> {
-                    previewClickKey = it.key();
-                    if (status != null) setTextIfChanged(status,
-                            "Previewing " + it.name
-                            + " \u2014 press again for fullscreen");
-                    startPreview(it);
-                });
             } else {
                 ui.removeCallbacks(previewStart);
                 previewClickKey = it.key();
@@ -6161,11 +6074,6 @@ public class MainActivity extends Activity {
         BugReport.note("open kind=" + it.kind + " tab=" + tab);
         if (status != null)
             setTextIfChanged(status, "Opening " + it.name + "…");
-        if (itemLocked(it)) { // defence in depth: never play locked
-            setItemsLoading(false, null);
-            askPin(it.cat, () -> open(it, pos));
-            return;
-        }
         // Manual play always attempts: a dead mark only affects zap
         // skipping, and pressing the channel clears it.
         if (it.kind == 0) Learn.clearDead(store, it.key());
@@ -7547,7 +7455,6 @@ public class MainActivity extends Activity {
             "Background: daily update " + (store.settingBool("daily_update", false) ? "On" : "Off")
                     + " · boot autostart " + (store.settingBool("boot_autostart", false) ? "On" : "Off"),
             "Speed test server",
-            "Parental PIN: " + (store.hasPin() ? "set" : "not set"),
             "Unhide all categories",
             "Audio passthrough (AC3/DTS to TV/AVR): " + (store.settingBool("passthrough", false) ? "On" : "Off"),
             "Match screen refresh rate (AFR): " + (store.settingBool("afr", true) ? "On" : "Off"),
@@ -7745,22 +7652,21 @@ public class MainActivity extends Activity {
                         case 13: homeLayoutDialog(); break;
                         case 14: backgroundDialog(); break;
                         case 15: speedTestDialog(); break;
-                        case 16: setPinDialog(); break;
-                        case 17:
+                        case 16:
                             for (String hid : store.hiddenCats()) store.setCatHidden(hid, false);
                             catsCache.clear();
                             Toast.makeText(this, "All categories visible", Toast.LENGTH_SHORT).show();
                             settingsDialog(); break;
-                        case 18:
+                        case 17:
                             store.setSettingBool("passthrough", !store.settingBool("passthrough", false));
                             settingsDialog(); break;
-                        case 19:
+                        case 18:
                             store.setSettingBool("afr", !store.settingBool("afr", true));
                             settingsDialog(); break;
-                        case 20:
+                        case 19:
                             store.setSettingBool("tunneling", !store.settingBool("tunneling", false));
                             settingsDialog(); break;
-                        case 21:
+                        case 20:
                             Ui.confirm(this, "Clear watch history?",
                                     "Continue positions and watched marks "
                                     + "will be removed. This cannot be undone.",
@@ -7772,7 +7678,7 @@ public class MainActivity extends Activity {
                                         settingsDialog();
                                     });
                             break;
-                        case 22:
+                        case 21:
                             Ui.confirm(this, "Clear favourites?",
                                     "All favourite channels, movies, series "
                                     + "and reciters will be removed. "
@@ -7785,14 +7691,14 @@ public class MainActivity extends Activity {
                                         settingsDialog();
                                     });
                             break;
-                        case 24: enginesDialog(); break;
-                        case 25: pickSetting("UI size", "ui_size",
+                        case 23: enginesDialog(); break;
+                        case 24: pickSetting("UI size", "ui_size",
                                 new String[]{"S", "M", "L"}); break;
-                        case 26:
+                        case 25:
                             store.setSettingBool("dedupe_titles",
                                     !store.settingBool("dedupe_titles", false));
                             settingsDialog(); break;
-                        case 27:
+                        case 26:
                             Ui.dialog(this)
                                     .setTitle("Poster mode")
                                     .setItems(new String[]{"Off", "Idle",
@@ -7804,12 +7710,12 @@ public class MainActivity extends Activity {
                                         settingsDialog();
                                     }).show();
                             break;
-                        case 28: showBugReport(); break;
-                        case 30: gridColsDialog(); break;
-                        case 31: pickSetting("Quran quality", "quran_quality",
+                        case 27: showBugReport(); break;
+                        case 29: gridColsDialog(); break;
+                        case 30: pickSetting("Quran quality", "quran_quality",
                                 new String[]{"Original", "64k"}); break;
-                        case 32: pickThemeColour(); break;
-                        case 29:
+                        case 31: pickThemeColour(); break;
+                        case 28:
                             Learn.resetDead(store);
                             Toast.makeText(this, "Dead channel marks cleared",
                                     Toast.LENGTH_SHORT).show();
@@ -7961,7 +7867,6 @@ public class MainActivity extends Activity {
                     + (store.settingBool("dedupe_titles", false)
                             ? "On" : "Off")
                     + "\nHidden categories: " + store.hiddenCats().size()
-                    + " · Locked (known): " + lockedCatIds.size()
                     + " · Dead channels: " + Learn.deadCount(store)
                     + "\nStorage: catalogue "
                     + StorageLogic.formatBytes(db.storageBytes())
@@ -8425,98 +8330,6 @@ public class MainActivity extends Activity {
         stopPreview(true);
         startActivity(i);
     }
-
-    // ---------- Parental PIN ----------
-    private void lockCat(Cat c) {
-        if (!store.hasPin()) {
-            Toast.makeText(this, "Set a parental PIN in Settings first", Toast.LENGTH_LONG).show();
-            return;
-        }
-        store.setSettingBool("lock_" + c.id, true); catsCache.clear();
-        lockedCatIds.add(c.id);
-        unlockedCatIds.remove(c.id);
-        if (c.id.equals(selCat)) {
-            selCat = null; selSpecial = 0; catStateSeq++;
-        }
-        refreshCats(); refreshItems();
-        Toast.makeText(this, "Locked: " + c.name.trim(),
-                Toast.LENGTH_SHORT).show();
-    }
-
-    private void askPin(Runnable ok) { askPin(null, ok); }
-
-    private int pinFailures;
-    private long pinLockedUntil;
-
-    private void askPin(String catId, Runnable ok) {
-        long wait = pinLockedUntil - System.currentTimeMillis();
-        if (wait > 0) {
-            Toast.makeText(this, "Too many wrong PINs — wait "
-                    + (wait / 1000 + 1) + "s", Toast.LENGTH_LONG).show();
-            return;
-        }
-        android.widget.EditText in = Ui.field(this, "Enter PIN (long-press to show)", true);
-        in.setInputType(android.text.InputType.TYPE_CLASS_NUMBER
-                | android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        Ui.dialog(this).setTitle("Parental PIN").setView(in)
-                .setPositiveButton("Unlock", (d, w) -> {
-                    if (store.checkPin(in.getText().toString())) {
-                        pinFailures = 0;
-                        // Category unlock must not authorise PIN
-                        // change/removal in Settings: session flag
-                        // only for the settings (catId==null) path.
-                        if (catId == null) pinUnlockedThisSession = true;
-                        else unlockedCatIds.add(catId);
-                        ok.run();
-                    } else {
-                        if (++pinFailures >= 5) {
-                            pinFailures = 0;
-                            pinLockedUntil =
-                                    System.currentTimeMillis() + 60000;
-                            Toast.makeText(this,
-                                    "Too many wrong PINs — locked for 60s",
-                                    Toast.LENGTH_LONG).show();
-                        } else Toast.makeText(this, "Wrong PIN",
-                                Toast.LENGTH_SHORT).show();
-                    }
-                })
-                .setNegativeButton("Cancel", null).show();
-    }
-
-    private void setPinDialog() {
-        // Changing/removing an existing PIN requires the current one:
-        // otherwise anyone with the remote could just remove it.
-        if (store.hasPin() && !pinUnlockedThisSession) {
-            askPin(null, () -> {
-                pinUnlockedThisSession = true;
-                setPinDialog();
-            });
-            return;
-        }
-        android.widget.EditText in = Ui.field(this,
-                store.hasPin() ? "New PIN, empty = remove (long-press to show)" : "Choose a PIN, 4+ digits (long-press to show)", true);
-        in.setInputType(android.text.InputType.TYPE_CLASS_NUMBER
-                | android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        Ui.dialog(this).setTitle("Parental PIN").setView(in)
-                .setPositiveButton("Save", (d, w) -> {
-                    String pin = in.getText().toString().trim();
-                    if (pin.isEmpty()) { store.setPin(null);
-                        unlockedCatIds.clear(); pinUnlockedThisSession = false;
-                        Toast.makeText(this,
-                            "PIN removed", Toast.LENGTH_SHORT).show(); }
-                    else if (pin.length() < 4) Toast.makeText(this,
-                            "PIN must be at least 4 digits", Toast.LENGTH_SHORT).show();
-                    else { store.setPin(pin); Toast.makeText(this,
-                            "PIN saved. Long-press a category to lock it.",
-                            Toast.LENGTH_LONG).show(); }
-                    settingsDialog();
-                })
-                .setNegativeButton("Cancel", (d, w) -> settingsDialog()).show();
-    }
-
-
-
-
 
     // ================= MP3Quran tab (v0.9.11) =================
     // Own screen mirroring the home header (one row buttons, one row

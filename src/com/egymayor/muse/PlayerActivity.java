@@ -3154,7 +3154,7 @@ public class PlayerActivity extends Activity {
         });
 
         // All categories from the catalogue (not just the current
-        // list's), off-thread; hidden and PIN-locked categories
+        // list's), off-thread; hidden categories
         // stay out, except the one already playing.
         if (!quran && kind >= 0 && kind <= 2) {
             new Thread(() -> {
@@ -3187,10 +3187,6 @@ public class PlayerActivity extends Activity {
                                     || c.name.endsWith(
                                             " · " + curCatLabel));
                             if (!isCur && hidden.contains(c.id))
-                                continue;
-                            if (!isCur && store.hasPin()
-                                    && store.settingBool(
-                                            "lock_" + c.id, false))
                                 continue;
                             if (isCur && matchId == null)
                                 matchId = c.id;

@@ -38,7 +38,7 @@ targetSdk 34. Performance first: it is built to stay fast on cheap
 - **Posters:** memory + ~100 MB on-disk LRU cache of downsampled
   thumbnails, prefetch ahead of scrolling, modes Off / Idle
   (fetch only when not scrolling) / Always.
-- **Parental PIN** with locked/hidden categories, catch-up
+- **Hidden categories**, catch-up
   (archive channels), resume positions, watched marks, auto-next
   episode, optional dashboard, speed test.
 - **Import/export:** many accounts at once as JSON

@@ -481,8 +481,8 @@ final class Ui {
             e.setInputType(android.text.InputType.TYPE_CLASS_TEXT
                     | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
             // Long-press shows/hides, every password field in the app
-            // (account, encrypted export/import, PIN). Preserves the
-            // input class, so a numeric PIN stays numeric.
+            // (account, encrypted export/import). Preserves the
+            // input class.
             e.setOnLongClickListener(v -> {
                 int type = e.getInputType();
                 int variation = type

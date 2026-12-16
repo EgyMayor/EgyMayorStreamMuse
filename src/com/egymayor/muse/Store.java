@@ -37,6 +37,20 @@ final class Store {
 
     Store(Context ctx) {
         sp = ctx.getSharedPreferences("muse", Context.MODE_PRIVATE);
+        // Parental PIN/category lock removed: purge old data so
+        // previously locked categories are visible again. Hidden
+        // categories (hidden_cats) are kept.
+        boolean stalePinData = sp.contains("pin_hash");
+        if (!stalePinData)
+            for (String k : sp.getAll().keySet())
+                if (k.startsWith("set_lock_")) { stalePinData = true; break; }
+        if (stalePinData) {
+            android.content.SharedPreferences.Editor e = sp.edit()
+                    .remove("pin_hash");
+            for (String k : sp.getAll().keySet())
+                if (k.startsWith("set_lock_")) e.remove(k);
+            e.apply();
+        }
         // v0.9.33: default aspect is Fill (Ahmed). One-time: set
         // the stored default to Fill on first run of this version
         // so existing installs switch too; afterwards any Fit
@@ -352,25 +366,6 @@ final class Store {
         saveSet("favs", favs); saveSet("watched", watched);
     }
 
-    // Parental PIN: stored as SHA-256 hash, never plain.
-    boolean hasPin() { return sp.contains("pin_hash"); }
-    void setPin(String pin) {
-        sp.edit().putString("pin_hash", pin == null ? null : sha256(pin)).apply();
-        if (pin == null) sp.edit().remove("pin_hash").apply();
-    }
-    boolean checkPin(String pin) {
-        return !hasPin() || sha256(pin).equals(sp.getString("pin_hash", ""));
-    }
-    private static String sha256(String v) {
-        try {
-            byte[] d = java.security.MessageDigest.getInstance("SHA-256")
-                    .digest(("egymayor:" + v).getBytes(StandardCharsets.UTF_8));
-            StringBuilder sb = new StringBuilder();
-            for (byte b : d) sb.append(String.format("%02x", b));
-            return sb.toString();
-        } catch (Exception e) { return ""; }
-    }
-
     java.util.Set<String> hiddenCats() {
         return new java.util.HashSet<>(sp.getStringSet("hidden_cats", new java.util.HashSet<>()));
     }
@@ -443,13 +438,16 @@ final class Store {
     java.util.Map<String, Object> exportSettings() {
         java.util.Map<String, Object> out = new java.util.TreeMap<>();
         for (java.util.Map.Entry<String, ?> e : sp.getAll().entrySet())
-            if (e.getKey().startsWith("set_"))
+            if (e.getKey().startsWith("set_")
+                    && !e.getKey().startsWith("set_lock_"))
                 out.put(e.getKey().substring(4), e.getValue());
         return out;
     }
     void importSettings(java.util.Map<String, Object> in) {
         android.content.SharedPreferences.Editor ed = sp.edit();
         for (java.util.Map.Entry<String, Object> e : in.entrySet()) {
+            if (e.getKey() == null || e.getKey().startsWith("lock_"))
+                continue; // category lock removed; old backups ignored
             Object v = e.getValue();
             if (v instanceof Boolean) ed.putBoolean("set_" + e.getKey(), (Boolean) v);
             else if (v != null) ed.putString("set_" + e.getKey(), String.valueOf(v));
