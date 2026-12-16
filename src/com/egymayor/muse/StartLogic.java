@@ -949,6 +949,30 @@ final class StartLogic {
         return kind.length() == 0 ? name : name + " (" + kind + ")";
     }
 
+    /** Top-bar details, EACH on its own line (Ahmed: full details
+     *  visible, need to see the text). One ellipsised line cut
+     *  the audio decoder/resolution/start off at "1…" on his TV.
+     *  Empty parts are skipped, never blank lines. */
+    static String playerInfoLines(String engine, String videoLabel,
+            String audioLabel, String resolution, String type,
+            String start) {
+        StringBuilder sb = new StringBuilder();
+        String[] parts = {engine,
+                videoLabel == null || videoLabel.length() == 0
+                        ? "" : "V: " + videoLabel,
+                audioLabel == null || audioLabel.length() == 0
+                        ? "" : "A: " + audioLabel,
+                resolution, type,
+                start == null || start.length() == 0
+                        ? "" : "start " + start};
+        for (String p : parts) {
+            if (p == null || p.length() == 0) continue;
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(p);
+        }
+        return sb.toString();
+    }
+
     /** Only absolute http(s) audio links may reach the player: a
      *  relative/empty mp3quran link (missing base in a cached
      *  catalogue) fails inside Media3 as a runtime check and then

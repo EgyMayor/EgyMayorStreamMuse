@@ -512,13 +512,21 @@ public class PlayerActivity extends Activity {
                 Ui.dp(this, 10), Ui.dp(this, 5));
         LinearLayout titleCol = new LinearLayout(this);
         titleCol.setOrientation(LinearLayout.VERTICAL);
-        title = Ui.text(this, "", 17, Ui.TXT, true);
-        title.setSingleLine(true);
-        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        title = Ui.text(this, "", 16, Ui.TXT, true);
+        // Title wraps too: never clipped/ellipsised (Ahmed).
+        title.setSingleLine(false);
+        title.setMaxLines(2);
+        title.setEllipsize(null);
         title.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 8), Ui.dp(this, 3));
-        infoTv = Ui.text(this, "", 13, 0xFFC8CCD4, false);
-        infoTv.setSingleLine(true);
-        infoTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        // Full details, each on its own line, smaller: one
+        // ellipsised line cut audio/resolution/start off (Ahmed
+        // photo: "… (Software) · 1…"). No single-line, no
+        // ellipsize, enough lines for every detail.
+        infoTv = Ui.text(this, "", 11, 0xFFC8CCD4, false);
+        infoTv.setSingleLine(false);
+        infoTv.setMaxLines(6);
+        infoTv.setEllipsize(null);
+        infoTv.setLineSpacing(0, 0.95f);
         infoTv.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 8), 0);
         titleCol.addView(title);
         titleCol.addView(infoTv);
@@ -559,7 +567,8 @@ public class PlayerActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.CENTER_HORIZONTAL | Gravity.TOP);
-        slLp.topMargin = Ui.dp(this, 64);
+        // Below the taller top bar (title + each detail own line).
+        slLp.topMargin = Ui.dp(this, 140);
         seekLabel.setVisibility(View.GONE);
         root.addView(seekLabel, slLp);
 
@@ -1932,7 +1941,7 @@ public class PlayerActivity extends Activity {
                 // stored speed != 1 there runtime-checks again.
                 runtimeSpeedReset = speed != 1f;
                 msg.setText("Player internal error — trying the "
-                        + "plain player at 1.00x…");
+                        + "plain player…");
                 scheduleRetryStart(kind != KIND_SILENT);
             } else if (step == StartLogic.RUNTIME_ALT_URL) {
                 if (!claimRetry(cleanWhy)) return;
@@ -2539,29 +2548,30 @@ public class PlayerActivity extends Activity {
 
     private void updateInfoLine() {
         if (infoTv == null) return;
-        // Ahmed: player + actual audio/video decoder with
-        // hardware/software first, so the single ellipsised
-        // line never cuts them off.
-        StringBuilder sb = new StringBuilder(engine);
-        if (!quran && videoDecoder.length() > 0)
-            sb.append("  ·  V: ")
-                    .append(StartLogic.decoderLabel(videoDecoder));
+        // Ahmed: full details, EACH on its own line, visible.
+        // Player, video decoder + hardware/software, audio
+        // decoder + hardware/software, resolution, type, start.
+        String audio = "";
         if (audioDecoder.length() > 0 || audioMime.length() > 0) {
-            sb.append("  ·  A: ");
+            StringBuilder a = new StringBuilder();
             if (audioMime.length() > 0)
-                sb.append(audioMime.replace("audio/", ""));
+                a.append(audioMime.replace("audio/", ""));
             if (audioDecoder.length() > 0) {
-                if (audioMime.length() > 0) sb.append(" / ");
-                sb.append(StartLogic.decoderLabel(audioDecoder));
+                if (a.length() > 0) a.append(" / ");
+                a.append(StartLogic.decoderLabel(audioDecoder));
             }
+            audio = a.toString();
         }
-        if (videoW > 0 && videoH > 0)
-            sb.append("  ·  ").append(videoW).append("x").append(videoH);
-        sb.append("  ·  ").append(quran ? (live ? "Quran radio" : "Quran")
-                : live ? "Live" : "Video");
-        if (readyMs >= 0) sb.append("  ·  start ")
-                .append(StartLogic.formatSeconds(readyMs));
-        infoTv.setText(sb.toString());
+        infoTv.setText(StartLogic.playerInfoLines(engine,
+                !quran && videoDecoder.length() > 0
+                        ? StartLogic.decoderLabel(videoDecoder) : "",
+                audio,
+                videoW > 0 && videoH > 0
+                        ? videoW + "x" + videoH : "",
+                quran ? (live ? "Quran radio" : "Quran")
+                        : live ? "Live" : "Video",
+                readyMs >= 0
+                        ? StartLogic.formatSeconds(readyMs) : ""));
         if (clockTv != null) clockTv.setText(new java.text.SimpleDateFormat(
                 "HH:mm", Locale.US).format(new java.util.Date()));
     }

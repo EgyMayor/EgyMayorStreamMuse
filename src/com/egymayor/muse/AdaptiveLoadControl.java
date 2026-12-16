@@ -1,6 +1,12 @@
 package com.egymayor.muse;
 
+import androidx.media3.common.Timeline;
 import androidx.media3.exoplayer.LoadControl;
+import androidx.media3.exoplayer.Renderer;
+import androidx.media3.exoplayer.analytics.PlayerId;
+import androidx.media3.exoplayer.source.MediaSource;
+import androidx.media3.exoplayer.source.TrackGroupArray;
+import androidx.media3.exoplayer.trackselection.ExoTrackSelection;
 import androidx.media3.exoplayer.upstream.Allocator;
 import androidx.media3.exoplayer.upstream.DefaultAllocator;
 
@@ -18,6 +24,20 @@ import androidx.media3.exoplayer.upstream.DefaultAllocator;
  * class only adapts Media3's Parameters (microseconds) to them.
  * Back buffer is 0 for live (nothing to seek back into) and small
  * for VOD, set at construction.
+ *
+ * Media3 1.8 trap (root of "player internal error — trying the
+ * plain player" on every full/preview Media3 start since the
+ * 1.4.1 -> 1.8.1 upgrade, at any speed): LoadControl's new
+ * overloads do NOT default to no-op. onPrepared(PlayerId)
+ * delegates to onPrepared(), whose default throws
+ * IllegalStateException("onPrepared not implemented"), and
+ * onTracksSelected(Parameters, ...) throws directly. ExoPlayer
+ * 1.8 calls both on the playback thread, so every player built
+ * with this control died as FAILED_RUNTIME_CHECK before/at
+ * track selection, while the plain player (DefaultLoadControl,
+ * which implements them) played. Speed/tunneling/R8 were never
+ * the cause. Every overload is therefore implemented explicitly
+ * below; do not delete the "unused" ones.
  */
 final class AdaptiveLoadControl implements LoadControl {
     private final DefaultAllocator allocator =
@@ -51,7 +71,38 @@ final class AdaptiveLoadControl implements LoadControl {
 
     @Override public Allocator getAllocator() { return allocator; }
 
+    // ---- lifecycle: every 1.8 overload, explicitly (see above) --
+    @Override public void onPrepared(PlayerId playerId) { }
+    @Override public void onPrepared() { }
+
+    @Override public void onTracksSelected(Parameters parameters,
+            TrackGroupArray trackGroups,
+            ExoTrackSelection[] trackSelections) { }
+
+    @Override public void onTracksSelected(PlayerId playerId,
+            Timeline timeline, MediaSource.MediaPeriodId mediaPeriodId,
+            Renderer[] renderers, TrackGroupArray trackGroups,
+            ExoTrackSelection[] trackSelections) { }
+
+    @Override public void onTracksSelected(Timeline timeline,
+            MediaSource.MediaPeriodId mediaPeriodId,
+            Renderer[] renderers, TrackGroupArray trackGroups,
+            ExoTrackSelection[] trackSelections) { }
+
+    @Override public void onTracksSelected(Renderer[] renderers,
+            TrackGroupArray trackGroups,
+            ExoTrackSelection[] trackSelections) { }
+
+    @Override public long getBackBufferDurationUs(PlayerId playerId) {
+        return backBufferUs;
+    }
+
     @Override public long getBackBufferDurationUs() { return backBufferUs; }
+
+    @Override public boolean retainBackBufferFromKeyframe(
+            PlayerId playerId) {
+        return false;
+    }
 
     @Override public boolean retainBackBufferFromKeyframe() { return false; }
 
@@ -73,6 +124,49 @@ final class AdaptiveLoadControl implements LoadControl {
         return targetMs > 0 && bufferedMs >= targetMs;
     }
 
+    @Override public boolean shouldContinueLoading(
+            long playbackPositionUs, long bufferedDurationUs,
+            float playbackSpeed) {
+        return StartLogic.shouldContinueLoadingMs(
+                bufferedDurationUs / 1000, cushionMs,
+                allocator.getTotalBytesAllocated(), byteCap,
+                false, startupMs, rebufferMs);
+    }
+
+    @Override public boolean shouldContinuePreloading(Timeline timeline,
+            MediaSource.MediaPeriodId mediaPeriodId,
+            long bufferedDurationUs) {
+        return false; // preloading never enabled
+    }
+
+    @Override public boolean shouldStartPlayback(Timeline timeline,
+            MediaSource.MediaPeriodId mediaPeriodId,
+            long bufferedDurationUs, float playbackSpeed,
+            boolean rebuffering, long targetLiveOffsetUs) {
+        long bufferedMs = bufferedDurationUs / 1000;
+        if (StartLogic.shouldStartPlaybackMs(bufferedMs, rebuffering,
+                startupMs, rebufferMs))
+            return true;
+        long targetMs = targetLiveOffsetUs / 1000;
+        return targetMs > 0 && bufferedMs >= targetMs;
+    }
+
+    @Override public boolean shouldStartPlayback(long bufferedDurationUs,
+            float playbackSpeed, boolean rebuffering,
+            long targetLiveOffsetUs) {
+        return shouldStartPlayback(null, null, bufferedDurationUs,
+                playbackSpeed, rebuffering, targetLiveOffsetUs);
+    }
+
+    @Override public void onStopped(PlayerId playerId) {
+        allocator.reset();
+    }
+
     @Override public void onStopped() { allocator.reset(); }
+
+    @Override public void onReleased(PlayerId playerId) {
+        allocator.reset();
+    }
+
     @Override public void onReleased() { allocator.reset(); }
 }

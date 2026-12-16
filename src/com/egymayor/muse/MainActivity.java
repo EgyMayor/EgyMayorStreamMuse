@@ -3163,12 +3163,57 @@ public class MainActivity extends Activity {
     }
 
     private int continueCountFor(int t) {
-        int n = 0;
+        // Count what Continue SHOWS: one row per series (latest
+        // episode), not one per episode (Ahmed E01/E02/E03).
+        java.util.Set<String> groups = new java.util.HashSet<>();
         for (Store.Hist h : store.history()) {
             int kind = keyKind(h.key);
-            if (kind == t || (t == 2 && kind == 3)) n++;
+            if (!(kind == t || (t == 2 && kind == 3))) continue;
+            if (!keyInScope(h.key)) continue;
+            groups.add(ScrollLogic.continueGroupKey(kind, h.key,
+                    kind == 3 ? store.seriesKeyForEpisode(h.key)
+                            : "", h.name));
         }
-        return n;
+        return groups.size();
+    }
+
+    /**
+     * Continue rows for a section, newest first. Series section:
+     * episodes collapse to ONE series row (latest episode wins,
+     * its resume is the series Continue offer on opening); the
+     * series poster/name shows, not E01/E02/E03 duplicates.
+     * Unlinked episodes collapse to the latest episode row.
+     * History/resume of older episodes are untouched.
+     * Background thread only (DB lookups).
+     */
+    private List<Item> continueItems(int forTab, String nq) {
+        List<Item> out = new ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (Store.Hist h : store.history()) {
+            int kind = keyKind(h.key);
+            boolean in = kind == forTab
+                    || (forTab == 2 && kind == 3);
+            if (!in || !keyInScope(h.key)) continue;
+            String seriesKey = kind == 3
+                    ? store.seriesKeyForEpisode(h.key) : "";
+            String group = ScrollLogic.continueGroupKey(
+                    kind, h.key, seriesKey, h.name);
+            if (!seen.add(group)) continue; // older ep, same series
+            Item it = null;
+            if (kind == 3 && !seriesKey.isEmpty())
+                it = itemForKey(seriesKey); // the series row
+            if (it == null) it = itemForKey(h.key);
+            if (it == null) continue;
+            if (nq != null && !nq.isEmpty()
+                    && !SearchIndex.normalize(it.name).contains(nq)
+                    && !SearchIndex.normalize(h.name).contains(nq))
+                continue;
+            out.add(it);
+            synchronized (histAtByKey) {
+                histAtByKey.put(it.key(), h.at);
+            }
+        }
+        return out;
     }
 
     /**
@@ -5367,17 +5412,7 @@ public class MainActivity extends Activity {
                     if (out.size() >= 1000) break;
                 }
             } else {
-                for (Store.Hist h : store.history()) {
-                    if (!kindInSection(keyKind(h.key))
-                            || !keyInScope(h.key)) continue;
-                    Item it = itemForKey(h.key);
-                    if (it != null) {
-                        out.add(it);
-                        synchronized (histAtByKey) {
-                            histAtByKey.put(h.key, h.at);
-                        }
-                    }
-                }
+                out = continueItems(tab, null);
             }
             sortKeyItems(out, special == 1);
             } catch (Exception e) {
@@ -5436,18 +5471,7 @@ public class MainActivity extends Activity {
                             out.add(it);
                     }
                 } else {
-                    for (Store.Hist h : store.history()) {
-                        if (!kindInSection(keyKind(h.key))
-                                || !keyInScope(h.key)) continue;
-                        Item it = itemForKey(h.key);
-                        if (it != null
-                                && SearchIndex.normalize(it.name).contains(nq)) {
-                            out.add(it);
-                            synchronized (histAtByKey) {
-                                histAtByKey.put(h.key, h.at);
-                            }
-                        }
-                    }
+                    out = continueItems(tab, nq);
                 }
                 sortKeyItems(out, special == 1);
                 final List<Item> result = dedupePage(out);
@@ -6464,16 +6488,18 @@ public class MainActivity extends Activity {
                     if (ep.key().equals(h.key)) lastPlayed = ep;
                 break;
             }
+        // Latest resume wins (Ahmed: one series, latest resume):
+        // most recently played episode that still has a resume
+        // point, in history order, not first in episode order.
         Item target = null;
-        if (lastPlayed != null
-                && store.resume(lastPlayed.key()) > 0)
-            target = lastPlayed;
-        if (target == null)
+        for (Store.Hist h : store.history()) {
+            if (!epKeySet.contains(h.key)) continue;
+            if (store.resume(h.key) <= 0
+                    || store.watched.contains(h.key)) continue;
             for (Item ep : eps)
-                if (store.resume(ep.key()) > 0
-                        && !store.watched.contains(ep.key())) {
-                    target = ep; break;
-                }
+                if (ep.key().equals(h.key)) target = ep;
+            break;
+        }
         if (target == null) target = lastPlayed;
         int initial = target != null ? seasonOf(target.name)
                 : bySeason.isEmpty() ? 0 : bySeason.firstKey();

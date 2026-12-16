@@ -1223,6 +1223,36 @@ public final class LogicTest {
                         .equals(StartLogic.decoderLabel(
                                 "OMX.allwinner.video.decoder.avc"))
                 && "—".equals(StartLogic.decoderLabel("")));
+        check("top bar full details each own line, none clipped",
+                StartLogic.playerInfoLines("Media3",
+                        "OMX.allwinner.video.decoder.avc (Hardware)",
+                        "mp4a-latm / c2.android.aac.decoder (Software)",
+                        "1920x816", "Video", "1.3s").equals(
+                        "Media3\n"
+                        + "V: OMX.allwinner.video.decoder.avc (Hardware)\n"
+                        + "A: mp4a-latm / c2.android.aac.decoder (Software)\n"
+                        + "1920x816\nVideo\nstart 1.3s")
+                && StartLogic.playerInfoLines("Media3", "", "",
+                        "", "Quran", "").equals("Media3\nQuran"));
+        check("continue one series, episodes E01 E02 E03 collapse",
+                ScrollLogic.continueGroupKey(3, "a:3:11",
+                        "a:2:99", "DOCTOR.S1.E03").equals(
+                        ScrollLogic.continueGroupKey(3, "a:3:10",
+                                "a:2:99", "DOCTOR.S1.E01"))
+                && ScrollLogic.continueGroupKey(3, "a:3:11", "",
+                        "DOCTOR.S1.E03").equals(
+                        ScrollLogic.continueGroupKey(3, "a:3:12", "",
+                                "DOCTOR.S1.E02"))
+                && !ScrollLogic.continueGroupKey(3, "a:3:11", "",
+                        "DOCTOR.S1.E03").equals(
+                        ScrollLogic.continueGroupKey(3, "b:3:11", "",
+                                "DOCTOR.S1.E03"))
+                && !ScrollLogic.continueGroupKey(3, "a:3:11", "",
+                        "DOCTOR.S1.E03").equals(
+                        ScrollLogic.continueGroupKey(3, "a:3:21", "",
+                                "OTHER.S1.E03"))
+                && ScrollLogic.continueGroupKey(1, "a:1:5", "",
+                        "Movie").equals("key:a:1:5"));
         check("quran platform audio first, IPTV keeps decoder setting",
                 !StartLogic.swAudioFor(true, "Software (FFmpeg audio)")
                 && !StartLogic.swAudioFor(true, "Hardware")

@@ -155,6 +155,13 @@ final class Store {
         } catch (Exception ignored) { }
     }
 
+    /** Linked series key for an episode key, or "" if unknown. */
+    synchronized String seriesKeyForEpisode(String epKey) {
+        if (epKey == null) return "";
+        String s = epSeries().get(epKey);
+        return s == null ? "" : s;
+    }
+
     synchronized java.util.List<String> episodeKeysForSeries(
             String seriesKey) {
         java.util.List<String> out = new java.util.ArrayList<>();

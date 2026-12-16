@@ -335,6 +335,45 @@ public final class ScrollLogic {
         return (m / 60) + ":" + (mm < 10 ? "0" + mm : "" + mm)
                 + ":" + s2;
     }
+    /**
+     * Continue grouping (Ahmed 2026-12-16: E01 E02 E03 of the
+     * same series filled Continue; one series, latest resume).
+     * History is newest-first, so the FIRST row of each group is
+     * the latest episode and wins; later episodes of the same
+     * series are dropped from Continue (history/resume kept).
+     * Group = linked series key when known; else the episode
+     * name stem (DOCTOR.S1.E03 -> doctor) scoped to the account
+     * in the key, so unlinked/imported history still collapses.
+     * Non-episodes group by their own key (unchanged).
+     */
+    public static String continueGroupKey(int kind, String key,
+            String seriesKey, String name) {
+        if (kind != 3) return "key:" + key;
+        if (seriesKey != null && !seriesKey.isEmpty())
+            return "series:" + seriesKey;
+        String acct = "";
+        if (key != null) {
+            String[] p = key.split(":", 3);
+            if (p.length == 3) acct = p[0];
+        }
+        return "epstem:" + acct + ":" + episodeStem(name);
+    }
+
+    /** Series stem of an episode title: strip SxxExx / NxNN /
+     *  "episode N" tail, lower-case, collapse separators. */
+    public static String episodeStem(String name) {
+        String s = name == null ? "" : name.trim().toLowerCase(
+                java.util.Locale.ROOT);
+        s = s.replaceFirst(
+                "[ ._-]*s\\d{1,2}[ ._-]?e\\d{1,3}.*$", "");
+        s = s.replaceFirst("[ ._-]*\\d{1,2}x\\d{1,3}.*$", "");
+        s = s.replaceFirst(
+                "[ ._-]*(episode|ep|part|e)[ ._-]*\\d{1,3}.*$",
+                "");
+        s = s.replaceAll("[^a-z0-9\\u0600-\\u06ff]+", " ").trim();
+        return s;
+    }
+
     /** Watch progress % (0-100), -1 when duration unknown. */
     public static int progressPct(long posMs, long durMs) {
         if (posMs <= 0 || durMs <= 0) return -1;
