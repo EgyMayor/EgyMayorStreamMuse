@@ -518,8 +518,7 @@ public class PlayerActivity extends Activity {
         infoBtn.setOnClickListener(v -> diagnostics());
         topBar.addView(infoBtn, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38)));
-        Button listBtn = Ui.button(this,
-                live ? "Channels" : quran ? "Surahs" : "List");
+        Button listBtn = Ui.button(this, listLabel());
         listBtn.setOnClickListener(v -> channelListDialog());
         LinearLayout.LayoutParams listLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38));
@@ -2110,6 +2109,11 @@ public class PlayerActivity extends Activity {
     private void onEnded(boolean builtin) {
         int act = StartLogic.endAction(live, repeatMode, idx,
                 urls.size());
+        // True end = watched, even when duration was unknown
+        // (watched count stayed 0). Ladder = drop, not finished.
+        if (!live && act != StartLogic.END_LADDER
+                && idx >= 0 && idx < keys.size())
+            store.markWatched(keys.get(idx));
         switch (act) {
             case StartLogic.END_REPEAT_ONE:
                 try {
@@ -2791,6 +2795,15 @@ public class PlayerActivity extends Activity {
      * Mouse/remote/touch: direct row listeners + ListView item
      * click (D-pad OK), rows never clickable-without-listener.
      */
+    /** List button/dialog name by content (never plain "List"
+     *  for episodes/movies — Ahmed photo). */
+    private String listLabel() {
+        if (live) return quran ? "Radios" : "Channels";
+        if (quran) return "Surahs";
+        return contentKind == 3 ? "Episodes"
+                : contentKind == 1 ? "Movies" : "List";
+    }
+
     private void channelListDialog() {
         if (names == null || names.isEmpty()) {
             Toast.makeText(this, "No channels to show",
@@ -2844,8 +2857,9 @@ public class PlayerActivity extends Activity {
         searchRow.addView(catSearch, new LinearLayout.LayoutParams(
                 0, Ui.dp(this, 42), 1f));
         android.widget.EditText search =
-                Ui.field(this, live ? "Search channels"
-                        : quran ? "Search surahs" : "Search", false);
+                Ui.field(this, "Search "
+                        + listLabel().toLowerCase(
+                                java.util.Locale.US), false);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
                 0, Ui.dp(this, 42), 1f); slp.leftMargin = Ui.dp(this, 8);
         searchRow.addView(search, slp);
@@ -2892,7 +2906,9 @@ public class PlayerActivity extends Activity {
         root.addView(body);
 
         AlertDialog dialog = Ui.dialog(this)
-                .setTitle(live ? "Channels" : quran ? "Surahs" : "List")
+                .setTitle(listLabel() + (live || quran
+                        || idx < 0 || idx >= names.size() ? ""
+                        : "  \u00b7  " + names.get(idx)))
                 .setView(root)
                 .setNegativeButton("Close", null).create();
         final boolean[] dialogOpen = {true};
@@ -3225,8 +3241,7 @@ public class PlayerActivity extends Activity {
         if (cats != null && i >= 0 && i < cats.size()
                 && cats.get(i) != null && !cats.get(i).isEmpty())
             return cats.get(i);
-        return quran ? (live ? "Radios" : "Surahs")
-                : live ? "Channels" : "List";
+        return listLabel();
     }
 
     /** Themed dialog row with direct listener set by caller. */

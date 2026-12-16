@@ -323,6 +323,12 @@ public final class ScrollLogic {
         return (m / 60) + ":" + (mm < 10 ? "0" + mm : "" + mm)
                 + ":" + s2;
     }
+    /** Watch progress % (0-100), -1 when duration unknown. */
+    public static int progressPct(long posMs, long durMs) {
+        if (posMs <= 0 || durMs <= 0) return -1;
+        long pct = posMs * 100 / durMs;
+        return pct < 0 ? 0 : pct > 100 ? 100 : (int) pct;
+    }
     /** Grouped count 402,097 without String.format. */
     public static String formatGrouped(long n) {
         if (n < 1000 && n > -1000) return "" + n;

@@ -1713,6 +1713,7 @@ public class MainActivity extends Activity {
         super.onResume();
         BugReport.setListener(bugListener);
         Posters.setPaused(false);
+        seriesProgressCache.clear();
         if (screen == SCR_HOME) {
             // Favourite/resume/continue may have changed in player.
             // Only the visible surface rebinds (external report:
@@ -1721,6 +1722,9 @@ public class MainActivity extends Activity {
             if (isGrid()) notifyPreserving(itemGrid, gridAdapterInst);
             else notifyPreserving(itemList, itemAdapterInst);
             refreshStatusLine(null, progressSummary());
+        } else if (screen == SCR_QURAN && quranStatus != null) {
+            // "Opening…" never stays after returning from player.
+            setTextIfChanged(quranStatus, quranStatusText());
         }
         Updater.onResume(this); // restore blocking update box if needed
         new Updater(this).resumeCheck(); // re-check if last check >15 min old
@@ -5342,15 +5346,15 @@ public class MainActivity extends Activity {
     private static final class ItemHolder {
         LinearLayout row, texts; android.widget.FrameLayout thumb;
         android.widget.ImageView img;
-        TextView initial, title, meta, star, menu, badge;
-        String appliedBadge;
+        TextView initial, title, meta, star, menu, badge, mark;
+        String appliedBadge, appliedMark;
         Item current; float appliedScale = -1; int appliedLogo = -1; int pos;
     }
     private static final class GridHolder {
         LinearLayout cell; android.widget.FrameLayout frame;
         android.widget.ImageView img;
-        TextView initial, title, meta, badge;
-        String appliedBadge;
+        TextView initial, title, meta, badge, mark;
+        String appliedBadge, appliedMark;
         Item current; int appliedW = -1, appliedH = -1, appliedLogo = -1; int pos;
         float appliedScale = -1; int appliedCols = -1;
     }
@@ -5480,6 +5484,15 @@ public class MainActivity extends Activity {
                     blp.leftMargin = Ui.dp(getContext(), 4);
                     blp.topMargin = Ui.dp(getContext(), 4);
                     h.frame.addView(h.badge, blp);
+                    h.mark = markView();
+                    android.widget.FrameLayout.LayoutParams mlp =
+                            new android.widget.FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT);
+                    mlp.gravity = Gravity.BOTTOM | Gravity.START;
+                    mlp.leftMargin = Ui.dp(getContext(), 4);
+                    mlp.bottomMargin = Ui.dp(getContext(), 4);
+                    h.frame.addView(h.mark, mlp);
                     h.cell.addView(h.frame);
                     h.title = new TextView(getContext());
                     h.title.setTextColor(Ui.TXT);
@@ -5544,6 +5557,7 @@ public class MainActivity extends Activity {
                     h.title.setTextSize(ScrollLogic.gridTitleSp(cols) * sc);
                     h.meta.setTextSize(ScrollLogic.gridMetaSp(cols) * sc);
                     h.badge.setTextSize(ScrollLogic.gridMetaSp(cols) * sc);
+                    h.mark.setTextSize(ScrollLogic.gridMetaSp(cols) * sc);
                     h.initial.setTextSize(34 * sc);
                 }
                 String nm = it.name == null ? "" : it.name.trim();
@@ -5570,6 +5584,9 @@ public class MainActivity extends Activity {
                     h.badge.setVisibility(badge.isEmpty()
                             ? View.GONE : View.VISIBLE);
                 }
+                String[] am = {h.appliedMark};
+                bindMark(h.mark, am, it, key);
+                h.appliedMark = am[0];
                 return h.cell;
             }
         };
@@ -5612,6 +5629,87 @@ public class MainActivity extends Activity {
         return b;
     }
 
+    /** Resume/watched state for a poster/row mark. Series
+     *  aggregate their linked episodes: continue episode wins,
+     *  else watched count. Cached per series (bind is hot);
+     *  cleared on resume / link / continue-removal. */
+    private static final class Progress {
+        long resume, dur; int watchedCount; boolean watched;
+        String label = "";
+    }
+    private final java.util.Map<String, Progress>
+            seriesProgressCache = new java.util.HashMap<>();
+
+    private Progress progressFor(Item it, String key) {
+        Progress pr = new Progress();
+        if (it.kind == 1 || it.kind == 3) {
+            pr.resume = store.resume(key);
+            pr.dur = store.duration(key);
+            pr.watched = store.watched.contains(key);
+            pr.watchedCount = pr.watched ? 1 : 0;
+        } else if (it.kind == 2) {
+            Progress cached = seriesProgressCache.get(key);
+            if (cached != null) return cached;
+            java.util.Set<String> epKeys = new java.util.HashSet<>(
+                    store.episodeKeysForSeries(key));
+            List<Item> eps = episodeCache.get(
+                    it.acctId + ":" + it.id);
+            if (eps != null)
+                for (Item ep : eps) epKeys.add(ep.key());
+            // Most recently played episode with a resume point.
+            long bestAt = -1;
+            java.util.Map<String, Long> atByKey =
+                    new java.util.HashMap<>();
+            for (Store.Hist h : store.history())
+                if (epKeys.contains(h.key))
+                    atByKey.put(h.key, h.at);
+            for (String ek : epKeys) {
+                if (store.watched.contains(ek)) pr.watchedCount++;
+                long r = store.resume(ek);
+                if (r > 0) {
+                    long at = atByKey.containsKey(ek)
+                            ? atByKey.get(ek) : 0;
+                    if (at >= bestAt) {
+                        bestAt = at; pr.resume = r;
+                        pr.dur = store.duration(ek);
+                    }
+                }
+            }
+            pr.watched = pr.watchedCount > 0 && pr.resume == 0;
+            seriesProgressCache.put(key, pr);
+        }
+        if (pr.resume > 0) {
+            int pct = ScrollLogic.progressPct(pr.resume, pr.dur);
+            pr.label = "\u25b6 " + ScrollLogic.formatClockMs(pr.resume)
+                    + (pct >= 0 ? " \u00b7 " + pct + "%" : "");
+        } else if (it.kind == 2 && pr.watchedCount > 0) {
+            pr.label = "\u2713 " + pr.watchedCount + " watched";
+        } else if (pr.watched) {
+            pr.label = "\u2713 watched";
+        }
+        return pr;
+    }
+
+    /** Poster resume/watched pill (bottom of poster/thumb). */
+    private TextView markView() {
+        TextView b = serverBadgeView();
+        b.setTextColor(Ui.TXT);
+        b.setBackground(Ui.round(this, Ui.ACCENT_D, 0, 8));
+        return b;
+    }
+
+    private void bindMark(TextView mark, String[] applied,
+            Item it, String key) {
+        String label = it.kind >= 1 && it.kind <= 3
+                ? progressFor(it, key).label : "";
+        if (!label.equals(applied[0])) {
+            applied[0] = label;
+            mark.setText(label);
+            mark.setVisibility(label.isEmpty()
+                    ? View.GONE : View.VISIBLE);
+        }
+    }
+
     private String metaFor(Item it) { return metaFor(it, it.key()); }
 
     private String metaFor(Item it, String key) {
@@ -5641,23 +5739,22 @@ public class MainActivity extends Activity {
         }
         // Server name is the badge (grid overlay / list pill),
         // not meta tail: meta ellipsized it away in grid.
-        if (store.watched.contains(key)) {
-            if (m.length() > 0) m.append("   ");
-            m.append("✓ watched");
+        // Resume/watched mark in EVERY list (Ahmed: no indication
+        // on the poster): movies/episodes direct, series via
+        // their linked episodes.
+        if (it.kind >= 1 && it.kind <= 3) {
+            Progress pr = progressFor(it, key);
+            if (!pr.label.isEmpty()) {
+                if (m.length() > 0) m.append("   ");
+                m.append(pr.label);
+            }
         }
-        if (selSpecial == 2) { // Continue: when + resume position.
-            // Duration is not stored, so no honest progress fraction;
-            // show the resume point as text instead of a fake bar.
+        if (selSpecial == 2) { // Continue: when it was played.
             Long at;
             synchronized (histAtByKey) { at = histAtByKey.get(key); }
             if (at != null && at > 0) {
                 if (m.length() > 0) m.append("   ·   ");
                 m.append(relTime(at));
-            }
-            long resume = store.resume(key);
-            if (resume > 0) {
-                if (m.length() > 0) m.append("   ·   ");
-                m.append("▶ ").append(ScrollLogic.formatClockMs(resume));
             }
         }
         return m.toString();
@@ -5906,6 +6003,13 @@ public class MainActivity extends Activity {
                                     ViewGroup.LayoutParams.WRAP_CONTENT);
                     blp2.leftMargin = Ui.dp(getContext(), 10);
                     h.row.addView(h.badge, blp2);
+                    h.mark = markView();
+                    LinearLayout.LayoutParams mkLp =
+                            new LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT);
+                    mkLp.leftMargin = Ui.dp(getContext(), 10);
+                    h.row.addView(h.mark, mkLp);
                     h.star = new TextView(getContext());
                     h.star.setTextColor(Ui.GOLD); h.star.setTextSize(16);
                     h.row.addView(h.star);
@@ -5944,6 +6048,7 @@ public class MainActivity extends Activity {
                     h.title.setTextSize(ScrollLogic.listTitleSp() * sc);
                     h.meta.setTextSize(ScrollLogic.listMetaSp() * sc);
                     h.badge.setTextSize(ScrollLogic.listMetaSp() * sc);
+                    h.mark.setTextSize(ScrollLogic.listMetaSp() * sc);
                     h.initial.setTextSize(13 * sc);
                 }
                 String num = tab == 0 && !searchActive
@@ -5960,6 +6065,9 @@ public class MainActivity extends Activity {
                     h.badge.setVisibility(badge.isEmpty()
                             ? View.GONE : View.VISIBLE);
                 }
+                String[] am = {h.appliedMark};
+                bindMark(h.mark, am, it, key);
+                h.appliedMark = am[0];
                 String name = it.name == null ? "" : it.name.trim();
                 setTextIfChanged(h.initial, name.isEmpty() ? "\u25b6"
                         : name.substring(0, 1).toUpperCase(java.util.Locale.US));
@@ -6059,9 +6167,9 @@ public class MainActivity extends Activity {
             }
             return;
         }
-        // Instant feedback before anything else can stall/fail.
-        if (status != null)
-            setTextIfChanged(status, "Opening " + it.name + "…");
+        // Instant feedback before anything else can stall/fail:
+        // ONE message (the badge). Status line + badge both said
+        // "Opening…" (Ahmed photo) and the status copy stayed.
         setItemsLoading(true, "Opening " + it.name + "…");
         if (!it.key().equals(previewKey)) stopPreview(true);
         open(it, baseOffset + pos);
@@ -6072,14 +6180,10 @@ public class MainActivity extends Activity {
 
     private void open(Item it, int pos) {
         BugReport.note("open kind=" + it.kind + " tab=" + tab);
-        if (status != null)
-            setTextIfChanged(status, "Opening " + it.name + "…");
         // Manual play always attempts: a dead mark only affects zap
         // skipping, and pressing the channel clears it.
         if (it.kind == 0) Learn.clearDead(store, it.key());
-        // Instant, unmissable feedback on every press.
-        if (status != null)
-            setTextIfChanged(status, "Opening " + it.name + "…");
+        // Instant, unmissable feedback on every press: badge only.
         setItemsLoading(true, "Opening " + it.name + "…");
         if (it.kind == 2) { openSeries(it); return; }
         // Fast open (v0.9.9): play NOW from the already-loaded window.
@@ -6126,6 +6230,7 @@ public class MainActivity extends Activity {
         String cacheKey = series.acctId + ":" + series.id;
         List<Item> cached = episodeCache.get(cacheKey);
         if (cached != null && !cached.isEmpty()) {
+            setItemsLoading(false, null); // badge never stays
             showSeasons(series, cached);
             return;
         }
@@ -6185,6 +6290,13 @@ public class MainActivity extends Activity {
 
     /** Two-step seasons -> episodes, auto-targeting in-progress ep. */
     private void showSeasons(Item series, List<Item> eps) {
+      setItemsLoading(false, null);
+      // Link episodes to this series so its poster can show
+      // resume/watched marks (episodes carry no series id).
+      java.util.List<String> epKeys = new ArrayList<>();
+      for (Item ep : eps) epKeys.add(ep.key());
+      store.linkEpisodes(series.key(), epKeys);
+      seriesProgressCache.remove(series.key());
       try { showSeasonsInner(series, eps); }
       catch (Exception e) {
         playError("Could not open " + series.name, e);
@@ -6199,13 +6311,30 @@ public class MainActivity extends Activity {
               if (sl == null) { sl = new ArrayList<>();
                   bySeason.put(seasonOf(ep.name), sl); }
               sl.add(ep); }
-        // In-progress episode (resume point, not finished) wins.
-        Item target = null;
-        for (Item ep : eps)
-            if (store.resume(ep.key()) > 0
-                    && !store.watched.contains(ep.key())) {
-                target = ep; break;
+        // Last played episode (history, newest first) wins: its
+        // resume point is the continue offer, and it is the
+        // auto-selected/highlighted row even with no resume
+        // (Ahmed: no indication which episode he was on).
+        java.util.Set<String> epKeySet = new java.util.HashSet<>();
+        for (Item ep : eps) epKeySet.add(ep.key());
+        Item lastPlayed = null;
+        for (Store.Hist h : store.history())
+            if (epKeySet.contains(h.key)) {
+                for (Item ep : eps)
+                    if (ep.key().equals(h.key)) lastPlayed = ep;
+                break;
             }
+        Item target = null;
+        if (lastPlayed != null
+                && store.resume(lastPlayed.key()) > 0)
+            target = lastPlayed;
+        if (target == null)
+            for (Item ep : eps)
+                if (store.resume(ep.key()) > 0
+                        && !store.watched.contains(ep.key())) {
+                    target = ep; break;
+                }
+        if (target == null) target = lastPlayed;
         int initial = target != null ? seasonOf(target.name)
                 : bySeason.isEmpty() ? 0 : bySeason.firstKey();
         showSeasonEpisodeScreen(series, eps, bySeason, initial,
@@ -6226,10 +6355,30 @@ public class MainActivity extends Activity {
             int initialSeason, Item target) {
         List<Integer> seasons = new ArrayList<>(bySeason.keySet());
         if (seasons.isEmpty()) seasons.add(0);
-        int watchedCount = 0;
-        for (Item ep : all)
-            if (store.watched.contains(ep.key())) watchedCount++;
-        final int watchedTotal = watchedCount;
+        // Watched = finished mark, OR played and later moved on
+        // to another episode with no resume left (old builds
+        // never marked those, so count stayed 0).
+        java.util.Map<String, Long> histAt =
+                new java.util.HashMap<>();
+        for (Store.Hist h : store.history()) histAt.put(h.key, h.at);
+        final java.util.Set<String> watchedKeys =
+                new java.util.HashSet<>();
+        for (Item ep : all) {
+            if (store.watched.contains(ep.key())) {
+                watchedKeys.add(ep.key()); continue;
+            }
+            Long at = histAt.get(ep.key());
+            if (at == null || store.resume(ep.key()) > 0) continue;
+            for (Item other : all) {
+                Long oat = histAt.get(other.key());
+                if (oat != null && oat > at) {
+                    watchedKeys.add(ep.key()); break;
+                }
+            }
+        }
+        final int watchedTotal = watchedKeys.size();
+        final Item continueEp = target != null
+                && store.resume(target.key()) > 0 ? target : null;
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -6241,8 +6390,26 @@ public class MainActivity extends Activity {
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         root.addView(title);
         TextView counts = Ui.text(this, "", 13.5f, Ui.DIM, false);
-        counts.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 14));
+        counts.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 8));
         root.addView(counts);
+        // Resume offer on opening the series (Ahmed): one press
+        // continues the episode, no hunting through seasons.
+        Button continueBtn = null;
+        if (continueEp != null) {
+            long r = store.resume(continueEp.key());
+            int pct = ScrollLogic.progressPct(r,
+                    store.duration(continueEp.key()));
+            continueBtn = Ui.button(this, "\u25b6 Continue "
+                    + continueEp.name + "  \u00b7  "
+                    + ScrollLogic.formatClockMs(r)
+                    + (pct >= 0 ? "  \u00b7  " + pct + "%" : ""));
+            LinearLayout.LayoutParams cbLp =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            Ui.dp(this, 46));
+            cbLp.bottomMargin = Ui.dp(this, 10);
+            root.addView(continueBtn, cbLp);
+        }
 
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.HORIZONTAL);
@@ -6290,7 +6457,7 @@ public class MainActivity extends Activity {
                         ? new ArrayList<>() : bySeason.get(sn);
                 int watched = 0;
                 for (Item ep : list)
-                    if (store.watched.contains(ep.key())) watched++;
+                    if (watchedKeys.contains(ep.key())) watched++;
                 boolean playing = target != null
                         && seasonOf(target.name) == sn;
                 row.setText((playing ? "▶ " : "")
@@ -6331,13 +6498,19 @@ public class MainActivity extends Activity {
                 long resume = store.resume(ep.key());
                 boolean playing = target != null
                         && ep.key().equals(target.key());
-                row.setText((playing ? "▶ " : "")
-                        + (store.watched.contains(ep.key())
-                                ? "✓ " : "")
+                int pct = ScrollLogic.progressPct(resume,
+                        store.duration(ep.key()));
+                row.setText((playing ? "\u25b6 " : "")
+                        + (watchedKeys.contains(ep.key())
+                                ? "\u2713 " : "")
                         + ep.name
-                        + (resume > 0 ? "  ·  ▶ "
-                                + ScrollLogic.formatClockMs(resume) : "")
-                        + (playing ? "  ·  continue" : ""));
+                        + (resume > 0 ? "  \u00b7  \u25b6 "
+                                + ScrollLogic.formatClockMs(resume)
+                                + (pct >= 0 ? "  \u00b7  " + pct + "%"
+                                        : "") : "")
+                        + (playing ? (resume > 0
+                                ? "  \u00b7  continue"
+                                : "  \u00b7  last played") : ""));
                 row.setChecked(playing);
                 final int epos = pos;
                 row.setOnClickListener(v ->
@@ -6379,10 +6552,18 @@ public class MainActivity extends Activity {
         AlertDialog dialog = Ui.dialog(this).setView(root)
                 .setNegativeButton("Close", null).create();
         dialogRef[0] = dialog;
+        if (continueBtn != null)
+            continueBtn.setOnClickListener(v -> {
+                dialog.dismiss();
+                setItemsLoading(true,
+                        "Opening " + continueEp.name + "…");
+                play(continueEp, all);
+            });
         seasonList.setItemsCanFocus(false);
         episodeList.setItemsCanFocus(false);
 
         Runnable[] bindEpisodes = bindEpisodesRef;
+        final boolean[] firstBind = {true};
         bindEpisodes[0] = () -> {
             int sn = currentSeason[0];
             List<Item> list = dedupePage(bySeason.get(sn) == null
@@ -6396,12 +6577,21 @@ public class MainActivity extends Activity {
                     + watchedTotal + " watched     "
                     + (sn == 0 ? "Episodes" : "Season " + sn)
                     + "  ·  " + list.size() + " episode(s)");
-            // First episode fully visible/clickable: always open
-            // a season at the top, never scrolled to the continue
-            // episode with E1 clipped above.
-            episodeList.setSelectionFromTop(0, 0);
-            episodeList.post(() ->
-                    episodeList.setSelectionFromTop(0, 0));
+            // Auto-select the continue/last-played episode on
+            // open (Ahmed), kept in context: two rows above it
+            // stay visible, never clipped at the top. Manual
+            // season switches open at the top as before.
+            int sel = 0;
+            if (firstBind[0] && target != null)
+                for (int i = 0; i < shownEps.size(); i++)
+                    if (shownEps.get(i).key().equals(target.key()))
+                        sel = i;
+            firstBind[0] = false;
+            final int selPos = sel;
+            final int selOff = selPos == 0 ? 0 : Ui.dp(this, 88);
+            episodeList.setSelectionFromTop(selPos, selOff);
+            episodeList.post(() -> episodeList
+                    .setSelectionFromTop(selPos, selOff));
         };
         seasonList.setOnItemClickListener((p, v, pos, id) -> {
             currentSeason[0] = seasons.get(pos);
@@ -6435,11 +6625,9 @@ public class MainActivity extends Activity {
         seasonList.setSelection(seasonPos);
         bindEpisodes[0].run();
         dialog.show();
-        // Focus episodes at the first row; Left returns to seasons.
-        episodeList.post(() -> {
-            episodeList.setSelectionFromTop(0, 0);
-            episodeList.requestFocus();
-        });
+        // Focus episodes at the auto-selected row; Left returns
+        // to seasons.
+        episodeList.post(() -> episodeList.requestFocus());
     }
 
     /** Long-select an episode: same menu as Movies/Series
@@ -6477,8 +6665,7 @@ public class MainActivity extends Activity {
         lastEpisodeOpenAt = now;
         lastEpisodeOpenKey = ep.key();
         if (dialog != null) dialog.dismiss();
-        Toast.makeText(this, "Opening " + ep.name + "…",
-                Toast.LENGTH_SHORT).show();
+        setItemsLoading(true, "Opening " + ep.name + "…");
         // Siblings = full episode list, so next-episode crosses
         // season boundaries.
         play(ep, all);
@@ -6529,7 +6716,7 @@ public class MainActivity extends Activity {
         }
         // Resume prompt for movies/episodes.
         long resume = (it.kind == 1 || it.kind == 3) ? store.resume(it.key()) : 0;
-        if (resume > 0 && store.settingBool("resume_prompt", true)) {
+        if (resume > 120_000 && store.settingBool("resume_prompt", true)) {
             setItemsLoading(false, null);
             String at = ScrollLogic.formatClockMs(resume);
             Ui.dialog(this).setTitle(it.name)
@@ -8200,6 +8387,7 @@ public class MainActivity extends Activity {
         }
         java.util.Set<String> keys = new java.util.HashSet<>();
         keys.add(it.key());
+        keys.addAll(store.episodeKeysForSeries(it.key()));
         List<Item> cached = episodeCache.get(
                 it.acctId + ":" + it.id);
         Account owner = accountFor(it);
@@ -8237,6 +8425,7 @@ public class MainActivity extends Activity {
                 ? "Removed from Continue: " + it.name
                 : "Not in Continue: " + it.name,
                 Toast.LENGTH_SHORT).show();
+        seriesProgressCache.clear();
         if (removed == 0) return;
         cachedContCount = continueCountFor(tab);
         applyCatFilter();
@@ -9811,8 +10000,6 @@ public class MainActivity extends Activity {
         else quranSurahSel = pos;
         if (quranStatus != null)
             quranStatus.setText("Opening " + r.title + "…");
-        Toast.makeText(this, "Opening " + r.title + "…",
-                Toast.LENGTH_SHORT).show();
         switch (r.action) {
             case 0: quranOpenReciter((Quran.Reciter) r.ref); break;
             case 1: quranOpenRecitation((Quran.Recitation) r.ref, true);

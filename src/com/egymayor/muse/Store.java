@@ -86,15 +86,82 @@ final class Store {
 
     long resume(String key) { return sp.getLong("pos_" + key, 0); }
 
+    /** Stored duration (ms) for progress %, 0 = unknown. */
+    long duration(String key) { return sp.getLong("dur_" + key, 0); }
+
     void setResume(String key, long pos, long dur) {
         SharedPreferences.Editor e = sp.edit();
-        // Surahs are shorter than movies: resume from 10 s.
-        long minPos = key != null && key.startsWith("quran:")
-                ? 10_000 : 120_000;
-        if (pos > minPos && (dur <= 0 || pos < dur - 60_000)) e.putLong("pos_" + key, pos);
+        // Resume from 10 s for everything (Ahmed: episodes showed
+        // no continue mark — the old 120 s floor meant a short
+        // watch stored nothing). The resume PROMPT still only
+        // appears past 2 min (MainActivity.play), so storing
+        // early never nags.
+        if (pos > 10_000 && (dur <= 0 || pos < dur - 60_000))
+            e.putLong("pos_" + key, pos);
         else e.remove("pos_" + key);
-        if (dur > 0 && pos > dur * 0.9) { watched.add(key); saveSet("watched", watched); }
+        if (dur > 0) e.putLong("dur_" + key, dur);
+        if (dur > 0 && pos * 10 >= dur * 9) markWatched(key);
         e.apply();
+    }
+
+    /** Finished: watched check + no resume point. Called on true
+     *  end-of-media too, where duration is often unknown (the
+     *  old 90%-of-known-duration rule left watched count at 0). */
+    void markWatched(String key) {
+        if (key == null || key.isEmpty()) return;
+        if (watched.add(key)) saveSet("watched", watched);
+        sp.edit().remove("pos_" + key).apply();
+    }
+
+    // ---- Episode -> series link (poster resume/watched marks) ----
+    // Episodes (kind 3) carry no series id, so opening a series
+    // records which episode keys belong to it. One JSON object,
+    // loaded once; reverse lookup is a scan of that map only.
+    private java.util.Map<String, String> epSeriesCache;
+
+    private synchronized java.util.Map<String, String> epSeries() {
+        if (epSeriesCache != null) return epSeriesCache;
+        java.util.Map<String, String> m = new java.util.HashMap<>();
+        try {
+            JSONObject o = new JSONObject(
+                    sp.getString("ep_series", "{}"));
+            java.util.Iterator<String> it = o.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                m.put(k, o.optString(k));
+            }
+        } catch (Exception ignored) { }
+        epSeriesCache = m;
+        return m;
+    }
+
+    synchronized void linkEpisodes(String seriesKey,
+            java.util.Collection<String> epKeys) {
+        if (seriesKey == null || epKeys == null) return;
+        java.util.Map<String, String> m = epSeries();
+        boolean changed = false;
+        for (String k : epKeys)
+            if (!seriesKey.equals(m.put(k, seriesKey)))
+                changed = true;
+        if (!changed) return;
+        // Cap: a few hundred series is plenty; drop oldest links
+        // wholesale rather than growing prefs without bound.
+        if (m.size() > 20000) m.clear();
+        try {
+            JSONObject o = new JSONObject();
+            for (java.util.Map.Entry<String, String> e
+                    : m.entrySet()) o.put(e.getKey(), e.getValue());
+            sp.edit().putString("ep_series", o.toString()).apply();
+        } catch (Exception ignored) { }
+    }
+
+    synchronized java.util.List<String> episodeKeysForSeries(
+            String seriesKey) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (java.util.Map.Entry<String, String> e
+                : epSeries().entrySet())
+            if (e.getValue().equals(seriesKey)) out.add(e.getKey());
+        return out;
     }
 
     // ---- Multiple accounts, encrypted as one JSON array ----
@@ -356,8 +423,12 @@ final class Store {
             if (keys.contains(it.next().key)) { it.remove(); removed++; }
         if (removed > 0) saveHistory(list);
         SharedPreferences.Editor e = sp.edit();
-        for (String k : keys) e.remove("pos_" + k);
+        for (String k : keys) {
+            e.remove("pos_" + k); e.remove("dur_" + k);
+            watched.remove(k);
+        }
         e.apply();
+        saveSet("watched", watched);
         return removed;
     }
 
@@ -380,7 +451,8 @@ final class Store {
         // history still prompts to resume everywhere.
         SharedPreferences.Editor e = sp.edit().remove("hist");
         for (String k : sp.getAll().keySet())
-            if (k.startsWith("pos_")) e.remove(k);
+            if (k.startsWith("pos_") || k.startsWith("dur_"))
+                e.remove(k);
         e.apply();
         watched.clear();
         saveSet("watched", watched);

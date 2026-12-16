@@ -1349,6 +1349,13 @@ public final class LogicTest {
                 && !NameLogic.sameStem("U2", "H")
                 && !NameLogic.sameStem("My 2", "My"));
 
+        System.out.println("Watch progress");
+        check("progress pct known/unknown/clamped",
+                ScrollLogic.progressPct(900_000, 3_600_000) == 25
+                && ScrollLogic.progressPct(0, 3_600_000) == -1
+                && ScrollLogic.progressPct(900_000, 0) == -1
+                && ScrollLogic.progressPct(7_200_000, 3_600_000) == 100);
+
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);

@@ -654,14 +654,10 @@ final class Ui {
         try {
             android.view.Window w = d.getWindow();
             if (w != null) {
-                android.graphics.drawable.Drawable bg =
-                        w.getDecorView().getBackground();
-                boolean transparent = bg instanceof
-                        android.graphics.drawable.ColorDrawable
-                        && ((android.graphics.drawable.ColorDrawable) bg)
-                                .getAlpha() == 0;
-                if (!transparent)
-                    w.setBackgroundDrawable(round(c, SURF, LINE, 16));
+                // Always our near-black surface: some TV OEM
+                // dialog themes paint blue behind/around the
+                // custom view (Ahmed photo) if left to platform.
+                w.setBackgroundDrawable(round(c, SURF, LINE, 16));
                 int screenW = c.getResources().getDisplayMetrics()
                         .widthPixels;
                 int want = Math.min(dp(c, 640),
