@@ -57,7 +57,8 @@ javac -encoding UTF-8 -source 17 -target 17 -cp "$CP" -d build/classes @build/so
 # Dex app + libraries
 INPUTS="$(find build/classes -name '*.class')"
 for j in libs/extracted/*/classes.jar libs/*.jar; do INPUTS="$INPUTS $j"; done
-"$BT/d8" --release --min-api 21 --lib "$AJAR" --output build/dex $INPUTS
+# R8 shrink (Media3 1.8.1 = last Android 5/API21 compatible; 1.11.1 needs API23)
+java -cp "$HOME/workspace/toolchain/cmdline-tools/lib/r8.jar" com.android.tools.r8.R8 --release --min-api 21 --lib "$AJAR" --pg-conf proguard-rules.pro --output build/dex $INPUTS
 cd build && zip -q unsigned.apk -j dex/classes*.dex && cd ..
 # FFmpeg software-audio engine (AC3/E-AC3/DTS/TrueHD...): stored, page-aligned
 mkdir -p build/lib/arm64-v8a build/lib/armeabi-v7a
@@ -71,7 +72,7 @@ if [ ! -f muse-debug.keystore ]; then
     -storepass android -keypass android -dname "CN=EgyMayorStreamMuse"
 fi
 "$BT/apksigner" sign --ks muse-debug.keystore --ks-pass pass:android \
-  --out EgyMayorStreamMuse-v0.9.81.apk build/aligned.apk
-"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.81.apk | head -n 2
-ls -lh EgyMayorStreamMuse-v0.9.81.apk
-sha256sum EgyMayorStreamMuse-v0.9.81.apk
+  --out EgyMayorStreamMuse-v0.9.82.apk build/aligned.apk
+"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.82.apk | head -n 2
+ls -lh EgyMayorStreamMuse-v0.9.82.apk
+sha256sum EgyMayorStreamMuse-v0.9.82.apk

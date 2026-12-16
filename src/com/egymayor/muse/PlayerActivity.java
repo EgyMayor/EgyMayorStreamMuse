@@ -785,6 +785,11 @@ public class PlayerActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
         refreshVolumeBrightness();
         updateSeekRow();
+        for (View c : new View[]{topBar, bar, volWrap, brightWrap,
+                chevCol, audioLine}) if (c != null) {
+            c.setClickable(true);
+            c.setOnClickListener(v -> showBar());
+        }
         root.setOnClickListener(v -> {
             // Single click/tap toggles controls.
             if (bar != null && bar.getVisibility() == View.VISIBLE) {
@@ -2201,6 +2206,7 @@ public class PlayerActivity extends Activity {
         Ui.showCyclic(Ui.dialog(this).setTitle("Speed")
                 .setSingleChoiceItems(labels,
                         StartLogic.speedIndex(speed), (d, w) -> {
+                    d.dismiss();
                     speed = StartLogic.SPEEDS[w];
                     store.setSetting("speed", String.valueOf(speed));
                     if (speedBtn != null)
@@ -2572,10 +2578,15 @@ public class PlayerActivity extends Activity {
     // Seek bar, diagnostics, misc player extras
     // ------------------------------------------------------------------
     private void updateSeekRow() {
+        boolean shown = bar != null
+                && bar.getVisibility() == View.VISIBLE;
         if (seekRow != null) seekRow.setVisibility(live ? View.GONE : View.VISIBLE);
-        if (edgeL != null) edgeL.setVisibility(live ? View.GONE : View.VISIBLE);
-        if (edgeR != null) edgeR.setVisibility(live ? View.GONE : View.VISIBLE);
-        if (chevCol != null) chevCol.setVisibility(View.VISIBLE);
+        if (edgeL != null) edgeL.setVisibility(
+                shown && !live ? View.VISIBLE : View.GONE);
+        if (edgeR != null) edgeR.setVisibility(
+                shown && !live ? View.VISIBLE : View.GONE);
+        if (chevCol != null) chevCol.setVisibility(
+                shown ? View.VISIBLE : View.GONE);
     }
 
     // ---- EgyMayor-style overlay helpers ----
@@ -2628,16 +2639,25 @@ public class PlayerActivity extends Activity {
         private void fromY(float y) {
             int h = getHeight();
             if (h <= 0) return;
-            int p = Math.round(100f * (1f - y / h));
+            float top = Ui.dp(getContext(), 8);
+            float bot = h - top;
+            int p = Math.round(100f * (bot - y) / Math.max(1f, bot - top));
             p = Math.max(0, Math.min(100, p));
             setPercent(p);
             if (listener != null) listener.onPercent(p);
-            showBar();
+            ui.removeCallbacks(hideBar);
+            ui.postDelayed(hideBar, 5000);
         }
         @Override public boolean onTouchEvent(MotionEvent e) {
-            if (e.getAction() == MotionEvent.ACTION_DOWN
-                    || e.getAction() == MotionEvent.ACTION_MOVE) {
+            int a = e.getActionMasked();
+            if (a == MotionEvent.ACTION_DOWN
+                    || a == MotionEvent.ACTION_MOVE) {
                 fromY(e.getY());
+                return true;
+            }
+            if (a == MotionEvent.ACTION_UP
+                    || a == MotionEvent.ACTION_CANCEL) {
+                refreshVolumeBrightness();
                 return true;
             }
             return super.onTouchEvent(e);
@@ -3081,7 +3101,13 @@ public class PlayerActivity extends Activity {
                 shown.add(i);
             }
             if (shown.isEmpty()) shown.add(-1);
+            int keepPos = chanList.getSelectedItemPosition();
+            int keepFirst = chanList.getFirstVisiblePosition();
             chanAdapter.notifyDataSetChanged();
+            if (keepPos >= 0 && keepPos < shown.size()) {
+                chanList.setSelectionFromTop(keepPos, 0);
+                return;
+            }
             int cur = -1;
             for (int i = 0; i < shown.size(); i++) {
                 int s = shown.get(i);
@@ -3658,10 +3684,56 @@ public class PlayerActivity extends Activity {
     @Override public void onBackPressed() { handleBack(); }
 
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
-        if (e.getKeyCode() == KeyEvent.KEYCODE_ESCAPE
+        int code = e.getKeyCode();
+        if (code == KeyEvent.KEYCODE_ESCAPE
                 && e.getAction() == KeyEvent.ACTION_DOWN) {
             handleBack();
             return true;
+        }
+        // D-pad/media BEFORE focused view: View.onKeyDown focusSearch
+        // otherwise steals Up/Down (zap/seek) and Left/Right cycle.
+        if (e.getAction() == KeyEvent.ACTION_DOWN) {
+            boolean slider = getCurrentFocus() instanceof EdgeSlider;
+            switch (code) {
+                case KeyEvent.KEYCODE_DPAD_UP:
+                case KeyEvent.KEYCODE_DPAD_DOWN:
+                    if (slider) break; // slider adjusts itself
+                    return onKeyDown(code, e);
+                case KeyEvent.KEYCODE_DPAD_LEFT:
+                case KeyEvent.KEYCODE_DPAD_RIGHT:
+                    return onKeyDown(code, e);
+                case KeyEvent.KEYCODE_DPAD_CENTER:
+                case KeyEvent.KEYCODE_ENTER:
+                case KeyEvent.KEYCODE_NUMPAD_ENTER:
+                    if (bar == null
+                            || bar.getVisibility() != View.VISIBLE
+                            || getCurrentFocus() == null) {
+                        showBar();
+                        if (playBtn != null) playBtn.requestFocus();
+                        return true;
+                    }
+                    break;
+                case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+                    toggle(); showBar(); return true;
+                case KeyEvent.KEYCODE_MEDIA_PLAY:
+                    if (!isPlayingNow()) toggle();
+                    showBar(); return true;
+                case KeyEvent.KEYCODE_MEDIA_PAUSE:
+                    if (isPlayingNow()) toggle();
+                    showBar(); return true;
+                case KeyEvent.KEYCODE_MEDIA_NEXT:
+                    zap(1); return true;
+                case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+                    zap(-1); return true;
+                case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
+                    if (!live) skipSeek(30000);
+                    return true;
+                case KeyEvent.KEYCODE_MEDIA_REWIND:
+                    if (!live) skipSeek(-30000);
+                    return true;
+                case KeyEvent.KEYCODE_MEDIA_STOP:
+                    handleBack(); return true;
+            }
         }
         return super.dispatchKeyEvent(e);
     }
@@ -3792,14 +3864,18 @@ public class PlayerActivity extends Activity {
         java.util.ArrayList<View> f = new java.util.ArrayList<>();
         collectFocusables(topBar, f);
         collectFocusables(audioLine, f);
+        collectFocusables(brightWrap, f);
+        collectFocusables(volWrap, f);
+        if (bigGlyph != null && bigGlyph.getVisibility() == View.VISIBLE
+                && bigGlyph.isFocusable()) f.add(bigGlyph);
         collectFocusables(edgeL, f);
         collectFocusables(chevCol, f);
         collectFocusables(bar, f);
         // Seek bar / sliders are not OK-pressable controls.
         for (java.util.Iterator<View> it = f.iterator(); it.hasNext();) {
             View v = it.next();
-            if (v == seekBar || v instanceof EdgeSlider
-                    || !v.isShown() || !v.isEnabled()) it.remove();
+            if (v == seekBar || !v.isShown() || !v.isEnabled())
+                it.remove();
         }
         if (f.isEmpty()) return;
         int i = f.indexOf(getCurrentFocus());

@@ -189,7 +189,8 @@ public class MainActivity extends Activity {
         if (!cur.equals(navStack.peek())) navStack.push(cur);
         while (navStack.size() > 30) navStack.removeLast();
     }
-    private int settingsReturn = SCR_HOME; // screen Settings was opened from
+    private int settingsReturn = SCR_HOME;
+    private int settingsSel; // screen Settings was opened from
     private int bugReturn = SCR_HOME;
     private boolean bugReportShowing;
     private int loginReturn = SCR_HOME;
@@ -808,9 +809,13 @@ public class MainActivity extends Activity {
         stopPreview(false);
         previewItem = null;
         previewClickKey = "";
-        if (catList != null) {
-            if (catList.getSelectedItemPosition() != pos)
-                programmaticCatSelection(pos, false, 0);
+        if (catList != null
+                && catList.getSelectedItemPosition() != pos) {
+            int first = catList.getFirstVisiblePosition();
+            View child = catList.getChildAt(pos - first);
+            if (child != null) programmaticCatSelection(pos, true,
+                    child.getTop() - catList.getPaddingTop());
+            else programmaticCatSelection(pos, false, 0);
         }
         // Instant feedback (v0.9.9): repaint category rows NOW so the
         // red highlight moves on the click itself. Before, nothing
@@ -2239,7 +2244,7 @@ public class MainActivity extends Activity {
             Button btn = headerBtn(tabs[i]);
             btn.setNextFocusDownId(idCatSearch);
             btn.setOnClickListener(v -> {
-                if (screen != SCR_HOME) return; // stale detached tab
+                if (screen != SCR_HOME || t == tab) return;
                 navPush();
                 tab = t; selCat = null; selSpecial = 0;
                 // Stale category filter must not hide the new
@@ -2287,12 +2292,8 @@ public class MainActivity extends Activity {
         quranTab.setTypeface(android.graphics.Typeface.DEFAULT);
         quranTab.setTextColor(Ui.DIM);
         quranTab.setNextFocusDownId(idCatSearch);
-        quranTab.setOnFocusChangeListener((v, has) -> {
-            if (has && ScrollLogic.tabFocusSelects(3, tab,
-                    suppressTabFocusSelect)
-                    && screen != SCR_QURAN)
-                v.performClick();
-        });
+        // Quran opens on OK/click only, so D-pad can pass through
+        // it to Orientation/Refresh/Account/... on the right.
         quranTab.setOnClickListener(v -> {
             if (screen == SCR_QURAN) return; // focus already opened it
             if (catSearch != null && catSearch.getText().length() > 0)
@@ -2374,7 +2375,7 @@ public class MainActivity extends Activity {
                 new android.widget.HorizontalScrollView(this);
         barScroll.setHorizontalScrollBarEnabled(false);
         barScroll.setFillViewport(true);
-        bar.setLayoutParams(new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        bar.setLayoutParams(new android.widget.FrameLayout.LayoutParams(headerBarWidth(), ViewGroup.LayoutParams.WRAP_CONTENT));
         headerBars.clear(); // only the live bar follows rotation
         headerBars.add(bar);
         barScroll.addView(bar);
@@ -2514,7 +2515,7 @@ public class MainActivity extends Activity {
         rightCol.setOrientation(LinearLayout.VERTICAL);
         // Live preview pane above the list (muted, debounced).
         previewBox = new android.widget.FrameLayout(this);
-        previewBox.setBackground(Ui.round(this, 0xFF000000, Ui.LINE, 10));
+        previewBox.setBackground(Ui.focusBg(this));
         previewBox.setClipToOutline(true);
         previewBox.setOutlineProvider(new android.view.ViewOutlineProvider() {
             @Override public void getOutline(View v, android.graphics.Outline o) {
@@ -2992,6 +2993,7 @@ public class MainActivity extends Activity {
             if (SORTS[i].equals(cur)) checked = i;
         Ui.showCyclic(Ui.dialog(this).setTitle("Sort — " + cur)
                 .setSingleChoiceItems(SORTS, checked, (d, w) -> {
+                    d.dismiss();
                     store.setSetting("sort", SORTS[w]);
                     if (sortBtn != null) sortBtn.setText(sortLabel());
                     refreshItems();
@@ -3511,8 +3513,12 @@ public class MainActivity extends Activity {
         } catch (Exception e) { return ""; }
     }
 
+    private boolean switcherProbing;
     private void accountSwitcher() {
+        if (switcherProbing) return;
+        switcherProbing = true;
         java.util.List<Account> list = store.accounts();
+        showAccountSwitcher(list, switcherLabels(list, true), false, null);
         new Thread(() -> {
             // Parallel across servers; URLs of the same
             // server stay serial (Ahmed).
@@ -3533,8 +3539,7 @@ public class MainActivity extends Activity {
                 try { f.get(); } catch (Exception ignored) {}
             }
             pool.shutdown();
-            String[] labels = switcherLabels(list, true);
-            ui.post(() -> showAccountSwitcher(list, labels, false, null));
+            switcherProbing = false;
         }, "acct-panel").start();
     }
 
@@ -3684,6 +3689,8 @@ public class MainActivity extends Activity {
                 final int dir = ar == up ? -1 : 1;
                 ar.setOnTouchListener((v, e) -> {
                     if (e.getAction() == android.view.MotionEvent.ACTION_UP
+                            && e.getX() >= 0 && e.getX() < v.getWidth()
+                            && e.getY() >= 0 && e.getY() < v.getHeight()
                             && e.getToolType(0) == android.view.MotionEvent.TOOL_TYPE_MOUSE) {
                         v.performClick(); return true;
                     }
@@ -5433,6 +5440,14 @@ public class MainActivity extends Activity {
         // Focus order follows the visible list/grid.
         if (search != null) search.setNextFocusDownId(active.getId());
         if (catList != null) catList.setNextFocusRightId(active.getId());
+        if (viewBtn != null) viewBtn.setNextFocusDownId(active.getId());
+        if (gridBtn != null) gridBtn.setNextFocusDownId(active.getId());
+        if (sortBtn != null) sortBtn.setNextFocusDownId(active.getId());
+        previewListFocusId = active.getId();
+        if (previewBox != null)
+            previewBox.setNextFocusLeftId(active.getId());
+        if (previewSwitchBtn != null)
+            previewSwitchBtn.setNextFocusLeftId(active.getId());
         ArrayAdapter<Item> adapter = grid ? gridAdapter() : itemAdapter();
         if (active.getAdapter() != adapter) active.setAdapter(adapter);
         // else: stable adapter already notified — no flicker/reset
@@ -6049,6 +6064,13 @@ public class MainActivity extends Activity {
             return;
         }
         Item it = shown.get(pos);
+        android.widget.AbsListView act = activeList();
+        if (act != null && act.getSelectedItemPosition() != pos) {
+            int f = act.getFirstVisiblePosition();
+            View ch = act.getChildAt(pos - f);
+            if (ch != null) act.setSelectionFromTop(pos,
+                    ch.getTop() - act.getPaddingTop());
+        }
         // Row click + AdapterView click for ONE press arrive within
         // milliseconds: drop the synthetic duplicate (a human second
         // click, e.g. live preview -> fullscreen, is slower).
@@ -6148,7 +6170,12 @@ public class MainActivity extends Activity {
         Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
     }
 
+    private final java.util.Set<String> seriesOpening =
+            new java.util.HashSet<>();
     private void openSeries(Item series) {
+        String openKey = series.acctId + ":" + series.id;
+        if (!seriesOpening.add(openKey)) return;
+        ui.postDelayed(() -> seriesOpening.remove(openKey), 1500);
         Account owner = accountFor(series);
         if (owner != null && owner.isM3u()
                 && series.url != null && !series.url.isEmpty()) {
@@ -7624,8 +7651,7 @@ public class MainActivity extends Activity {
                 return true;
             }
             if (key == android.view.KeyEvent.KEYCODE_DPAD_UP && row == 0) {
-                list.setSelection(Math.min((rows - 1) * cols + col,
-                        count - 1));
+                back.requestFocus();
                 return true;
             }
             if (key == android.view.KeyEvent.KEYCODE_DPAD_LEFT && sel == 0) {
@@ -7639,8 +7665,18 @@ public class MainActivity extends Activity {
             }
             return false;
         });
+        list.setSelection(Math.min(settingsSel, labels.length - 1));
         list.requestFocus();
+        list.setOnItemSelectedListener(
+                new android.widget.AdapterView.OnItemSelectedListener() {
+                    @Override public void onItemSelected(
+                            android.widget.AdapterView<?> p, View v,
+                            int pos, long id) { settingsSel = pos; }
+                    @Override public void onNothingSelected(
+                            android.widget.AdapterView<?> p) { }
+                });
         list.setOnItemClickListener((p, v, w, id) -> {
+                    settingsSel = w;
                     switch (w) {
                         case 0: new Updater(this).check(true); break;
                         case 1:
@@ -7802,17 +7838,18 @@ public class MainActivity extends Activity {
         for (Button b : new Button[]{share, copy, del, close}) {
             b.setTextSize(17);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    Ui.dp(this, 170), Ui.dp(this, 52));
+                    0, Ui.dp(this, 52), 1f);
             lp.rightMargin = Ui.dp(this, 12);
             row.addView(b, lp);
         }
         root.addView(row);
         final TextView body = Ui.text(this, "Collecting\u2026", 17, Ui.TXT, false);
         body.setLineSpacing(0, 1.2f);
-        body.setTextIsSelectable(true);
-        body.setFocusable(true);
+        body.setTextIsSelectable(false);
+        body.setFocusable(false);
         android.widget.ScrollView scroll = new android.widget.ScrollView(this);
         scroll.setFillViewport(true);
+        scroll.setFocusable(true);
         scroll.addView(body);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
@@ -7821,6 +7858,10 @@ public class MainActivity extends Activity {
         setContentView(root);
         close.requestFocus();
         close.setOnClickListener(v -> leaveBugReport());
+        share.setOnClickListener(v -> Toast.makeText(this,
+                "Collecting report…", Toast.LENGTH_SHORT).show());
+        copy.setOnClickListener(v -> Toast.makeText(this,
+                "Collecting report…", Toast.LENGTH_SHORT).show());
         del.setOnClickListener(v -> {
             BugReport.clearHangReport(this);
             Crash.clearCrashReport(this);
@@ -7974,7 +8015,7 @@ public class MainActivity extends Activity {
                             .setSingleChoiceItems(new String[]{
                                     "Media3",
                                     "Built-in (platform player)"},
-                                    sel, (d2, w2) -> {
+                                    sel, (d2, w2) -> { d2.dismiss();
                                         store.setSetting(
                                                 StartLogic
                                                 .engineSettingKey(w, false),
@@ -8055,7 +8096,7 @@ public class MainActivity extends Activity {
                     Ui.dialog(this)
                             .setTitle(names[w] + " grid columns (1 to 10)")
                             .setSingleChoiceItems(vals,
-                                    gridColsFor(w) - 1, (d2, w2) -> {
+                                    gridColsFor(w) - 1, (d2, w2) -> { d2.dismiss();
                                         store.setSetting("grid_cols_" + w,
                                                 String.valueOf(w2 + 1));
                                         if (gridBtn != null)
@@ -8619,7 +8660,7 @@ public class MainActivity extends Activity {
                 new android.widget.HorizontalScrollView(this);
         barScroll.setHorizontalScrollBarEnabled(false);
         barScroll.setFillViewport(true);
-        bar.setLayoutParams(new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        bar.setLayoutParams(new android.widget.FrameLayout.LayoutParams(headerBarWidth(), ViewGroup.LayoutParams.WRAP_CONTENT));
         headerBars.clear(); // only the live bar follows rotation
         headerBars.add(bar);
         barScroll.addView(bar);
@@ -8747,6 +8788,7 @@ public class MainActivity extends Activity {
         rightCol.addView(quranItemList, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         quranGrid = new android.widget.GridView(this);
+        quranGrid.setId(View.generateViewId());
         quranGrid.setNextFocusUpId(idSearch);
         quranGrid.setNextFocusLeftId(idCatList);
         quranGrid.setNumColumns(4);
@@ -8991,6 +9033,7 @@ public class MainActivity extends Activity {
             if (opts[i].equals(cur)) checked = i;
         Ui.showCyclic(Ui.dialog(this).setTitle("Sort — " + cur)
                 .setSingleChoiceItems(opts, checked, (d, w) -> {
+                    d.dismiss();
                     store.setSetting("quran_sort", opts[w]);
                     if (quranSortBtn != null)
                         quranSortBtn.setText(quranSortLabel());
@@ -9728,6 +9771,12 @@ public class MainActivity extends Activity {
             return;
         }
         boolean grid = quranIsGrid() && quranLevel == QLV_LIST;
+        int targetId = grid ? quranGrid.getId() : quranItemList.getId();
+        if (quranSearch != null) quranSearch.setNextFocusDownId(targetId);
+        if (quranCatList != null) quranCatList.setNextFocusRightId(targetId);
+        if (quranViewBtn != null) quranViewBtn.setNextFocusDownId(targetId);
+        if (quranColsBtn != null) quranColsBtn.setNextFocusDownId(targetId);
+        if (quranSortBtn != null) quranSortBtn.setNextFocusDownId(targetId);
         quranItemList.setVisibility(grid ? View.GONE : View.VISIBLE);
         quranGrid.setVisibility(grid ? View.VISIBLE : View.GONE);
         if (grid && quranGrid.getNumColumns() != quranCols())

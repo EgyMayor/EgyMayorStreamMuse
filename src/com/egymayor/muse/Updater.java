@@ -932,7 +932,9 @@ final class Updater {
             primaryBtn.setEnabled(!busy);
             primaryBtn.setAlpha(busy ? 0.5f : 1f);
             closeBtn.setEnabled(true);
-            if (!busy && !primaryBtn.isFocused() && !closeBtn.isFocused())
+            if (busy && primaryBtn.isFocused()) closeBtn.requestFocus();
+            else if (!busy && !primaryBtn.isFocused()
+                    && !closeBtn.isFocused())
                 primaryBtn.requestFocus();
         });
     }

@@ -163,7 +163,7 @@ final class Ui {
         private final android.graphics.Paint paint =
                 new android.graphics.Paint(
                         android.graphics.Paint.ANTI_ALIAS_FLAG);
-        private boolean focused, checked, drawnOnce, pressed;
+        private boolean focused, checked, drawnOnce, pressed, listSel;
         private long claimSeq;
         private int alpha = 255;
 
@@ -235,7 +235,7 @@ final class Ui {
 
         @Override protected boolean onStateChange(int[] state) {
             boolean f = false, active = false;
-            checked = false; pressed = false;
+            checked = false; pressed = false; listSel = false;
             for (int st : state) {
                 if (st == android.R.attr.state_focused) {
                     f = true; active = true;
@@ -248,6 +248,11 @@ final class Ui {
                         pressed = true;
                 } else if (st == android.R.attr.state_checked) {
                     checked = true;
+                } else if (st == android.R.attr.state_selected) {
+                    // AbsListView D-pad selection: row itself is
+                    // non-focusable, selection state is the only
+                    // signal. Claim the one highlight (hover never).
+                    listSel = true; active = true;
                 }
             }
             focused = f;
@@ -258,7 +263,7 @@ final class Ui {
         }
 
         private boolean isSelected() {
-            return kind == DIALOG ? checked : selected;
+            return kind == DIALOG ? checked : (selected || listSel);
         }
 
         /** Selected pill text must follow its fill: dark on-accent

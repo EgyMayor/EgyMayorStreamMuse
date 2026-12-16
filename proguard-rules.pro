@@ -1,0 +1,13 @@
+# R8 shrink, one universal APK. Keep app + reflection-loaded classes.
+-keep class com.egymayor.muse.** { *; }
+-keep class androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer { <init>(...); }
+-keep class androidx.media3.exoplayer.hls.HlsMediaSource$Factory { <init>(...); }
+-keep class androidx.core.content.FileProvider { *; }
+-keep class * extends android.app.Activity { *; }
+-keep class * extends android.content.BroadcastReceiver { *; }
+-keep class * extends android.content.ContentProvider { *; }
+-dontwarn androidx.**
+-dontwarn com.google.common.**
+-dontwarn org.checkerframework.**
+-dontwarn javax.annotation.**
+-dontnote **
