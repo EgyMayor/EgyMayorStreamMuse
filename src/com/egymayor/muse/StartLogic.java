@@ -73,7 +73,47 @@ final class StartLogic {
      *  all (the setting looked on, the box never tunnelled). */
     static boolean tunnelingAllowed(boolean setting, float speed,
             boolean ffmpegFirst) {
-        return setting && speed == 1f && !ffmpegFirst;
+        return tunnelingAllowed(setting, speed, ffmpegFirst, false);
+    }
+
+    /** Software video decoder + tunneling cannot coexist:
+     *  tunneling makes the selector return only tunneling
+     *  (hardware) decoders, so the software-first filter finds
+     *  no SW decoder and silently re-picks the HW decoder the
+     *  user/learned flip was escaping (Video decoder=Software
+     *  or a learned-SW file started HW again every open and
+     *  burned retries). SW video wins; tunneling stays off. */
+    static boolean tunnelingAllowed(boolean setting, float speed,
+            boolean ffmpegFirst, boolean softwareVideo) {
+        return setting && speed == 1f && !ffmpegFirst
+                && !softwareVideo;
+    }
+
+    /** Tunneling is OPT-IN, default OFF. Default-on (v0.9.95,
+     *  "best practice") broke playback on Ahmed's Allwinner
+     *  Android 9 box: the tunneled AudioTrack is rejected
+     *  (ERROR_CODE_AUDIO_TRACK_INIT_FAILED) on live and
+     *  movies alike, so every Media3 start burned retry 1/3
+     *  "without tunneling/passthrough" before playing --
+     *  Built-in and pre-v0.9.95 Media3 played straight
+     *  through (Ahmed live video 2026-12-16, "app was fine
+     *  3 days ago"). Official guidance assumes the box
+     *  supports tunneling; his does not. Explicit Settings
+     *  On is still respected, and a failure while on is
+     *  learned device-wide (below). */
+    static final boolean TUNNELING_DEFAULT = false;
+
+    /** Learn tunneling broken on THIS box: an AudioTrack
+     *  init/write failure while tunneling was actually
+     *  enabled on the attempt. Passthrough being on must
+     *  NOT block learning (the old rule required passthrough
+     *  off, so with passthrough on the same retry repeated
+     *  on every item and never learned); tunneling being
+     *  OFF must not learn it either (preview blamed
+     *  tunneling for a passthrough-only failure). */
+    static boolean learnTunnelingBroken(
+            boolean audioTrackFailure, boolean tunnelingEnabled) {
+        return audioTrackFailure && tunnelingEnabled;
     }
 
     /** Zero PCM-tap bytes is evidence of silence ONLY when the
@@ -1015,57 +1055,45 @@ final class StartLogic {
         return "TS";
     }
 
-    /** Form order for a list type: preferred first, then the
-     *  other forms, bare (no extension) last. "Only" starts
-     *  and normally retries ONLY the picked form (nextStreamFmt
-     *  is gated); indices past 0 are the proven-bad-form
-     *  rescue order (nextRescueFmt), never a normal retry.
-     *  TS only on a series episode dead-ended exactly there
-     *  (Ahmed video 2026-12-16): panel does not serve series
-     *  as .ts, Built-in error -38/0, Media3
-     *  ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED, and "only"
-     *  blocked the original container, so both UA retries and
-     *  the reconnect repeated the same dead .ts form.
-     *  Rescue order: movies/series go straight to the
-     *  original container ("" = .mkv/.mp4 as given, the form
-     *  that played before list type covered VOD); live goes
-     *  to the other stream forms, bare last. */
+    /** Form order for a list type. Live: preferred form
+     *  first, then the other forms, bare (no extension) last.
+     *  Movies/series: ORIGINAL container first ("" =
+     *  .mkv/.mp4 as given), then the picked form and the
+     *  others as retries only. The panel serves the file as
+     *  given; invented .ts/.m3u8/.mpeg VOD forms mostly are
+     *  not served or not parseable, so starting on them
+     *  burned the retries before the playable container
+     *  (Ahmed videos 2026-12-16: Built-in TS -> original ->
+     *  HLS -> MPEG dead on an MKV movie, Media3 range/
+     *  container failure on the invented form, then played
+     *  the .mkv). List type still orders the VOD retry forms
+     *  and fully controls live. "Only" normally retries the
+     *  same form (nextStreamFmt is gated); indices past 0
+     *  are the proven-bad-form rescue order (nextRescueFmt).
+     *  A learned form that actually played still starts
+     *  first for that item (Learn.learnedFmt). */
     private static String[] liveFormExts(String liveFormat,
             boolean live) {
-        if ("HLS only".equals(liveFormat))
+        if ("HLS only".equals(liveFormat)
+                || "HLS first".equals(liveFormat))
             return live ? new String[]{".m3u8", ".ts", ".mpeg", ""}
-                    : new String[]{".m3u8", "", ".ts", ".mpeg"};
-        if ("MPEG only".equals(liveFormat))
+                    : new String[]{"", ".m3u8", ".ts", ".mpeg"};
+        if ("MPEG only".equals(liveFormat)
+                || "MPEG first".equals(liveFormat))
             return live ? new String[]{".mpeg", ".ts", ".m3u8", ""}
-                    : new String[]{".mpeg", "", ".ts", ".m3u8"};
-        if ("TS only".equals(liveFormat))
-            return live ? new String[]{".ts", ".m3u8", ".mpeg", ""}
-                    : new String[]{".ts", "", ".m3u8", ".mpeg"};
-        // "First" on movies/series: original container SECOND,
-        // not last. TS first movie on Built-in died before the
-        // original was reached: TS -> HLS -> MPEG burned all
-        // 3 retries on forms the panel does not serve for VOD
-        // (or Built-in cannot parse), original never tried
-        // (Ahmed 2026-12-16). Live keeps bare last: there is
-        // no original container, only stream forms.
-        if ("HLS first".equals(liveFormat))
-            return live ? new String[]{".m3u8", ".ts", ".mpeg", ""}
-                    : new String[]{".m3u8", "", ".ts", ".mpeg"};
-        if ("MPEG first".equals(liveFormat))
-            return live ? new String[]{".mpeg", ".ts", ".m3u8", ""}
-                    : new String[]{".mpeg", "", ".ts", ".m3u8"};
-        // TS first, and unknown/null (old behaviour).
+                    : new String[]{"", ".mpeg", ".ts", ".m3u8"};
+        // TS only / TS first, and unknown/null.
         return live ? new String[]{".ts", ".m3u8", ".mpeg", ""}
-                : new String[]{".ts", "", ".m3u8", ".mpeg"};
+                : new String[]{"", ".ts", ".m3u8", ".mpeg"};
     }
 
     /** Extension token of form fmt in this list type's order
      *  ("" = bare live / original VOD container). Learned form
      *  is stored as this token, never as the raw index: the
-     *  index meaning changes with the list type (TS only
-     *  rescue 1 = original container for a series, TS first
-     *  1 = HLS), so a learned index read back after Ahmed
-     *  changed List type started the opposite form. */
+     *  index meaning changes with the list type (live TS
+     *  only 1 = HLS, MPEG first 1 = TS), so a learned index
+     *  read back after Ahmed changed List type started the
+     *  opposite form. */
     static String formExt(String format, int fmt, boolean live) {
         String[] exts = liveFormExts(format, live);
         int i = fmt < 0 ? 0 : fmt >= exts.length ? exts.length - 1 : fmt;
@@ -1105,12 +1133,10 @@ final class StartLogic {
 
     /** URL in the form the one List type setting asks for,
      *  Live, Movies and Series alike (Ahmed 2026-12-16: use
-     *  for all). fmt = index into the form order (0 preferred);
-     *  "first" then tries the ORIGINAL container
-     *  (.mkv/.mp4/...) second for movies/series (bare last
-     *  for live), so a "first" setting lands back on the
-     *  file as given on retry 1, not after HLS+MPEG burned
-     *  the whole budget (Built-in TS first movie dead).
+     *  for all). fmt = index into the form order (0 = start
+     *  form: preferred stream form live, ORIGINAL container
+     *  .mkv/.mp4/... movies/series); the picked stream form
+     *  is the first VOD retry form, never the start.
      *  Query string (panel token) is preserved.
      *  Where not applicable the URL is left as given:
      *  live with no known extension (direct M3U channel), and
@@ -1224,6 +1250,20 @@ final class StartLogic {
                 && !streamVariant(url, format, fmt, live).equals(url);
     }
 
+    /** True when a proven-bad failure on this form should
+     *  escape to another form within the retries: a forced
+     *  form that rewrites the URL, or the movies/series
+     *  ORIGINAL container start (fmt 0) -- original first
+     *  must not dead-end a manual Built-in MKV or a 404
+     *  original when the picked stream form might serve.
+     *  Identical-URL forms are skipped by nextRescueFmt, so
+     *  direct files gain no invented attempt. */
+    static boolean formEscapeWorth(String url, String format,
+            int fmt, boolean live) {
+        return forcedFormDiffers(url, format, fmt, live)
+                || (!live && fmt == 0 && url != null);
+    }
+
     /** Index of the HLS form in this list type's order. */
     static int hlsFmtIndex(String liveFormat) {
         return hlsFmtIndex(liveFormat, true);
@@ -1282,6 +1322,18 @@ final class StartLogic {
 
     static String defaultEngine(int kind, boolean quran) {
         return !quran && kind == 0 ? "Built-in" : "Media3";
+    }
+
+    /** One-time v0.9.100 migration decision: Movies/Series
+     *  default back to Media3 on existing installs too.
+     *  Built-in cannot parse MKV movies (error -38/0 through
+     *  every form, Ahmed video 2026-12-16) while Media3
+     *  plays the original container; a stored Built-in VOD
+     *  pick from apply-to-all would otherwise keep every
+     *  movie dead despite the Media3 default. Afterwards a
+     *  manual Built-in pick persists untouched. */
+    static boolean migrateVodMedia3Default(boolean alreadyMigrated) {
+        return !alreadyMigrated;
     }
 
     static String engineForType(int kind, boolean quran,
@@ -1565,6 +1617,14 @@ final class StartLogic {
             boolean stereoDone) {
         if (sinkSuspect && !sinkDone) return AUDIO_RESCUE_SINK;
         if (!flipDone) return AUDIO_RESCUE_FLIP;
+        // Sink suspect: sink + flip already spent 2 of the 3
+        // retries, so stereo must come before plain or it is
+        // unreachable (4-step ladder, 3-retry budget) and a
+        // surround track the box rejects dies exhausted
+        // without ever trying the stereo track. Plain after
+        // sink-off + flip changes the least. Sink never
+        // suspect keeps flip -> plain -> stereo (fits in 3).
+        if (sinkSuspect && !stereoDone) return AUDIO_RESCUE_STEREO;
         if (!safeDone) return AUDIO_RESCUE_SAFE;
         if (!stereoDone) return AUDIO_RESCUE_STEREO;
         return AUDIO_RESCUE_NONE;

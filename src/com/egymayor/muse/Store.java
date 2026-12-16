@@ -60,6 +60,18 @@ final class Store {
             sp.edit().putString("set_aspect", AspectLogic.FILL)
                     .putBoolean("set_aspect_fill_v33", true).apply();
         }
+        // v0.9.100: Movies/Series default is Media3 (Built-in
+        // cannot parse MKV movies). One-time reset of the
+        // stored VOD picks so existing installs get the
+        // default too; a manual Built-in pick afterwards
+        // persists. Live pick untouched.
+        if (StartLogic.migrateVodMedia3Default(
+                sp.getBoolean("set_vod_media3_default_v100", false))) {
+            sp.edit().putString("set_engine_movie", "Media3")
+                    .putString("set_engine_series", "Media3")
+                    .putBoolean("set_vod_media3_default_v100", true)
+                    .apply();
+        }
         loadSet("favs", favs);
         loadSet("watched", watched);
     }

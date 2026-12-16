@@ -876,6 +876,7 @@ public class MainActivity extends Activity {
     private boolean previewAudioFlip; // this channel: flipped audio mode
     private boolean previewTunnelingOff; // this channel: tunneling failed
     private boolean previewPassthroughOff; // passthrough sink failed
+    private boolean previewForceStereo; // stereo-track rescue won
     private boolean previewManifestMalformed; // current form proven bad
     private boolean previewContainerBad; // form bytes unparseable
     private boolean previewFormBad; // alt form malformed, never again
@@ -991,6 +992,7 @@ public class MainActivity extends Activity {
             previewAudioFlip = false;
             previewTunnelingOff = false;
             previewPassthroughOff = false;
+            previewForceStereo = false;
             previewManifestMalformed = false;
             previewContainerBad = false;
             previewFormBad = false;
@@ -1246,6 +1248,7 @@ public class MainActivity extends Activity {
         boolean backSwAudio = Learn.carrySwAudio();
         boolean backTunnelingOff = Learn.carryTunnelingOff();
         boolean backPassthroughOff = Learn.carryPassthroughOff();
+        boolean backForceStereo = Learn.carryForceStereo();
         String backVDec = Learn.carryVideoDecoder();
         String backADec = Learn.carryAudioDecoder();
         String backAMime = Learn.carryAudioMime();
@@ -1287,6 +1290,7 @@ public class MainActivity extends Activity {
         previewAudioSuspect = false;
         previewAudioTrackSuspect = false;
         previewPassthroughOff = backPassthroughOff;
+        previewForceStereo = backForceStereo;
         previewManifestMalformed = false;
         previewContainerBad = false;
         previewFormBad = false;
@@ -1662,11 +1666,17 @@ public class MainActivity extends Activity {
         previewPlayer.setVideoChangeFrameRateStrategy(
                 androidx.media3.common.C
                         .VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF);
+        // Tunneling only when it can actually engage: FFmpeg
+        // audio or software video silently prevented it, yet
+        // the ladder blamed it and burned a retry turning it
+        // "off" (identical retry). forceStereo carried from
+        // fullscreen must keep the stereo cap in preview.
         Ui.applyMedia3TrackPrefs(previewPlayer, audio, text,
-                store.settingBool("tunneling", true)
+                Learn.tunnelingSetting(store)
                         && !previewTunnelingOff
-                        && !Learn.tunnelingBroken(store),
-                StartLogic.initialSpeed(), previewSwAudio);
+                        && !previewSwAudio && !previewVideoSw,
+                StartLogic.initialSpeed(), previewSwAudio,
+                previewForceStereo);
     }
 
     private void playPreviewUrl(Item it) {
@@ -1983,9 +1993,10 @@ public class MainActivity extends Activity {
         // AudioTrack init/write): first retry without it,
         // before software video / audio flip. AudioTrack
         // failure is not a form problem.
-        boolean sinkSuspect = (store.settingBool("tunneling", true)
-                        && !previewTunnelingOff
-                        && !Learn.tunnelingBroken(store))
+        boolean previewTunneling = Learn.tunnelingSetting(store)
+                && !previewTunnelingOff
+                && !previewSwAudio && !previewVideoSw;
+        boolean sinkSuspect = previewTunneling
                 || (store.settingBool("passthrough", false)
                         && !previewPassthroughOff);
         boolean tunnelingFallback = (previewDecoderSuspect
@@ -1996,11 +2007,13 @@ public class MainActivity extends Activity {
         if (tunnelingFallback) {
             previewTunnelingOff = true;
             previewPassthroughOff = true;
-            // AudioTrack rejected, tunneling on, passthrough
-            // off: this box cannot tunnel, learn device-wide
-            // (same rule as fullscreen).
-            if (previewAudioTrackSuspect
-                    && !store.settingBool("passthrough", false))
+            // AudioTrack rejected while tunneling was on:
+            // this box cannot tunnel, learn device-wide
+            // (same rule as fullscreen; passthrough on must
+            // not block learning, tunneling off must not
+            // learn it).
+            if (StartLogic.learnTunnelingBroken(
+                    previewAudioTrackSuspect, previewTunneling))
                 Learn.rememberTunnelingBroken(store);
         }
         boolean decoderFallback = previewDecoderSuspect
@@ -7665,7 +7678,7 @@ public class MainActivity extends Activity {
                     previewUrl, previewVideoSw, previewSwAudio,
                     previewVideoDecoder, previewAudioDecoder,
                     previewAudioMime, previewTunnelingOff,
-                    previewPassthroughOff);
+                    previewPassthroughOff, previewForceStereo);
             i.putExtra("carryKey", it.key());
             previewPlayerGen++; // preview listener goes inert
             previewPlayer = null; previewLoadControl = null;
@@ -7723,6 +7736,7 @@ public class MainActivity extends Activity {
             String backAMime = Learn.carryAudioMime();
             boolean backPassthroughOff2 =
                     Learn.carryPassthroughOff();
+            boolean backForceStereo2 = Learn.carryForceStereo();
             androidx.media3.exoplayer.ExoPlayer back =
                     Learn.adopt(it.key());
             android.media.MediaPlayer backMp = back == null
@@ -7742,6 +7756,7 @@ public class MainActivity extends Activity {
                 previewAudioSuspect = false;
                 previewAudioTrackSuspect = false;
                 previewPassthroughOff = backPassthroughOff2;
+                previewForceStereo = backForceStereo2;
                 previewManifestMalformed = false;
                 previewContainerBad = false;
                 previewFormBad = false;
@@ -8492,7 +8507,7 @@ public class MainActivity extends Activity {
             "Unhide all categories",
             "Audio passthrough (AC3/DTS to TV/AVR): " + (store.settingBool("passthrough", false) ? "On" : "Off"),
             "Match screen refresh rate (AFR): " + (store.settingBool("afr", true) ? "On" : "Off"),
-            "Tunneling (smoother live/4K): " + (!store.settingBool("tunneling", true) ? "Off"
+            "Tunneling (smoother live/4K): " + (!store.settingBool("tunneling", StartLogic.TUNNELING_DEFAULT) ? "Off"
                     : Learn.tunnelingBroken(store)
                         ? "Off on this box (tap to retry)" : "On"),
             "Clear watch history",
@@ -8707,11 +8722,15 @@ public class MainActivity extends Activity {
                             // retries tunneling (clears learned).
                             if (Learn.tunnelingBroken(store)
                                     && store.settingBool(
-                                            "tunneling", true))
+                                            "tunneling",
+                                            StartLogic
+                                                    .TUNNELING_DEFAULT))
                                 Learn.clearTunnelingBroken(store);
                             else store.setSettingBool("tunneling",
                                     !store.settingBool(
-                                            "tunneling", true));
+                                            "tunneling",
+                                            StartLogic
+                                                    .TUNNELING_DEFAULT));
                             settingsDialog(); break;
                         case 20:
                             Ui.confirm(this, "Clear watch history?",

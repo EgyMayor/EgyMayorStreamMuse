@@ -68,16 +68,20 @@ final class Learn {
      *  list type's order; -1 when unknown. Stored as the
      *  extension token ("ext:.ts", "ext:" = bare/original):
      *  a raw index changes meaning when Ahmed changes List
-     *  type. Legacy numeric values (pre-token) are read as an
-     *  index into the current order once and rewritten as a
-     *  token on the next proven play. */
+     *  type. Legacy numeric values (pre-token, <=v0.9.97) are
+     *  IGNORED, never reinterpreted: old VOD 0 meant original
+     *  container and 1 meant .m3u8, old live 0/1/2 meant
+     *  preferred/alt/bare -- reading them as indices into the
+     *  new order started proven-original movies on forced
+     *  .ts and proven-HLS items on the wrong form after
+     *  upgrade. Unknown (-1) starts on the default order and
+     *  the next proven play rewrites a token. */
     static int learnedFmt(Store st, String key, String format,
             boolean live) {
         String v = st.setting("learn_fmt_" + san(key), "");
         if (v.startsWith("ext:"))
             return StartLogic.fmtForExt(format, v.substring(4), live);
-        try { return Integer.parseInt(v); }
-        catch (Exception e) { return -1; }
+        return -1;
     }
 
     static void rememberFmt(Store st, String key, String format,
@@ -136,6 +140,18 @@ final class Learn {
      *  toggle clears it (tap to retry tunneling). */
     static boolean tunnelingBroken(Store st) {
         return "1".equals(st.setting("learn_tunneling_broken", ""));
+    }
+
+    /** ONE tunneling setting for fullscreen, preview and
+     *  Settings: opt-in (default off, StartLogic), and off
+     *  on a box that already rejected a tunneled AudioTrack.
+     *  Duplicate copies with different defaults are how a
+     *  surface keeps tunneling after another learned it
+     *  broken. */
+    static boolean tunnelingSetting(Store st) {
+        return st.settingBool("tunneling",
+                StartLogic.TUNNELING_DEFAULT)
+                && !tunnelingBroken(st);
     }
 
     static void rememberTunnelingBroken(Store st) {
@@ -307,6 +323,7 @@ final class Learn {
     private static boolean carrySwAudio = true; // carried audio mode
     private static boolean carryTunnelingOff; // tunneling failed this item
     private static boolean carryPassthroughOff; // passthrough sink failed
+    private static boolean carryForceStereo; // stereo-track rescue won
     // Decoder names of the carried player: analytics init events
     // fired on the OTHER side (preview/fullscreen) never refire
     // for the adopter, so without carrying the names the top
@@ -352,6 +369,21 @@ final class Learn {
             String videoDecoder, String audioDecoder,
             String audioMime, boolean tunnelingOff,
             boolean passthroughOff) {
+        handOver(player, load, key, url, videoSw, swAudio,
+                videoDecoder, audioDecoder, audioMime,
+                tunnelingOff, passthroughOff, false);
+    }
+
+    /** Carry forceStereo too: a channel that only played on
+     *  the stereo track in fullscreen reselected the rejected
+     *  surround track in preview on Back (preview track prefs
+     *  reset the cap to MAX) and burned its retries. */
+    static synchronized void handOver(ExoPlayer player,
+            AdaptiveLoadControl load, String key, String url,
+            boolean videoSw, boolean swAudio,
+            String videoDecoder, String audioDecoder,
+            String audioMime, boolean tunnelingOff,
+            boolean passthroughOff, boolean forceStereo) {
         // Re-handing the SAME instance must not release it first
         // and then store a dead player in the holder.
         if (carryPlayer != player) releaseCarryLocked();
@@ -367,6 +399,7 @@ final class Learn {
         carrySwAudio = swAudio;
         carryTunnelingOff = tunnelingOff;
         carryPassthroughOff = passthroughOff;
+        carryForceStereo = forceStereo;
         carryVideoDecoder = videoDecoder == null ? "" : videoDecoder;
         carryAudioDecoder = audioDecoder == null ? "" : audioDecoder;
         carryAudioMime = audioMime == null ? "" : audioMime;
@@ -391,6 +424,9 @@ final class Learn {
     }
     static synchronized boolean carryPassthroughOff() {
         return carryPassthroughOff;
+    }
+    static synchronized boolean carryForceStereo() {
+        return carryForceStereo;
     }
 
     /** Load control of the carried player (call before adopt), or null. */
@@ -431,6 +467,7 @@ final class Learn {
         carrySwAudio = true;
         carryTunnelingOff = false;
         carryPassthroughOff = false;
+        carryForceStereo = false;
         carryVideoDecoder = "";
         carryAudioDecoder = "";
         carryAudioMime = "";
@@ -453,6 +490,7 @@ final class Learn {
         carrySwAudio = true;
         carryTunnelingOff = false;
         carryPassthroughOff = false;
+        carryForceStereo = false;
         carryVideoDecoder = "";
         carryAudioDecoder = "";
         carryAudioMime = "";
@@ -477,6 +515,7 @@ final class Learn {
         carrySwAudio = true;
         carryTunnelingOff = false;
         carryPassthroughOff = false;
+        carryForceStereo = false;
         carryVideoDecoder = "";
         carryAudioDecoder = "";
         carryAudioMime = "";

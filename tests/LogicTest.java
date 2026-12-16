@@ -1107,7 +1107,11 @@ public final class LogicTest {
                 && StartLogic.engineForType(0, true, "Built-in")
                         .equals("Media3")
                 && StartLogic.engineForType(1, true, null)
-                        .equals("Media3"));
+                        .equals("Media3")
+                // One-time reset so a stored Built-in VOD pick
+                // does not keep MKV movies dead (Store).
+                && StartLogic.migrateVodMedia3Default(false)
+                && !StartLogic.migrateVodMedia3Default(true));
         check("apply player to all: live, movies+series, quran none",
                 java.util.Arrays.equals(
                         StartLogic.applyPlayerKeys(0, false),
@@ -1195,27 +1199,44 @@ public final class LogicTest {
                 && StartLogic.hlsFmtIndex("MPEG first") == 2
                 && StartLogic.hlsFmtIndex("TS only") == 1
                 && StartLogic.hlsFmtIndex("TS only", false) == 2);
-        check("list type all: movies/series TS HLS MPEG + original",
+        // Movies/series START on the original container for
+        // every list type (Ahmed video 2026-12-16: Built-in
+        // burned TS/original/HLS/MPEG retries dead on an MKV
+        // movie, Media3 range/container-failed the invented
+        // form then played the .mkv); picked form is retry 1.
+        check("list type all: movies/series original first",
                 StartLogic.streamVariant(
                         "http://h/movie/u/p/9.mkv?t=x",
                         "TS only", 0, false)
+                        .equals("http://h/movie/u/p/9.mkv?t=x")
+                && StartLogic.streamVariant(
+                        "http://h/movie/u/p/9.mkv?t=x",
+                        "TS only", 1, false)
                         .equals("http://h/movie/u/p/9.ts?t=x")
                 && StartLogic.streamVariant(
                         "http://h/series/u/p/9.mp4",
                         "HLS only", 0, false)
+                        .equals("http://h/series/u/p/9.mp4")
+                && StartLogic.streamVariant(
+                        "http://h/series/u/p/9.mp4",
+                        "HLS only", 1, false)
                         .equals("http://h/series/u/p/9.m3u8")
                 && StartLogic.streamVariant(
                         "http://h/movie/u/p/9.mkv",
                         "MPEG first", 0, false)
-                        .equals("http://h/movie/u/p/9.mpeg")
+                        .equals("http://h/movie/u/p/9.mkv")
                 && StartLogic.streamVariant(
                         "http://h/movie/u/p/9.mkv",
                         "MPEG first", 1, false)
-                        .equals("http://h/movie/u/p/9.mkv")
+                        .equals("http://h/movie/u/p/9.mpeg")
+                && StartLogic.streamVariant(
+                        "http://h/movie/u/p/9",
+                        "TS first", 0, false)
+                        .equals("http://h/movie/u/p/9")
                 && StartLogic.streamVariant(
                         "http://h/movie/u/p/9",
                         "TS first", 1, false)
-                        .equals("http://h/movie/u/p/9")
+                        .equals("http://h/movie/u/p/9.ts")
                 // Direct file, not Xtream: not applicable.
                 && StartLogic.streamVariant(
                         "http://cdn.example/film.mkv",
@@ -1224,25 +1245,28 @@ public final class LogicTest {
                 && StartLogic.nextStreamFmt(
                         "http://h/movie/u/p/9.mkv", "TS only",
                         0, new boolean[4], false) == -1);
-        // Ahmed video 2026-12-16: TS only series episode dead
-        // (Built-in -38, Media3 container unsupported) because
-        // "only" blocked the original container and UA retries
-        // repeated the dead .ts. Proven-bad form escapes:
-        // VOD straight to original, live to next stream form,
-        // normal retries still only-means-only.
-        check("proven-bad form rescue: only escapes to original",
+        // Proven-bad form escapes within the retries: VOD
+        // original container proven bad -> picked stream
+        // form; forced stream form proven bad -> next form;
+        // live -> next stream form. Normal retries still
+        // only-means-only.
+        check("proven-bad form rescue: original escapes to picked",
                 StartLogic.isContainerParsingFailure(3003,
                         "ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED")
                 && StartLogic.isContainerParsingFailure(3001, null)
                 && !StartLogic.isContainerParsingFailure(3002,
                         "ERROR_CODE_PARSING_MANIFEST_MALFORMED")
-                && StartLogic.forcedFormDiffers(
-                        "http://h/series/u/p/9.mkv", "TS only", 0, false)
                 && !StartLogic.forcedFormDiffers(
-                        "http://h/series/u/p/9.ts", "TS only", 0, false)
+                        "http://h/series/u/p/9.mkv", "TS only", 0, false)
+                && StartLogic.forcedFormDiffers(
+                        "http://h/series/u/p/9.mkv", "TS only", 1, false)
+                && StartLogic.formEscapeWorth(
+                        "http://h/series/u/p/9.mkv", "TS only", 0, false)
+                && !StartLogic.formEscapeWorth(
+                        "http://h/live/1.ts", "TS only", 0, true)
                 && StartLogic.streamVariant(
                         "http://h/series/u/p/9.mkv", "TS only", 1, false)
-                        .equals("http://h/series/u/p/9.mkv")
+                        .equals("http://h/series/u/p/9.ts")
                 && StartLogic.nextRescueFmt(
                         "http://h/series/u/p/9.mkv", "TS only",
                         0, new boolean[4], false) == 1
@@ -1257,16 +1281,20 @@ public final class LogicTest {
                 && StartLogic.nextStreamFmt(
                         "http://h/live/1.ts", "TS only",
                         0, new boolean[4], true) == -1);
-        // Built-in TS first movie dead: original container
-        // was last, TS->HLS->MPEG burned all 3 retries.
-        // Original is second for every VOD list type, and
-        // any Built-in error before ready on a forced form
-        // escapes it (not only -38).
-        check("VOD original second, Built-in form escape",
+        // Built-in movie dead through invented forms:
+        // original container is FIRST for every VOD list
+        // type, picked form second, and any Built-in error
+        // before ready on an escape-worthy form escapes it
+        // (not only -38).
+        check("VOD original first, Built-in form escape",
                 StartLogic.streamVariant(
                         "http://h/movie/u/p/9.mp4",
-                        "TS first", 1, false)
+                        "TS first", 0, false)
                         .equals("http://h/movie/u/p/9.mp4")
+                && StartLogic.streamVariant(
+                        "http://h/movie/u/p/9.mp4",
+                        "TS first", 1, false)
+                        .equals("http://h/movie/u/p/9.ts")
                 && StartLogic.nextStreamFmt(
                         "http://h/movie/u/p/9.mp4", "TS first",
                         0, new boolean[4], false) == 1
@@ -1280,13 +1308,14 @@ public final class LogicTest {
                 && !StartLogic.builtInFormSuspect(1, true, true)
                 && !StartLogic.builtInFormSuspect(1, false, false));
         // Learned form is an extension token, not a raw index:
-        // series rescue original (TS only VOD fmt 1) must still
-        // be the original after switching to TS first (original
-        // second there too), and live HLS learned under TS only
-        // rescue must stay HLS under HLS first / MPEG first.
+        // VOD original (fmt 0) must still be the original
+        // after switching list type, and live HLS learned
+        // under TS only rescue must stay HLS under HLS
+        // first / MPEG first.
         check("learned form token survives list type change",
-                StartLogic.formExt("TS only", 1, false).equals("")
-                && StartLogic.fmtForExt("TS first", "", false) == 1
+                StartLogic.formExt("TS only", 0, false).equals("")
+                && StartLogic.fmtForExt("TS first", "", false) == 0
+                && StartLogic.fmtForExt("HLS only", ".ts", false) == 2
                 && StartLogic.streamVariant(
                         "http://h/series/u/p/9.mkv", "TS first",
                         StartLogic.fmtForExt("TS first", "", false),
@@ -1397,11 +1426,21 @@ public final class LogicTest {
                 && StartLogic.runtimeRecoveryStep(true, true, false, false,
                         false, false)
                         == StartLogic.RUNTIME_GIVE_UP);
+        check("tunneling opt-in default off, learn broken only when on",
+                !StartLogic.TUNNELING_DEFAULT
+                && StartLogic.learnTunnelingBroken(true, true)
+                && !StartLogic.learnTunnelingBroken(true, false)
+                && !StartLogic.learnTunnelingBroken(false, true));
         check("tunneling only 1.00x platform audio, cues for resume",
                 StartLogic.tunnelingAllowed(true, 1f, false)
                 && !StartLogic.tunnelingAllowed(true, 1.5f, false)
                 && !StartLogic.tunnelingAllowed(false, 1f, false)
                 && !StartLogic.tunnelingAllowed(true, 1f, true)
+                // Software video cannot tunnel: selector would
+                // return HW tunneling decoders only and silently
+                // override the SW pick / learned SW flip.
+                && StartLogic.tunnelingAllowed(true, 1f, false, false)
+                && !StartLogic.tunnelingAllowed(true, 1f, false, true)
                 // Zero tap bytes is silence only when the tap
                 // cannot be bypassed: tunneling (any decoder,
                 // incl. FFmpeg/unknown) and passthrough both
@@ -1627,12 +1666,15 @@ public final class LogicTest {
                 && StartLogic.audioRescueStep(false, false,
                         false, false)
                         == StartLogic.AUDIO_RESCUE_FLIP
+                // Sink suspect: sink + flip spent 2 of 3, so
+                // stereo is third (plain would make it a
+                // 4th step, unreachable in the budget).
                 && StartLogic.audioRescueStep(true, true,
-                        true, false)
+                        true, false, false)
+                        == StartLogic.AUDIO_RESCUE_STEREO
+                && StartLogic.audioRescueStep(true, true,
+                        true, false, true)
                         == StartLogic.AUDIO_RESCUE_SAFE
-                && StartLogic.audioRescueStep(true, true,
-                        true, true)
-                        == StartLogic.AUDIO_RESCUE_NONE
                 // Sink never suspect: flip + plain spend 2,
                 // third retry is stereo, never form/UA.
                 && StartLogic.audioRescueStep(false, false,

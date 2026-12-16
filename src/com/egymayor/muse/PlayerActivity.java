@@ -314,6 +314,7 @@ public class PlayerActivity extends Activity {
             String carriedAMime = Learn.carryAudioMime();
             boolean carriedTunnelingOff = Learn.carryTunnelingOff();
             boolean carriedPassthroughOff = Learn.carryPassthroughOff();
+            boolean carriedForceStereo = Learn.carryForceStereo();
             ExoPlayer carried = carryKey != null && carryKey.equals(keys.get(idx))
                     ? Learn.adopt(carryKey) : null;
             android.media.MediaPlayer carriedMp = carried == null
@@ -325,7 +326,8 @@ public class PlayerActivity extends Activity {
             if (carried != null) adoptCarried(carried, carriedUrl,
                     carriedVideoSw, carriedSwAudio,
                     carriedVDec, carriedADec, carriedAMime,
-                    carriedTunnelingOff, carriedPassthroughOff);
+                    carriedTunnelingOff, carriedPassthroughOff,
+                    carriedForceStereo);
             else if (carriedMp != null)
                 adoptCarriedMp(carriedMp, carriedUrl);
             else startFresh(idx);
@@ -345,10 +347,16 @@ public class PlayerActivity extends Activity {
             boolean carriedVideoSw, boolean carriedSwAudio,
             String carriedVDec, String carriedADec,
             String carriedAMime, boolean carriedTunnelingOff,
-            boolean carriedPassthroughOff) {
+            boolean carriedPassthroughOff,
+            boolean carriedForceStereo) {
         resetOpenState(idx);
         tunnelingOff = carriedTunnelingOff;
         passthroughOff = carriedPassthroughOff;
+        // Stereo-track rescue already won in preview: keep the
+        // cap, or fullscreen reselects the rejected surround
+        // track on the same player.
+        forceStereo = carriedForceStereo;
+        stereoDone = carriedForceStereo;
         // Preview already fell back for this file: keep its mode,
         // do not rebuild/retry hardware in fullscreen.
         videoSwFallback = StartLogic.videoSwFor(
@@ -1802,21 +1810,24 @@ public class PlayerActivity extends Activity {
     }
 
 
-    /** Tunneling default ON (official Media3 guidance: enable
-     *  the preference where renderer+tracks support it; it
-     *  smooths A/V sync on TV boxes). Gated to 1.00x +
-     *  platform audio in StartLogic, selector falls back
-     *  where no tunneling decoder exists, and the ladder
-     *  turns it off for this item if it black-screens /
-     *  runtime-checks / silences. Explicit user Off stored
-     *  in Settings is respected. */
+    /** Tunneling OPT-IN, default OFF (StartLogic.
+     *  TUNNELING_DEFAULT): default-on broke AudioTrack init
+     *  on Ahmed's box, live and movies, retry 1/3 on every
+     *  Media3 start. Gated to 1.00x + platform audio in
+     *  StartLogic, selector falls back where no tunneling
+     *  decoder exists, ladder turns it off for this item if
+     *  it black-screens / runtime-checks, and an AudioTrack
+     *  failure while on is learned device-wide. */
     private boolean tunnelingSetting() {
-        // Learned device-wide: this box rejected a tunneled
-        // AudioTrack once, every later item starts untunneled
-        // instead of repeating retry 1/3 per movie. Settings
-        // toggle clears the learned flag (tap to retry).
-        return store.settingBool("tunneling", true) && !tunnelingOff
-                && !Learn.tunnelingBroken(store);
+        // Quran is audio-only: tunneling (an audio+video
+        // MediaCodec pair) can never engage, yet the audio
+        // rescue blamed it, burned retry 1/3 on sink-off and
+        // learned tunneling broken device-wide from a Quran
+        // AudioTrack failure. Software video likewise cannot
+        // tunnel (selector returns HW tunneling decoders only,
+        // silently overriding the SW pick). Both stay off.
+        return Learn.tunnelingSetting(store) && !tunnelingOff
+                && !quran && !videoSwFallback;
     }
 
     /** Passthrough as actually built into the sink: user
@@ -2015,17 +2026,16 @@ public class PlayerActivity extends Activity {
                         + reconnects + "/" + StartLogic.MAX_RECONNECTS + "…");
                 scheduleRetryStart(true); // counted: backoff too
             } else {
-                // Error on a FORCED form before ready (series
-                // .ts under TS only, movie .ts under TS first):
-                // form suspect whatever the code, escape to
-                // the original container. Only -38 escaped
-                // before; 1/-1004/-1007/-1010 burned UA and
-                // reconnect retries on the same dead form.
-                // Error on the URL as given proves nothing.
+                // Error before ready on a form worth escaping
+                // (forced stream form, or the VOD original
+                // container Built-in cannot parse): form
+                // suspect whatever the code, escape within
+                // the retries instead of UA/reconnect repeats
+                // on the same dead form.
                 containerBad = !quran
                         && StartLogic.builtInFormSuspect(what,
                                 readyOnce,
-                                StartLogic.forcedFormDiffers(
+                                StartLogic.formEscapeWorth(
                                         urls.get(idx),
                                         store.setting("live_format",
                                                 "TS only"),
@@ -2057,7 +2067,7 @@ public class PlayerActivity extends Activity {
             mp.setDataSource(this, Uri.parse(variant(urls.get(idx), fmtIdx)), headers);
             mp.prepareAsync();
         } catch (Exception e) {
-            containerBad = !quran && StartLogic.forcedFormDiffers(
+            containerBad = !quran && StartLogic.formEscapeWorth(
                     urls.get(idx),
                     store.setting("live_format", "TS only"),
                     fmtIdx, formLive());
@@ -2202,9 +2212,9 @@ public class PlayerActivity extends Activity {
     // ------------------------------------------------------------------
     /**
      * One List type for Live, Movies and Series (Ahmed:
-     * use for all): preferred form, other forms, then bare
-     * (live) / original container (movies/series).
-     * Quran audio/radio: as given.
+     * use for all): live starts on the preferred form;
+     * movies/series start on the ORIGINAL container, list
+     * type orders only the retry forms. Quran: as given.
      */
     /** Form family: catch-up archive is live-family even
      *  though it plays seekable with live=false. */
@@ -2321,7 +2331,7 @@ public class PlayerActivity extends Activity {
         // the same dead form (Ahmed video 2026-12-16).
         boolean rescueForm = containerBad
                 || (lastHttpCode == 404 && !quran
-                    && StartLogic.forcedFormDiffers(urls.get(idx),
+                    && StartLogic.formEscapeWorth(urls.get(idx),
                             store.setting("live_format", "TS only"),
                             fmtIdx, formLive()));
         containerBad = false;
@@ -2335,12 +2345,17 @@ public class PlayerActivity extends Activity {
         // the audio sink (Ahmed video 2026-12-16).
         if (audioDecoderSuspect
                 && Learn.ENGINE_MEDIA3.equals(engine)) {
-            boolean tunnelingSuspect = audioTrackSuspect
-                    && !passthroughSetting()
-                    && StartLogic.tunnelingAllowed(
-                            tunnelingSetting(),
-                            StartLogic.effectiveSpeed(speed,
-                                    runtimeSpeedReset), swAudio);
+            // Learn broken whenever tunneling was actually
+            // enabled on the failed attempt, passthrough or
+            // not: requiring passthrough off meant the retry
+            // repeated on every item and never learned.
+            boolean tunnelingSuspect = StartLogic
+                    .learnTunnelingBroken(audioTrackSuspect,
+                            StartLogic.tunnelingAllowed(
+                                    tunnelingSetting(),
+                                    StartLogic.effectiveSpeed(speed,
+                                            runtimeSpeedReset),
+                                    swAudio));
             boolean sinkSuspect = StartLogic.tunnelingAllowed(
                     tunnelingSetting(),
                     StartLogic.effectiveSpeed(speed,
@@ -2358,9 +2373,9 @@ public class PlayerActivity extends Activity {
                 if (step == StartLogic.AUDIO_RESCUE_SINK) {
                     tunnelingOff = true;
                     passthroughOff = true;
-                    // AudioTrack rejected with tunneling on and
-                    // passthrough off: this box cannot tunnel.
-                    // Learn it device-wide, not per movie.
+                    // AudioTrack rejected with tunneling on:
+                    // this box cannot tunnel. Learn it
+                    // device-wide, not per item.
                     if (tunnelingSuspect)
                         Learn.rememberTunnelingBroken(store);
                     msg.setText("Audio track failed — retry "
@@ -2547,13 +2562,12 @@ public class PlayerActivity extends Activity {
             return;
         }
         if (kind == KIND_NOPICTURE) {
-            // Black on a FORCED form, never rendered: escape
-            // the form (original container second for VOD)
-            // instead of reconnecting the same black form
-            // until dead (Built-in TS first movie). Same
-            // engine, counts in the 3, never auto-switch.
+            // Black, never rendered, on a form worth
+            // escaping: try the next form instead of
+            // reconnecting the same black form until dead.
+            // Same engine, counts in the 3, never auto-switch.
             if (!quran && !renderedFrame
-                    && StartLogic.forcedFormDiffers(urls.get(idx),
+                    && StartLogic.formEscapeWorth(urls.get(idx),
                             store.setting("live_format", "TS only"),
                             fmtIdx, formLive())
                     && nextFmt(true)) {
@@ -2621,12 +2635,16 @@ public class PlayerActivity extends Activity {
      *  once every form was tried. */
     private void revertAltFormForUa() {
         if (quran) return;
-        // "Only" list type: current form is a proven-bad-form
-        // rescue (original container); preferred form is the
-        // one that just proved unservable, never revert to it
-        // for a UA retry.
+        // Live "only" list type: current form is a
+        // proven-bad-form rescue; the preferred form is the
+        // one that just proved unservable, never revert to
+        // it for a UA retry. Movies/series start on the
+        // original container, so reverting to fmt 0 IS the
+        // original -- UA retries retest it, not the invented
+        // rescue form that just failed.
         if (!StartLogic.liveAltAllowed(
-                store.setting("live_format", "TS only"))) return;
+                store.setting("live_format", "TS only"))
+                && formLive()) return;
         if (fmtIdx != 0
                 && Learn.learnedFmt(store, keys.get(idx),
                         store.setting("live_format", "TS only"),
@@ -3525,9 +3543,9 @@ public class PlayerActivity extends Activity {
 
     /** List type drop list, all options (Ahmed): TS, HLS
      *  (M3U), MPEG, TS first, HLS first, MPEG first.
-     *  "First" tries the other forms on retry (original
-     *  container last for movies/series); only means only.
-     *  One setting for Live, Movies, Series and preview. */
+     *  Live starts on the picked form; movies/series start
+     *  on the original container and the picked form is
+     *  the first retry form. One setting for all + preview. */
     private void pickListType() {
         String[] labels = StartLogic.LIVE_FORMAT_LABELS;
         String[] values = StartLogic.LIVE_FORMAT_VALUES;
@@ -4778,53 +4796,21 @@ public class PlayerActivity extends Activity {
     }
 
     /**
-     * Info box (top-bar Info button + MENU → Info): everything known
-     * about the current stream in one place. Server/account name and
-     * host only — never the full URL, username or password.
+     * Stream info (top-bar Info button + MENU \u2192 Info): ONE
+     * page, important lines only, no scroll (Ahmed
+     * 2026-12-16). List type + actual form near the top --
+     * it was buried at the bottom of a long scrolling box.
+     * Server/account name and host only -- never the full
+     * URL, username or password.
      */
     private void diagnostics() {
-        StringBuilder sb = new StringBuilder();
-        int kind = contentKind;
         String type = quran ? (live ? "Quran radio" : "Quran surah")
-                : kind == 0 ? "Live channel" : kind == 1 ? "Movie"
-                : kind == 2 ? "Series" : live ? "Live" : "Video";
-        sb.append(idx + 1).append(". ").append(names.get(idx)).append("\n");
-        sb.append("Type: ").append(type)
-                .append("  ·  ").append(idx + 1).append(" of ")
-                .append(names.size()).append("\n");
-        sb.append("Category: ").append(catOf(idx)).append("\n");
+                : contentKind == 0 ? "Live channel"
+                : contentKind == 1 ? "Movie"
+                : contentKind == 2 ? "Series" : live ? "Live" : "Video";
         String serverName = servers != null && idx < servers.size()
                 ? servers.get(idx) : "";
-        sb.append("Server / account: ")
-                .append(serverName != null && serverName.length() > 0
-                        ? serverName : quran ? "mp3quran.net" : "—")
-                .append("\n");
-        sb.append("Host: ").append(emptyDash(host))
-                .append("  ·  Stream: ").append(formLabel()).append("\n");
-        sb.append("Player name (UA): ").append(UAS[uaIdx]).append("\n");
-        sb.append("Player: ").append(engine)
-                .append(" (per-type choice, no auto switch)\n");
-        sb.append("State: ").append(userPaused ? "Paused"
-                        : isPlayingNow() ? "Playing"
-                        : readyOnce ? "Buffering" : "Loading")
-                .append("  ·  Position ").append(fmtTime(curPosMs()));
-        long dur = durMs();
-        if (dur > 0) sb.append(" / ").append(fmtTime(dur));
-        if (player != null && Learn.ENGINE_MEDIA3.equals(engine)) {
-            try {
-                if (player.isCurrentMediaItemLive())
-                    sb.append("  ·  Live offset ")
-                            .append(StartLogic.formatSeconds(
-                                    Math.max(0, player.getCurrentLiveOffset())));
-            } catch (Exception ignored) { }
-        }
-        sb.append("\n");
-        sb.append("Aspect: ").append(AspectLogic.label(fill))
-                .append("  ·  Speed: ")
-                .append(String.format(Locale.US, "%.2fx", speed))
-                .append("  ·  ").append(StartLogic.repeatLabel(repeatMode))
-                .append("\n");
-
+        String videoLine = "", audioLine = "", subLine = "";
         int videoTracks = 0, audioTracks = 0, textTracks = 0;
         if (Learn.ENGINE_MEDIA3.equals(engine) && player != null) {
             for (Tracks.Group g : player.getCurrentTracks().getGroups()) {
@@ -4835,140 +4821,124 @@ public class PlayerActivity extends Activity {
                     if (!g.isTrackSelected(i)) continue;
                     androidx.media3.common.Format f = g.getTrackFormat(i);
                     if (g.getType() == C.TRACK_TYPE_VIDEO) {
-                        sb.append("Video: ")
-                                .append(f.width > 0 ? f.width + "x" + f.height
-                                        : videoW + "x" + videoH)
-                                .append("  ·  ")
-                                .append(emptyDash(f.sampleMimeType))
-                                .append(f.codecs != null ? " (" + f.codecs + ")" : "")
-                                .append("  ·  ")
-                                .append(StartLogic.formatFps(f.frameRate))
-                                .append("  ·  ")
-                                .append(StartLogic.formatBitrate(f.bitrate));
-                        if (f.rotationDegrees != 0)
-                            sb.append("  ·  rotation ")
-                                    .append(f.rotationDegrees).append("°");
-                        if (f.colorInfo != null)
-                            sb.append("  ·  HDR/colour info present");
-                        sb.append("\n");
+                        videoLine = (f.width > 0
+                                ? f.width + "x" + f.height
+                                : videoW + "x" + videoH)
+                                + " \u00b7 " + emptyDash(f.sampleMimeType)
+                                + (f.codecs != null
+                                        ? " (" + f.codecs + ")" : "")
+                                + " \u00b7 " + StartLogic.formatFps(f.frameRate)
+                                + " \u00b7 "
+                                + StartLogic.formatBitrate(f.bitrate)
+                                + (f.rotationDegrees != 0
+                                        ? " \u00b7 rotation "
+                                                + f.rotationDegrees + "\u00b0"
+                                        : "")
+                                + (f.colorInfo != null ? " \u00b7 HDR" : "");
                     } else if (g.getType() == C.TRACK_TYPE_AUDIO) {
-                        sb.append("Audio: ")
-                                .append(emptyDash(f.sampleMimeType))
-                                .append(f.codecs != null ? " (" + f.codecs + ")" : "")
-                                .append("  ·  ")
-                                .append(StartLogic.formatBitrate(f.bitrate))
-                                .append(f.channelCount > 0
-                                        ? "  ·  " + f.channelCount + "ch" : "")
-                                .append(f.sampleRate > 0
-                                        ? "  ·  " + f.sampleRate + " Hz" : "")
-                                .append(f.language != null
-                                        ? "  ·  " + f.language : "")
-                                .append(f.label != null
-                                        ? "  ·  " + f.label : "")
-                                .append("\n");
+                        audioLine = emptyDash(f.sampleMimeType)
+                                + (f.codecs != null
+                                        ? " (" + f.codecs + ")" : "")
+                                + " \u00b7 "
+                                + StartLogic.formatBitrate(f.bitrate)
+                                + (f.channelCount > 0
+                                        ? " \u00b7 " + f.channelCount + "ch" : "")
+                                + (f.sampleRate > 0
+                                        ? " \u00b7 " + f.sampleRate + " Hz" : "")
+                                + (f.language != null
+                                        ? " \u00b7 " + f.language : "");
                     } else if (g.getType() == C.TRACK_TYPE_TEXT) {
-                        sb.append("Subtitles: ")
-                                .append(emptyDash(f.sampleMimeType))
-                                .append(f.language != null
-                                        ? "  ·  " + f.language : "")
-                                .append(f.label != null
-                                        ? "  ·  " + f.label : "")
-                                .append("\n");
+                        subLine = emptyDash(f.sampleMimeType)
+                                + (f.language != null
+                                        ? " \u00b7 " + f.language : "");
                     }
                 }
             }
-            if (videoTracks == 0 && videoW > 0)
-                sb.append("Video: ").append(videoW).append("x")
-                        .append(videoH).append("\n");
-            sb.append("Tracks available: video ").append(videoTracks)
-                    .append(", audio ").append(audioTracks)
-                    .append(", subtitles ").append(textTracks).append("\n");
-            sb.append("Video decoder: ")
-                    .append(StartLogic.decoderLabel(videoDecoder))
-                    .append("\n");
-            sb.append("Audio decoder: ")
-                    .append(StartLogic.decoderLabel(audioDecoder))
-                    .append(" (").append(swAudio
-                            ? "FFmpeg first"
-                            : "hardware first, FFmpeg fallback")
-                    .append(")\n");
-            sb.append("Audio probe: ").append(probeInstalled
-                    ? probeBytes + " bytes, peak " + probePeak
-                    : "not installed").append("\n");
-            sb.append("Buffered: ").append(player.getBufferedPercentage())
-                    .append("%  ·  ahead ")
-                    .append(StartLogic.formatSeconds(bufferedAheadMs()))
-                    .append("\n");
+            if (videoLine.length() == 0 && videoW > 0)
+                videoLine = videoW + "x" + videoH;
         } else {
             refreshBuiltInDecoders();
-            sb.append("Video: ").append(videoW).append("x").append(videoH)
-                    .append("\n");
-            sb.append("Audio: ").append(emptyDash(audioMime)).append("\n");
-            sb.append("Video decoder: ")
-                    .append(StartLogic.decoderLabel(videoDecoder))
-                    .append("\n");
-            sb.append("Audio decoder: ")
-                    .append(StartLogic.decoderLabel(audioDecoder))
-                    .append("\n");
-            sb.append("Audio probe: unavailable on Built-in engine\n");
+            if (videoW > 0) videoLine = videoW + "x" + videoH;
+            audioLine = emptyDash(audioMime);
         }
-        sb.append("Passthrough: ")
-                .append(passthroughSetting()
-                        ? "On" : "Off (PCM)").append("\n");
-        sb.append("Start: ready ")
-                .append(readyMs < 0 ? "—" : StartLogic.formatSeconds(readyMs))
-                .append(", first frame ")
-                .append(firstFrameMs < 0 ? "—"
-                        : StartLogic.formatSeconds(firstFrameMs))
-                .append(", attempts ").append(attemptsThisItem).append("\n");
-        int[] bufD = StartLogic.adaptiveDurationsMs(cushionMs, live, quran);
+        StringBuilder sb = new StringBuilder();
+        sb.append(idx + 1).append(". ").append(names.get(idx)).append("\n");
+        sb.append(type).append(" \u00b7 ").append(catOf(idx))
+                .append(" \u00b7 ")
+                .append(serverName != null && serverName.length() > 0
+                        ? serverName : quran ? "mp3quran.net" : "\u2014")
+                .append(" \u00b7 ").append(emptyDash(host)).append("\n");
+        // Important first: player, list type, actual form.
+        sb.append("Player: ").append(engine)
+                .append(" \u00b7 List type: ")
+                .append(quran ? "\u2014 (as given)" : listTypeLabel())
+                .append(" \u00b7 Stream: ").append(formLabel())
+                .append("\n");
+        sb.append("State: ").append(userPaused ? "Paused"
+                        : isPlayingNow() ? "Playing"
+                        : readyOnce ? "Buffering" : "Loading")
+                .append(" \u00b7 ").append(fmtTime(curPosMs()));
+        long dur = durMs();
+        if (dur > 0) sb.append(" / ").append(fmtTime(dur));
+        sb.append(" \u00b7 Start ")
+                .append(readyMs < 0 ? "\u2014"
+                        : StartLogic.formatSeconds(readyMs))
+                .append(" \u00b7 Speed ")
+                .append(String.format(Locale.US, "%.2fx", speed))
+                .append(" \u00b7 ").append(AspectLogic.label(fill))
+                .append("\n");
+        if (videoLine.length() > 0)
+            sb.append("Video: ").append(videoLine).append("\n");
+        sb.append("V decoder: ")
+                .append(StartLogic.decoderLabel(videoDecoder))
+                .append(" \u00b7 setting ")
+                .append(StartLogic.videoDecoderLabel(
+                        store.setting("video_decoder", "Auto")))
+                .append("\n");
+        if (audioLine.length() > 0)
+            sb.append("Audio: ").append(audioLine).append("\n");
+        sb.append("A decoder: ")
+                .append(StartLogic.decoderLabel(audioDecoder))
+                .append(Learn.ENGINE_MEDIA3.equals(engine)
+                        ? swAudio ? " (FFmpeg first)"
+                                : " (hardware first)"
+                        : "")
+                .append(" \u00b7 Passthrough ")
+                .append(passthroughSetting() ? "On" : "Off")
+                .append("\n");
+        if (subLine.length() > 0)
+            sb.append("Subtitles: ").append(subLine).append("\n");
+        if (videoTracks + audioTracks + textTracks > 0)
+            sb.append("Tracks: video ").append(videoTracks)
+                    .append(", audio ").append(audioTracks)
+                    .append(", subtitles ").append(textTracks)
+                    .append("\n");
         long streamBps = streamBitrateBps();
         long netBps = bandwidthMeter != null
                 ? bandwidthMeter.getBitrateEstimate() : 0;
-        sb.append("Buffer: Automatic (app managed)\n");
-        sb.append("  startup ").append(StartLogic.formatSeconds(bufD[2]))
-                .append(", rebuffer ").append(StartLogic.formatSeconds(bufD[3]))
-                .append(", cushion ").append(StartLogic.formatSeconds(cushionMs))
-                .append(", ahead ")
+        sb.append("Buffer ahead ")
                 .append(StartLogic.formatSeconds(bufferedAheadMs()))
+                .append(" \u00b7 cushion ")
+                .append(StartLogic.formatSeconds(cushionMs))
+                .append(" \u00b7 stream ")
+                .append(StartLogic.formatBitrate(streamBps))
+                .append(" \u00b7 network ~")
+                .append(StartLogic.formatBitrate(netBps))
                 .append("\n");
-        sb.append("  stream ").append(StartLogic.formatBitrate(streamBps))
-                .append(", network ~").append(StartLogic.formatBitrate(netBps))
-                .append(" (headroom ")
-                .append(StartLogic.formatHeadroom(netBps, streamBps))
-                .append("), rebuffers ").append(rebufferCount)
-                .append(", stalls ").append(stallCount)
-                .append(", reconnects ").append(reconnects).append("\n");
-        sb.append("Form: ").append(formLabel())
-                .append(", list type ").append(listTypeLabel())
-                .append(", video decoder setting ")
-                .append(StartLogic.videoDecoderLabel(
-                        store.setting("video_decoder", "Auto")))
-                .append(", UA ").append(UAS[uaIdx])
-                .append(", cushion ")
-                .append(StartLogic.formatSeconds(
-                        Learn.learnedCushionMs(store, keys.get(idx), acctKey)))
-                .append("\n");
-        sb.append("No-Range safe mode: ")
-                .append(Learn.noRange(store, host) ? "On for this host" : "Off")
-                .append("\n");
-        sb.append("Dead mark: ")
-                .append(Learn.isDead(store, keys.get(idx)) ? "YES" : "No")
-                .append(" (").append(Learn.deadCount(store)).append(" total)\n");
-        sb.append("Favourite: ")
-                .append(store.favs.contains(keys.get(idx)) ? "Yes" : "No")
-                .append("  ·  Volume boost: +").append(boostDb).append(" dB");
+        sb.append("Attempts ").append(attemptsThisItem)
+                .append(" \u00b7 rebuffers ").append(rebufferCount)
+                .append(" \u00b7 stalls ").append(stallCount)
+                .append(" \u00b7 reconnects ").append(reconnects)
+                .append(" \u00b7 UA ").append(UAS[uaIdx]);
         if (lastErrorHint != null && lastErrorHint.length() > 0)
             sb.append("\nLast error: ").append(shortWhy(lastErrorHint));
-        // Long box: scrollable themed view so every line is reachable
-        // with mouse wheel / touch / D-pad, not cut off.
-        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        // One page: plain text view, no ScrollView. Lines wrap
+        // on narrow/portrait screens instead of scrolling.
         TextView body = Ui.text(this, sb.toString(), 14, Ui.TXT, false);
         body.setPadding(Ui.dp(this, 20), Ui.dp(this, 12),
                 Ui.dp(this, 20), Ui.dp(this, 12));
         body.setTextIsSelectable(true);
-        scroll.addView(body);
-        Ui.dialog(this).setTitle("Stream info").setView(scroll)
+        Ui.dialog(this).setTitle("Stream info").setView(body)
                 .setPositiveButton("OK", null).show();
     }
 
@@ -5335,7 +5305,7 @@ public class PlayerActivity extends Activity {
             Learn.handOver(player, loadControl,
                     keys.get(idx), currentUrl(), videoSwFallback,
                     swAudio, videoDecoder, audioDecoder, audioMime,
-                    tunnelingOff, passthroughOff);
+                    tunnelingOff, passthroughOff, forceStereo);
             handedBack = true;
             player = null;
             loadControl = null;
