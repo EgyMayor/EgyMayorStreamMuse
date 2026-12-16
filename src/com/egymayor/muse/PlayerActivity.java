@@ -67,7 +67,9 @@ import java.util.Map;
  *    only the user switches, in the fullscreen Player menu,
  *    remembered per type.
  *  - Silent-audio probe (TeeAudioProcessor byte/peak tap on decoded PCM):
- *    0 bytes after 4 s or near-zero peak after 12 s escalates decoder
+ *    0 bytes after 4 s (only when tunneling/passthrough cannot
+ *    bypass the tap -- zero bytes there is sound playing, not
+ *    silence) or near-zero peak after 12 s escalates decoder
  *    mode (FFmpeg ↔ platform) once; working mode is remembered
  *    per audio mime. AC3/E-AC3/DTS/TrueHD are forced to decoded PCM in
  *    Auto (passthrough only when the user explicitly enabled it), since
@@ -825,10 +827,11 @@ public class PlayerActivity extends Activity {
         skL.setNextFocusRightId(prevPill.getId());
         prevPill.setNextFocusLeftId(skL.getId());
 
-        // Big centre play/pause glyph, no circle.
-        bigGlyph = Ui.text(this, "❚❚", 36, Ui.TXT, true);
+        // Centre play/pause glyph, no circle. Keep the 64dp hit area for
+        // mouse/touch/remote, but draw the glyph smaller (Ahmed).
+        bigGlyph = Ui.text(this, "❚❚", 24, Ui.TXT, true);
         bigGlyph.setGravity(Gravity.CENTER);
-        bigGlyph.setShadowLayer(6, 0, 0, 0xFF000000);
+        bigGlyph.setShadowLayer(4, 0, 0, 0xFF000000);
         bigGlyph.setContentDescription("Play / Pause");
         bigGlyph.setClickable(true);
         bigGlyph.setFocusable(true);
@@ -1695,7 +1698,7 @@ public class PlayerActivity extends Activity {
         DefaultExtractorsFactory extractors = Ui.media3Extractors(
                 StartLogic.disableMatroskaCues(live, noRange,
                         pendingSeekMs));
-        player = new ExoPlayer.Builder(this, renderers)
+        player = Ui.media3Builder(this, renderers)
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(this, extractors)
                         .setDataSourceFactory(http)
                         .setLoadErrorHandlingPolicy(
@@ -1735,6 +1738,18 @@ public class PlayerActivity extends Activity {
 
     private void applyTrackPrefs() {
         if (safePlayer) return; // plain player stays plain
+        // Seamless surface frame-rate matching (Android 11+):
+        // builder default is OFF, so it never engaged; our
+        // AFR preferred-mode switch is the non-seamless path
+        // for older boxes. ONLY_IF_SEAMLESS never blanks or
+        // changes resolution, and respects the AFR setting.
+        // Preview/hand-back sets OFF (browsing must not
+        // switch the display); adopt + every start land here.
+        if (player != null) player
+                .setVideoChangeFrameRateStrategy(
+                        store.settingBool("afr", true)
+                            ? C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
+                            : C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF);
         Ui.applyMedia3TrackPrefs(player, curAudioLang, curTextLang,
                 tunnelingSetting(),
                 StartLogic.effectiveSpeed(speed, runtimeSpeedReset),
@@ -2236,13 +2251,20 @@ public class PlayerActivity extends Activity {
             }
         }
         audioDecoderSuspect = false;
-        // Tunneling black/runtime/silent on THIS item: turn it
-        // off once (counts in the 3) before blaming the video
+        // Tunneling black/runtime on THIS item: turn it off
+        // once (counts in the 3) before blaming the video
         // decoder. Default-on tunneling must never be able to
-        // kill a channel Built-in plays.
+        // kill a channel Built-in plays. NOT KIND_SILENT: a
+        // silent verdict is not evidence tunneling failed --
+        // under tunneling/passthrough the PCM tap is bypassed
+        // and zero bytes meant sound playing fine, yet this
+        // branch burned retry 1/3 as "Tunneling failed" and
+        // the still-passthrough retry 2/3 as "No sound"
+        // (Ahmed videos 2026-12-16). Silent goes straight to
+        // the decoder flip below; unsupported-codec silent
+        // likewise (tunneling off cannot decode AC3).
         if (!tunnelingOff && !quran
-                && (kind == KIND_NOPICTURE || kind == KIND_RUNTIME
-                    || kind == KIND_SILENT)
+                && (kind == KIND_NOPICTURE || kind == KIND_RUNTIME)
                 && Learn.ENGINE_MEDIA3.equals(engine)
                 && StartLogic.tunnelingAllowed(tunnelingSetting(),
                         StartLogic.effectiveSpeed(speed,
@@ -2651,17 +2673,28 @@ public class PlayerActivity extends Activity {
             return;
         }
         if (!readyOnce || !playing) return;
-        // Silent audio (Media3 PCM probe only; adopted preview players
-        // and Built-in have no tap and are exempt).
+        // Silent audio (Media3 PCM probe only; adopted preview
+        // players and Built-in have no tap and are exempt).
+        // Zero bytes counts only when the tap is guaranteed
+        // in-path: tunneling and passthrough both bypass it,
+        // so a movie playing with sound read 0 bytes and
+        // false-retried twice (Ahmed videos 2026-12-16).
+        // Bytes flowing at near-zero peak proves the tap IS
+        // in-path, so that verdict applies either way.
         if (Learn.ENGINE_MEDIA3.equals(engine) && probeInstalled
-                && audioTrackSelected()
-                && StartLogic.silentProbeApplicable(
-                        tunnelingSetting(),
-                        StartLogic.effectiveSpeed(speed,
-                                runtimeSpeedReset), swAudio,
-                        audioDecoder)) {
+                && audioTrackSelected()) {
             long sinceReady = now - readyAt;
-            if (sinceReady > 4000 && probeBytes == 0 && advancingMs > 3000) {
+            if (sinceReady > 4000 && probeBytes == 0
+                    && advancingMs > 3000
+                    && StartLogic.silentProbeApplicable(
+                            // Quran is audio-only: no video pair,
+                            // tunneling cannot engage there.
+                            tunnelingSetting() && !quran,
+                            StartLogic.effectiveSpeed(speed,
+                                    runtimeSpeedReset), swAudio,
+                            StartLogic.passthroughBypassPossible(
+                                    passthroughSetting(),
+                                    audioMime))) {
                 ladder("silent audio (no decoded sound)", KIND_SILENT);
             } else if (sinceReady > 12000 && probeBytes > 0 && probePeak < 32
                     && advancingMs > 10000) {
@@ -3224,7 +3257,9 @@ public class PlayerActivity extends Activity {
                         "List type: " + listTypeLabel() + " \u25be"}
                 : new String[]{"Media3",
                         "Built-in (platform player)",
-                        "External (choose app)"};
+                        "External (choose app)",
+                        "Apply player (" + engine
+                                + ") to all movies and series"};
         Ui.showCyclic(Ui.dialog(this)
                 .setTitle("Player \u2014 " + type)
                 .setSingleChoiceItems(labels, sel, (d, w) -> {
@@ -3232,10 +3267,18 @@ public class PlayerActivity extends Activity {
                     if (live && !quran && w == 4) {
                         pickListType(); return;
                     }
-                    if (live && !quran && w == 3) {
-                        store.setSetting("engine_live", engine);
-                        msg.setText("Player applied to all live: "
-                                + engine);
+                    if (!quran && w == 3) {
+                        // Apply current player to all of this
+                        // group: live, or movies+series.
+                        for (String k : StartLogic
+                                .applyPlayerKeys(contentKind,
+                                        quran))
+                            store.setSetting(k, engine);
+                        msg.setText(live
+                                ? "Player applied to all live: "
+                                        + engine
+                                : "Player applied to all movies"
+                                        + " and series: " + engine);
                         showBar(); return;
                     }
                     if (!quran && w == 2) { external(); return; }

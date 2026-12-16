@@ -658,10 +658,19 @@ final class Ui {
             @Override protected androidx.media3.exoplayer.audio.AudioSink
                     buildAudioSink(Context c, boolean floatOut,
                             boolean playbackParams) {
+                // Float output OFF always: DefaultAudioSink's
+                // float pipeline (high-resolution PCM input)
+                // drops the whole audio-processor chain, tee
+                // tap included, so the silent probe read
+                // 0 bytes on a movie playing with sound and
+                // false-retried (same bypass family as
+                // tunneling/passthrough, Ahmed 2026-12-16).
+                // 16-bit PCM out is what our forced-PCM
+                // capabilities claim anyway.
                 androidx.media3.exoplayer.audio.DefaultAudioSink.Builder b =
                         new androidx.media3.exoplayer.audio
                                 .DefaultAudioSink.Builder(c)
-                                .setEnableFloatOutput(floatOut)
+                                .setEnableFloatOutput(false)
                                 .setEnableAudioTrackPlaybackParams(
                                         playbackParams)
                                 .setAudioProcessors(
@@ -763,6 +772,18 @@ final class Ui {
         // FFmpeg-first plain AAC paced FHD live unevenly on a
         // weak box (audio clock = frame clock) and blocked
         // tunneling, while Built-in platform AAC was smooth.
+        // Asynchronous MediaCodec queueing: Media3's default
+        // enables it only on SDK 31+, so on Ahmed's Android 9
+        // box (and every pre-12 box) Media3 used SYNCHRONOUS
+        // dequeue on the playback thread, while Built-in's
+        // platform pipeline queues asynchronously. Sync
+        // dequeue blocks frame release behind decoder waits
+        // on weak Allwinner OMX = uneven pacing on some
+        // media, smooth on Built-in, same decoder. Force it
+        // (internally still sync below SDK 23). If a box's
+        // async path is broken, the ladder's plain safe
+        // player (bare factory, sync) is the recovery.
+        renderers.forceEnableMediaCodecAsynchronousQueueing();
         renderers.setExtensionRendererMode(swAudio
                         ? androidx.media3.exoplayer.DefaultRenderersFactory
                                 .EXTENSION_RENDERER_MODE_PREFER
@@ -771,6 +792,42 @@ final class Ui {
                 .setEnableDecoderFallback(true)
                 .setMediaCodecSelector(decoderSelector(videoSw));
         return renderers;
+    }
+
+    /** ONE ExoPlayer builder base for preview AND fullscreen:
+     *  movie audio attributes (Media3 default content type is
+     *  UNKNOWN; Built-in sets CONTENT_TYPE_MOVIE, and TV audio
+     *  policy/HDMI routing treats them differently), network
+     *  wake mode (official streaming guidance; CPU must not
+     *  doze/throttle mid-play, WAKE_LOCK in manifest, held
+     *  only while playing), and frame-rate strategy OFF at
+     *  build: preview must never switch the display while
+     *  browsing, fullscreen turns ONLY_IF_SEAMLESS on in
+     *  place (PlayerActivity.applyTrackPrefs) and hand-back
+     *  turns it off again (MainActivity preview prefs).
+     *  Media3's builder default strategy is OFF everywhere,
+     *  so Surface.setFrameRate was never called and Android
+     *  11+ seamless rate matching never engaged. */
+    static androidx.media3.exoplayer.ExoPlayer.Builder
+            media3Builder(Context ctx,
+                    androidx.media3.exoplayer
+                            .DefaultRenderersFactory renderers) {
+        return new androidx.media3.exoplayer.ExoPlayer.Builder(
+                ctx, renderers)
+                .setAudioAttributes(
+                        new androidx.media3.common.AudioAttributes
+                                .Builder()
+                                .setUsage(androidx.media3.common.C
+                                        .USAGE_MEDIA)
+                                .setContentType(androidx.media3
+                                        .common.C
+                                        .AUDIO_CONTENT_TYPE_MOVIE)
+                                .build(), false)
+                .setWakeMode(androidx.media3.common.C
+                        .WAKE_MODE_NETWORK)
+                .setVideoChangeFrameRateStrategy(
+                        androidx.media3.common.C
+                                .VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF);
     }
 
     /** ONE extractors setup for preview AND fullscreen: TS

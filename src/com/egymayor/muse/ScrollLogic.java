@@ -245,6 +245,19 @@ public final class ScrollLogic {
             boolean entryFocus) {
         return !entryFocus && focused >= 0 && focused != selected;
     }
+    /** Single mouse/touch press on a tab must click on UP.
+     *  Tabs are focusableInTouchMode (focus follows click, one
+     *  highlight), so Android spends the first press on focus
+     *  alone and never fires OnClick. Live/Movies/Series masked
+     *  it via focus-select; Quran has no focus-select (D-pad
+     *  must pass through it), so Quran needed two presses with
+     *  Live content still showing (Ahmed 2026-12-16). A primary
+     *  press released inside the tab clicks; right-click and
+     *  release outside do not. */
+    public static boolean tabPressClicksOnUp(boolean inside,
+            boolean secondaryButton) {
+        return inside && !secondaryButton;
+    }
     /** Tab that must receive entry focus: the selected tab,
      *  Quran (3) included, never a Live default. */
     public static int tabEntryFocusIndex(int selected) {

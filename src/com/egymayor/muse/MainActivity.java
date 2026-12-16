@@ -1610,6 +1610,12 @@ public class MainActivity extends Activity {
                 ? parts[0] : store.setting("audio_lang", "ar");
         String text = parts.length > 1 && parts[1].length() > 0
                 ? parts[1] : store.setting("text_lang", "ar");
+        // Browsing must not switch the display: seamless
+        // frame-rate matching is fullscreen-only, and a
+        // hand-back player arrives with it on.
+        previewPlayer.setVideoChangeFrameRateStrategy(
+                androidx.media3.common.C
+                        .VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF);
         Ui.applyMedia3TrackPrefs(previewPlayer, audio, text,
                 store.settingBool("tunneling", true)
                         && !previewTunnelingOff,
@@ -1735,8 +1741,7 @@ public class MainActivity extends Activity {
                             .upstream.DefaultBandwidthMeter.Builder(this)
                             .setInitialBitrateEstimate(5_000_000L)
                             .build();
-                    previewPlayer = new androidx.media3.exoplayer.ExoPlayer.Builder(
-                            this, renderers)
+                    previewPlayer = Ui.media3Builder(this, renderers)
                             .setLoadControl(previewLoadControl)
                             .setTrackSelector(pts)
                             .setBandwidthMeter(previewBandwidth)
@@ -2602,6 +2607,44 @@ public class MainActivity extends Activity {
         return b;
     }
 
+    /** One mouse/touch press clicks a tab, never two. Tabs are
+     *  focusableInTouchMode, so Android spends the first press
+     *  on focus and drops the click; Quran (no focus-select, so
+     *  D-pad can pass through) then sat focused over Live
+     *  content until a second press (Ahmed 2026-12-16). DOWN
+     *  still focuses/presses normally (return false); UP inside
+     *  performs the click ourselves and consumes it, so the
+     *  default click cannot double-fire. Live/Movies/Series
+     *  focus-select on DOWN, their UP click is guard-no-op.
+     *  Remote OK and hover are untouched: hover never selects,
+     *  D-pad focus on Quran still does not open it. */
+    private void singlePressTab(Button btn) {
+        final boolean[] secondary = {false};
+        btn.setOnTouchListener((v, e) -> {
+            int a = e.getActionMasked();
+            if (a == MotionEvent.ACTION_DOWN) {
+                secondary[0] = (e.getButtonState()
+                        & MotionEvent.BUTTON_SECONDARY) != 0;
+                return false;
+            }
+            if (a == MotionEvent.ACTION_UP) {
+                boolean inside = e.getX() >= 0
+                        && e.getX() < v.getWidth()
+                        && e.getY() >= 0
+                        && e.getY() < v.getHeight();
+                if (!ScrollLogic.tabPressClicksOnUp(inside,
+                        secondary[0]))
+                    return false;
+                v.setPressed(false);
+                v.performClick();
+                return true;
+            }
+            if (a == MotionEvent.ACTION_CANCEL)
+                secondary[0] = false;
+            return false;
+        });
+    }
+
     /** Row-1 slot: weight-proportional width, fixed 38dp height.
      *  Weights guarantee the row fits any width/overscan; labels
      *  ellipsise only on very narrow (phone portrait) screens. */
@@ -2650,6 +2693,7 @@ public class MainActivity extends Activity {
             final int t = i;
             Button btn = headerBtn(tabs[i]);
             btn.setFocusableInTouchMode(true);
+            singlePressTab(btn);
             btn.setNextFocusDownId(idCatSearch);
             btn.setOnClickListener(v -> {
                 if (screen != SCR_HOME) return;
@@ -2703,6 +2747,7 @@ public class MainActivity extends Activity {
         // mirroring this header; works with no IPTV account at all.
         Button quranTab = headerBtn("Quran");
         quranTab.setFocusableInTouchMode(true);
+        singlePressTab(quranTab);
         quranTabBtn = quranTab;
         // Same font/highlight as the other tabs when unselected
         // (paintTabs only covers Live/Movies/Series).
@@ -4175,15 +4220,55 @@ public class MainActivity extends Activity {
                     a.id, -1, fromQuran, quranBtn));
             down.setOnClickListener(v -> moveFromSwitcher(col, d,
                     a.id, 1, fromQuran, quranBtn));
-            // Mouse click must work even if ScrollView steals it.
+            // Guaranteed arrow press (Ahmed 2026-12-16: down
+            // arrow could not be selected/clicked with the
+            // mouse). The old listener only rescued ACTION_UP
+            // for TOOL_TYPE_MOUSE and returned false on DOWN,
+            // so the ScrollView could intercept the press
+            // (slight mouse movement = scroll) and the click
+            // never arrived; TV mice also report finger/
+            // unknown tool types. Now the arrow owns the
+            // whole press for every tool type: DOWN blocks
+            // ScrollView intercept, UP inside focuses (click
+            // selects, hover never does) and clicks once.
+            // Right-click and release outside never click.
             for (Button ar : new Button[]{up, down}) {
-                final int dir = ar == up ? -1 : 1;
+                final boolean[] secondary = {false};
                 ar.setOnTouchListener((v, e) -> {
-                    if (e.getAction() == android.view.MotionEvent.ACTION_UP
-                            && e.getX() >= 0 && e.getX() < v.getWidth()
-                            && e.getY() >= 0 && e.getY() < v.getHeight()
-                            && e.getToolType(0) == android.view.MotionEvent.TOOL_TYPE_MOUSE) {
-                        v.performClick(); return true;
+                    int act = e.getActionMasked();
+                    boolean inside = e.getX() >= 0
+                            && e.getX() < v.getWidth()
+                            && e.getY() >= 0
+                            && e.getY() < v.getHeight();
+                    if (act == MotionEvent.ACTION_DOWN) {
+                        secondary[0] = (e.getButtonState()
+                                & MotionEvent.BUTTON_SECONDARY)
+                                != 0;
+                        if (v.getParent() != null)
+                            v.getParent()
+                                    .requestDisallowInterceptTouchEvent(
+                                            true);
+                        v.setPressed(inside && !secondary[0]);
+                        return true;
+                    }
+                    if (act == MotionEvent.ACTION_MOVE) {
+                        v.setPressed(inside && !secondary[0]);
+                        return true;
+                    }
+                    if (act == MotionEvent.ACTION_UP) {
+                        v.setPressed(false);
+                        if (ScrollLogic.tabPressClicksOnUp(
+                                inside, secondary[0])) {
+                            v.requestFocus();
+                            v.performClick();
+                        }
+                        secondary[0] = false;
+                        return true;
+                    }
+                    if (act == MotionEvent.ACTION_CANCEL) {
+                        v.setPressed(false);
+                        secondary[0] = false;
+                        return true;
                     }
                     return false;
                 });
@@ -6745,26 +6830,44 @@ public class MainActivity extends Activity {
 
     private final java.util.Set<String> seriesOpening =
             new java.util.HashSet<>();
+    // Series open modes: press plays directly (Ahmed
+    // 2026-12-16: auto resume last episode, no list); the
+    // episodes list stays on long-select "Episodes".
+    private static final int SERIES_DIRECT = 0;
+    private static final int SERIES_LIST = 1;
+    private static final int SERIES_FROM_START = 2;
+    private static final int SERIES_EXTERNAL = 3;
+
     private void openSeries(Item series) {
+        openSeries(series, SERIES_DIRECT);
+    }
+
+    private void openSeries(Item series, int mode) {
         String openKey = series.acctId + ":" + series.id;
         if (!seriesOpening.add(openKey)) return;
-        ui.postDelayed(() -> seriesOpening.remove(openKey), 1500);
         Account owner = accountFor(series);
         if (owner != null && owner.isM3u()
                 && series.url != null && !series.url.isEmpty()) {
             // M3U "series" rows are playable files, not Xtream
             // series containers: play directly.
-            play(series, shown);
+            ui.postDelayed(() -> seriesOpening.remove(openKey),
+                    1500);
+            if (mode == SERIES_FROM_START)
+                store.setResume(series.key(), 0, 0);
+            if (mode == SERIES_EXTERNAL) externalPlay(series);
+            else play(series, shown);
             return;
         }
         String cacheKey = series.acctId + ":" + series.id;
         List<Item> cached = episodeCache.get(cacheKey);
         if (cached != null && !cached.isEmpty()) {
+            ui.postDelayed(() -> seriesOpening.remove(openKey),
+                    1500);
             setItemsLoading(false, null); // badge never stays
-            showSeasons(series, cached);
+            resolveSeries(series, cached, mode);
             return;
         }
-        setItemsLoading(true, "Loading episodes for " + series.name + "…");
+        setItemsLoading(true, "Loading episodes for " + series.name + "\u2026");
         new Thread(() -> {
             try {
                 Account a = accountFor(series);
@@ -6784,22 +6887,76 @@ public class MainActivity extends Activity {
                                 : series.cat;
                 db.saveEpisodes(a.id, rawCat, eps);
                 ui.post(() -> {
+                    ui.postDelayed(
+                            () -> seriesOpening.remove(openKey),
+                            1500);
                     setItemsLoading(false, null);
                     if (eps.isEmpty()) {
                         playError("No episodes returned for "
                                 + series.name
-                                + " — the server may be busy; "
+                                + " \u2014 the server may be busy; "
                                 + "try again", null);
                         return;
                     }
                     episodeCache.put(cacheKey, eps);
-                    showSeasons(series, eps);
+                    resolveSeries(series, eps, mode);
                 });
             } catch (Exception e) {
-                ui.post(() -> playError("Episodes failed for "
-                        + series.name, e));
+                ui.post(() -> {
+                    seriesOpening.remove(openKey);
+                    playError("Episodes failed for "
+                            + series.name, e);
+                });
             }
         }, "episodes").start();
+    }
+
+    /** Episodes in hand: press plays the last episode at its
+     *  resume point directly (play() auto-resumes; siblings =
+     *  all episodes, so Next/Prev and the player Episodes
+     *  dialog still work). Never watched = no last episode,
+     *  so the list opens to choose the first one. */
+    private void resolveSeries(Item series, List<Item> eps,
+            int mode) {
+        java.util.List<String> epKeys = new ArrayList<>();
+        for (Item ep : eps) epKeys.add(ep.key());
+        store.linkEpisodes(series.key(), epKeys);
+        seriesProgressCache.remove(series.key());
+        Item target = mode == SERIES_LIST ? null
+                : seriesDirectTarget(eps);
+        if (target == null) {
+            showSeasons(series, eps);
+            return;
+        }
+        setItemsLoading(false, null);
+        if (mode == SERIES_FROM_START)
+            store.setResume(target.key(), 0, 0);
+        if (mode == SERIES_EXTERNAL) externalPlay(target);
+        else play(target, eps);
+    }
+
+    /** Last played episode of this series (newest history
+     *  first); finished (watched mark, or resume inside the
+     *  last minute) continues at the next episode. */
+    private Item seriesDirectTarget(List<Item> eps) {
+        java.util.Map<String, Integer> idxByKey =
+                new java.util.HashMap<>();
+        for (int i = 0; i < eps.size(); i++)
+            idxByKey.put(eps.get(i).key(), i);
+        for (Store.Hist h : store.history()) {
+            Integer idx = idxByKey.get(h.key);
+            if (idx == null) continue;
+            Item last = eps.get(idx);
+            long resume = store.resume(last.key());
+            long dur = store.duration(last.key());
+            boolean finished = store.watched.contains(last.key())
+                    || (resume > 0 && dur > 0
+                            && resume >= dur - 60_000);
+            int target = StartLogic.seriesDirectIndex(idx,
+                    finished, eps.size());
+            return target < 0 ? null : eps.get(target);
+        }
+        return null;
     }
 
     /** Episode season: panel season key (ep.cat "Season N")
@@ -8710,16 +8867,37 @@ public class MainActivity extends Activity {
                             Learn.ENGINE_BUILTIN};
                     int sel = vals[0].equals(engineForKind(w, false))
                             ? 0 : 1;
+                    // Same apply-to-all as the fullscreen
+                    // Player menu (Ahmed): Movies/Series apply
+                    // to all movies and series, Live to all
+                    // live, using that type's current player.
+                    String cur = engineForKind(w, false);
+                    String[] sub = w == 0
+                            ? new String[]{"Media3",
+                                    "Built-in (platform player)",
+                                    "Apply player (" + cur
+                                            + ") to all live"}
+                            : new String[]{"Media3",
+                                    "Built-in (platform player)",
+                                    "Apply player (" + cur
+                                            + ") to all movies"
+                                            + " and series"};
                     Ui.showCyclic(Ui.dialog(this)
                             .setTitle(names[w] + " player")
-                            .setSingleChoiceItems(new String[]{
-                                    "Media3",
-                                    "Built-in (platform player)"},
+                            .setSingleChoiceItems(sub,
                                     sel, (d2, w2) -> { d2.dismiss();
-                                        store.setSetting(
-                                                StartLogic
-                                                .engineSettingKey(w, false),
-                                                vals[w2]);
+                                        if (w2 == 2) {
+                                            for (String k : StartLogic
+                                                    .applyPlayerKeys(
+                                                            w, false))
+                                                store.setSetting(k,
+                                                        cur);
+                                        } else {
+                                            store.setSetting(
+                                                    StartLogic
+                                                    .engineSettingKey(w, false),
+                                                    vals[w2]);
+                                        }
                                         enginesDialog();
                                     }));
                 })
@@ -8895,11 +9073,21 @@ public class MainActivity extends Activity {
     private void itemMenu(Item it, List<Item> siblings,
             Runnable beforePlay, Runnable afterChange) {
         java.util.List<String> opts = new ArrayList<>();
-        opts.add(it.kind == 2 ? "▶ Open series" : "▶ Play");
+        // Series press plays the last episode directly
+        // (Ahmed); the list lives here as "Episodes".
+        opts.add("▶ Play");
+        Account menuOwner = it.kind == 2 ? accountFor(it) : null;
+        boolean m3uFile = menuOwner != null && menuOwner.isM3u()
+                && it.url != null && !it.url.isEmpty();
+        if (it.kind == 2 && !m3uFile) opts.add("Episodes");
         // Auto resume is the default press; start over lives
-        // here (movie/episode with a stored point), same as
-        // Quran's long menu.
-        if (it.kind != 0 && store.resume(it.key()) > 0)
+        // here (movie/episode with a stored point; series:
+        // any linked episode point), same as Quran's menu.
+        boolean hasResume = store.resume(it.key()) > 0;
+        if (!hasResume && it.kind == 2)
+            for (String k : store.episodeKeysForSeries(it.key()))
+                if (store.resume(k) > 0) { hasResume = true; break; }
+        if (it.kind != 0 && hasResume)
             opts.add("↺ Play from start");
         opts.add(store.favs.contains(it.key()) ? "Remove from favourites" : "★ Add to favourites");
         // Series always offered: its Continue rows are episodes,
@@ -8927,7 +9115,15 @@ public class MainActivity extends Activity {
                             int idx = shown.indexOf(it);
                             open(it, baseOffset + Math.max(0, idx));
                         }
+                    } else if (o.equals("Episodes")) {
+                        openSeries(it, SERIES_LIST);
                     } else if (o.contains("from start")) {
+                        if (it.kind == 2 && siblings == null) {
+                            // Clear the target episode's point
+                            // once episodes are in hand.
+                            openSeries(it, SERIES_FROM_START);
+                            return;
+                        }
                         store.setResume(it.key(), 0, 0);
                         if (siblings != null) {
                             if (beforePlay != null) beforePlay.run();
@@ -8954,7 +9150,11 @@ public class MainActivity extends Activity {
                         Learn.markDead(store, it.key());
                         refreshItems();
                     } else if (o.startsWith("Catch-up")) catchup(it);
-                    else {
+                    else if (it.kind == 2 && siblings == null) {
+                        // External needs the episode, not the
+                        // series container address.
+                        openSeries(it, SERIES_EXTERNAL);
+                    } else {
                         if (beforePlay != null) beforePlay.run();
                         externalPlay(it);
                     }
@@ -9201,6 +9401,7 @@ public class MainActivity extends Activity {
             final int t = i;
             Button btn = headerBtn(tabs[i]);
             btn.setFocusableInTouchMode(true);
+            singlePressTab(btn);
             btn.setNextFocusDownId(idCatSearch);
             btn.setTextSize(ScrollLogic.tabSp());
             btn.setBackground(Ui.pillBg(this, t == 3));

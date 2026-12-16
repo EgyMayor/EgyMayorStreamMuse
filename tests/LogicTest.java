@@ -384,6 +384,12 @@ public final class LogicTest {
                 && StartLogic.autoResumeMs(false, 5350000, 5400000) == 0
                 && StartLogic.autoResumeMs(true, 1800000, 5400000) == 0
                 && StartLogic.autoResumeMs(false, 0, 5400000) == 0);
+        check("series press: last episode direct, finished -> next, never watched -> list",
+                StartLogic.seriesDirectIndex(2, false, 28) == 2
+                && StartLogic.seriesDirectIndex(2, true, 28) == 3
+                && StartLogic.seriesDirectIndex(27, true, 28) == 27
+                && StartLogic.seriesDirectIndex(-1, false, 28) == -1
+                && StartLogic.seriesDirectIndex(0, false, 0) == -1);
         check("reconnect resume: live edge, VOD/Quran position kept",
                 StartLogic.reconnectResumeMs(true, 60000, 0) == 0
                 && StartLogic.reconnectResumeMs(false, 60000, 0) == 60000
@@ -864,6 +870,16 @@ public final class LogicTest {
                 && ScrollLogic.tabEntryFocusIndex(0) == 0
                 && ScrollLogic.tabEntryFocusIndex(99) == 3);
 
+        check("tab single press clicks, no focus-only first press",
+                // Ahmed 2026-12-16: Quran focused over Live
+                // content, needed a second press. Primary press
+                // released inside clicks on UP; right-click and
+                // release outside never click.
+                ScrollLogic.tabPressClicksOnUp(true, false)
+                && !ScrollLogic.tabPressClicksOnUp(true, true)
+                && !ScrollLogic.tabPressClicksOnUp(false, false)
+                && !ScrollLogic.tabPressClicksOnUp(false, true));
+
         check("continue label number once, no 111.111",
                 QuranLogic.dedupeNumberLabel("111. 111. سورة المسد")
                         .equals("111.  سورة المسد")
@@ -1076,6 +1092,19 @@ public final class LogicTest {
                         .equals("Media3")
                 && StartLogic.engineForType(1, true, null)
                         .equals("Media3"));
+        check("apply player to all: live, movies+series, quran none",
+                java.util.Arrays.equals(
+                        StartLogic.applyPlayerKeys(0, false),
+                        new String[]{"engine_live"})
+                && java.util.Arrays.equals(
+                        StartLogic.applyPlayerKeys(1, false),
+                        new String[]{"engine_movie",
+                                "engine_series"})
+                && java.util.Arrays.equals(
+                        StartLogic.applyPlayerKeys(3, false),
+                        new String[]{"engine_movie",
+                                "engine_series"})
+                && StartLogic.applyPlayerKeys(1, true).length == 0);
         check("manual per-type pick wins, Auto/learned ignored",
                 StartLogic.engineForType(0, false, "Media3")
                         .equals("Media3")
@@ -1195,12 +1224,31 @@ public final class LogicTest {
                 && !StartLogic.tunnelingAllowed(true, 1.5f, false)
                 && !StartLogic.tunnelingAllowed(false, 1f, false)
                 && !StartLogic.tunnelingAllowed(true, 1f, true)
+                // Zero tap bytes is silence only when the tap
+                // cannot be bypassed: tunneling (any decoder,
+                // incl. FFmpeg/unknown) and passthrough both
+                // bypass it -- movie playing with sound must
+                // never false-retry "Tunneling failed"/"No
+                // sound" (Ahmed videos 2026-12-16).
                 && !StartLogic.silentProbeApplicable(true, 1f, false,
-                        "OMX.allwinner.audio.decoder.aac")
-                && StartLogic.silentProbeApplicable(true, 1f, false,
-                        "ffmpegLavc60.3.100-aac")
+                        false)
+                && !StartLogic.silentProbeApplicable(false, 1f, false,
+                        true)
+                && !StartLogic.silentProbeApplicable(true, 1f, true,
+                        true)
                 && StartLogic.silentProbeApplicable(false, 1f, false,
-                        "OMX.allwinner.audio.decoder.aac")
+                        false)
+                && StartLogic.silentProbeApplicable(true, 1.5f, false,
+                        false)
+                && StartLogic.silentProbeApplicable(true, 1f, true,
+                        false)
+                && StartLogic.passthroughBypassPossible(true,
+                        "audio/ac3")
+                && StartLogic.passthroughBypassPossible(true, "")
+                && !StartLogic.passthroughBypassPossible(true,
+                        "audio/mp4a-latm")
+                && !StartLogic.passthroughBypassPossible(false,
+                        "audio/ac3")
                 && StartLogic.disableMatroskaCues(false, false, 0)
                 && !StartLogic.disableMatroskaCues(false, false, 60000)
                 && StartLogic.disableMatroskaCues(false, true, 60000)
@@ -1480,7 +1528,11 @@ public final class LogicTest {
                 && StartLogic.decoderOperatingRate(25f, 576, 25f)
                     == 50f
                 && StartLogic.decoderOperatingRate(25f, 1080, 25f)
-                    == 31.25f
+                    == 50f
+                && StartLogic.decoderOperatingRate(29.97f, 720,
+                        29.97f) == 59.94f
+                && StartLogic.decoderOperatingRate(50f, 1080, 50f)
+                    == 60f
                 && StartLogic.decoderOperatingRate(60f, 2160, 60f)
                     == 60f
                 && StartLogic.decoderOperatingRate(-1f, 1080, -1f)

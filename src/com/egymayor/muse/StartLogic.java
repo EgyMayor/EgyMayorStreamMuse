@@ -76,19 +76,43 @@ final class StartLogic {
         return setting && speed == 1f && !ffmpegFirst;
     }
 
-    /** Tunneled audio can bypass the PCM tap entirely (decoded
-     *  in hardware straight to the output), so zero probe bytes
-     *  there is not silence and must not flip the decoder. Only
-     *  a known platform audio decoder counts: FFmpeg audio does
-     *  flow through the tap, so its silence is still detected. */
+    /** Zero PCM-tap bytes is evidence of silence ONLY when the
+     *  tap is guaranteed in the audio path. It is bypassed
+     *  entirely when the sink is tunneled (hardware A/V pair,
+     *  decoded straight to the output -- including FFmpeg
+     *  audio, whose renderer also claims tunneling support and
+     *  puts the shared sink in tunneling mode) and when
+     *  passthrough sends encoded AC3/DTS to the TV/AVR (empty
+     *  processor pipeline). The old rule exempted only a known
+     *  platform decoder under tunneling, so an AC3 movie
+     *  (FFmpeg or unknown decoder name, and/or passthrough on)
+     *  playing with sound read 0 bytes, laddered "Tunneling
+     *  failed" retry 1/3, then -- passthrough still on --
+     *  "No sound" retry 2/3 (Ahmed videos 2026-12-16, twice).
+     *  Decoder name must not decide this: unknown/FFmpeg under
+     *  tunneling is exactly the bypass case. Bytes actually
+     *  flowing with near-zero peak is separate: the tap is
+     *  proven in-path there, so that verdict stands. */
     static boolean silentProbeApplicable(boolean tunneling,
-            float speed, boolean ffmpegFirst, String audioDecoder) {
-        if (!tunnelingAllowed(tunneling, speed, ffmpegFirst))
+            float speed, boolean ffmpegFirst, boolean passthrough) {
+        return !passthrough
+                && !tunnelingAllowed(tunneling, speed, ffmpegFirst);
+    }
+
+    /** Passthrough bypasses the tap only for the encoded
+     *  codecs our sink claims (AC3/EAC3/DTS); AAC/MP3/Quran
+     *  still decode to PCM through the tap, so their silent
+     *  detection stays. Unknown mime with passthrough on is
+     *  treated as bypass-possible: a false "No sound" retry
+     *  on a playing movie is worse than a missed verdict. */
+    static boolean passthroughBypassPossible(boolean passthrough,
+            String audioMime) {
+        if (!passthrough) return false;
+        if (audioMime == null || audioMime.trim().length() == 0)
             return true;
-        if (audioDecoder == null || audioDecoder.length() == 0)
-            return true;
-        return audioDecoder.toLowerCase(java.util.Locale.US)
-                .contains("ffmpeg");
+        String codec = media3AudioCodec(audioMime);
+        return codec.equals("AC3") || codec.equals("EAC3")
+                || codec.equals("DTS");
     }
 
     // ---- AFR display-mode choice --------------------------------
@@ -176,22 +200,31 @@ final class StartLogic {
                 && fps >= 23f && fps <= 30f;
     }
 
-    /** Operating-rate hint: field rate for interlaced SD,
-     *  otherwise 25% headroom over Media3's value (capped at
-     *  60). Media3 hands the decoder exactly the frame rate
-     *  (25fps stream = operating-rate 25), so the codec clock
-     *  has no headroom to absorb jitter: a frame that decodes
-     *  a few ms late stays late and Media3 drops it (>30ms
-     *  late = drop), which is the not-smooth Media3 motion
-     *  while Built-in (no operating-rate cap) presents it.
-     *  Headroom lets the decoder burst-catch-up; the cap
-     *  keeps 50/60fps hints inside every codec's range. */
+    /** Operating-rate hint: field rate at 23-30fps at ANY
+     *  height, otherwise 25% headroom over Media3's value
+     *  (capped at 60). Media3 hands the decoder exactly the
+     *  frame rate (25fps stream = operating-rate 25), so the
+     *  codec clock has no headroom to absorb jitter: a frame
+     *  that decodes a few ms late stays late and Media3
+     *  drops it, which is the not-smooth Media3 motion while
+     *  Built-in (no operating-rate cap) presents it. The
+     *  field-rate part was SD-only, but 1080i50/720i broadcast
+     *  reports 25fps at HD height and the decoder must still
+     *  deinterlace/output 50 fields/s: at operating-rate
+     *  31.25 it cannot, so HD interlaced juddered on Media3
+     *  and was smooth on Built-in (platform knows the fields
+     *  from the SPS). Progressive 23-30fps only gets decoder
+     *  clock headroom; frame release stays PTS-paced, so no
+     *  motion change. KEY_FRAME_RATE stays SD-only (below):
+     *  that one can pace output on some OMX, this one is
+     *  only a throughput ceiling. */
     static float decoderOperatingRate(float base, int height,
             float fps) {
-        if (sdFieldRateHint(height, fps))
-            return Math.max(base, fps * 2f);
         if (base <= 0) return base;
-        return Math.min(60f, Math.max(base, base * 1.25f));
+        float want = base * 1.25f;
+        if (fps >= 23f && fps <= 30f)
+            want = Math.max(want, fps * 2f);
+        return Math.max(base, Math.min(60f, want));
     }
 
     /** Drop a decoded frame only when it is hopelessly late.
@@ -445,6 +478,20 @@ final class StartLogic {
         if (live || resumeMs <= 10_000) return 0;
         if (durMs > 0 && resumeMs >= durMs - 60_000) return 0;
         return resumeMs;
+    }
+
+    /** Series press (Ahmed 2026-12-16): play the last episode
+     *  directly, no episode list. lastIdx = newest-history
+     *  episode index, -1 = never watched (caller shows the
+     *  list so a first episode can be chosen). A finished
+     *  last episode continues at the next one; at the final
+     *  episode it replays that episode from the start. */
+    static int seriesDirectIndex(int lastIdx, boolean finished,
+            int count) {
+        if (lastIdx < 0 || count <= 0 || lastIdx >= count)
+            return -1;
+        if (finished && lastIdx + 1 < count) return lastIdx + 1;
+        return lastIdx;
     }
 
     static long reconnectResumeMs(boolean live, long posMs,
@@ -1018,6 +1065,17 @@ final class StartLogic {
         if (quran) return "engine_quran";
         return kind == 0 ? "engine_live"
                 : kind == 1 ? "engine_movie" : "engine_series";
+    }
+
+    /** "Apply player to all" keys (Ahmed 2026-12-16: Movies
+     *  and Series get the same player-menu option Live has).
+     *  Live applies to all live; Movies/Series/episode apply
+     *  to all movies AND series (one VOD player choice);
+     *  Quran is Media3-only, nothing to apply. */
+    static String[] applyPlayerKeys(int kind, boolean quran) {
+        if (quran) return new String[0];
+        if (kind == 0) return new String[]{"engine_live"};
+        return new String[]{"engine_movie", "engine_series"};
     }
 
     static String defaultEngine(int kind, boolean quran) {
