@@ -58,8 +58,12 @@ jobs:
           tap_text Quran;  shot 05-quran 3;  expect 05-quran "246 reciters"
           tap_text Settings; shot 06-settings 3; expect 06-settings "Diagnostic report"; expect_absent 06-settings "246 reciters"
           key 4;    shot 07-settings-back 2; expect 07-settings-back "246 reciters"
-          tap_text "Add account"; shot 08-add-account 3; expect 08-add-account "Server: Custom account"; expect 08-add-account Username
-          key 4;    shot 09-add-back 2; expect 09-add-back "246 reciters"
+          # Add account auto-opens the server list first (run 16: expecting
+          # the form here put every later tap one screen behind). Pick
+          # Custom, then the form, then Back to Quran.
+          tap_text "Add account"; shot 08-add-account 3; expect 08-add-account "Select server"
+          tap_text "● Custom account"; shot 09-add-form 3; expect 09-add-form "Server: Custom account"; expect 09-add-form Username
+          key 4;    shot 10-add-back 2; expect 10-add-back "246 reciters"
           tap_text "Sort: A to Z"; shot 11-sort 2; expect 11-sort "Most recorded"
           key 4;    shot 12-sort-back 2
           tap_text Size; shot 13-size 2; expect 13-size "Columns (1 to 10)"
@@ -69,7 +73,9 @@ jobs:
           tap_text "Search reciters"; sleep 1; adb shell input text Ibrahim; shot 17-search 3; expect 17-search Ibrahim
           key 4; key 4; shot 18-search-back 2
           tap_contains "Ibrahim Aljormy"; shot 20-surahs 3; expect_absent 20-surahs "246 reciters"
-          tap_contains "114"; shot 21-player 6
+          # Tap a surah row by its ayah count. "114" matched the header
+          # count "114 surahs" in run 16, so the player never opened.
+          tap_contains "286 ayahs"; shot 21-player 6
           adb shell dumpsys activity activities | grep -i -m1 topResumedActivity | tee out/player-activity.txt
           grep -qi PlayerActivity out/player-activity.txt || { echo "PLAYER DID NOT OPEN"; FAIL=1; }
           adb shell input tap 1200 540; shot 22-player-tap 2
