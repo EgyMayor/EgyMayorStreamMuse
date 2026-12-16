@@ -1123,8 +1123,7 @@ public class MainActivity extends Activity {
             back.setVideoSurfaceView(previewSurface);
         applyPreviewAspect();
         back.setVolume(previewMuted ? 0f : 1f);
-        try { back.setPlaybackSpeed(Float.parseFloat(
-                store.setting("speed", "1.0"))); }
+        try { back.setPlaybackSpeed(StartLogic.initialSpeed()); }
         catch (Exception ignored) { }
         back.play();
         applyPreviewQualityCushion(previewVideoH);
@@ -1157,21 +1156,17 @@ public class MainActivity extends Activity {
             }
         } catch (Exception ignored) { }
         if (previewStartedAtMs > 0) {
-            try {
-                float sp = Float.parseFloat(
-                        store.setting("speed", "1.0"));
-                if (Math.abs(sp - 1f) < 0.01f) {
-                    long pos = previewPlayer != null
-                            ? previewPlayer.getCurrentPosition()
-                            : previewMp != null
-                            ? previewMp.getCurrentPosition() : -1;
-                    if (pos >= 0)
-                        behind = Math.max(behind,
-                                StartLogic.staleBehindMs(
-                                        System.currentTimeMillis()
-                                                - previewStartedAtMs,
-                                        pos - previewStartPosMs));
-                }
+            try { // preview always 1.00x: wall-vs-position drift
+                long pos = previewPlayer != null
+                        ? previewPlayer.getCurrentPosition()
+                        : previewMp != null
+                        ? previewMp.getCurrentPosition() : -1;
+                if (pos >= 0)
+                    behind = Math.max(behind,
+                            StartLogic.staleBehindMs(
+                                    System.currentTimeMillis()
+                                            - previewStartedAtMs,
+                                    pos - previewStartPosMs));
             } catch (Exception ignored) { }
         }
         return behind;
@@ -1279,10 +1274,10 @@ public class MainActivity extends Activity {
         // PlaybackParams is API 23+; Android 5/6 keep 1x in preview.
         if (android.os.Build.VERSION.SDK_INT < 23) return;
         try {
-            float s = Float.parseFloat(store.setting("speed", "1.0"));
             mp.setPlaybackParams(
                     new android.media.PlaybackParams()
-                            .setSpeed(s).setPitch(1f));
+                            .setSpeed(StartLogic.initialSpeed())
+                            .setPitch(1f));
         } catch (Exception ignored) { }
     }
 
@@ -1531,8 +1526,8 @@ public class MainActivity extends Activity {
                 if (previewSurface != null)
                     previewPlayer.setVideoSurfaceView(previewSurface);
                 previewPlayer.setVolume(previewMuted ? 0f : 1f);
-                try { previewPlayer.setPlaybackSpeed(Float.parseFloat(
-                        store.setting("speed", "1.0"))); }
+                try { previewPlayer.setPlaybackSpeed(
+                        StartLogic.initialSpeed()); }
                 catch (Exception ignored) { }
                 previewPlayer.setMediaSource(src);
                 previewPlayer.prepare();
@@ -2665,8 +2660,8 @@ public class MainActivity extends Activity {
             float pv = previewMuted ? 0f : 1f;
             if (previewPlayer != null) {
                 previewPlayer.setVolume(pv);
-                try { previewPlayer.setPlaybackSpeed(Float.parseFloat(
-                        store.setting("speed", "1.0"))); }
+                try { previewPlayer.setPlaybackSpeed(
+                        StartLogic.initialSpeed()); }
                 catch (Exception ignored) { }
             }
             if (previewMp != null) {
@@ -7777,7 +7772,7 @@ public class MainActivity extends Activity {
             "Live stream format: " + store.setting("live_format", "TS first"),
             "Preferred audio language: " + store.setting("audio_lang", "ar"),
             "Preferred subtitle language: " + store.setting("text_lang", "ar"),
-            "Default playback speed: " + store.setting("speed", "1.0") + "x",
+            "Playback speed: starts 1.00x",
             "Default aspect: " + AspectLogic.normalize(store.setting("aspect", AspectLogic.DEFAULT)),
             "Player name (User-Agent): " + store.setting("ua", "EgyMayorStreamMuse"),
             "Sort channels/movies: " + store.setting("sort", "Provider order"),
@@ -7971,8 +7966,11 @@ public class MainActivity extends Activity {
                                 new String[]{"ar", "en", "fr", "tr", "hi", "ur"}); break;
                         case 5: pickSetting("Preferred subtitle language", "text_lang",
                                 new String[]{"ar", "en", "fr", "tr", "hi", "ur", "off"}); break;
-                        case 6: pickSetting("Default playback speed", "speed",
-                                new String[]{"0.75", "1.0", "1.25", "1.5", "2.0"}); break;
+                        case 6:
+                            Toast.makeText(this,
+                                    "Player starts at 1.00x; change speed in the player",
+                                    Toast.LENGTH_SHORT).show();
+                            break;
                         case 7: pickSetting("Default aspect", "aspect",
                                 new String[]{"Fill", "Fit"}); break;
                         case 8: pickSetting("Player name (User-Agent)", "ua",

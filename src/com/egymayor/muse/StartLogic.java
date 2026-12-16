@@ -18,6 +18,16 @@ final class StartLogic {
     /** Playback speeds, in cycle order. Pressing Speed wraps 2 -> 0.75. */
     static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f};
 
+    /** Ahmed 2026-12-16: every player starts at 1.00x. A speed
+     *  the user picks applies to that player session only; it is
+     *  never stored/restored automatically on the next open. */
+    static float initialSpeed() { return 1f; }
+
+    /** Speed menu row: value only, no redundant "Speed:" label. */
+    static String speedMenuLabel(float speed) {
+        return String.format(java.util.Locale.US, "%.2fx", speed);
+    }
+
     /** Index wrapped into [0,count): down past last -> first, up past first -> last. */
     static int wrapIndex(int index, int count) {
         if (count <= 0) return -1;
@@ -46,10 +56,31 @@ final class StartLogic {
     /** Recovery attempts after a runtime check run at 1x: speed
      *  != 1 on encoded/passthrough audio (plain player, AC3/DTS)
      *  is itself a runtime-check suspect, so retrying plain at
-     *  the stored 1.50x can only fail the same way. Stored speed
+     *  a user-picked 1.50x can only fail the same way. The pick
      *  is untouched; manual speed pick clears the reset. */
     static float effectiveSpeed(float speed, boolean runtimeReset) {
         return runtimeReset ? 1f : speed;
+    }
+
+    /** Tunneling + speed adjustment are incompatible in Media3
+     *  (audio processors must not change buffer duration; Sonic
+     *  speed does, and our PCM tap sits in that chain). Ahmed
+     *  2026-12-16: full Media3 runtime-checked at Speed 1.50x,
+     *  plain player (no tunneling) at 1.00x played. Tunneling
+     *  only ever at exactly 1.00x. */
+    static boolean tunnelingAllowed(boolean setting, float speed) {
+        return setting && speed == 1f;
+    }
+
+    /** Matroska cues off = faster start from 0 (no range trip to
+     *  file end), but a resume seek needs the cue index: seeking
+     *  cue-less over HTTP is the v0.9.89 full-player runtime-check
+     *  suspect (plain retry started at 0 and played). No-Range
+     *  hosts still cannot read cues, so they stay cue-less. */
+    static boolean disableMatroskaCues(boolean live, boolean noRange,
+            long pendingSeekMs) {
+        if (noRange) return true;
+        return !live && pendingSeekMs <= 0;
     }
 
     static float nextSpeed(float speed) {
@@ -800,6 +831,7 @@ final class StartLogic {
     static final int RUNTIME_SAFE_PLAYER = 2;
     static final int RUNTIME_ALT_URL = 3;
     static final int RUNTIME_GIVE_UP = 4;
+    static final int RUNTIME_SPEED_RESET = 5;
 
     /** PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK = 1004. */
     static boolean isRuntimeCheck(int errorCode, String errorCodeName) {
@@ -807,10 +839,16 @@ final class StartLogic {
                 || "ERROR_CODE_FAILED_RUNTIME_CHECK".equals(errorCodeName);
     }
 
-    /** Next materially-different recovery step, in order. */
+    /** Next materially-different recovery step, in order.
+     *  Speed != 1 is tried first on the FULL player at 1.00x:
+     *  plain changed speed AND player together, so it never
+     *  proved which one failed (Ahmed video 2026-12-16). */
     static int runtimeRecoveryStep(boolean decoderFlipDone,
             boolean safePlayerDone, boolean altUrlDone,
-            boolean hasAltUrl) {
+            boolean hasAltUrl, boolean speedSuspect,
+            boolean speedResetDone) {
+        if (speedSuspect && !speedResetDone)
+            return RUNTIME_SPEED_RESET;
         if (!decoderFlipDone) return RUNTIME_FLIP_DECODER;
         if (!safePlayerDone) return RUNTIME_SAFE_PLAYER;
         if (hasAltUrl && !altUrlDone) return RUNTIME_ALT_URL;
@@ -886,6 +924,29 @@ final class StartLogic {
     static boolean hardwareDecoderName(String name) {
         return name != null && name.length() > 0
                 && !softwareVideoDecoder(name, false, true);
+    }
+
+    /** Actual decoder kind for the info line/box (Ahmed: show
+     *  audio + video decoder, hardware/software, player).
+     *  FFmpeg and Google/Android codecs decode in software;
+     *  vendor OMX/C2 codecs (Allwinner, QCOM...) are hardware.
+     *  Unknown/empty stays blank, never guessed. */
+    static String decoderKind(String name) {
+        if (name == null || name.length() == 0) return "";
+        String n = name.toLowerCase(java.util.Locale.US);
+        if (n.contains("ffmpeg") || n.startsWith("omx.google")
+                || n.startsWith("c2.android") || n.contains(".sw."))
+            return "Software";
+        if (n.startsWith("omx.") || n.startsWith("c2."))
+            return "Hardware";
+        return "";
+    }
+
+    /** "OMX.allwinner.video.decoder.avc (Hardware)" for info. */
+    static String decoderLabel(String name) {
+        if (name == null || name.length() == 0) return "—";
+        String kind = decoderKind(name);
+        return kind.length() == 0 ? name : name + " (" + kind + ")";
     }
 
     /** Only absolute http(s) audio links may reach the player: a

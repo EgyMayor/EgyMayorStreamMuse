@@ -264,6 +264,11 @@ public final class LogicTest {
                 && StartLogic.nextSpeed(0.75f) == 1f
                 && StartLogic.nextSpeed(1f) == 1.25f
                 && StartLogic.nextSpeed(1.5f) == 1.75f);
+        check("player always starts 1.00x, menu values only",
+                StartLogic.initialSpeed() == 1f
+                && StartLogic.speedMenuLabel(0.5f).equals("0.50x")
+                && StartLogic.speedMenuLabel(1f).equals("1.00x")
+                && StartLogic.speedMenuLabel(1.5f).equals("1.50x"));
         check("speed nearest slot for stored values",
                 StartLogic.speedIndex(0.5f) == 0
                 && StartLogic.speedIndex(1.0f) == 2
@@ -1141,17 +1146,36 @@ public final class LogicTest {
                 && !StartLogic.isRuntimeCheck(2001,
                         "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED"));
         check("runtime recovery changes something each step, then stops",
-                StartLogic.runtimeRecoveryStep(false, false, false, true)
+                StartLogic.runtimeRecoveryStep(false, false, false, true,
+                        true, false)
+                        == StartLogic.RUNTIME_SPEED_RESET
+                && StartLogic.runtimeRecoveryStep(false, false, false, true,
+                        true, true)
                         == StartLogic.RUNTIME_FLIP_DECODER
-                && StartLogic.runtimeRecoveryStep(true, false, false, true)
+                && StartLogic.runtimeRecoveryStep(false, false, false, true,
+                        false, false)
+                        == StartLogic.RUNTIME_FLIP_DECODER
+                && StartLogic.runtimeRecoveryStep(true, false, false, true,
+                        false, false)
                         == StartLogic.RUNTIME_SAFE_PLAYER
-                && StartLogic.runtimeRecoveryStep(true, true, false, true)
+                && StartLogic.runtimeRecoveryStep(true, true, false, true,
+                        false, false)
                         == StartLogic.RUNTIME_ALT_URL
-                && StartLogic.runtimeRecoveryStep(true, true, true, true)
+                && StartLogic.runtimeRecoveryStep(true, true, true, true,
+                        false, false)
                         == StartLogic.RUNTIME_GIVE_UP
-                && StartLogic.runtimeRecoveryStep(true, true, false, false)
+                && StartLogic.runtimeRecoveryStep(true, true, false, false,
+                        false, false)
                         == StartLogic.RUNTIME_GIVE_UP);
-        check("runtime recovery plain player runs at 1x, stored kept",
+        check("tunneling only at 1.00x, MKV cues kept for resume",
+                StartLogic.tunnelingAllowed(true, 1f)
+                && !StartLogic.tunnelingAllowed(true, 1.5f)
+                && !StartLogic.tunnelingAllowed(false, 1f)
+                && StartLogic.disableMatroskaCues(false, false, 0)
+                && !StartLogic.disableMatroskaCues(false, false, 60000)
+                && StartLogic.disableMatroskaCues(false, true, 60000)
+                && !StartLogic.disableMatroskaCues(true, false, 0));
+        check("runtime recovery plain player runs at 1x, pick kept",
                 StartLogic.effectiveSpeed(1.5f, true) == 1f
                 && StartLogic.effectiveSpeed(1.5f, false) == 1.5f
                 && StartLogic.effectiveSpeed(0.5f, true) == 1f);
@@ -1182,6 +1206,23 @@ public final class LogicTest {
                 && !StartLogic.hardwareDecoderName(
                         "c2.android.avc.decoder")
                 && !StartLogic.hardwareDecoderName(""));
+        check("decoder info label hardware/software actual",
+                "Hardware".equals(StartLogic.decoderKind(
+                        "OMX.allwinner.video.decoder.avc"))
+                && "Software".equals(StartLogic.decoderKind(
+                        "FfmpegAudioRenderer"))
+                && "Software".equals(StartLogic.decoderKind(
+                        "c2.android.aac.decoder"))
+                && "Software".equals(StartLogic.decoderKind(
+                        "OMX.google.aac.decoder"))
+                && "Hardware".equals(StartLogic.decoderKind(
+                        "c2.qti.avc.decoder"))
+                && "".equals(StartLogic.decoderKind(""))
+                && "".equals(StartLogic.decoderKind(null))
+                && "OMX.allwinner.video.decoder.avc (Hardware)"
+                        .equals(StartLogic.decoderLabel(
+                                "OMX.allwinner.video.decoder.avc"))
+                && "—".equals(StartLogic.decoderLabel("")));
         check("quran platform audio first, IPTV keeps decoder setting",
                 !StartLogic.swAudioFor(true, "Software (FFmpeg audio)")
                 && !StartLogic.swAudioFor(true, "Hardware")
