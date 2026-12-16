@@ -916,11 +916,56 @@ final class Ui {
                                     .ENCODING_PCM_16BIT};
                     java.util.ArrayList<Integer> enc =
                             new java.util.ArrayList<>();
-                    for (int e : want)
+                    for (int e : want) {
                         if (e == android.media.AudioFormat
-                                        .ENCODING_PCM_16BIT
-                                || device.supportsEncoding(e))
+                                .ENCODING_PCM_16BIT) {
                             enc.add(e);
+                        } else if (e == android.media.AudioFormat
+                                .ENCODING_E_AC3) {
+                            // HDMI EAC3 claim lied: encoded
+                            // track opened, 4K EAC3 silent,
+                            // PCM tap cannot see encoded
+                            // silence (Ahmed 2026-12-17).
+                            // Claim EAC3 only with verified
+                            // direct playback (API 29+);
+                            // otherwise FFmpeg decodes it to
+                            // PCM stereo, which sounds.
+                            int direct = 0;
+                            if (android.os.Build.VERSION.SDK_INT
+                                    >= 29) {
+                                try {
+                                    direct = android.media
+                                            .AudioManager
+                                            .getDirectPlaybackSupport(
+                                            new android.media
+                                                    .AudioFormat.Builder()
+                                                    .setEncoding(e)
+                                                    .setChannelMask(
+                                                            android.media.AudioFormat
+                                                                    .CHANNEL_OUT_5POINT1)
+                                                    .setSampleRate(48000)
+                                                    .build(),
+                                            new android.media
+                                                    .AudioAttributes.Builder()
+                                                    .setUsage(android.media
+                                                            .AudioAttributes
+                                                            .USAGE_MEDIA)
+                                                    .setContentType(
+                                                            android.media
+                                                                    .AudioAttributes
+                                                                    .CONTENT_TYPE_MOVIE)
+                                                    .build());
+                                } catch (Exception ignored) { }
+                            }
+                            if (StartLogic.eac3PassthroughClaimed(
+                                    device.supportsEncoding(e),
+                                    android.os.Build.VERSION.SDK_INT,
+                                    direct))
+                                enc.add(e);
+                        } else if (device.supportsEncoding(e)) {
+                            enc.add(e);
+                        }
+                    }
                     int[] encodings = new int[enc.size()];
                     for (int i = 0; i < enc.size(); i++)
                         encodings[i] = enc.get(i);
@@ -1193,7 +1238,11 @@ final class Ui {
         if (hit != null) { done.run(hit); return; }
         new Thread(() -> {
             final String out = resolveRedirects(url, ua);
-            synchronized (RESOLVED) {
+            // Never cache the original-URL answer (no redirect
+            // or resolve failure): caching it made every later
+            // resolve retry hit the cache and never re-resolve,
+            // and a cached CDN token outlived its single use.
+            if (!out.equals(url)) synchronized (RESOLVED) {
                 String key = ua + "\n" + url;
                 RESOLVED.put(key, out);
                 RESOLVED_AT.put(key, System.currentTimeMillis());

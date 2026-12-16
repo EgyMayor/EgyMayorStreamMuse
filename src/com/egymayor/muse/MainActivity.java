@@ -840,6 +840,7 @@ public class MainActivity extends Activity {
     private android.media.MediaPlayer previewMp;
     private String previewKey = "";
     private String previewUrl = ""; // actual URL the preview is playing
+    private String previewLastExoUrl = "";
     private int previewPlayerGen;   // invalidates handed-over listener
     private AdaptiveLoadControl previewLoadControl;
     private Item previewItem;
@@ -881,6 +882,8 @@ public class MainActivity extends Activity {
     private boolean previewManifestMalformed; // current form proven bad
     private boolean previewContainerBad; // form bytes unparseable
     private boolean previewResolveNext; // Built-in retry: resolve first
+    private boolean previewResolveDone; // resolved once this channel
+    private String previewResolvedUrl = ""; // one-shot resolved open
     private boolean previewFormBad; // alt form malformed, never again
     private boolean previewReady; // READY but no frame = black suspect
     private long previewStartedAtMs; // old-scene drift anchor
@@ -1004,6 +1007,9 @@ public class MainActivity extends Activity {
             previewContainerBad = false;
             previewFormBad = false;
             previewReady = false;
+            previewResolveNext = false;
+            previewResolveDone = false;
+            previewResolvedUrl = "";
         }
         previewItem = it;
         previewKey = it.key();
@@ -1217,6 +1223,9 @@ public class MainActivity extends Activity {
             previewAudioSuspect = false;
             previewAudioTrackSuspect = false;
             previewHttpCode = 0;
+            previewResolveNext = false;
+            previewResolveDone = false;
+            previewResolvedUrl = "";
             previewVideoW = backMp.getVideoWidth();
             previewVideoH = backMp.getVideoHeight();
             boolean playing = false;
@@ -1228,6 +1237,7 @@ public class MainActivity extends Activity {
             previewLastPosMs = -1;
             previewLastAdvanceAt = System.currentTimeMillis();
             Posters.setPlaybackPaused(true);
+            Learn.setPreviewActive(true);
             try { stampPreviewAnchor(backMp.getCurrentPosition()); }
             catch (Exception ignored) { }
             attachPreviewMpListeners(backMp);
@@ -1287,6 +1297,7 @@ public class MainActivity extends Activity {
         previewLastPosMs = -1;
         previewLastAdvanceAt = System.currentTimeMillis();
         Posters.setPlaybackPaused(true);
+        Learn.setPreviewActive(true);
         if (load != null) load.update(
                 StartLogic.previewBufferDurationsMs(pc),
                 StartLogic.targetBufferBytesFor(pc, 0, true));
@@ -1312,6 +1323,9 @@ public class MainActivity extends Activity {
         previewContainerBad = false;
         previewFormBad = false;
         previewHttpCode = 0;
+        previewResolveNext = false;
+        previewResolveDone = false;
+        previewResolvedUrl = "";
         previewPassthrough = store.settingBool("passthrough", false)
                 && !previewPassthroughOff;
         previewVideoSw = StartLogic.videoSwFor(
@@ -1617,14 +1631,22 @@ public class MainActivity extends Activity {
                                     previewFmt, true));
             // Same as fullscreen: stale redirect token
             // cleared, retry form resolved before opening.
-            if (!previewRendered && previewUrl != null) {
-                Ui.clearResolved(previewUrl,
-                        StartLogic.userAgent(
-                                store.setting("ua",
-                                        "EgyMayorStreamMuse"),
-                                Learn.learnedUa(store,
-                                        Learn.hostOf(previewUrl))));
-                previewResolveNext = true;
+            if (!previewRendered && previewItem != null) {
+                // Cache key is the panel variant URL + UA, not
+                // previewUrl (the resolved CDN URL): clearing
+                // previewUrl left the stale token cached and
+                // every retry reopened it.
+                String raw = url0(previewItem);
+                String ua = StartLogic.userAgent(
+                        store.setting("ua", "EgyMayorStreamMuse"),
+                        Learn.learnedUa(store, Learn.hostOf(raw)));
+                Ui.clearResolved(StartLogic.liveVariant(raw,
+                        store.setting("live_format", "TS only"),
+                        previewFmt), ua);
+                if (previewUrl != null)
+                    Ui.clearResolved(previewUrl, ua);
+                // Resolve once per channel only (see fullscreen).
+                previewResolveNext = !previewResolveDone;
             }
             previewLastError = "Built-in player error "
                     + what + "/" + extra;
@@ -1744,6 +1766,7 @@ public class MainActivity extends Activity {
                     && Learn.manualBufferMs(store) == 0)
                 previewCushionMs = nameTier;
             Posters.setPlaybackPaused(true); // stream first
+            Learn.setPreviewActive(true);
             previewRendered = false;
             previewReady = false;
             // Reused preview player, new channel: decoder names
@@ -1762,6 +1785,17 @@ public class MainActivity extends Activity {
             applyPreviewAspect();
             if (Learn.ENGINE_BUILTIN.equals(engine)) {
                 stopPreviewExo(true); // one player, one connection
+                // MPEG label hangs Built-in loading: TS form.
+                int bf = StartLogic.builtInLiveFmt(raw,
+                        store.setting("live_format", "TS only"),
+                        previewFmt);
+                if (bf != previewFmt) {
+                    previewFmt = bf;
+                    url = StartLogic.liveVariant(raw,
+                            store.setting("live_format", "TS only"),
+                            previewFmt);
+                    previewUrl = url;
+                }
                 if (previewResolveNext
                         && StartLogic.builtInResolveFirst(true,
                                 false, url, true)) {
@@ -1769,18 +1803,24 @@ public class MainActivity extends Activity {
                     // the panel redirect first, same as
                     // fullscreen. Item-guarded re-entry.
                     previewResolveNext = false;
+                    previewResolveDone = true;
                     final Item itF = it;
                     Ui.resolveBuiltInUrl(url, ua, ui, resolved -> {
                         if (previewItem == null
                                 || !previewItem.key()
                                         .equals(itF.key()))
                             return;
+                        previewResolvedUrl = resolved;
                         playPreviewUrl(itF);
                     });
                     return;
                 }
-                String cached = Ui.cachedResolved(url, ua);
-                String openUrl = cached != null ? cached : url;
+                // Direct panel URL first; resolved URL is a
+                // one-shot retry override, never a cached
+                // token reused on fresh preview opens.
+                String openUrl = previewResolvedUrl.length() > 0
+                        ? previewResolvedUrl : url;
+                previewResolvedUrl = "";
                 previewUrl = openUrl;
                 if (previewMp == null)
                     previewMp = new android.media.MediaPlayer();
@@ -1905,19 +1945,24 @@ public class MainActivity extends Activity {
                                     previewCushionMs, 0, true));
                 if (previewSurface != null)
                     previewPlayer.setVideoSurfaceView(previewSurface);
-                // Stop + clear before the new channel, like
+                // Stop + clear before a NEW channel, like
                 // fullscreen zap: reconfiguring the same
                 // hardware decoder in place across formats is
                 // the green/corrupt frame on switching media.
-                try {
-                    previewPlayer.stop();
-                    previewPlayer.clearMediaItems();
-                } catch (Exception ignored) { }
+                // Same channel + same URL retry reuses the
+                // decoder (first-version fast path).
+                if (!url.equals(previewLastExoUrl)) {
+                    try {
+                        previewPlayer.stop();
+                        previewPlayer.clearMediaItems();
+                    } catch (Exception ignored) { }
+                }
                 previewPlayer.setVolume(previewMuted ? 0f : 1f);
                 try { previewPlayer.setPlaybackSpeed(
                         StartLogic.initialSpeed()); }
                 catch (Exception ignored) { }
                 previewPlayer.setMediaSource(src);
+                previewLastExoUrl = url;
                 previewPlayer.prepare();
                 previewPlayer.play();
             }
@@ -2016,6 +2061,7 @@ public class MainActivity extends Activity {
         String lf = store.setting("live_format", "TS only");
         String raw = url0(previewItem);
         if (previewRetries >= StartLogic.MAX_RECONNECTS) {
+            Learn.setPreviewActive(false); // dead: stream idle
             if (previewTitle != null) previewTitle.setText(
                     previewItem.name + "  \u00b7  preview dead after "
                     + StartLogic.MAX_RECONNECTS + " retries"
@@ -2137,7 +2183,10 @@ public class MainActivity extends Activity {
         if (!decoderFallback && !audioFallback
                 && !tunnelingFallback && !skipForm && !previewFormBad
                 && (StartLogic.liveAltAllowed(lf) || rescueForm)) {
-            int nf = rescueForm
+            int nf = Learn.ENGINE_BUILTIN.equals(previewEngine)
+                    ? StartLogic.nextBuiltInLiveFmt(raw, lf,
+                            previewFmt, previewFmtTried)
+                    : rescueForm
                     ? StartLogic.nextRescueFmt(raw, lf,
                             previewFmt, previewFmtTried, true)
                     : StartLogic.nextLiveFmt(raw, lf,
@@ -2208,6 +2257,7 @@ public class MainActivity extends Activity {
         ui.removeCallbacks(previewTimeout);
         ui.removeCallbacks(previewStallCheck);
         Posters.setPlaybackPaused(false);
+        Learn.setPreviewActive(false);
         previewInRebuffer = false;
         previewMpBuffering = false;
         previewRetryPending = false;
@@ -4840,39 +4890,38 @@ public class MainActivity extends Activity {
                                 + " · press Refresh", true);
                 return;
             }
-            // Integrate existing accounts with built-in groups:
-            // if saved server no longer accepts login, find best
-            // group server and switch automatically.
-            for (Account a : claimed) {
+            // First-version fast path: saved server first.
+            // The old code probed EVERY URL of EVERY claimed
+            // account serially here (up to ~109 auth probes)
+            // before any catalogue stage, beside preview/
+            // fullscreen playback: lists and streams waited
+            // behind a probe storm. Now: current server only,
+            // parallel across accounts; a dead current server
+            // still gets the full group rescue immediately.
+            // The full fastest scan for working accounts is
+            // deferred until after the catalogue stages and
+            // until no stream is playing (deferredScan below).
+            final java.util.List<Account> deferredScan =
+                    java.util.Collections.synchronizedList(
+                            new ArrayList<>());
+            runParallelAccounts(claimed, a -> {
                 try {
                     Servers.Group g = Servers.groupFor(this, a);
-                    if (g == null) continue;
+                    if (g == null) return;
                     long curMs = Servers.probe(a.base(), a.user, a.pass);
-                    if (curMs >= 0) store.setSetting(
-                            "resp_" + a.id, String.valueOf(curMs));
-                    // Always test all URLs, then update content
-                    // using fastest (Ahmed). Cached content already
-                    // shown, so no waiting for user.
-                    String best = curMs >= 0 ? a.server : null;
-                    long bestMs = curMs >= 0 ? curMs : Long.MAX_VALUE;
-                    for (String url : g.urls) {
-                        if (url.equals(a.server)) continue;
-                        long ms = Servers.probe(url, a.user, a.pass);
-                        if (ms >= 0 && ms < bestMs) {
-                            bestMs = ms; best = url;
-                        }
-                    }
-                    if (best != null && bestMs != Long.MAX_VALUE)
+                    if (curMs >= 0) {
                         store.setSetting("resp_" + a.id,
-                                String.valueOf(bestMs));
-                    if (best != null && !best.equals(a.server)) {
-                        a.server = best;
-                        store.updateAccount(a);
-                        setProgress(a, "switched to best "
-                                + g.id + " server");
+                                String.valueOf(curMs));
+                        store.setSetting("urlspeed_"
+                                + Integer.toHexString(
+                                        a.server.hashCode()),
+                                String.valueOf(curMs));
+                        if (g.urls.size() > 1) deferredScan.add(a);
+                    } else {
+                        probeFullGroup(a, g, false);
                     }
                 } catch (Exception ignored) { }
-            }
+            });
             publishCurrent(t0, "Updating " + claimed.size()
                     + " server(s)…", true);
             java.util.List<String> errors =
@@ -4985,7 +5034,110 @@ public class MainActivity extends Activity {
                             + " server(s) updated just now"
                     : "Lists ready · failed: "
                             + SearchIndex.join("; ", errors), true);
+            // Deferred fastest scan: lists already updated
+            // from the saved servers; now find the fastest
+            // URL per group for the NEXT refresh/play, only
+            // while no preview/fullscreen stream is playing.
+            if (!deferredScan.isEmpty()
+                    && fullScanRunning.compareAndSet(false, true)) {
+                try {
+                    runParallelAccounts(deferredScan, a -> {
+                        try {
+                            Servers.Group g =
+                                    Servers.groupFor(this, a);
+                            if (g != null)
+                                probeFullGroup(a, g, true);
+                        } catch (Exception ignored) { }
+                    });
+                } finally {
+                    fullScanRunning.set(false);
+                }
+            }
         }, "catalogue").start();
+    }
+
+    private static final java.util.concurrent.atomic.AtomicBoolean
+            fullScanRunning =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
+    /** Run one task per account, parallel across accounts
+     *  (cap 8), waiting for all. Probing only: catalogue
+     *  stages keep their own cap-4 pool. */
+    private void runParallelAccounts(List<Account> list,
+            java.util.function.Consumer<Account> task) {
+        if (list.isEmpty()) return;
+        java.util.concurrent.ExecutorService pool =
+                java.util.concurrent.Executors.newFixedThreadPool(
+                        Math.min(8, Math.max(1, list.size())));
+        java.util.concurrent.CountDownLatch done =
+                new java.util.concurrent.CountDownLatch(list.size());
+        for (Account a : list) {
+            pool.submit(() -> {
+                try { task.accept(a); }
+                finally { done.countDown(); }
+                return null;
+            });
+        }
+        try { done.await(); }
+        catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            pool.shutdown();
+        }
+    }
+
+    /** Probe every URL of one group serially (Ahmed rule:
+     *  serial within a server), switch to the fastest.
+     *  yieldToStream: wait while preview/fullscreen plays
+     *  before each probe (deferred scan); rescue scans for
+     *  a dead current server do not wait. */
+    private void probeFullGroup(Account a, Servers.Group g,
+            boolean yieldToStream) {
+        String best = null;
+        long bestMs = Long.MAX_VALUE;
+        for (String url : g.urls) {
+            if (yieldToStream) {
+                while (!StartLogic.fullScanAllowed(
+                        Learn.previewActive(),
+                        Learn.playbackActive())) {
+                    try { Thread.sleep(1000); }
+                    catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+            }
+            if (!accountExists(a.id)) return;
+            // Rescue scan: current URL just failed, do not
+            // spend another probe timeout on it first.
+            if (!yieldToStream && url.equals(a.server)) continue;
+            long ms = Servers.probe(url, a.user, a.pass);
+            if (ms >= 0) {
+                store.setSetting("urlspeed_"
+                        + Integer.toHexString(url.hashCode()),
+                        String.valueOf(ms));
+                if (ms < bestMs) { bestMs = ms; best = url; }
+            }
+        }
+        if (best != null && bestMs != Long.MAX_VALUE) {
+            store.setSetting("resp_" + a.id,
+                    String.valueOf(bestMs));
+            if (!best.equals(a.server)) {
+                // Deferred scan may have waited while Ahmed
+                // edited/removed this account: never overwrite
+                // a newer edit with this stale copy.
+                Account cur = null;
+                for (Account x : store.accounts())
+                    if (x.id.equals(a.id)) cur = x;
+                if (cur == null || !cur.server.equals(a.server))
+                    return;
+                cur.server = best;
+                a.server = best;
+                store.updateAccount(cur);
+                setProgress(a, "switched to best "
+                        + g.id + " server");
+            }
+        }
     }
 
     private void setProgress(Account a, String state) {

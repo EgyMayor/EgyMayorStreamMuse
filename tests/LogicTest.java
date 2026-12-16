@@ -400,6 +400,19 @@ public final class LogicTest {
                 && StartLogic.autoResumeMs(false, 5350000, 5400000) == 0
                 && StartLogic.autoResumeMs(true, 1800000, 5400000) == 0
                 && StartLogic.autoResumeMs(false, 0, 5400000) == 0);
+        check("resume landed/guard: 0:03 for 12:28 not landed, save blocked",
+                !StartLogic.resumeLanded(3000, 748000)
+                && StartLogic.resumeLanded(746000, 748000)
+                && StartLogic.resumeLanded(800000, 748000)
+                && StartLogic.resumeLanded(0, 0)
+                && StartLogic.resumeSaveBlocked(3000, 748000)
+                && !StartLogic.resumeSaveBlocked(720000, 748000)
+                && !StartLogic.resumeSaveBlocked(3000, 0));
+        check("EAC3 passthrough: HDMI claim alone never enough",
+                !StartLogic.eac3PassthroughClaimed(true, 28, 1)
+                && !StartLogic.eac3PassthroughClaimed(true, 34, 0)
+                && StartLogic.eac3PassthroughClaimed(true, 34, 1)
+                && !StartLogic.eac3PassthroughClaimed(false, 34, 1));
         check("series press: last episode direct, finished -> next, never watched -> list",
                 StartLogic.seriesDirectIndex(2, false, 28) == 2
                 && StartLogic.seriesDirectIndex(2, true, 28) == 3
@@ -614,9 +627,14 @@ public final class LogicTest {
                 && StartLogic.startTimeoutMs(true, 2) == 8000
                 && StartLogic.startTimeoutMs(false, 1) == 20000);
         check("preview/ladder waits short, no silent hang",
-                StartLogic.PREVIEW_DELAY_MS == 80
+                StartLogic.PREVIEW_DELAY_MS == 300
                 && StartLogic.PREVIEW_TIMEOUT_MS == 6000
                 && StartLogic.LADDER_THROTTLE_MS == 300);
+        check("full URL scan never probes beside a stream",
+                StartLogic.fullScanAllowed(false, false)
+                && !StartLogic.fullScanAllowed(true, false)
+                && !StartLogic.fullScanAllowed(false, true)
+                && !StartLogic.fullScanAllowed(true, true));
         check("http timeouts short for live failover",
                 StartLogic.connectTimeoutMs(true) == 3500
                 && StartLogic.readTimeoutMs(true) == 8000
@@ -1591,9 +1609,23 @@ public final class LogicTest {
                 && StartLogic.nextBuiltInVodFmt(
                         "http://h/series/u/p/1.mkv", "TS first", 3,
                         new boolean[]{true, true, true, false}) == -1);
-        check("built-in redirect resolve: vod always, live on retry",
-                StartLogic.builtInResolveFirst(false, false,
+        check("built-in live rescue skips MPEG loading form",
+                StartLogic.nextBuiltInLiveFmt(
+                        "http://h/live/u/p/1.m3u8", "TS first", 0,
+                        new boolean[4]) == 1
+                && StartLogic.nextBuiltInLiveFmt(
+                        "http://h/live/u/p/1.m3u8", "TS first", 1,
+                        new boolean[]{true, false, false, false}) == 3);
+        check("built-in live start MPEG label -> TS form",
+                StartLogic.builtInLiveFmt(
+                        "http://h/live/u/p/1.m3u8", "MPEG first", 0) == 1
+                && StartLogic.builtInLiveFmt(
+                        "http://h/live/u/p/1.m3u8", "TS first", 0) == 0);
+        check("built-in redirect resolve: direct first, retry only",
+                !StartLogic.builtInResolveFirst(false, false,
                         "http://h/movie/u/p/1.mkv", false)
+                && StartLogic.builtInResolveFirst(false, false,
+                        "http://h/movie/u/p/1.mkv", true)
                 && !StartLogic.builtInResolveFirst(true, false,
                         "http://h/live/u/p/1.ts", false)
                 && StartLogic.builtInResolveFirst(true, false,

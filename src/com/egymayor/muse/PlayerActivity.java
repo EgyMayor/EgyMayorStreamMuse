@@ -106,7 +106,8 @@ public class PlayerActivity extends Activity {
     private MediaPlayer mp;
     private SurfaceView surface;
     private boolean surfaceReady, pendingBuiltIn;
-    private boolean builtinResolveNext; // live retry: resolve first
+    private boolean builtinResolveNext; // retry: resolve first
+    private boolean builtinResolveDone; // resolved once this open
     private TextView title, msg, timeCur, timeDur;
     private LinearLayout bar, seekRow, topBar, volWrap, brightWrap, chevCol;
     private LinearLayout audioLine; // one-tap player-switch line
@@ -144,6 +145,7 @@ public class PlayerActivity extends Activity {
     private long zapAt, readyAt, startAt, lastPos, lastAdvanceAt, lastLadderAt;
     private long advancingMs, pendingSeekMs;
     private boolean initialSeekApplied; // resume baked into setMediaItem
+    private long resumeGuardMs; // resume target not yet landed
     private int attemptGen;
 
     // Per-open ladder state (reset on every fresh item, never loops).
@@ -188,6 +190,7 @@ public class PlayerActivity extends Activity {
     private boolean builtSw, builtNoRange, probeInstalled;
     private boolean builtLive, builtQuran, builtSafe, builtVideoSw;
     private boolean builtPassthrough; // audio sink baked in
+    private String lastExoKey = "", lastExoUrl = "";
     private boolean builtCuesOff; // Matroska cue mode baked in extractors
 
     // Silent-audio probe (Media3 only; see class doc).
@@ -1046,6 +1049,7 @@ public class PlayerActivity extends Activity {
         manifestMalformed = false;
         containerBad = false;
         builtinResolveNext = false;
+        builtinResolveDone = false;
         // Plain/safe player is ONLY runtime-recovery step 2, never
         // the default: as default it meant DefaultLoadControl
         // buffering, no FFmpeg (Media3 silent on AC3/EAC3/DTS,
@@ -1099,6 +1103,7 @@ public class PlayerActivity extends Activity {
                 ? 0 : StartLogic.autoResumeMs(live,
                         store.resume(keys.get(idx)),
                         store.duration(keys.get(idx)));
+        resumeGuardMs = pendingSeekMs;
         updateInfoLine(); // clear last item's start time at once
     }
 
@@ -1187,6 +1192,20 @@ public class PlayerActivity extends Activity {
             engine = Learn.ENGINE_BUILTIN; // old Android player
         attemptGen++;
         attemptsThisItem++;
+        // Resume/retry/seek initial position on an invented
+        // TS/MPEG form cannot land: no index, Range ignored,
+        // extractor discards from the start (buffer 0) or
+        // READY at 0:03 for a 12:28 resume (LATM audio =
+        // TS form, Ahmed 2026-12-17). Manual seek already
+        // restarted on the original container; the initial
+        // position bypassed that guard. Every entry now:
+        // open, retry, player switch, both engines.
+        if (!live && !quran && pendingSeekMs > 0
+                && StartLogic.seekNeedsOriginalContainer(
+                        formLive(), quran, urls.get(idx),
+                        store.setting("live_format", "TS only"),
+                        fmtIdx))
+            fmtIdx = 0;
         readyOnce = false;
         renderedFrame = false;
         mpBuffering = false;
@@ -1223,6 +1242,10 @@ public class PlayerActivity extends Activity {
             releaseExo();
             // Learned TS/MPEG form (Media3 played it) is not a
             // platform format: Built-in VOD starts original.
+            if (formLive() && !quran)
+                fmtIdx = StartLogic.builtInLiveFmt(urls.get(idx),
+                        store.setting("live_format", "TS only"),
+                        fmtIdx);
             if (!formLive() && !quran && !StartLogic
                     .builtInVodFormAllowed(
                             store.setting("live_format", "TS only"),
@@ -1271,15 +1294,30 @@ public class PlayerActivity extends Activity {
             // codec; prepare() re-inits it clean for the new
             // format. Same player, same connection rule: the
             // old stream is closed either way on a zap/retry.
-            try {
-                player.stop();
-                player.clearMediaItems();
-            } catch (Exception ignored) { }
+            // First-version fast path: same player + same item
+            // + same URL (stall/error retry, seek restart)
+            // reuses the decoder/AudioTrack. Stop+clear on
+            // every attempt tore both down and re-init raced
+            // the releasing track (AudioTrack init failures,
+            // slow retry). A different item/URL still gets
+            // the clean stop+clear below.
+            String url = currentUrl();
+            boolean reuseDecoder = samePlayer && sameItem
+                    && keys.get(idx).equals(lastExoKey)
+                    && url.equals(lastExoUrl);
+            if (!reuseDecoder) {
+                try {
+                    player.stop();
+                    player.clearMediaItems();
+                } catch (Exception ignored) { }
+            }
             initialSeekApplied = !live && pendingSeekMs > 0;
             if (initialSeekApplied)
-                player.setMediaItem(mediaItemFor(currentUrl()),
+                player.setMediaItem(mediaItemFor(url),
                         pendingSeekMs);
-            else player.setMediaItem(mediaItemFor(currentUrl()));
+            else player.setMediaItem(mediaItemFor(url));
+            lastExoKey = keys.get(idx);
+            lastExoUrl = url;
             player.prepare();
             player.play();
         }
@@ -1505,17 +1543,44 @@ public class PlayerActivity extends Activity {
             }
             if (state == Player.STATE_READY && !readyOnce) {
                 onReadyCommon();
-                // No second seek when resume was the initial
-                // position (that seek was the extra rebuffer),
-                // nor when a pre-ready user seek already queued
-                // this exact target in the player.
-                if (!live && !initialSeekApplied && pendingSeekMs > 0
-                        && player.getDuration() > pendingSeekMs
-                        && Math.abs(player.getCurrentPosition()
-                                - pendingSeekMs) > 1000)
-                    player.seekTo(pendingSeekMs);
-                initialSeekApplied = false;
-                pendingSeekMs = 0;
+                // Verify the resume initial position LANDED.
+                // Unseekable form/container ignored it and
+                // READY reports 0:03 for a 12:28 resume:
+                // clearing pending there lost the resume and
+                // the periodic save overwrote the stored
+                // point (Ahmed 2026-12-17). Not landed: seek
+                // through seekToMs, which restarts the
+                // original container with cues when needed.
+                if (!live && pendingSeekMs > 0
+                        && !StartLogic.resumeLanded(
+                                player.getCurrentPosition(),
+                                pendingSeekMs)) {
+                    long target = pendingSeekMs;
+                    initialSeekApplied = false;
+                    logError("Resume seek",
+                            "initial position ignored, at "
+                                    + fmtTime(player
+                                            .getCurrentPosition())
+                                    + " target " + fmtTime(target));
+                    seekToMs(target);
+                } else {
+                    // No second seek when resume was the
+                    // initial position (that seek was the
+                    // extra rebuffer), nor when a pre-ready
+                    // user seek already queued this target.
+                    if (!live && !initialSeekApplied
+                            && pendingSeekMs > 0
+                            && player.getDuration() > pendingSeekMs
+                            && Math.abs(player.getCurrentPosition()
+                                    - pendingSeekMs) > 1000)
+                        player.seekTo(pendingSeekMs);
+                    if (StartLogic.resumeLanded(
+                            player.getCurrentPosition(),
+                            resumeGuardMs))
+                        resumeGuardMs = 0;
+                    initialSeekApplied = false;
+                    pendingSeekMs = 0;
+                }
                 player.setPlaybackSpeed(StartLogic.effectiveSpeed(speed, runtimeSpeedReset));
                 applyBoost(player.getAudioSessionId());
                 checkAudio();
@@ -2041,9 +2106,15 @@ public class PlayerActivity extends Activity {
             applyAspect();
             onReadyCommon();
             selectLearnedBuiltInTracks();
-            if (!live && pendingSeekMs > 0 && p.getDuration() > pendingSeekMs)
-                try { p.seekTo((int) pendingSeekMs); } catch (Exception ignored) { }
-            pendingSeekMs = 0;
+            if (!live && pendingSeekMs > 0 && p.getDuration() > pendingSeekMs) {
+                // Keep target until onSeekComplete proves it
+                // landed; clearing here lost resume when the
+                // platform seek reset to 0:03.
+                seekPending = true;
+                seekTargetMs = pendingSeekMs;
+                try { p.seekTo((int) pendingSeekMs); }
+                catch (Exception ignored) { }
+            } else pendingSeekMs = 0;
             applyBoost(p.getAudioSessionId());
             if (!userPaused) try { p.start(); } catch (Exception ignored) { }
             setSpeedNow();
@@ -2056,6 +2127,11 @@ public class PlayerActivity extends Activity {
         });
         mp.setOnSeekCompleteListener(p -> {
             if (Learn.ENGINE_BUILTIN.equals(engine)) {
+                long pos = 0;
+                try { pos = p.getCurrentPosition(); }
+                catch (Exception ignored) { }
+                if (StartLogic.resumeLanded(pos, resumeGuardMs))
+                    resumeGuardMs = 0;
                 seekDone();
                 pendingSeekMs = 0;
             }
@@ -2119,7 +2195,11 @@ public class PlayerActivity extends Activity {
                     Ui.clearResolved(
                             variant(urls.get(idx), fmtIdx),
                             UAS[uaIdx]);
-                    builtinResolveNext = true;
+                    // Resolve once per open only: resolved
+                    // attempt failed too -> remaining retries
+                    // direct (new UA/form), never repeat the
+                    // dead resolved URL (-38 trap).
+                    builtinResolveNext = !builtinResolveDone;
                 }
                 // Error before ready on a form worth escaping
                 // (forced stream form, or the VOD original
@@ -2162,6 +2242,7 @@ public class PlayerActivity extends Activity {
             // item guarded: a zap/switch during the resolve
             // must never open the stale stream.
             builtinResolveNext = false;
+            builtinResolveDone = true;
             final int gen = attemptGen, at = idx;
             Ui.resolveBuiltInUrl(url, ua, ui, resolved -> {
                 if (gen != attemptGen || at != idx || gaveUp
@@ -2171,8 +2252,10 @@ public class PlayerActivity extends Activity {
             });
             return;
         }
-        String cached = Ui.cachedResolved(url, ua);
-        openBuiltIn(cached != null ? cached : url, ua);
+        // Direct panel URL first, always: a cached resolved
+        // CDN token may be single-use/expired and killed
+        // Built-in on fresh opens/manual switch.
+        openBuiltIn(url, ua);
     }
 
     private void openBuiltIn(String url, String ua) {
@@ -2193,6 +2276,8 @@ public class PlayerActivity extends Activity {
                     fmtIdx, formLive());
             lastErrorHint = " " + e.getClass().getSimpleName()
                     + ": " + e.getMessage();
+            Ui.clearResolved(variant(urls.get(idx), fmtIdx), ua);
+            builtinResolveNext = !builtinResolveDone;
             ladder("Built-in player could not open the stream", KIND_ERROR);
         }
     }
@@ -2925,7 +3010,11 @@ public class PlayerActivity extends Activity {
         // Built-in VOD rescue (proven-bad form only, like
         // Media3): all forms in list-type order. Ordinary
         // error after ready must not cycle invented forms.
-        int k = rescue && Learn.ENGINE_BUILTIN.equals(engine)
+        int k = Learn.ENGINE_BUILTIN.equals(engine)
+                && formLive() && !quran
+                ? StartLogic.nextBuiltInLiveFmt(urls.get(idx), lf,
+                        fmtIdx, fmtTried)
+                : rescue && Learn.ENGINE_BUILTIN.equals(engine)
                 && !formLive() && !quran
                 ? StartLogic.nextBuiltInVodFmt(urls.get(idx), lf,
                         fmtIdx, fmtTried)
@@ -3241,6 +3330,10 @@ public class PlayerActivity extends Activity {
         if (dur > 0) target = Math.min(target, dur);
         seekPending = true;
         seekTargetMs = target;
+        // Intentional user seek ends resume protection; the
+        // resume-landing retry seeks to the guard target
+        // itself and keeps it until it lands.
+        if (target != resumeGuardMs) resumeGuardMs = 0;
         // Queued target survives a stall ladder: reconnect
         // initial-seeks here, never back to the pre-seek
         // position. Cleared when the seek lands (READY /
@@ -3642,6 +3735,13 @@ public class PlayerActivity extends Activity {
         if (idx == endedIdx) return; // finished: no resurrection
         if (getIntent().getBooleanExtra("noResume", false)) return;
         long pos = curPosMs();
+        // Resume not landed yet (started 0:03 for 12:28):
+        // never overwrite the stored point with the early
+        // position. Landed = guard clears here too.
+        if (StartLogic.resumeSaveBlocked(pos, resumeGuardMs))
+            return;
+        if (StartLogic.resumeLanded(pos, resumeGuardMs))
+            resumeGuardMs = 0;
         // Never wipe a stored resume point because this open failed
         // before reaching a position (pos 0 / not ready yet).
         if (pos <= 0 && !readyOnce) return;

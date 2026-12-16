@@ -334,8 +334,18 @@ final class Learn {
     // buffering cause). Cached lists already show; refresh
     // resumes on return. Never gates the player itself.
     private static volatile boolean playbackActive;
+    private static volatile boolean previewActive;
     static void setPlaybackActive(boolean v) { playbackActive = v; }
     static boolean playbackActive() { return playbackActive; }
+    static void setPreviewActive(boolean v) { previewActive = v; }
+    static boolean previewActive() { return previewActive; }
+    /** Any stream (preview or fullscreen) owns the network:
+     *  full URL scans wait for this to clear. Catalogue stages
+     *  keep the narrower fullscreen-only gate above, so lists
+     *  still update while browsing with preview. */
+    static boolean streamActive() {
+        return playbackActive || previewActive;
+    }
 
     // ---- preview carry-over holder ----------------------------------
     // Main hands a running preview player over; PlayerActivity adopts it

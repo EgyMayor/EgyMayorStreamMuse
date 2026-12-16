@@ -365,6 +365,51 @@ final class StartLogic {
         return -1;
     }
 
+    /** Next Built-in LIVE rescue form, skipping MPEG:
+     *  .mpeg is the same TS bytes with a different label;
+     *  stagefright sniffs by extension and hangs loading
+     *  on it (Ahmed 2026-12-17: Media3 works, Built-in
+     *  MPEG loading, N TS -38 ladder reached MPEG and
+     *  stuck). TS/HLS/bare are the forms Built-in parses. */
+    static int nextBuiltInLiveFmt(String url, String format,
+            int currentFmt, boolean[] tried) {
+        if (tried == null || tried.length < 4) return -1;
+        if (currentFmt >= 0 && currentFmt < 4)
+            tried[currentFmt] = true;
+        String cur = streamVariant(url, format, currentFmt, true);
+        for (int k = 0; k < 4; k++) {
+            String v = streamVariant(url, format, k, true);
+            String base = v;
+            int q = base.indexOf('?');
+            if (q >= 0) base = base.substring(0, q);
+            String low = base.toLowerCase(java.util.Locale.US);
+            if (low.endsWith(".mpeg") || low.endsWith(".mpg")
+                    || v.equals(cur)) {
+                tried[k] = true;
+                continue;
+            }
+            if (!tried[k]) return k;
+        }
+        return -1;
+    }
+
+    /** Built-in live START form: MPEG label hangs loading
+     *  (same TS bytes), start on the TS form instead.
+     *  Media3 keeps the picked MPEG form. */
+    static int builtInLiveFmt(String url, String format, int fmt) {
+        String v = streamVariant(url, format, fmt, true);
+        String base = v;
+        int q = base.indexOf('?');
+        if (q >= 0) base = base.substring(0, q);
+        String low = base.toLowerCase(java.util.Locale.US);
+        if (!low.endsWith(".mpeg") && !low.endsWith(".mpg"))
+            return fmt;
+        String[] exts = liveFormExts(format, true);
+        for (int i = 0; i < exts.length; i++)
+            if (".ts".equals(exts[i])) return i;
+        return fmt;
+    }
+
     /** Resolve panel redirects ourselves before Built-in
      *  opens the stream. Media3 follows cross-protocol
      *  redirects (allowCrossProtocolRedirects) with our
@@ -373,17 +418,24 @@ final class StartLogic {
      *  UA and vendor builds die -38/0 on the http->https
      *  CDN redirect Xtream panels answer VOD with, on
      *  EVERY form (Ahmed 2026-12-17: Built-in cannot play
-     *  anything, Media3 plays the same movie). VOD always
-     *  resolves first; live keeps the fast direct start
-     *  (proven, zap <1s) and resolves on the retry after
-     *  a pre-ready failure. Quran never (Media3 only). */
+     *  anything, Media3 plays the same movie). But resolving
+     *  FIRST broke Built-in whole-app (Ahmed 2026-12-17,
+     *  -38 TS on N): the Range probe can consume the
+     *  1-connection slot / single-use CDN token, so the
+     *  platform player then opens a dead resolved URL.
+     *  Direct panel URL first everywhere (first-version
+     *  fast path, zap <1s); resolve ONLY on the retry after
+     *  a pre-ready failure, and only once per open: if the
+     *  resolved attempt also fails, remaining retries go
+     *  direct again (new UA/form), never repeat the dead
+     *  resolved URL. Quran never (Media3 only). */
     static boolean builtInResolveFirst(boolean formLive,
             boolean quran, String url, boolean resolveNext) {
         if (quran || url == null) return false;
         String u = url.toLowerCase(java.util.Locale.US);
         if (!u.startsWith("http://") && !u.startsWith("https://"))
             return false;
-        return !formLive || resolveNext;
+        return resolveNext;
     }
 
     /** HTTP redirect status the resolver follows manually
@@ -687,6 +739,39 @@ final class StartLogic {
             long durMs) {
         if (live || resumeMs <= 10_000) return 0;
         return resumeSeekMs(resumeMs, durMs);
+    }
+
+    /** Resume initial position actually landed. An unseekable
+     *  form (TS/LATM movie form, cue-less container) ignores
+     *  the initial position and READY reports ~0:03 for a
+     *  12:28 resume (Ahmed 2026-12-17, Continue starts 0:03,
+     *  buffer 0 while loading). Clearing pendingSeek there
+     *  lost the resume, and the periodic save then overwrote
+     *  the stored point with the early position. Landing =
+     *  within 5 s below the target (sync-frame tolerance is
+     *  2 s) or anywhere past it. */
+    static boolean resumeLanded(long posMs, long targetMs) {
+        return targetMs <= 0 || posMs >= targetMs - 5_000;
+    }
+
+    /** While a resume target has not landed, an early
+     *  position must never overwrite the stored point.
+     *  A user seek clears the guard (intentional restart). */
+    static boolean resumeSaveBlocked(long posMs, long guardMs) {
+        return guardMs > 0 && posMs < guardMs - 60_000;
+    }
+
+    /** EAC3 passthrough claimed only when direct playback is
+     *  verified. HDMI advertisement alone lied: TV reported
+     *  EAC3, sink opened the encoded track, 4K EAC3 played
+     *  silent (Ahmed 2026-12-17) and the PCM tap cannot see
+     *  encoded silence. API 29+ AudioManager direct-playback
+     *  support is the proof; below that EAC3 decodes to PCM
+     *  stereo (FFmpeg), which always sounds. AC3/DTS keep
+     *  the HDMI claim (proven on his box). */
+    static boolean eac3PassthroughClaimed(boolean deviceReports,
+            int sdkInt, int directSupport) {
+        return deviceReports && sdkInt >= 29 && directSupport != 0;
     }
 
     /** Series press (Ahmed 2026-12-16): play the last episode
@@ -2185,10 +2270,23 @@ final class StartLogic {
      *  retries only add silent buffering and multiply attempts. */
     static int loadRetryCount(boolean live) { return 0; }
 
-    /** Preview debounce: warm the focused channel almost at once,
-     *  still enough to skip channels flashed past while scrolling.
-     *  A press never waits for this (it starts preview directly). */
-    static final int PREVIEW_DELAY_MS = 80;
+    /** Preview debounce: first version had no preview churn at
+     *  all and direct play was fast. 80 ms started a stream +
+     *  decoder for nearly every channel flashed past while
+     *  browsing (connection churn on 1-connection accounts).
+     *  300 ms still warms the settled channel fast; a press
+     *  never waits for this (it starts preview directly). */
+    static final int PREVIEW_DELAY_MS = 300;
+
+    /** Full all-URL speed scan is background work: it must
+     *  never probe beside a playing preview/fullscreen stream
+     *  (auth probes can consume/kick a 1-connection slot and
+     *  steal bandwidth). Current-server rescue probing and
+     *  catalogue stages are not gated by this. */
+    static boolean fullScanAllowed(boolean previewActive,
+            boolean fullscreenActive) {
+        return !previewActive && !fullscreenActive;
+    }
 
     /** Preview stall after first frame: position frozen this
      *  long while playing/buffering = hung connection, reconnect
