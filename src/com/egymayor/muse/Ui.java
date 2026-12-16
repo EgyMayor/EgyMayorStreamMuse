@@ -436,6 +436,76 @@ final class Ui {
         return b;
     }
 
+    /** HTTP status behind a Media3 error (403/404/511...),
+     *  0 = not HTTP. Shared: fullscreen ladder and preview
+     *  retry both need the code (auth/limit waits longer). */
+    static int httpCodeOf(
+            androidx.media3.common.PlaybackException e) {
+        Throwable c = e;
+        int depth = 0;
+        while (c != null && depth++ < 6) {
+            if (c instanceof androidx.media3.datasource
+                    .HttpDataSource.InvalidResponseCodeException)
+                return ((androidx.media3.datasource
+                        .HttpDataSource
+                        .InvalidResponseCodeException) c)
+                        .responseCode;
+            c = c.getCause();
+        }
+        return 0;
+    }
+
+    /** One Built-in setup for preview AND fullscreen (Ahmed:
+     *  "Why preview and build in are not the same"): preview
+     *  created its MediaPlayer bare, fullscreen set media/movie
+     *  audio attributes, and a preview player carried into
+     *  fullscreen kept the bare setup. Call after reset(),
+     *  before setDataSource/prepareAsync, on every start. */
+    static void configureBuiltIn(android.media.MediaPlayer mp) {
+        if (mp == null) return;
+        try {
+            mp.setAudioAttributes(
+                    new android.media.AudioAttributes.Builder()
+                            .setUsage(android.media.AudioAttributes
+                                    .USAGE_MEDIA)
+                            .setContentType(android.media
+                                    .AudioAttributes
+                                    .CONTENT_TYPE_MOVIE)
+                            .build());
+        } catch (Exception ignored) { }
+    }
+
+    /** Learned/preferred audio + subtitle track selection,
+     *  shared by preview and fullscreen: fullscreen selected
+     *  them on prepared, preview never did, so preview could
+     *  play a different (or silent) audio track than the same
+     *  channel in fullscreen. */
+    static void selectBuiltInTracks(android.media.MediaPlayer mp,
+            String audioLang, String textLang) {
+        if (mp == null) return;
+        try {
+            android.media.MediaPlayer.TrackInfo[] infos =
+                    mp.getTrackInfo();
+            for (int i = 0; i < infos.length; i++) {
+                String lang = infos[i].getLanguage();
+                if (lang == null) continue;
+                int type = infos[i].getTrackType();
+                if (type == android.media.MediaPlayer.TrackInfo
+                        .MEDIA_TRACK_TYPE_AUDIO
+                        && audioLang != null
+                        && lang.equalsIgnoreCase(audioLang))
+                    mp.selectTrack(i);
+                else if ((type == android.media.MediaPlayer
+                        .TrackInfo.MEDIA_TRACK_TYPE_SUBTITLE
+                        || type == android.media.MediaPlayer
+                        .TrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT)
+                        && textLang != null
+                        && lang.equalsIgnoreCase(textLang))
+                    mp.selectTrack(i);
+            }
+        } catch (Exception ignored) { }
+    }
+
     /**
      * Built-in (platform MediaPlayer) silent-audio check, shared
      * by fullscreen and preview. Returns the one-tap line text

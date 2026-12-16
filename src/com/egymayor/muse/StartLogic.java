@@ -170,6 +170,24 @@ final class StartLogic {
         return !userPaused && !gaveUp && reconnects < MAX_RECONNECTS;
     }
 
+    /** HTTP auth/limit refusals (401/403/429/511): form flip is
+     *  wasted, UA rotation + waiting for the connection slot to
+     *  release is the real try. 404 keeps form-first. */
+    static boolean httpAuthOrLimit(int code) {
+        return code == 401 || code == 403 || code == 429
+                || code == 511;
+    }
+
+    /** Retry delay: normal backoff, but auth/limit refusals wait
+     *  at least 3s so the server releases the old connection
+     *  slot (1-connection accounts refused every instant retry
+     *  and looked like it never tried). */
+    static long retryDelayMs(int httpCode, int attempt,
+            long jitterSeed) {
+        long d = reconnectDelayMs(attempt, jitterSeed);
+        return httpAuthOrLimit(httpCode) ? Math.max(d, 3000) : d;
+    }
+
     /** Transient failures must not mark a channel dead. */
     static boolean isTransientWhy(String why) {
         if (why == null) return true;

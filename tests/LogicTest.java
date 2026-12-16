@@ -349,6 +349,15 @@ public final class LogicTest {
                 && !StartLogic.shouldReconnect(4, false, false)
                 && !StartLogic.shouldReconnect(0, true, false)
                 && !StartLogic.shouldReconnect(0, false, true));
+        check("http auth/limit waits slot release, 404 form first",
+                StartLogic.httpAuthOrLimit(403)
+                && StartLogic.httpAuthOrLimit(511)
+                && StartLogic.httpAuthOrLimit(429)
+                && !StartLogic.httpAuthOrLimit(404)
+                && !StartLogic.httpAuthOrLimit(0)
+                && StartLogic.retryDelayMs(403, 1, 0) >= 3000
+                && StartLogic.retryDelayMs(404, 1, 0) == 500
+                && StartLogic.retryDelayMs(0, 2, 0) == 1500);
         check("transient why never marks dead",
                 StartLogic.isTransientWhy("network connection failed")
                 && StartLogic.isTransientWhy("stream ended")

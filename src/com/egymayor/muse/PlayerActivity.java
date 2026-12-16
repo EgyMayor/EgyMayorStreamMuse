@@ -178,6 +178,7 @@ public class PlayerActivity extends Activity {
     private String digitBuf = "";
     private boolean resumed = true, mpBuffering;
     private String lastErrorHint = "";
+    private int lastHttpCode; // 403/404/511... 0 = not HTTP
     private boolean scrubbing;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -392,6 +393,7 @@ public class PlayerActivity extends Activity {
             catch (Exception ignored) { /* still preparing */ }
         }
         try { mp.setVolume(1f, 1f); } catch (Exception ignored) { }
+        if (playing) selectLearnedBuiltInTracks();
         setSpeedNow();
         if (playing) checkBuiltInAudio(); // silent in preview too
         applyQualityCushion(); // tier record only: Built-in buffer
@@ -832,6 +834,7 @@ public class PlayerActivity extends Activity {
         // retries. Fresh items start on the full player.
         safePlayer = false;
         gaveUp = userPaused = false;
+        lastHttpCode = 0; lastErrorHint = "";
         uaRotations = reconnects = stallCount = 0;
         for (int k = 0; k < fmtTried.length; k++) fmtTried[k] = false;
         int learnedFmt = Learn.learnedFmt(store, keys.get(idx));
@@ -1071,6 +1074,7 @@ public class PlayerActivity extends Activity {
 
     private void onReadyCommon() {
         readyOnce = true;
+        lastHttpCode = 0;
         readyAt = System.currentTimeMillis();
         long ms = (System.nanoTime() - zapAt) / 1_000_000;
         readyMs = ms;
@@ -1146,8 +1150,10 @@ public class PlayerActivity extends Activity {
             if (state == Player.STATE_ENDED && !gaveUp) onEnded(false);
         }
         @Override public void onPlayerError(PlaybackException e) {
-            if (Learn.ENGINE_BUILTIN.equals(engine) || gaveUp) return;
+            if (Learn.ENGINE_BUILTIN.equals(engine) || gaveUp
+                    || reconnectPending) return;
             lastErrorHint = causeText(e);
+            lastHttpCode = httpCodeOf(e);
             // Cause class/message into breadcrumbs (sanitized there:
             // no URLs/secrets) so Ahmed's bug-report photo/share
             // finally says WHY, not only the error code name.
@@ -1199,9 +1205,20 @@ public class PlayerActivity extends Activity {
         return sb.toString();
     }
 
+    private static int httpCodeOf(PlaybackException e) {
+        return Ui.httpCodeOf(e); // shared with preview
+    }
+
     private static String describe(PlaybackException e) {
         switch (e.errorCode) {
-            case PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS: return "server refused the stream (HTTP error)";
+            case PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS: {
+                int code = httpCodeOf(e);
+                return "server refused the stream (HTTP "
+                        + (code > 0 ? code : "error") + ")"
+                        + (StartLogic.httpAuthOrLimit(code)
+                            ? " — login, player name or connection"
+                              + " limit" : "");
+            }
             case PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED: return "network connection failed";
             case PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT: return "network timed out";
             case PlaybackException.ERROR_CODE_DECODER_INIT_FAILED: return "decoder could not start";
@@ -1476,10 +1493,7 @@ public class PlayerActivity extends Activity {
     private void ensureMp() {
         if (mp != null) return;
         mp = new MediaPlayer();
-        mp.setAudioAttributes(new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
-                .build());
+        Ui.configureBuiltIn(mp); // same setup as preview
         attachMpListeners();
     }
 
@@ -1530,7 +1544,8 @@ public class PlayerActivity extends Activity {
             return true;
         });
         mp.setOnErrorListener((p, what, extra) -> {
-            if (!Learn.ENGINE_BUILTIN.equals(engine) || gaveUp)
+            if (!Learn.ENGINE_BUILTIN.equals(engine) || gaveUp
+                    || reconnectPending)
                 return true;
             if (quran) {
                 // Unreachable by construction (Quran is Media3 only);
@@ -1539,7 +1554,7 @@ public class PlayerActivity extends Activity {
                 engine = Learn.ENGINE_MEDIA3;
                 msg.setText("Quran plays on Media3 — retry "
                         + reconnects + "/" + StartLogic.MAX_RECONNECTS + "…");
-                startEngine();
+                scheduleRetryStart(true); // counted: backoff too
             } else ladder("Built-in player error " + what + "/"
                     + extra, KIND_ERROR);
             return true;
@@ -1559,6 +1574,7 @@ public class PlayerActivity extends Activity {
         ensureMp();
         try {
             mp.reset();
+            Ui.configureBuiltIn(mp);
             mp.setSurface(surface.getHolder().getSurface());
             Map<String, String> headers = new HashMap<>();
             headers.put("User-Agent", UAS[uaIdx]);
@@ -1621,21 +1637,7 @@ public class PlayerActivity extends Activity {
     }
 
     private void selectLearnedBuiltInTracks() {
-        try {
-            MediaPlayer.TrackInfo[] infos = mp.getTrackInfo();
-            for (int i = 0; i < infos.length; i++) {
-                String lang = infos[i].getLanguage();
-                if (lang == null) continue;
-                int type = infos[i].getTrackType();
-                if (type == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO
-                        && lang.equalsIgnoreCase(curAudioLang))
-                    mp.selectTrack(i);
-                else if ((type == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_SUBTITLE
-                        || type == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT)
-                        && lang.equalsIgnoreCase(curTextLang))
-                    mp.selectTrack(i);
-            }
-        } catch (Exception ignored) { }
+        Ui.selectBuiltInTracks(mp, curAudioLang, curTextLang);
     }
 
     // ------------------------------------------------------------------
@@ -1707,8 +1709,35 @@ public class PlayerActivity extends Activity {
         return true;
     }
 
+    /** Every counted retry waits its backoff before restarting:
+     *  instant form/UA restarts hit a server still holding the
+     *  old connection slot, refused again in <1s, and burned
+     *  all 3 retries looking like it never tried. HTTP/auth
+     *  retries also stop the player first to release the slot.
+     *  reconnectPending blocks duplicate error/watchdog claims
+     *  for the same failure while waiting. */
+    private void scheduleRetryStart(boolean releaseConnection) {
+        if (releaseConnection) {
+            if (player != null) player.stop();
+            stopBuiltIn();
+        }
+        long delay = StartLogic.retryDelayMs(lastHttpCode,
+                reconnects, System.nanoTime());
+        reconnectPending = true;
+        final int gen = attemptGen, at = idx;
+        ui.postDelayed(() -> {
+            if (gen != attemptGen || at != idx) return;
+            // Stale runnable (manual/network/external restart
+            // superseded this retry): clearing the flag here
+            // would unguard a NEWER retry still in backoff and
+            // let watchdog/error claim a duplicate.
+            if (!gaveUp && !userPaused) startEngine();
+            else reconnectPending = false;
+        }, delay);
+    }
+
     private void ladder(String why, int kind) {
-        if (gaveUp) return;
+        if (gaveUp || reconnectPending) return;
         long now = System.currentTimeMillis();
         if (now - lastLadderAt < StartLogic.LADDER_THROTTLE_MS) {
             // Never drop silently: retry after the throttle window.
@@ -1731,7 +1760,7 @@ public class PlayerActivity extends Activity {
             Learn.rememberNoRange(store, host);
             if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
             msg.setText("Server does not support seeking (no Range) — retry " + reconnects + "/" + StartLogic.MAX_RECONNECTS + " in safe mode…");
-            startEngine();
+            scheduleRetryStart(kind != KIND_SILENT);
             return;
         }
         if (kind == KIND_RUNTIME) {
@@ -1749,7 +1778,7 @@ public class PlayerActivity extends Activity {
                 msg.setText("Player internal error — trying the "
                         + (swAudio ? "software (FFmpeg)" : "hardware")
                         + " audio decoder…");
-                startEngine();
+                scheduleRetryStart(kind != KIND_SILENT);
             } else if (step == StartLogic.RUNTIME_SAFE_PLAYER) {
                 if (!claimRetry(cleanWhy)) return;
                 safePlayerDone = true;
@@ -1760,13 +1789,13 @@ public class PlayerActivity extends Activity {
                 runtimeSpeedReset = speed != 1f;
                 msg.setText("Player internal error — trying the "
                         + "plain player at 1.00x…");
-                startEngine();
+                scheduleRetryStart(kind != KIND_SILENT);
             } else if (step == StartLogic.RUNTIME_ALT_URL) {
                 if (!claimRetry(cleanWhy)) return;
                 altUrlDone = true;
                 msg.setText("Player internal error — trying the "
                         + "other audio quality link…");
-                startEngine();
+                scheduleRetryStart(kind != KIND_SILENT);
             } else {
                 // Recovery steps done: spend any remaining retry
                 // budget reconnecting same engine before dead.
@@ -1785,7 +1814,7 @@ public class PlayerActivity extends Activity {
                         + StartLogic.MAX_RECONNECTS + ", trying the "
                         + (swAudio ? "software (FFmpeg)" : "hardware")
                         + " audio decoder…");
-                startEngine();
+                scheduleRetryStart(kind != KIND_SILENT);
                 return;
             }
             // Flip already tried: remaining retries reconnect the
@@ -1817,11 +1846,15 @@ public class PlayerActivity extends Activity {
             return;
         }
         // ERROR / ENDED: form → UA → reconnect same engine → dead.
+        // HTTP auth/limit (401/403/429/511) reverses the first
+        // steps: UA rotation first, form flip is wasted there.
+        if (StartLogic.httpAuthOrLimit(lastHttpCode)
+                && tryUaRotation(cleanWhy)) return;
         if (live && nextFmt()) {
             if (!claimRetry(cleanWhy)) return;
             msg.setText("Retry " + reconnects + "/" + StartLogic.MAX_RECONNECTS
                     + ": trying " + formLabel() + " (" + shortWhy(cleanWhy) + ")…");
-            startEngine();
+            scheduleRetryStart(kind != KIND_SILENT);
             return;
         }
         if (!live && !vodAltDone && !variant(urls.get(idx), 1).equals(urls.get(idx))) {
@@ -1832,23 +1865,31 @@ public class PlayerActivity extends Activity {
             msg.setText("Retry " + reconnects + "/" + StartLogic.MAX_RECONNECTS
                     + ": trying alternate form " + formLabel()
                     + " (" + shortWhy(cleanWhy) + ")…");
-            startEngine();
+            scheduleRetryStart(kind != KIND_SILENT);
             return;
         }
-        if (uaRotations < 2) {
-            if (!claimRetry(cleanWhy)) return;
-            uaRotations++;
-            uaIdx = (uaIdx + 1) % UAS.length;
-            for (int k = 0; k < fmtTried.length; k++) fmtTried[k] = false;
-            int learnedFmt = Learn.learnedFmt(store, keys.get(idx));
-            fmtIdx = live && learnedFmt >= 0 && learnedFmt <= 2 ? learnedFmt : 0;
-            vodAltDone = false;
-            if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
-            msg.setText("Retry " + reconnects + "/" + StartLogic.MAX_RECONNECTS + ": trying another player name (" + shortWhy(cleanWhy) + ")…");
-            startEngine();
-            return;
-        }
+        if (tryUaRotation(cleanWhy)) return;
         reconnect(shortWhy(cleanWhy));
+    }
+
+    /** One counted retry with the next player name (UA). The
+     *  player rebuilds on UA change (builtUa fingerprint), so
+     *  the new name really goes on the wire. */
+    private boolean tryUaRotation(String cleanWhy) {
+        if (uaRotations >= 2) return false;
+        if (!claimRetry(cleanWhy)) return true; // dead shown
+        uaRotations++;
+        uaIdx = (uaIdx + 1) % UAS.length;
+        for (int k = 0; k < fmtTried.length; k++) fmtTried[k] = false;
+        int learnedFmt = Learn.learnedFmt(store, keys.get(idx));
+        fmtIdx = live && learnedFmt >= 0 && learnedFmt <= 2 ? learnedFmt : 0;
+        vodAltDone = false;
+        if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
+        msg.setText("Retry " + reconnects + "/" + StartLogic.MAX_RECONNECTS
+                + ": trying another player name " + UAS[uaIdx]
+                + " (" + shortWhy(cleanWhy) + ")…");
+        scheduleRetryStart(true);
+        return true;
     }
 
     private static String shortWhy(String why) {
@@ -1885,19 +1926,13 @@ public class PlayerActivity extends Activity {
         // Quran surah resume at the same position, same item.
         pendingSeekMs = StartLogic.reconnectResumeMs(live, curPosMs(),
                 pendingSeekMs);
-        long delay = StartLogic.reconnectDelayMs(reconnects,
-                System.nanoTime());
+        long delay = StartLogic.retryDelayMs(lastHttpCode,
+                reconnects, System.nanoTime());
         msg.setText("Reconnecting… attempt " + reconnects + "/"
                 + StartLogic.MAX_RECONNECTS + " in "
                 + Math.max(1, delay / 1000) + "s (" + shortWhy(why) + ")");
         showBar();
-        reconnectPending = true;
-        final int gen = attemptGen, at = idx;
-        ui.postDelayed(() -> {
-            // Stop on user zap/back/pause: gen/idx guard + pause check.
-            if (!gaveUp && !userPaused && gen == attemptGen && at == idx)
-                startEngine();
-        }, delay);
+        scheduleRetryStart(true);
     }
 
     private void exhausted(String why) {
@@ -1962,6 +1997,10 @@ public class PlayerActivity extends Activity {
         lastPos = pos;
 
         if (userPaused) return;
+        // Counted retry waiting out backoff: watchdog must not
+        // claim another retry for the same failure (stall /
+        // start-timeout / no-picture during the wait).
+        if (reconnectPending) { lastAdvanceAt = now; return; }
 
         // Automatic buffer tuning while playing (every ~5s): shrink
         // after long clean playback with plenty ahead; adjust for
@@ -2927,6 +2966,21 @@ public class PlayerActivity extends Activity {
                 String id = catIds.get(entry);
                 selCatId[0] = id;
                 selIsCurrentCat[0] = false;
+                // Mouse/touch pick does not move list selection:
+                // stale selected row kept the highlight and D-pad
+                // continued from the old category (tab pattern).
+                // Sync only when the picked row is visible, so
+                // scroll never jumps.
+                int at = catShown.indexOf(entry);
+                if (at >= 0
+                        && catList.getSelectedItemPosition() != at) {
+                    android.view.View child = catList.getChildAt(
+                            at - catList.getFirstVisiblePosition());
+                    if (child != null)
+                        catList.setSelectionFromTop(at,
+                                child.getTop()
+                                        - catList.getPaddingTop());
+                }
                 if (id == null) { // All = the list we came from
                     dUrls.clear(); dUrls.addAll(urls);
                     dNames.clear(); dNames.addAll(names);

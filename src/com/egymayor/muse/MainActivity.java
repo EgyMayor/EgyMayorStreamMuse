@@ -504,7 +504,8 @@ public class MainActivity extends Activity {
                 showHome(false);
                 if (pt != tab && pt >= 0 && pt <= 2) {
                     tab = pt; selCat = null; selSpecial = 0;
-                    paintTabs(); updateSearchHints();
+                    paintTabs(); focusSelectedTabIfTabFocused();
+                    updateSearchHints();
                     refreshCats(); refreshItems();
                 }
             }
@@ -568,7 +569,8 @@ public class MainActivity extends Activity {
                     // Movies/Series.
                     lastBackAt = 0;
                     tab = 0; selCat = null; selSpecial = 0;
-                    paintTabs(); updateSearchHints();
+                    paintTabs(); focusSelectedTabIfTabFocused();
+                    updateSearchHints();
                     refreshCats(); refreshItems();
                     return;
                 }
@@ -848,6 +850,9 @@ public class MainActivity extends Activity {
     private boolean previewRendered; // a frame actually showed
     private int previewVideoW, previewVideoH;
     private int previewRetries;
+    private boolean previewRetryPending; // counted retry in backoff
+    private int previewRetryGen; // stale retry runnable guard
+    private int previewHttpCode; // Media3 HTTP status, 0 = none
     private int previewAttempt;
     private String previewEngine = ""; // engine actually previewing
     private int previewMpGen; // invalidates stale Built-in callbacks
@@ -903,6 +908,7 @@ public class MainActivity extends Activity {
                 || previewBox == null) return;
         if (!it.key().equals(previewKey)) {
             previewRetries = 0;
+            previewHttpCode = 0;
             previewEngine = "";
         }
         previewItem = it;
@@ -960,6 +966,7 @@ public class MainActivity extends Activity {
                     androidx.media3.common.PlaybackException e) {
                 if (gen != previewPlayerGen || previewPlayer == null)
                     return;
+                previewHttpCode = Ui.httpCodeOf(e);
                 ui.removeCallbacks(previewTimeout);
                 previewFailed();
             }
@@ -1012,6 +1019,7 @@ public class MainActivity extends Activity {
             try { stampPreviewAnchor(backMp.getCurrentPosition()); }
             catch (Exception ignored) { }
             attachPreviewMpListeners(backMp);
+            selectPreviewBuiltInTracks(backMp);
             updatePreviewColumn();
             if (previewTitle != null) previewTitle.setText(
                     it.name + "  \u00b7  preview"
@@ -1236,8 +1244,25 @@ public class MainActivity extends Activity {
         if (android.os.Build.VERSION.SDK_INT < 23) return;
         try {
             float s = Float.parseFloat(store.setting("speed", "1.0"));
-            mp.setPlaybackParams(mp.getPlaybackParams().setSpeed(s));
+            mp.setPlaybackParams(
+                    new android.media.PlaybackParams()
+                            .setSpeed(s).setPitch(1f));
         } catch (Exception ignored) { }
+    }
+
+    /** Same learned/preferred tracks fullscreen selects. */
+    private void selectPreviewBuiltInTracks(
+            android.media.MediaPlayer mp) {
+        String tracks = previewItem == null ? ""
+                : Learn.learnedTracks(store, previewItem.key());
+        String[] parts = tracks.split("\\|", -1);
+        Ui.selectBuiltInTracks(mp,
+                parts.length > 0 && parts[0].length() > 0
+                        ? parts[0]
+                        : store.setting("audio_lang", "ar"),
+                parts.length > 1 && parts[1].length() > 0
+                        ? parts[1]
+                        : store.setting("text_lang", "ar"));
     }
 
     /** Built-in preview listeners, generation-guarded so a stopped
@@ -1253,6 +1278,7 @@ public class MainActivity extends Activity {
             float v = previewMuted ? 0f : 1f;
             try { p.setVolume(v, v); } catch (Exception ignored) { }
             applyPreviewMpSpeed(p);
+            selectPreviewBuiltInTracks(p);
             try { p.start(); } catch (Exception ignored) { }
             checkPreviewBuiltInAudio();
         });
@@ -1365,6 +1391,7 @@ public class MainActivity extends Activity {
                     previewMp = new android.media.MediaPlayer();
                 attachPreviewMpListeners(previewMp);
                 previewMp.reset();
+                Ui.configureBuiltIn(previewMp);
                 if (previewSurface != null)
                     previewMp.setSurface(
                             previewSurface.getHolder().getSurface());
@@ -1512,6 +1539,10 @@ public class MainActivity extends Activity {
 
     private void previewFailed() {
         hidePreviewAudioLine();
+        // Duplicate error/timeout for the same failure must not
+        // burn another of the 3 retries while one is in backoff.
+        if (previewRetryPending) return;
+        ui.removeCallbacks(previewTimeout);
         if (previewItem == null
                 || !previewItem.key().equals(previewKey)) return;
         String lf = store.setting("live_format", "TS only");
@@ -1520,36 +1551,45 @@ public class MainActivity extends Activity {
             if (previewTitle != null) previewTitle.setText(
                     previewItem.name + "  \u00b7  preview dead after "
                     + StartLogic.MAX_RECONNECTS + " retries"
+                    + (previewHttpCode > 0
+                        ? " (HTTP " + previewHttpCode + ")" : "")
                     + "  \u00b7  OK for fullscreen");
             return;
         }
+        // TS first / M3U first: first retry tries the other
+        // form, same engine (only means only: never here).
+        // Later retries reconnect the same form/engine.
         if (previewFmt == 0 && StartLogic.liveAltAllowed(lf)
                 && !StartLogic.liveVariant(raw, lf, 1)
-                        .equals(StartLogic.liveVariant(raw, lf, 0))) {
-            // TS first / M3U first: try the other form, same engine.
-            // TS only / M3U only never reach here: only means only.
-            // Counts as one of the 3 retries.
-            previewRetries++;
+                        .equals(StartLogic.liveVariant(raw, lf, 0)))
             previewFmt = 1;
-            if (previewTitle != null) previewTitle.setText(
-                    previewItem.name + "  \u00b7  preview retry "
-                    + previewRetries + "/" + StartLogic.MAX_RECONNECTS
-                    + "\u2026");
-            playPreviewUrl(previewItem);
-        } else {
-            // Reconnect SAME preview player; no engine switch.
-            previewRetries++;
-            Item it = previewItem;
-            if (previewTitle != null) previewTitle.setText(
-                    it.name + "  \u00b7  preview retry " + previewRetries
-                    + "/" + StartLogic.MAX_RECONNECTS + "\u2026");
-            ui.postDelayed(() -> {
-                if (it.key().equals(previewKey)
-                        && screen == SCR_HOME && tab == 0)
-                    playPreviewUrl(it);
-            }, StartLogic.reconnectDelayMs(
-                    previewRetries, System.nanoTime()));
-        }
+        previewRetries++;
+        Item it = previewItem;
+        if (previewTitle != null) previewTitle.setText(
+                it.name + "  \u00b7  preview retry "
+                + previewRetries + "/" + StartLogic.MAX_RECONNECTS
+                + (previewHttpCode > 0
+                    ? " (HTTP " + previewHttpCode + ")" : "")
+                + "\u2026");
+        // Release the old connection during backoff, like
+        // fullscreen: retrying beside a slot the server still
+        // holds (1-connection account) is refused again.
+        stopPreviewMp(false);
+        stopPreviewExo(false);
+        // Backoff like fullscreen, longer on HTTP auth/limit.
+        // Generation-guarded: a stale runnable (channel changed
+        // / preview stopped meanwhile) must not clear a newer
+        // retry's guard or restart the old channel.
+        previewRetryPending = true;
+        final int gen = ++previewRetryGen;
+        ui.postDelayed(() -> {
+            if (gen != previewRetryGen) return;
+            previewRetryPending = false;
+            if (it.key().equals(previewKey)
+                    && screen == SCR_HOME && tab == 0)
+                playPreviewUrl(it);
+        }, StartLogic.retryDelayMs(previewHttpCode,
+                previewRetries, System.nanoTime()));
     }
 
     /**
@@ -1568,6 +1608,8 @@ public class MainActivity extends Activity {
             return;
         ui.removeCallbacks(previewStart);
         ui.removeCallbacks(previewTimeout);
+        previewRetryPending = false;
+        previewRetryGen++; // pending retry runnable goes inert
         previewScheduledKey = "";
         previewKey = "";
         previewUrl = "";
@@ -2214,11 +2256,21 @@ public class MainActivity extends Activity {
         for (int i = 0; i < tabs.length; i++) {
             final int t = i;
             Button btn = headerBtn(tabs[i]);
+            btn.setFocusableInTouchMode(true);
             btn.setNextFocusDownId(idCatSearch);
             btn.setOnClickListener(v -> {
-                if (screen != SCR_HOME || t == tab) return;
+                if (screen != SCR_HOME) return;
+                // Mouse/touch click does not move D-pad focus:
+                // focus stayed on Series, its outline claimed the
+                // one highlight and suppressed Movies' selected
+                // fill (Movies content, Series lit). Focus must
+                // follow the clicked/selected tab. tab is set
+                // before requestFocus so the focus listener does
+                // not re-click (t == tab by then).
+                if (t == tab) { v.requestFocus(); return; }
                 navPush();
                 tab = t; selCat = null; selSpecial = 0;
+                v.requestFocus();
                 totalShown = 0; totalShownExact = false;
                 // Stale category filter must not hide the new
                 // section's categories ("xx" left only All).
@@ -2257,6 +2309,7 @@ public class MainActivity extends Activity {
         // MP3Quran tab, right after Series (Ahmed). Its own screen
         // mirroring this header; works with no IPTV account at all.
         Button quranTab = headerBtn("Quran");
+        quranTab.setFocusableInTouchMode(true);
         quranTabBtn = quranTab;
         // Same font/highlight as the other tabs when unselected
         // (paintTabs only covers Live/Movies/Series).
@@ -2945,8 +2998,12 @@ public class MainActivity extends Activity {
             tabBtns.get(tab).requestFocus();
         } else if (restore && homeFocus == 1) catList.requestFocus();
         else if (restore && homeFocus == 2) activeList().requestFocus();
-        else if (restore && tab >= 0 && tab < tabBtns.size())
-            tabBtns.get(tab).requestFocus(); // selected tab, never Live default
+        else if (tab >= 0 && tab < tabBtns.size())
+            // Selected tab, never Live default: Android default
+            // focus (Live) outlined Live and suppressed the
+            // selected Movies/Series fill on dashboard/login/
+            // settings entry.
+            tabBtns.get(tab).requestFocus();
         // DB-first always: cached lists show immediately (with the
         // loading badge), background refresh publishes over them.
         ui.post(() -> suppressTabFocusSelect = false);
@@ -3372,6 +3429,20 @@ public class MainActivity extends Activity {
                             + " (unhide in Settings)",
                             Toast.LENGTH_SHORT).show();
                 }).show();
+    }
+
+    /** A tab must never hold focus while unselected: its outline
+     *  claims the one highlight and suppresses the selected
+     *  tab's fill. After a programmatic tab change, if focus is
+     *  on a tab, move it to the newly selected tab. Focus in
+     *  lists/search is left alone. */
+    private void focusSelectedTabIfTabFocused() {
+        for (Button b : tabBtns)
+            if (b.isFocused()) {
+                if (tab >= 0 && tab < tabBtns.size())
+                    tabBtns.get(tab).requestFocus();
+                return;
+            }
     }
 
     private void paintTabs() {
@@ -6882,6 +6953,7 @@ public class MainActivity extends Activity {
             previewUrl = "";
             ui.removeCallbacks(previewStart);
             ui.removeCallbacks(previewTimeout);
+            previewRetryPending = false; previewRetryGen++;
         } else if (StartLogic.carryPreviewToFullscreen(
                 previewMp != null, previewKey, it.key())
                 && previewBehindMs()
@@ -6901,6 +6973,7 @@ public class MainActivity extends Activity {
             previewUrl = "";
             ui.removeCallbacks(previewStart);
             ui.removeCallbacks(previewTimeout);
+            previewRetryPending = false; previewRetryGen++;
         } else if (previewPlayer != null || previewMp != null) {
             stopPreview(true);
         }
@@ -6941,6 +7014,7 @@ public class MainActivity extends Activity {
                 previewKey = it.key();
                 previewUrl = backUrl;
                 attachPreviewMpListeners(backMp);
+                selectPreviewBuiltInTracks(backMp);
                 if (previewSurface != null) try {
                     backMp.setSurface(
                             previewSurface.getHolder().getSurface());
@@ -8616,6 +8690,7 @@ public class MainActivity extends Activity {
         for (int i = 0; i < tabs.length; i++) {
             final int t = i;
             Button btn = headerBtn(tabs[i]);
+            btn.setFocusableInTouchMode(true);
             btn.setNextFocusDownId(idCatSearch);
             btn.setTextSize(ScrollLogic.tabSp());
             btn.setBackground(Ui.pillBg(this, t == 3));
@@ -8644,7 +8719,9 @@ public class MainActivity extends Activity {
                 // requestFocus() failed and Android defaulted
                 // focus to Live, which auto-selected itself.
                 quranTabBtn = btn;
-                btn.setOnClickListener(v -> { /* already Quran */ });
+                // Already Quran: click still takes focus, else a
+                // stale focused tab/list suppresses Quran fill.
+                btn.setOnClickListener(v -> v.requestFocus());
             }
             bar.addView(btn, barLp(weights[i], i == 0 ? 0 : 6));
         }
