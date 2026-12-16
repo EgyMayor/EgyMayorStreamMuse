@@ -667,25 +667,57 @@ final class Ui {
                                 .setAudioProcessors(
                                         new androidx.media3.common.audio
                                                 .AudioProcessor[]{tee});
+                // Device-true capabilities: we override the
+                // encodings (forced PCM, or passthrough list),
+                // but the channel cap and surround encodings
+                // must be what THIS box/HDMI sink really
+                // supports. Claiming 8 channels + every
+                // surround encoding on a stereo box made the
+                // sink open a 5.1/7.1 or encoded AudioTrack
+                // the box rejects: ERROR_CODE_AUDIO_TRACK_
+                // INIT_FAILED, movie dead, while Built-in
+                // (platform downmix) played it.
+                androidx.media3.exoplayer.audio.AudioCapabilities
+                        device = androidx.media3.exoplayer.audio
+                                .AudioCapabilities
+                                .getCapabilities(c);
+                int maxCh = StartLogic.audioMaxChannels(
+                        device.getMaxChannelCount());
                 if (passthrough) {
-                    // User explicitly wants AC3/E-AC3/DTS passthrough.
+                    // User explicitly wants AC3/E-AC3/DTS
+                    // passthrough -- only encodings the device
+                    // actually reports, PCM always as floor.
+                    int[] want = new int[]{
+                            android.media.AudioFormat.ENCODING_AC3,
+                            android.media.AudioFormat.ENCODING_E_AC3,
+                            android.media.AudioFormat.ENCODING_DTS,
+                            android.media.AudioFormat.ENCODING_DTS_HD,
+                            android.media.AudioFormat
+                                    .ENCODING_PCM_16BIT};
+                    java.util.ArrayList<Integer> enc =
+                            new java.util.ArrayList<>();
+                    for (int e : want)
+                        if (e == android.media.AudioFormat
+                                        .ENCODING_PCM_16BIT
+                                || device.supportsEncoding(e))
+                            enc.add(e);
+                    int[] encodings = new int[enc.size()];
+                    for (int i = 0; i < enc.size(); i++)
+                        encodings[i] = enc.get(i);
                     b.setAudioCapabilities(
                             new androidx.media3.exoplayer.audio
-                                    .AudioCapabilities(new int[]{
-                                    android.media.AudioFormat.ENCODING_AC3,
-                                    android.media.AudioFormat.ENCODING_E_AC3,
-                                    android.media.AudioFormat.ENCODING_DTS,
-                                    android.media.AudioFormat.ENCODING_DTS_HD,
-                                    android.media.AudioFormat
-                                            .ENCODING_PCM_16BIT}, 8));
+                                    .AudioCapabilities(
+                                            encodings, maxCh));
                 } else {
                     // Auto: force AC3/E-AC3/DTS/TrueHD to decoded PCM;
                     // passthrough played silent on real boxes.
+                    // Surround PCM downmixes to the device cap.
                     b.setAudioCapabilities(
                             new androidx.media3.exoplayer.audio
                                     .AudioCapabilities(new int[]{
                                     android.media.AudioFormat
-                                            .ENCODING_PCM_16BIT}, 8));
+                                            .ENCODING_PCM_16BIT},
+                                    maxCh));
                 }
                 return b.build();
             }

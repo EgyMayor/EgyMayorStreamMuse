@@ -148,6 +148,8 @@ public class PlayerActivity extends Activity {
     private boolean audioDecoderSuspect; // audio decoder rejected stream
     private boolean runtimeSpeedReset; // recovery attempts at 1x
     private boolean tunnelingOff; // this item: tunneling failed, off
+    private boolean passthroughOff; // this item: passthrough sink failed
+    private boolean manifestMalformed; // current form proven bad
     private boolean learnedDone, healthDone, adopted;
     private boolean handedBack; // player lives in Learn holder
     private int contentKind; // 0 live 1 movie 2 series 3 episode
@@ -173,6 +175,7 @@ public class PlayerActivity extends Activity {
     private int builtUa = -1;
     private boolean builtSw, builtNoRange, probeInstalled;
     private boolean builtLive, builtQuran, builtSafe, builtVideoSw;
+    private boolean builtPassthrough; // audio sink baked in
     private boolean builtCuesOff; // Matroska cue mode baked in extractors
 
     // Silent-audio probe (Media3 only; see class doc).
@@ -302,6 +305,7 @@ public class PlayerActivity extends Activity {
             String carriedADec = Learn.carryAudioDecoder();
             String carriedAMime = Learn.carryAudioMime();
             boolean carriedTunnelingOff = Learn.carryTunnelingOff();
+            boolean carriedPassthroughOff = Learn.carryPassthroughOff();
             ExoPlayer carried = carryKey != null && carryKey.equals(keys.get(idx))
                     ? Learn.adopt(carryKey) : null;
             android.media.MediaPlayer carriedMp = carried == null
@@ -313,7 +317,7 @@ public class PlayerActivity extends Activity {
             if (carried != null) adoptCarried(carried, carriedUrl,
                     carriedVideoSw, carriedSwAudio,
                     carriedVDec, carriedADec, carriedAMime,
-                    carriedTunnelingOff);
+                    carriedTunnelingOff, carriedPassthroughOff);
             else if (carriedMp != null)
                 adoptCarriedMp(carriedMp, carriedUrl);
             else startFresh(idx);
@@ -332,9 +336,11 @@ public class PlayerActivity extends Activity {
     private void adoptCarried(ExoPlayer carried, String carriedUrl,
             boolean carriedVideoSw, boolean carriedSwAudio,
             String carriedVDec, String carriedADec,
-            String carriedAMime, boolean carriedTunnelingOff) {
+            String carriedAMime, boolean carriedTunnelingOff,
+            boolean carriedPassthroughOff) {
         resetOpenState(idx);
         tunnelingOff = carriedTunnelingOff;
+        passthroughOff = carriedPassthroughOff;
         // Preview already fell back for this file: keep its mode,
         // do not rebuild/retry hardware in fullscreen.
         videoSwFallback = carriedVideoSw
@@ -363,6 +369,7 @@ public class PlayerActivity extends Activity {
         builtNoRange = Learn.noRange(store, host);
         builtLive = live; builtQuran = quran; builtSafe = false;
         builtVideoSw = videoSwFallback;
+        builtPassthrough = passthroughSetting();
         applyCushion(false); // retune adopted preview cushion in place
         player.addListener(exoListener);
         if (player.getPlayerError() != null
@@ -962,6 +969,8 @@ public class PlayerActivity extends Activity {
         runtimeFlipDone = safePlayerDone = altUrlDone = false;
         runtimeSpeedReset = false;
         tunnelingOff = false;
+        passthroughOff = false;
+        manifestMalformed = false;
         // Plain/safe player is ONLY runtime-recovery step 2, never
         // the default: as default it meant DefaultLoadControl
         // buffering, no FFmpeg (Media3 silent on AC3/EAC3/DTS,
@@ -1027,6 +1036,8 @@ public class PlayerActivity extends Activity {
         runtimeFlipDone = safePlayerDone = altUrlDone = false;
         runtimeSpeedReset = false;
         tunnelingOff = false;
+        passthroughOff = false;
+        manifestMalformed = false;
         safePlayer = false;
         silentFlipDone = false;
         swAudio = StartLogic.swAudioFor(quran,
@@ -1391,6 +1402,10 @@ public class PlayerActivity extends Activity {
             // mode once instead of burning form/UA retries.
             audioDecoderSuspect = StartLogic.audioDecoderFailure(
                     e.errorCode, e.getErrorCodeName(), lastErrorHint);
+            // AudioTrack init/write (5001-5004) is in there too:
+            // sink rejected, not a form/UA problem.
+            manifestMalformed = StartLogic.isManifestMalformed(
+                    e.errorCode, e.getErrorCodeName());
             BugReport.note("player error " + e.getErrorCodeName()
                     + " quran=" + quran + " sw=" + swAudio
                     + " vsw=" + videoSwFallback
@@ -1517,6 +1532,7 @@ public class PlayerActivity extends Activity {
                 && builtNoRange == noRange && builtLive == live
                 && builtQuran == quran && builtSafe == safePlayer
                 && builtVideoSw == videoSwFallback
+                && builtPassthrough == passthroughSetting()
                 && builtCuesOff == cuesOff)
             return;
         if (player != null) player.release();
@@ -1525,6 +1541,7 @@ public class PlayerActivity extends Activity {
         builtNoRange = noRange;
         builtLive = live; builtQuran = quran; builtSafe = safePlayer;
         builtVideoSw = videoSwFallback;
+        builtPassthrough = passthroughSetting();
         builtCuesOff = cuesOff;
         adopted = false;
     }
@@ -1636,7 +1653,7 @@ public class PlayerActivity extends Activity {
         // AC3/DTS); Hardware = platform preferred, FFmpeg fallback.
         DefaultRenderersFactory renderers = Ui.media3Renderers(this,
                 swAudio, videoSwFallback,
-                store.settingBool("passthrough", false), probeSink);
+                passthroughSetting(), probeSink);
         DefaultTrackSelector tracks = new DefaultTrackSelector(this);
         tracks.setParameters(tracks.buildUponParameters()
                 .setPreferredAudioLanguage(curAudioLang)
@@ -1706,6 +1723,14 @@ public class PlayerActivity extends Activity {
      *  in Settings is respected. */
     private boolean tunnelingSetting() {
         return store.settingBool("tunneling", true) && !tunnelingOff;
+    }
+
+    /** Passthrough as actually built into the sink: user
+     *  setting, unless this item's AudioTrack already
+     *  rejected the passthrough sink (audio rescue). */
+    private boolean passthroughSetting() {
+        return store.settingBool("passthrough", false)
+                && !passthroughOff;
     }
 
     private void applyTrackPrefs() {
@@ -2147,25 +2172,68 @@ public class PlayerActivity extends Activity {
         }
         lastLadderAt = now;
         String cleanWhy = why == null ? "" : why;
+        // Manifest malformed: this form is proven bad. Mark
+        // it, revert to the original form, and do not spend
+        // this retry on another form flip (UA/reconnect on
+        // the reverted form is the material change).
+        boolean skipForm = consumeManifestMalformed();
 
-        // Audio decoder rejected this stream: flip platform
-        // <-> FFmpeg once (counts in the 3 retries), same
-        // engine. Form/UA reconnects would re-pick the same
-        // rejecting decoder and die.
-        if (audioDecoderSuspect && !silentFlipDone
+        // Audio sink/decoder rejected this stream (incl.
+        // AudioTrack init/write 5001-5004): rescue steps in
+        // order, each counts in the 3 retries, same engine.
+        // Form/UA reconnects re-open the same rejected
+        // AudioTrack and die -- the MKV movie that burned
+        // HLS-malformed, UA, HLS-malformed and never changed
+        // the audio sink (Ahmed video 2026-12-16).
+        if (audioDecoderSuspect
                 && Learn.ENGINE_MEDIA3.equals(engine)) {
-            if (!claimRetry(cleanWhy)) return;
-            audioDecoderSuspect = false;
-            silentFlipDone = true;
-            swAudio = !swAudio;
-            if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
-            msg.setText("Audio decoder failed — retry "
-                    + reconnects + "/" + StartLogic.MAX_RECONNECTS
-                    + ", trying the "
-                    + (swAudio ? "software (FFmpeg)" : "hardware")
-                    + " audio decoder…");
-            scheduleRetryStart(true);
-            return;
+            boolean sinkSuspect = StartLogic.tunnelingAllowed(
+                    tunnelingSetting(),
+                    StartLogic.effectiveSpeed(speed,
+                            runtimeSpeedReset), swAudio)
+                    || passthroughSetting();
+            int step = StartLogic.audioRescueStep(sinkSuspect,
+                    tunnelingOff && passthroughOff,
+                    silentFlipDone, safePlayerDone);
+            if (step != StartLogic.AUDIO_RESCUE_NONE) {
+                if (!claimRetry(cleanWhy)) return;
+                audioDecoderSuspect = false;
+                if (!live && pendingSeekMs == 0)
+                    pendingSeekMs = curPosMs();
+                if (step == StartLogic.AUDIO_RESCUE_SINK) {
+                    tunnelingOff = true;
+                    passthroughOff = true;
+                    msg.setText("Audio track failed — retry "
+                            + reconnects + "/"
+                            + StartLogic.MAX_RECONNECTS
+                            + " without tunneling/passthrough…");
+                } else if (step == StartLogic.AUDIO_RESCUE_FLIP) {
+                    silentFlipDone = true;
+                    swAudio = !swAudio;
+                    passthroughOff = true;
+                    msg.setText("Audio decoder failed — retry "
+                            + reconnects + "/"
+                            + StartLogic.MAX_RECONNECTS
+                            + ", trying the "
+                            + (swAudio ? "software (FFmpeg)"
+                                    : "hardware")
+                            + " audio decoder…");
+                } else {
+                    safePlayerDone = true;
+                    safePlayer = true;
+                    silentFlipDone = true;
+                    tunnelingOff = true;
+                    passthroughOff = true;
+                    swAudio = false;
+                    runtimeSpeedReset = speed != 1f;
+                    msg.setText("Audio track failed — retry "
+                            + reconnects + "/"
+                            + StartLogic.MAX_RECONNECTS
+                            + ", trying the plain player…");
+                }
+                scheduleRetryStart(true);
+                return;
+            }
         }
         audioDecoderSuspect = false;
         // Tunneling black/runtime/silent on THIS item: turn it
@@ -2316,14 +2384,14 @@ public class PlayerActivity extends Activity {
         // steps: UA rotation first, form flip is wasted there.
         if (StartLogic.httpAuthOrLimit(lastHttpCode)
                 && tryUaRotation(cleanWhy)) return;
-        if (live && nextFmt()) {
+        if (live && !skipForm && nextFmt()) {
             if (!claimRetry(cleanWhy)) return;
             msg.setText("Retry " + reconnects + "/" + StartLogic.MAX_RECONNECTS
                     + ": trying " + formLabel() + " (" + shortWhy(cleanWhy) + ")…");
             scheduleRetryStart(kind != KIND_SILENT);
             return;
         }
-        if (!live && !vodAltDone && !variant(urls.get(idx), 1).equals(urls.get(idx))) {
+        if (!live && !skipForm && !vodAltDone && !variant(urls.get(idx), 1).equals(urls.get(idx))) {
             if (!claimRetry(cleanWhy)) return;
             vodAltDone = true;
             fmtIdx = 1;
@@ -2338,6 +2406,44 @@ public class PlayerActivity extends Activity {
         reconnect(shortWhy(cleanWhy));
     }
 
+    /** Manifest-malformed form handling. Returns true when
+     *  this retry must not flip form again. Alternate HLS
+     *  malformed (the MKV-movie case): mark alternate done,
+     *  revert to the original container. Original HLS
+     *  malformed: alternate container is material, allow it.
+     *  Non-HLS original serving a malformed manifest:
+     *  alternate HLS is the same manifest, skip it. Live:
+     *  mark this form tried, revert to a different form. */
+    private boolean consumeManifestMalformed() {
+        if (!manifestMalformed) return false;
+        manifestMalformed = false;
+        String cur = variant(urls.get(idx), fmtIdx);
+        String base = cur;
+        int q = base.indexOf('?');
+        if (q >= 0) base = base.substring(0, q);
+        boolean hls = base.toLowerCase(Locale.US)
+                .endsWith(".m3u8");
+        if (!live) {
+            if (fmtIdx == 1) {
+                vodAltDone = true;
+                fmtIdx = 0;
+                return true;
+            }
+            if (!hls) {
+                vodAltDone = true;
+                return true;
+            }
+            return false;
+        }
+        fmtTried[fmtIdx] = true;
+        for (int k = 0; k < 3; k++)
+            if (!variant(urls.get(idx), k).equals(cur)) {
+                fmtIdx = k;
+                break;
+            }
+        return true;
+    }
+
     /** One counted retry with the next player name (UA). The
      *  player rebuilds on UA change (builtUa fingerprint), so
      *  the new name really goes on the wire. */
@@ -2346,10 +2452,11 @@ public class PlayerActivity extends Activity {
         if (!claimRetry(cleanWhy)) return true; // dead shown
         uaRotations++;
         uaIdx = (uaIdx + 1) % UAS.length;
-        for (int k = 0; k < fmtTried.length; k++) fmtTried[k] = false;
-        int learnedFmt = Learn.learnedFmt(store, keys.get(idx));
-        fmtIdx = live && learnedFmt >= 0 && learnedFmt <= 2 ? learnedFmt : 0;
-        vodAltDone = false;
+        // Form state is KEPT: UA rotation used to reset it,
+        // so a proven-malformed HLS form came back after the
+        // UA retry and burned the last retry on the same
+        // malformed manifest. New name, current (reverted)
+        // form is the material change.
         if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
         msg.setText("Retry " + reconnects + "/" + StartLogic.MAX_RECONNECTS
                 + ": trying another player name " + UAS[uaIdx]
@@ -4186,6 +4293,14 @@ public class PlayerActivity extends Activity {
     private void retryNow() {
         gaveUp = false;
         reconnects = 0;
+        uaRotations = stallCount = 0;
+        vodAltDone = false;
+        for (int k = 0; k < fmtTried.length; k++)
+            fmtTried[k] = false;
+        int learnedFmt = Learn.learnedFmt(store, keys.get(idx));
+        fmtIdx = learnedFmt >= 0 && learnedFmt <= 2
+                ? learnedFmt : 0;
+        if (!live && fmtIdx > 1) fmtIdx = 0;
         resetRecovery();
         if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
         msg.setText("Reconnecting…");
@@ -4475,7 +4590,7 @@ public class PlayerActivity extends Activity {
             sb.append("Audio probe: unavailable on Built-in engine\n");
         }
         sb.append("Passthrough: ")
-                .append(store.settingBool("passthrough", false)
+                .append(passthroughSetting()
                         ? "On" : "Off (PCM)").append("\n");
         sb.append("Start: ready ")
                 .append(readyMs < 0 ? "—" : StartLogic.formatSeconds(readyMs))
@@ -4892,7 +5007,7 @@ public class PlayerActivity extends Activity {
             Learn.handOver(player, loadControl,
                     keys.get(idx), currentUrl(), videoSwFallback,
                     swAudio, videoDecoder, audioDecoder, audioMime,
-                    tunnelingOff);
+                    tunnelingOff, passthroughOff);
             handedBack = true;
             player = null;
             loadControl = null;

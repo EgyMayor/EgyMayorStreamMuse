@@ -1380,6 +1380,38 @@ public final class LogicTest {
                 && !StartLogic.audioDecoderFailure(2004,
                         "ERROR_CODE_IO_BAD_HTTP_STATUS",
                         "audio/mpeg-L2"));
+        check("audio track init rescues sink, HLS malformed marked",
+                StartLogic.isAudioTrackFailure(5001, "x")
+                && StartLogic.isAudioTrackFailure(5004, "x")
+                && StartLogic.isAudioTrackFailure(0,
+                        "ERROR_CODE_AUDIO_TRACK_INIT_FAILED")
+                && !StartLogic.isAudioTrackFailure(4001, "x")
+                && StartLogic.audioDecoderFailure(5001,
+                        "ERROR_CODE_AUDIO_TRACK_INIT_FAILED", "")
+                && StartLogic.isManifestMalformed(3002, "x")
+                && StartLogic.isManifestMalformed(0,
+                        "ERROR_CODE_PARSING_MANIFEST_MALFORMED")
+                && !StartLogic.isManifestMalformed(3001, "x")
+                && StartLogic.audioRescueStep(true, false,
+                        false, false)
+                        == StartLogic.AUDIO_RESCUE_SINK
+                && StartLogic.audioRescueStep(true, true,
+                        false, false)
+                        == StartLogic.AUDIO_RESCUE_FLIP
+                && StartLogic.audioRescueStep(false, false,
+                        false, false)
+                        == StartLogic.AUDIO_RESCUE_FLIP
+                && StartLogic.audioRescueStep(true, true,
+                        true, false)
+                        == StartLogic.AUDIO_RESCUE_SAFE
+                && StartLogic.audioRescueStep(true, true,
+                        true, true)
+                        == StartLogic.AUDIO_RESCUE_NONE
+                && StartLogic.audioMaxChannels(0) == 2
+                && StartLogic.audioMaxChannels(2) == 2
+                && StartLogic.audioMaxChannels(6) == 6
+                && StartLogic.audioMaxChannels(8) == 8
+                && StartLogic.audioMaxChannels(12) == 8);
         check("AFR integer multiple, never up-switch resolution",
                 StartLogic.refreshRateMatches(25f, 50f)
                 && StartLogic.refreshRateMatches(30f, 60f)

@@ -873,6 +873,9 @@ public class MainActivity extends Activity {
     private boolean previewAudioSuspect; // audio decoder rejected stream
     private boolean previewAudioFlip; // this channel: flipped audio mode
     private boolean previewTunnelingOff; // this channel: tunneling failed
+    private boolean previewPassthroughOff; // passthrough sink failed
+    private boolean previewManifestMalformed; // current form proven bad
+    private boolean previewFormBad; // alt form malformed, never again
     private boolean previewReady; // READY but no frame = black suspect
     private long previewStartedAtMs; // old-scene drift anchor
     private long previewStartPosMs;
@@ -980,6 +983,9 @@ public class MainActivity extends Activity {
             previewAudioSuspect = false;
             previewAudioFlip = false;
             previewTunnelingOff = false;
+            previewPassthroughOff = false;
+            previewManifestMalformed = false;
+            previewFormBad = false;
             previewReady = false;
         }
         previewItem = it;
@@ -1119,6 +1125,9 @@ public class MainActivity extends Activity {
                 previewAudioSuspect = StartLogic.audioDecoderFailure(
                         e.errorCode, e.getErrorCodeName(),
                         cause.toString());
+                previewManifestMalformed = StartLogic
+                        .isManifestMalformed(e.errorCode,
+                                e.getErrorCodeName());
                 ui.removeCallbacks(previewTimeout);
                 previewFailed();
             }
@@ -1207,6 +1216,7 @@ public class MainActivity extends Activity {
         boolean backVideoSw = Learn.carryVideoSw();
         boolean backSwAudio = Learn.carrySwAudio();
         boolean backTunnelingOff = Learn.carryTunnelingOff();
+        boolean backPassthroughOff = Learn.carryPassthroughOff();
         String backVDec = Learn.carryVideoDecoder();
         String backADec = Learn.carryAudioDecoder();
         String backAMime = Learn.carryAudioMime();
@@ -1246,7 +1256,11 @@ public class MainActivity extends Activity {
         previewAudioFlip = backSwAudio != StartLogic.swAudioFor(false,
                 store.setting("decoder", StartLogic.DECODER_AUTO));
         previewAudioSuspect = false;
-        previewPassthrough = store.settingBool("passthrough", false);
+        previewPassthroughOff = backPassthroughOff;
+        previewManifestMalformed = false;
+        previewFormBad = false;
+        previewPassthrough = store.settingBool("passthrough", false)
+                && !previewPassthroughOff;
         previewVideoSw = backVideoSw
                 || Learn.learnedVideoSw(store, key);
         previewBuiltVideoSw = previewVideoSw;
@@ -1670,7 +1684,8 @@ public class MainActivity extends Activity {
                                 StartLogic.DECODER_AUTO))
                         != previewAudioFlip;
                 boolean passthrough =
-                        store.settingBool("passthrough", false);
+                        store.settingBool("passthrough", false)
+                                && !previewPassthroughOff;
                 if (previewPlayer != null && (swAudio != previewSwAudio
                         || previewVideoSw != previewBuiltVideoSw
                         || passthrough != previewPassthrough))
@@ -1849,17 +1864,53 @@ public class MainActivity extends Activity {
                     + "  \u00b7  OK for fullscreen");
             return;
         }
+        // Manifest malformed: this form is proven bad. Alt
+        // HLS malformed -> revert to original form and never
+        // flip again this channel; original HLS malformed ->
+        // alt TS is material, flip below still allowed;
+        // TS serving a malformed manifest -> M3U flip is the
+        // same manifest, skip it. Remaining retries reconnect
+        // the reverted form instead of repeating the bad one.
+        boolean skipForm = false;
+        if (previewManifestMalformed) {
+            previewManifestMalformed = false;
+            String cur = StartLogic.liveVariant(raw, lf,
+                    previewFmt);
+            String base = cur;
+            int q = base.indexOf('?');
+            if (q >= 0) base = base.substring(0, q);
+            boolean hls = base.toLowerCase(java.util.Locale.US)
+                    .endsWith(".m3u8");
+            if (hls && previewFmt == 1) {
+                previewFmt = 0;
+                previewFormBad = true;
+                skipForm = true;
+            } else if (!hls) {
+                previewFormBad = true;
+                skipForm = true;
+            }
+        }
         // Hardware video decoder failed/black on this channel:
         // first retry rebuilds preview on software video decoder
         // (same engine, counts in the 3), remembered per channel
         // and carried into fullscreen. Form flip waits.
-        // Tunneling (default on) black/failed this channel:
-        // first retry without it, before software video.
-        boolean tunnelingFallback = previewDecoderSuspect
-                && !previewTunnelingOff
-                && store.settingBool("tunneling", true)
+        // Tunneling/passthrough sink failed (black, runtime, or
+        // AudioTrack init/write): first retry without it,
+        // before software video / audio flip. AudioTrack
+        // failure is not a form problem.
+        boolean sinkSuspect = (store.settingBool("tunneling", true)
+                        && !previewTunnelingOff)
+                || (store.settingBool("passthrough", false)
+                        && !previewPassthroughOff);
+        boolean tunnelingFallback = (previewDecoderSuspect
+                || previewAudioSuspect)
+                && sinkSuspect
+                && !(previewTunnelingOff && previewPassthroughOff)
                 && Learn.ENGINE_MEDIA3.equals(previewEngine);
-        if (tunnelingFallback) previewTunnelingOff = true;
+        if (tunnelingFallback) {
+            previewTunnelingOff = true;
+            previewPassthroughOff = true;
+        }
         boolean decoderFallback = previewDecoderSuspect
                 && !tunnelingFallback
                 && !previewVideoSw
@@ -1883,7 +1934,8 @@ public class MainActivity extends Activity {
         // form, same engine (only means only: never here).
         // Later retries reconnect the same form/engine.
         if (!decoderFallback && !audioFallback
-                && !tunnelingFallback && previewFmt == 0
+                && !tunnelingFallback && !skipForm && !previewFormBad
+                && previewFmt == 0
                 && StartLogic.liveAltAllowed(lf)
                 && !StartLogic.liveVariant(raw, lf, 1)
                         .equals(StartLogic.liveVariant(raw, lf, 0)))
@@ -1894,7 +1946,7 @@ public class MainActivity extends Activity {
                 it.name + "  \u00b7  preview retry "
                 + previewRetries + "/" + StartLogic.MAX_RECONNECTS
                 + (tunnelingFallback
-                    ? " (without tunneling)"
+                    ? " (without tunneling/passthrough)"
                     : decoderFallback
                     ? " (software video decoder)"
                     : audioFallback
@@ -7346,7 +7398,8 @@ public class MainActivity extends Activity {
             Learn.handOver(previewPlayer, previewLoadControl, it.key(),
                     previewUrl, previewVideoSw, previewSwAudio,
                     previewVideoDecoder, previewAudioDecoder,
-                    previewAudioMime, previewTunnelingOff);
+                    previewAudioMime, previewTunnelingOff,
+                    previewPassthroughOff);
             i.putExtra("carryKey", it.key());
             previewPlayerGen++; // preview listener goes inert
             previewPlayer = null; previewLoadControl = null;
@@ -7402,6 +7455,8 @@ public class MainActivity extends Activity {
             String backVDec = Learn.carryVideoDecoder();
             String backADec = Learn.carryAudioDecoder();
             String backAMime = Learn.carryAudioMime();
+            boolean backPassthroughOff2 =
+                    Learn.carryPassthroughOff();
             androidx.media3.exoplayer.ExoPlayer back =
                     Learn.adopt(it.key());
             android.media.MediaPlayer backMp = back == null
@@ -7419,8 +7474,12 @@ public class MainActivity extends Activity {
                                 store.setting("decoder",
                                         StartLogic.DECODER_AUTO));
                 previewAudioSuspect = false;
+                previewPassthroughOff = backPassthroughOff2;
+                previewManifestMalformed = false;
+                previewFormBad = false;
                 previewPassthrough =
-                        store.settingBool("passthrough", false);
+                        store.settingBool("passthrough", false)
+                                && !previewPassthroughOff;
                 previewItem = it;
                 previewKey = it.key();
                 previewUrl = backUrl;

@@ -274,6 +274,7 @@ final class Learn {
     private static boolean carryVideoSw; // carried player decoder mode
     private static boolean carrySwAudio = true; // carried audio mode
     private static boolean carryTunnelingOff; // tunneling failed this item
+    private static boolean carryPassthroughOff; // passthrough sink failed
     // Decoder names of the carried player: analytics init events
     // fired on the OTHER side (preview/fullscreen) never refire
     // for the adopter, so without carrying the names the top
@@ -310,14 +311,15 @@ final class Learn {
             AdaptiveLoadControl load, String key, String url,
             boolean videoSw, boolean swAudio) {
         handOver(player, load, key, url, videoSw, swAudio,
-                "", "", "", false);
+                "", "", "", false, false);
     }
 
     static synchronized void handOver(ExoPlayer player,
             AdaptiveLoadControl load, String key, String url,
             boolean videoSw, boolean swAudio,
             String videoDecoder, String audioDecoder,
-            String audioMime, boolean tunnelingOff) {
+            String audioMime, boolean tunnelingOff,
+            boolean passthroughOff) {
         // Re-handing the SAME instance must not release it first
         // and then store a dead player in the holder.
         if (carryPlayer != player) releaseCarryLocked();
@@ -332,6 +334,7 @@ final class Learn {
         carryVideoSw = videoSw;
         carrySwAudio = swAudio;
         carryTunnelingOff = tunnelingOff;
+        carryPassthroughOff = passthroughOff;
         carryVideoDecoder = videoDecoder == null ? "" : videoDecoder;
         carryAudioDecoder = audioDecoder == null ? "" : audioDecoder;
         carryAudioMime = audioMime == null ? "" : audioMime;
@@ -353,6 +356,9 @@ final class Learn {
     static synchronized boolean carrySwAudio() { return carrySwAudio; }
     static synchronized boolean carryTunnelingOff() {
         return carryTunnelingOff;
+    }
+    static synchronized boolean carryPassthroughOff() {
+        return carryPassthroughOff;
     }
 
     /** Load control of the carried player (call before adopt), or null. */
@@ -392,6 +398,7 @@ final class Learn {
         carryVideoSw = false;
         carrySwAudio = true;
         carryTunnelingOff = false;
+        carryPassthroughOff = false;
         carryVideoDecoder = "";
         carryAudioDecoder = "";
         carryAudioMime = "";
@@ -413,6 +420,7 @@ final class Learn {
         carryVideoSw = false;
         carrySwAudio = true;
         carryTunnelingOff = false;
+        carryPassthroughOff = false;
         carryVideoDecoder = "";
         carryAudioDecoder = "";
         carryAudioMime = "";
@@ -436,6 +444,7 @@ final class Learn {
         carryVideoSw = false;
         carrySwAudio = true;
         carryTunnelingOff = false;
+        carryPassthroughOff = false;
         carryVideoDecoder = "";
         carryAudioDecoder = "";
         carryAudioMime = "";

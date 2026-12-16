@@ -1180,17 +1180,81 @@ final class StartLogic {
         return true;
     }
 
+    /** AudioTrack itself could not open/write (5001-5004):
+     *  the sink configuration was rejected -- tunneling or
+     *  passthrough AudioTrack, or a channel count the box
+     *  cannot open (5.1 movie on a stereo box). NOT a decoder
+     *  code (4001-4006), so it used to fall through to the
+     *  form/UA ladder: MKV movie -> alternate HLS form
+     *  (manifest malformed) -> UA -> HLS again -> dead, while
+     *  the audio sink was never changed (Ahmed video
+     *  2026-12-16, Descendants MKV). */
+    static boolean isAudioTrackFailure(int errorCode,
+            String errorCodeName) {
+        return (errorCode >= 5001 && errorCode <= 5004)
+                || (errorCodeName != null
+                    && errorCodeName.startsWith(
+                        "ERROR_CODE_AUDIO_TRACK_"));
+    }
+
     /** Decoder failure is about audio: cause text naming an
-     *  audio mime and no video mime. The rescue is flipping
-     *  the audio decoder mode (platform <-> FFmpeg) once,
-     *  inside the 3 retries; form/UA retries cannot fix a
-     *  decoder that rejects the audio stream. */
+     *  audio mime and no video mime, or an AudioTrack failure
+     *  (cause need not name a mime). The rescue changes the
+     *  audio sink/decoder inside the 3 retries; form/UA
+     *  retries cannot fix a sink/decoder that rejects the
+     *  audio stream. */
     static boolean audioDecoderFailure(int errorCode,
             String errorCodeName, String causeText) {
+        if (isAudioTrackFailure(errorCode, errorCodeName))
+            return true;
         if (!isDecoderFailure(errorCode, errorCodeName)) return false;
         String c = causeText == null ? ""
                 : causeText.toLowerCase(java.util.Locale.US);
         return c.contains("audio/") && !c.contains("video/");
+    }
+
+    /** HLS manifest itself is malformed (3002): that URL form
+     *  is proven bad for this item. Retrying it again after a
+     *  UA rotation (which used to reset the form state) only
+     *  burns another of the 3 retries on the same malformed
+     *  manifest (Ahmed video 2026-12-16). */
+    static boolean isManifestMalformed(int errorCode,
+            String errorCodeName) {
+        return errorCode == 3002
+                || "ERROR_CODE_PARSING_MANIFEST_MALFORMED"
+                        .equals(errorCodeName);
+    }
+
+    // Audio rescue steps, in order, inside the 3 retries.
+    // Each changes one material audio thing; form/UA never
+    // runs while an audio step remains.
+    static final int AUDIO_RESCUE_NONE = 0;
+    static final int AUDIO_RESCUE_SINK = 1; // tunneling/passthrough off
+    static final int AUDIO_RESCUE_FLIP = 2; // platform <-> FFmpeg
+    static final int AUDIO_RESCUE_SAFE = 3; // plain player, default sink
+
+    /** Next audio rescue step. sinkSuspect = tunneling was
+     *  actually allowed on this attempt, or passthrough is on:
+     *  both open a special AudioTrack that can be rejected
+     *  while plain PCM stereo would play. */
+    static int audioRescueStep(boolean sinkSuspect,
+            boolean sinkDone, boolean flipDone, boolean safeDone) {
+        if (sinkSuspect && !sinkDone) return AUDIO_RESCUE_SINK;
+        if (!flipDone) return AUDIO_RESCUE_FLIP;
+        if (!safeDone) return AUDIO_RESCUE_SAFE;
+        return AUDIO_RESCUE_NONE;
+    }
+
+    /** Channel cap to claim in our AudioCapabilities: the
+     *  DEVICE's real maximum, never a blanket 8. Claiming 8
+     *  on a stereo box made the sink open a 5.1/7.1
+     *  AudioTrack for surround movies, which the box rejects
+     *  (ERROR_CODE_AUDIO_TRACK_INIT_FAILED) instead of
+     *  downmixing to what it can play. Unknown (<=0) = stereo,
+     *  the safe floor every box opens. */
+    static int audioMaxChannels(int deviceMax) {
+        if (deviceMax <= 0) return 2;
+        return deviceMax < 2 ? 2 : deviceMax > 8 ? 8 : deviceMax;
     }
 
     /** Mime to query platform decoders with when the stream
