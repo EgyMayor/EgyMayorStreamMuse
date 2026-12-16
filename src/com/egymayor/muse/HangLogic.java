@@ -26,7 +26,10 @@ final class HangLogic {
     static final int MAX_CRUMBS = 120;
     /** Hard cap for one breadcrumb / the whole shared report. */
     static final int MAX_CRUMB_CHARS = 160;
-    static final int MAX_REPORT_CHARS = 48 * 1024;
+    static final int MAX_REPORT_CHARS = 128 * 1024;
+    /** Persistent error log: newest entries kept, old dropped. */
+    static final int MAX_ERROR_LOG_CHARS = 96 * 1024;
+    static final int MAX_ERROR_ENTRY_CHARS = 4000;
 
     /** Capture now? elapsed = how long the heartbeat has been
      *  unanswered; lastCaptureAt/cooldown stop repeat captures of
@@ -105,12 +108,47 @@ final class HangLogic {
                 + "\n…[report truncated]\n";
     }
 
+    /** One persistent error-log entry. Full cause kept (the
+     *  160-char breadcrumb cut it), URLs/secrets stripped. */
+    static String errorEntry(String stamp, String category,
+                             String details) {
+        String head = "[" + (stamp == null ? "?" : stamp) + "] "
+                + sanitize(category == null || category.trim().isEmpty()
+                        ? "Error" : category.trim());
+        String body = sanitize(details == null ? "" : details)
+                .replace("\r", "").trim();
+        String out = body.isEmpty() ? head : head + "\n" + body;
+        if (out.length() > MAX_ERROR_ENTRY_CHARS)
+            out = out.substring(0, MAX_ERROR_ENTRY_CHARS - 1) + "…";
+        return out + "\n\n";
+    }
+
+    /** Keep newest complete entries within the log cap. */
+    static String trimErrorLog(String log) {
+        if (log == null || log.isEmpty()) return "";
+        if (log.length() <= MAX_ERROR_LOG_CHARS) return log;
+        String tail = log.substring(log.length()
+                - MAX_ERROR_LOG_CHARS);
+        int cut = tail.indexOf("\n\n[");
+        return cut >= 0 ? tail.substring(cut + 2) : tail;
+    }
+
+    /** Display/share newest first; storage stays chronological. */
+    static String newestErrorsFirst(String log) {
+        if (log == null || log.trim().isEmpty()) return "";
+        String[] entries = log.trim().split("\n\n(?=\\[)");
+        StringBuilder sb = new StringBuilder(log.length());
+        for (int i = entries.length - 1; i >= 0; i--)
+            sb.append(entries[i].trim()).append("\n\n");
+        return sb.toString();
+    }
+
     /** Safe share-file name from a yyyy-MM-dd HH:mm:ss stamp. */
     static String reportFileName(String stamp) {
         String safe = stamp == null ? ""
                 : stamp.replaceAll("[^0-9A-Za-z]+", "-")
                        .replaceAll("^-+|-+$", "");
-        return "EgyMayorStreamMuse-bug-report"
+        return "EgyMayorStreamMuse-error-log"
                 + (safe.isEmpty() ? "" : "-" + safe) + ".txt";
     }
 

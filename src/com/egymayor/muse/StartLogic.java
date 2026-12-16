@@ -328,20 +328,21 @@ final class StartLogic {
         return hls.equals(cur) ? -1 : hi;
     }
 
-    /** Built-in (platform MediaPlayer) VOD forms: original
-     *  container and HLS only. Progressive .ts/.mpeg are not
-     *  platform formats (TS is HLS-segment only), so rescue
-     *  retries on them are guaranteed -38/0 -- Ahmed video
-     *  2026-12-17: episode Built-in retry 1 TS, 2 HLS,
-     *  3 MPEG, all dead. Live Built-in TS stays (vendor
-     *  players play it; it is the live default). */
+    /** Built-in (platform MediaPlayer) VOD START form:
+     *  original container or HLS. A learned TS/MPEG form
+     *  (Media3 played it) must not start Built-in VOD --
+     *  original first, stream forms are rescue retries. */
     static boolean builtInVodFormAllowed(String format, int fmt) {
         String ext = formExt(format, fmt, false);
         return ext.isEmpty() || ".m3u8".equals(ext);
     }
 
-    /** Next Built-in VOD rescue form: untried original/HLS
-     *  only, TS/MPEG marked tried without spending a retry. */
+    /** Next Built-in VOD rescue form, list-type order, ALL
+     *  forms: progressive TS is the platform player's home
+     *  container (live TS plays on Ahmed's box, and TS is
+     *  where AAC-LATM audio belongs), so skipping TS/MPEG
+     *  (v0.9.102) removed rescue forms Built-in can parse
+     *  when the panel serves them. Identical URLs skipped. */
     static int nextBuiltInVodFmt(String url, String format,
             int currentFmt, boolean[] tried) {
         if (tried == null || tried.length < 4) return -1;
@@ -349,10 +350,6 @@ final class StartLogic {
             tried[currentFmt] = true;
         String cur = streamVariant(url, format, currentFmt, false);
         for (int k = 0; k < 4; k++) {
-            if (!builtInVodFormAllowed(format, k)) {
-                tried[k] = true;
-                continue;
-            }
             if (!tried[k]
                     && !streamVariant(url, format, k, false)
                             .equals(cur))
@@ -360,6 +357,34 @@ final class StartLogic {
             tried[k] = true;
         }
         return -1;
+    }
+
+    /** Resolve panel redirects ourselves before Built-in
+     *  opens the stream. Media3 follows cross-protocol
+     *  redirects (allowCrossProtocolRedirects) with our
+     *  User-Agent on every hop; the platform player does
+     *  neither reliably -- stagefright substitutes its own
+     *  UA and vendor builds die -38/0 on the http->https
+     *  CDN redirect Xtream panels answer VOD with, on
+     *  EVERY form (Ahmed 2026-12-17: Built-in cannot play
+     *  anything, Media3 plays the same movie). VOD always
+     *  resolves first; live keeps the fast direct start
+     *  (proven, zap <1s) and resolves on the retry after
+     *  a pre-ready failure. Quran never (Media3 only). */
+    static boolean builtInResolveFirst(boolean formLive,
+            boolean quran, String url, boolean resolveNext) {
+        if (quran || url == null) return false;
+        String u = url.toLowerCase(java.util.Locale.US);
+        if (!u.startsWith("http://") && !u.startsWith("https://"))
+            return false;
+        return !formLive || resolveNext;
+    }
+
+    /** HTTP redirect status the resolver follows manually
+     *  (cross-protocol included, UA kept on every hop). */
+    static boolean isRedirectCode(int code) {
+        return code == 301 || code == 302 || code == 303
+                || code == 307 || code == 308;
     }
 
     /** VOD/Quran seek tolerance: exact seek makes the 4K hardware

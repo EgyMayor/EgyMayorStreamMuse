@@ -855,6 +855,7 @@ public class MainActivity extends Activity {
     private boolean previewRetryPending; // counted retry in backoff
     private int previewRetryGen; // stale retry runnable guard
     private int previewHttpCode; // Media3 HTTP status, 0 = none
+    private String previewLastError = ""; // full cause, error log
     private int previewAttempt;
     private String previewEngine = ""; // engine actually previewing
     // Decoder names from preview analytics, carried into
@@ -879,6 +880,7 @@ public class MainActivity extends Activity {
     private boolean previewForceStereo; // stereo-track rescue won
     private boolean previewManifestMalformed; // current form proven bad
     private boolean previewContainerBad; // form bytes unparseable
+    private boolean previewResolveNext; // Built-in retry: resolve first
     private boolean previewFormBad; // alt form malformed, never again
     private boolean previewReady; // READY but no frame = black suspect
     private long previewStartedAtMs; // old-scene drift anchor
@@ -920,6 +922,7 @@ public class MainActivity extends Activity {
                             now - previewLastAdvanceAt,
                             previewMp != null)) {
                 previewLastAdvanceAt = now;
+                previewLastError = "preview stall (position frozen)";
                 previewFailed(); // counted, same engine
                 return;
             }
@@ -943,6 +946,9 @@ public class MainActivity extends Activity {
             // per-file software fallback as fullscreen.
             if (previewReady && previewPlayer != null)
                 previewDecoderSuspect = true;
+            previewLastError = previewReady
+                    ? "preview black (ready, no picture)"
+                    : "preview timed out waiting for the stream";
             previewFailed();
         }
     };
@@ -1128,7 +1134,7 @@ public class MainActivity extends Activity {
                 StringBuilder cause = new StringBuilder();
                 Throwable c = e.getCause();
                 int depth = 0;
-                while (c != null && depth++ < 4) {
+                while (c != null && depth++ < 8) {
                     cause.append(' ').append(c.getClass().getSimpleName());
                     if (c.getMessage() != null)
                         cause.append(": ").append(c.getMessage());
@@ -1151,6 +1157,8 @@ public class MainActivity extends Activity {
                 previewContainerBad = StartLogic
                         .isContainerParsingFailure(e.errorCode,
                                 e.getErrorCodeName());
+                previewLastError = e.getErrorCodeName()
+                        + " (" + e.errorCode + ") cause:" + cause;
                 ui.removeCallbacks(previewTimeout);
                 previewFailed();
             }
@@ -1602,6 +1610,19 @@ public class MainActivity extends Activity {
                                     store.setting("live_format",
                                             "TS only"),
                                     previewFmt, true));
+            // Same as fullscreen: stale redirect token
+            // cleared, retry form resolved before opening.
+            if (!previewRendered && previewUrl != null) {
+                Ui.clearResolved(previewUrl,
+                        StartLogic.userAgent(
+                                store.setting("ua",
+                                        "EgyMayorStreamMuse"),
+                                Learn.learnedUa(store,
+                                        Learn.hostOf(previewUrl))));
+                previewResolveNext = true;
+            }
+            previewLastError = "Built-in player error "
+                    + what + "/" + extra;
             previewFailed();
             return true;
         });
@@ -1734,6 +1755,26 @@ public class MainActivity extends Activity {
             applyPreviewAspect();
             if (Learn.ENGINE_BUILTIN.equals(engine)) {
                 stopPreviewExo(true); // one player, one connection
+                if (previewResolveNext
+                        && StartLogic.builtInResolveFirst(true,
+                                false, url, true)) {
+                    // Retry after a pre-frame failure: resolve
+                    // the panel redirect first, same as
+                    // fullscreen. Item-guarded re-entry.
+                    previewResolveNext = false;
+                    final Item itF = it;
+                    Ui.resolveBuiltInUrl(url, ua, ui, resolved -> {
+                        if (previewItem == null
+                                || !previewItem.key()
+                                        .equals(itF.key()))
+                            return;
+                        playPreviewUrl(itF);
+                    });
+                    return;
+                }
+                String cached = Ui.cachedResolved(url, ua);
+                String openUrl = cached != null ? cached : url;
+                previewUrl = openUrl;
                 if (previewMp == null)
                     previewMp = new android.media.MediaPlayer();
                 attachPreviewMpListeners(previewMp);
@@ -1746,7 +1787,7 @@ public class MainActivity extends Activity {
                         new java.util.HashMap<>();
                 h.put("User-Agent", ua);
                 previewMp.setDataSource(this,
-                        android.net.Uri.parse(url), h);
+                        android.net.Uri.parse(openUrl), h);
                 float v = previewMuted ? 0f : 1f;
                 previewMp.setVolume(v, v);
                 previewMp.prepareAsync();
@@ -1879,6 +1920,9 @@ public class MainActivity extends Activity {
             ui.removeCallbacks(previewStallCheck);
             ui.postDelayed(previewStallCheck, 2000);
         } catch (Exception e) {
+            previewLastError = "preview could not start: "
+                    + e.getClass().getSimpleName() + ": "
+                    + e.getMessage();
             previewFailed(); // counts in the 3-retry budget
         }
     }
@@ -1917,6 +1961,21 @@ public class MainActivity extends Activity {
                         s[0], s[1], Gravity.CENTER));
     }
 
+    /** Actual preview form from the URL extension only. */
+    private String previewFormLabel() {
+        String u = previewUrl == null ? "" : previewUrl;
+        int q = u.indexOf('?');
+        if (q >= 0) u = u.substring(0, q);
+        String low = u.toLowerCase(java.util.Locale.US);
+        if (low.endsWith(".m3u8")) return "HLS (.m3u8)";
+        if (low.endsWith(".mpeg") || low.endsWith(".mpg"))
+            return "MPEG (.mpeg)";
+        if (low.endsWith(".ts")) return "TS (.ts)";
+        int dot = u.lastIndexOf('.'), slash = u.lastIndexOf('/');
+        return dot > slash ? u.substring(dot) + " container"
+                : "direct";
+    }
+
     private void previewFailed() {
         hidePreviewAudioLine();
         // Duplicate error/timeout for the same failure must not
@@ -1925,6 +1984,28 @@ public class MainActivity extends Activity {
         ui.removeCallbacks(previewTimeout);
         if (previewItem == null
                 || !previewItem.key().equals(previewKey)) return;
+        BugReport.error(previewRetries >= StartLogic.MAX_RECONNECTS
+                ? "Preview dead after "
+                        + StartLogic.MAX_RECONNECTS + " retries"
+                : "Preview error",
+                previewItem.name
+                + "\nLive preview · player " + previewEngine
+                + " · list type " + StartLogic.listTypeLabel(
+                        store.setting("live_format", "TS only"))
+                + " · stream " + previewFormLabel()
+                + "\nattempt " + previewAttempt
+                + " · retries used " + previewRetries + "/"
+                + StartLogic.MAX_RECONNECTS
+                + " · picture " + previewRendered
+                + (previewHttpCode > 0
+                        ? "\nHTTP " + previewHttpCode : "")
+                + (previewVideoDecoder.length() > 0
+                        ? "\nV decoder " + previewVideoDecoder : "")
+                + (previewAudioDecoder.length() > 0
+                        || previewAudioMime.length() > 0
+                        ? "\nA decoder " + previewAudioDecoder
+                                + " · " + previewAudioMime : "")
+                + "\n" + previewLastError);
         String lf = store.setting("live_format", "TS only");
         String raw = url0(previewItem);
         if (previewRetries >= StartLogic.MAX_RECONNECTS) {
@@ -4978,6 +5059,11 @@ public class MainActivity extends Activity {
                     ? friendly((Exception) e)
                     : e.getClass().getSimpleName();
             errors.add(a.name + " " + STAGE_NAMES[kind] + ": " + msg);
+            BugReport.error("Catalogue update failed",
+                    a.name + " · " + STAGE_NAMES[kind]
+                    + "\n" + msg
+                    + "\ncause: " + e.getClass().getSimpleName()
+                    + ": " + e.getMessage());
             announceFailure(gen, a, STAGE_NAMES[kind] + ": " + msg);
             setProgress(a, STAGE_NAMES[kind] + " failed");
             // Permanent failures (inactive account, bad login) will
@@ -6951,6 +7037,10 @@ public class MainActivity extends Activity {
     }
 
     private void playError(String what, Exception e) {
+        BugReport.error("Open failed", what
+                + (e == null ? "" : "\ncause: "
+                        + e.getClass().getSimpleName() + ": "
+                        + e.getMessage()));
         setItemsLoading(false, null);
         String msg = what + (e == null || e.getMessage() == null
                 ? "" : ": " + e.getMessage());
@@ -8530,7 +8620,7 @@ public class MainActivity extends Activity {
             "Hide duplicate titles: "
                     + (store.settingBool("dedupe_titles", false) ? "On" : "Off"),
             "Poster mode: " + store.setting("poster_mode", "Idle"),
-            "Diagnostic report",
+            "Error log",
             "Reset dead channels (" + Learn.deadCount(store) + ")",
             "Grid columns: " + gridColsSummary(),
             "Quran quality: " + ("64k".equals(store.setting("quran_quality", "Original")) ? "64k (less data)" : "Original"),
@@ -8824,7 +8914,9 @@ public class MainActivity extends Activity {
      * Share sends the full report as a .txt file (hang/crash
      * stacks, diagnostics, last actions — no logins/URLs).
      * Appears automatically after a hang recovers and on the
-     * next launch after a hang/crash; also Settings > Bug report.
+     * next launch after a hang/crash; also Settings > Error log.
+     * Errors newest first at the top, then diagnostics,
+     * hang/crash, slow loads and last actions.
      */
     private void showBugReport() {
         if (screen != SCR_BUG) bugReturn = screen;
@@ -8832,11 +8924,11 @@ public class MainActivity extends Activity {
         screen = SCR_BUG;
         bugReportShowing = true;
         stopPreview(true);
-        BugReport.note("diagnostic report shown");
+        BugReport.note("error log shown");
         BugReport.markSeen(this);
         LinearLayout root = col();
         root.setOnContextClickListener(v -> { handleBack(); return true; });
-        TextView title = Ui.text(this, "Diagnostic report", 28, Ui.TXT, true);
+        TextView title = Ui.text(this, "Error log", 28, Ui.TXT, true);
         root.addView(title);
         // Buttons row on top; full report shown directly below,
         // scrollable (remote/mouse/touch) - no export needed to read.
@@ -8874,9 +8966,10 @@ public class MainActivity extends Activity {
         copy.setOnClickListener(v -> Toast.makeText(this,
                 "Collecting report…", Toast.LENGTH_SHORT).show());
         del.setOnClickListener(v -> {
+            BugReport.clearErrorLog(this);
             BugReport.clearHangReport(this);
             Crash.clearCrashReport(this);
-            Toast.makeText(this, "Hang/crash report deleted",
+            Toast.makeText(this, "Error log deleted",
                     Toast.LENGTH_SHORT).show();
             showBugReport();
         });
@@ -8903,7 +8996,7 @@ public class MainActivity extends Activity {
                 share.setOnClickListener(v ->
                         BugReport.share(this, report, summary));
                 copy.setOnClickListener(v ->
-                        copyText("diagnostic report", report));
+                        copyText("error log", report));
             });
         }, "bug-report").start();
     }
@@ -10120,6 +10213,9 @@ public class MainActivity extends Activity {
                     }
                 });
             } catch (Exception e) {
+                BugReport.error("MP3Quran update failed",
+                        e.getClass().getSimpleName() + ": "
+                                + e.getMessage());
                 ui.post(() -> {
                     quranLoading = false;
                     quranFetchFailed = quranCat == null;

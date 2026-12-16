@@ -1536,12 +1536,33 @@ public final class LogicTest {
                 && !StartLogic.builtInVodFormAllowed("TS first", 1)
                 && StartLogic.builtInVodFormAllowed("TS first", 2)
                 && !StartLogic.builtInVodFormAllowed("TS first", 3)
+                // Rescue allows ALL forms in list-type order:
+                // TS is the platform player's home container.
                 && StartLogic.nextBuiltInVodFmt(
                         "http://h/series/u/p/1.mkv", "TS first", 0,
-                        new boolean[4]) == 2
+                        new boolean[4]) == 1
                 && StartLogic.nextBuiltInVodFmt(
-                        "http://h/series/u/p/1.mkv", "TS first", 2,
-                        new boolean[]{true, false, false, false}) == -1);
+                        "http://h/series/u/p/1.mkv", "TS first", 1,
+                        new boolean[]{true, false, false, false}) == 2
+                && StartLogic.nextBuiltInVodFmt(
+                        "http://h/series/u/p/1.mkv", "TS first", 3,
+                        new boolean[]{true, true, true, false}) == -1);
+        check("built-in redirect resolve: vod always, live on retry",
+                StartLogic.builtInResolveFirst(false, false,
+                        "http://h/movie/u/p/1.mkv", false)
+                && !StartLogic.builtInResolveFirst(true, false,
+                        "http://h/live/u/p/1.ts", false)
+                && StartLogic.builtInResolveFirst(true, false,
+                        "http://h/live/u/p/1.ts", true)
+                && !StartLogic.builtInResolveFirst(false, true,
+                        "http://h/quran/1.mp3", true)
+                && !StartLogic.builtInResolveFirst(false, false,
+                        "/storage/movie.mkv", true)
+                && StartLogic.isRedirectCode(301)
+                && StartLogic.isRedirectCode(302)
+                && StartLogic.isRedirectCode(308)
+                && !StartLogic.isRedirectCode(200)
+                && !StartLogic.isRedirectCode(404));
         check("info last error full, urls stripped only",
                 StartLogic.infoErrorText(
                         " AudioSink$InitializationException: "
@@ -1989,7 +2010,7 @@ public final class LogicTest {
                 && ScrollLogic.formatGrouped(12345678).equals("12,345,678")
                 && ScrollLogic.formatGrouped(-1234).equals("-1,234"));
 
-        System.out.println("Hang watchdog + bug report");
+        System.out.println("Hang watchdog + error log");
         check("capture only at/after hang threshold",
                 !HangLogic.shouldCapture(2999, 100000, 0)
                 && HangLogic.shouldCapture(8000, 100000, 0)
@@ -2027,13 +2048,34 @@ public final class LogicTest {
                 && HangLogic.trimCrumbs(many.toString())
                         .endsWith("line199"));
         check("report capped, filename safe, hang seconds",
-                HangLogic.capReport("x".repeat(60000)).length()
-                        < 60000
+                HangLogic.capReport("x".repeat(200000)).length()
+                        < 200000
                 && HangLogic.reportFileName("2026-12-12 21:30:05")
-                        .equals("EgyMayorStreamMuse-bug-report"
+                        .equals("EgyMayorStreamMuse-error-log"
                                 + "-2026-12-12-21-30-05.txt")
                 && HangLogic.formatHang(4200).equals("4.2s")
                 && HangLogic.formatHang(0).equals("0.0s"));
+
+        String errLog = HangLogic.errorEntry("2026-12-17 00:41:00",
+                        "Playback error",
+                        "Movie\ncause: http://h/movie/u/p/1.mkv dead")
+                + HangLogic.errorEntry("2026-12-17 00:42:00",
+                        "Seek failed", "target 10:00");
+        StringBuilder bigLog = new StringBuilder();
+        for (int i = 0; i < 80; i++)
+            bigLog.append(HangLogic.errorEntry("t" + i, "Error",
+                    "x".repeat(3000)));
+        check("error log full cause, sanitized, newest first, trimmed",
+                errLog.contains("[2026-12-17 00:41:00] Playback error")
+                && errLog.contains("cause: [url] dead")
+                && !errLog.contains("/movie/u/p/")
+                && HangLogic.newestErrorsFirst(errLog)
+                        .startsWith("[2026-12-17 00:42:00] Seek failed")
+                && HangLogic.trimErrorLog(bigLog.toString()).length()
+                        <= HangLogic.MAX_ERROR_LOG_CHARS
+                && HangLogic.trimErrorLog(bigLog.toString())
+                        .contains("[t79] Error")
+                && HangLogic.newestErrorsFirst("").equals(""));
 
         System.out.println("QR summary (photo screen)");
         boolean[][] qr1 = Qr.encode("HELLO WORLD");

@@ -24,7 +24,8 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Hang watchdog + breadcrumbs + one shareable bug report.
+ * Hang watchdog + breadcrumbs + persistent error log +
+ * one shareable report (Settings > Error log).
  *
  * Watchdog: a daemon thread posts a heartbeat to the main looper
  * every second. If the main thread does not answer for
@@ -160,7 +161,7 @@ final class BugReport {
                     + " work=" + ctxWork + " player=" + ctxPlayer
                     + "\nBefore it: " + ctxBefore + "\n" + top;
             StringBuilder sb = new StringBuilder(8192);
-            sb.append("Diagnostic report\n");
+            sb.append("Hang report\n");
             sb.append(stamp).append(" Hang duration=")
               .append(HangLogic.formatHang(elapsedMs))
               .append(" screen=").append(ctxScreen).append('\n');
@@ -313,6 +314,66 @@ final class BugReport {
         });
     }
 
+    // ---- Persistent error log (Settings > Error log) ----
+
+    /** Record one real error with its full cause. Playback,
+     *  preview, catalogue and Quran failures all land here;
+     *  breadcrumbs alone cut causes at 160 chars and rotated
+     *  away, so Ahmed could not show WHY playback died.
+     *  Sanitized: no stream URL, username or password.
+     *  Queued on the breadcrumb thread: never blocks playback,
+     *  and flushLogWrites() before reading keeps order. */
+    static void error(String category, String details) {
+        if (app == null) return;
+        String entry = HangLogic.errorEntry(stamp(), category,
+                details);
+        crumbIo.execute(() -> {
+            try {
+                File f = new File(app.getFilesDir(), "errors.txt");
+                try (FileOutputStream out =
+                             new FileOutputStream(f, true)) {
+                    out.write(entry.getBytes(StandardCharsets.UTF_8));
+                }
+                if (f.length() > HangLogic.MAX_ERROR_LOG_CHARS)
+                    writeFile(f, HangLogic.trimErrorLog(
+                            readFile(f, HangLogic.MAX_ERROR_LOG_CHARS
+                                    + HangLogic.MAX_ERROR_ENTRY_CHARS)));
+            } catch (Exception ignored) { }
+        });
+        note("error " + category);
+    }
+
+    /** Wait (briefly) for queued error/breadcrumb writes so
+     *  opening the log right after a failure shows it. */
+    static void flushLogWrites() {
+        try {
+            crumbIo.submit(() -> { })
+                    .get(2, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (Exception ignored) { }
+    }
+
+    /** Newest errors first, or a plain empty line. */
+    static String errorLogText(Context ctx) {
+        flushLogWrites();
+        String log = HangLogic.newestErrorsFirst(
+                HangLogic.trimErrorLog(readFile(
+                new File(ctx.getFilesDir(), "errors.txt"),
+                HangLogic.MAX_ERROR_LOG_CHARS
+                        + HangLogic.MAX_ERROR_ENTRY_CHARS)));
+        return log.isEmpty() ? "No errors recorded yet.\n" : log;
+    }
+
+    static void clearErrorLog(Context ctx) {
+        // Queued with the writes: a just-recorded error must
+        // not resurrect the log after Delete.
+        Context appCtx = ctx.getApplicationContext();
+        crumbIo.execute(() -> {
+            try {
+                new File(appCtx.getFilesDir(), "errors.txt").delete();
+            } catch (Exception ignored) { }
+        });
+    }
+
     private static void rotateCrumbs() {
         try {
             File cur = new File(app.getFilesDir(), "breadcrumbs.txt");
@@ -387,6 +448,7 @@ final class BugReport {
      * Call off the UI thread (reads files, counts accounts).
      */
     static String summary(Context ctx, Store store) {
+        flushLogWrites();
         String hang = hangSummary(ctx);
         StringBuilder sb = new StringBuilder();
         sb.append("EgyMayorStreamMuse v").append(versionName(ctx));
@@ -395,6 +457,12 @@ final class BugReport {
                 || !Crash.lastCrashReport(ctx).isEmpty())
             sb.append("\nCRASH report saved");
         else sb.append("\nNo hang/crash captured");
+        String errors = readFile(new File(ctx.getFilesDir(),
+                "errors.txt"), HangLogic.MAX_ERROR_LOG_CHARS);
+        int errorCount = 0;
+        for (String line : errors.split("\n"))
+            if (line.startsWith("[")) errorCount++;
+        sb.append("\nErrors recorded: ").append(errorCount);
         sb.append('\n').append(Build.MANUFACTURER).append(' ')
           .append(Build.MODEL).append(" · Android ")
           .append(Build.VERSION.RELEASE);
@@ -404,15 +472,17 @@ final class BugReport {
                   .append(" accounts");
             } catch (Exception ignored) { }
         }
-        sb.append("\nShare: Settings > Bug report");
+        sb.append("\nShare: Settings > Error log");
         return HangLogic.sanitize(sb.toString());
     }
 
     static String fullReport(Context ctx, Store store, String extra) {
         StringBuilder sb = new StringBuilder(8192);
-        sb.append("Diagnostic report\n");
+        sb.append("Error log\n");
         sb.append("time: ").append(stamp()).append('\n');
         sb.append(summary(ctx, store)).append("\n\n");
+        sb.append("-- errors (newest first) --\n");
+        sb.append(errorLogText(ctx));
         sb.append("-- diagnostics --\n");
         sb.append(Crash.diagnostics(ctx, store));
         if (extra != null && !extra.isEmpty())
@@ -444,7 +514,7 @@ final class BugReport {
         Intent i = new Intent(Intent.ACTION_SEND);
         i.setType("text/plain");
         i.putExtra(Intent.EXTRA_SUBJECT,
-                "EgyMayorStreamMuse bug report");
+                "EgyMayorStreamMuse error log");
         i.putExtra(Intent.EXTRA_TEXT, summary);
         try {
             File dir = new File(act.getCacheDir(), "bugreport");
@@ -461,7 +531,7 @@ final class BugReport {
         }
         try {
             act.startActivity(Intent.createChooser(i,
-                    "Share bug report"));
+                    "Share error log"));
         } catch (Exception e) {
             android.widget.Toast.makeText(act, "No app to share with",
                     android.widget.Toast.LENGTH_SHORT).show();
@@ -506,11 +576,23 @@ final class BugReport {
     }
 
     private static String readFile(File f) {
+        return readFile(f, 64 * 1024);
+    }
+
+    private static String readFile(File f, int maxBytes) {
         try {
             if (!f.isFile()) return "";
             byte[] data = new byte[(int) Math.min(f.length(),
-                    64 * 1024)];
+                    maxBytes)];
             try (FileInputStream in = new FileInputStream(f)) {
+                // Newest tail, not the oldest head: a log over
+                // its cap must keep the latest errors.
+                long skip = f.length() - data.length;
+                while (skip > 0) {
+                    long skipped = in.skip(skip);
+                    if (skipped <= 0) break;
+                    skip -= skipped;
+                }
                 int off = 0, n;
                 while (off < data.length
                         && (n = in.read(data, off,

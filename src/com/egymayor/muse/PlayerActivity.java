@@ -106,6 +106,7 @@ public class PlayerActivity extends Activity {
     private MediaPlayer mp;
     private SurfaceView surface;
     private boolean surfaceReady, pendingBuiltIn;
+    private boolean builtinResolveNext; // live retry: resolve first
     private TextView title, msg, timeCur, timeDur;
     private LinearLayout bar, seekRow, topBar, volWrap, brightWrap, chevCol;
     private LinearLayout audioLine; // one-tap player-switch line
@@ -334,6 +335,9 @@ public class PlayerActivity extends Activity {
                 adoptCarriedMp(carriedMp, carriedUrl);
             else startFresh(idx);
         } catch (Exception e) {
+            BugReport.error("Player failed to start",
+                    e.getClass().getSimpleName() + ": "
+                            + e.getMessage());
             Toast.makeText(this, "Player failed to start: "
                     + e.getMessage(), Toast.LENGTH_LONG).show();
             finish();
@@ -1039,6 +1043,7 @@ public class PlayerActivity extends Activity {
         stereoDone = false;
         manifestMalformed = false;
         containerBad = false;
+        builtinResolveNext = false;
         // Plain/safe player is ONLY runtime-recovery step 2, never
         // the default: as default it meant DefaultLoadControl
         // buffering, no FFmpeg (Media3 silent on AC3/EAC3/DTS,
@@ -1616,7 +1621,7 @@ public class PlayerActivity extends Activity {
         StringBuilder sb = new StringBuilder();
         Throwable c = e.getCause();
         int depth = 0;
-        while (c != null && depth++ < 4) {
+        while (c != null && depth++ < 8) {
             sb.append(' ').append(c.getClass().getSimpleName());
             if (c.getMessage() != null) sb.append(": ").append(c.getMessage());
             c = c.getCause();
@@ -2082,12 +2087,24 @@ public class PlayerActivity extends Activity {
             if (quran) {
                 // Unreachable by construction (Quran is Media3 only);
                 // defensive restart still counts in the 3 retries.
+                logError("Playback error",
+                        "Built-in player error " + what + "/"
+                                + extra + " (Quran)");
                 if (!claimRetry("Quran player error")) return true;
                 engine = Learn.ENGINE_MEDIA3;
                 msg.setText("Quran plays on Media3 — retry "
                         + reconnects + "/" + StartLogic.MAX_RECONNECTS + "…");
                 scheduleRetryStart(true); // counted: backoff too
             } else {
+                // Pre-ready failure: cached redirect token may
+                // be stale -- clear it and resolve the retry
+                // form fresh (live too, not only VOD).
+                if (!readyOnce) {
+                    Ui.clearResolved(
+                            variant(urls.get(idx), fmtIdx),
+                            UAS[uaIdx]);
+                    builtinResolveNext = true;
+                }
                 // Error before ready on a form worth escaping
                 // (forced stream form, or the VOD original
                 // container Built-in cannot parse): form
@@ -2119,20 +2136,47 @@ public class PlayerActivity extends Activity {
 
     private void startBuiltIn() {
         if (!surfaceReady) { pendingBuiltIn = true; return; }
+        final String url = variant(urls.get(idx), fmtIdx);
+        final String ua = UAS[uaIdx];
+        if (StartLogic.builtInResolveFirst(formLive(), quran,
+                url, builtinResolveNext)) {
+            // Panel redirect resolved with our UA on every
+            // hop before the platform player opens it (see
+            // StartLogic.builtInResolveFirst). Generation +
+            // item guarded: a zap/switch during the resolve
+            // must never open the stale stream.
+            builtinResolveNext = false;
+            final int gen = attemptGen, at = idx;
+            Ui.resolveBuiltInUrl(url, ua, ui, resolved -> {
+                if (gen != attemptGen || at != idx || gaveUp
+                        || !Learn.ENGINE_BUILTIN.equals(engine))
+                    return;
+                openBuiltIn(resolved, ua);
+            });
+            return;
+        }
+        String cached = Ui.cachedResolved(url, ua);
+        openBuiltIn(cached != null ? cached : url, ua);
+    }
+
+    private void openBuiltIn(String url, String ua) {
+        if (!surfaceReady) { pendingBuiltIn = true; return; }
         ensureMp();
         try {
             mp.reset();
             Ui.configureBuiltIn(this, mp);
             mp.setSurface(surface.getHolder().getSurface());
             Map<String, String> headers = new HashMap<>();
-            headers.put("User-Agent", UAS[uaIdx]);
-            mp.setDataSource(this, Uri.parse(variant(urls.get(idx), fmtIdx)), headers);
+            headers.put("User-Agent", ua);
+            mp.setDataSource(this, Uri.parse(url), headers);
             mp.prepareAsync();
         } catch (Exception e) {
             containerBad = !quran && StartLogic.formEscapeWorth(
                     urls.get(idx),
                     store.setting("live_format", "TS only"),
                     fmtIdx, formLive());
+            lastErrorHint = " " + e.getClass().getSimpleName()
+                    + ": " + e.getMessage();
             ladder("Built-in player could not open the stream", KIND_ERROR);
         }
     }
@@ -2323,6 +2367,57 @@ public class PlayerActivity extends Activity {
         return dot > slash ? u.substring(dot) + " container" : "direct";
     }
 
+    /** Persistent error log entry (Settings > Error log):
+     *  what failed, on which player/form/attempt, full cause.
+     *  Title + server label only -- never URL or login. */
+    private void logError(String category, String why) {
+        try {
+            String type = quran ? (live ? "Quran radio" : "Quran")
+                    : contentKind == 0 ? "Live"
+                    : contentKind == 1 ? "Movie"
+                    : contentKind == 2 ? "Series" : "Video";
+            String server = servers != null && idx < servers.size()
+                    && servers.get(idx) != null
+                    ? servers.get(idx) : "";
+            StringBuilder sb = new StringBuilder();
+            sb.append(names != null && idx < names.size()
+                    ? names.get(idx) : "?");
+            sb.append("\n").append(type)
+              .append(" · player ").append(engine)
+              .append(" · list type ")
+              .append(quran ? "as given" : listTypeLabel())
+              .append(" · stream ").append(formLabel());
+            if (!server.isEmpty())
+                sb.append(" · server ").append(server);
+            sb.append("\nattempt ").append(attemptsThisItem)
+              .append(" · retries used ").append(reconnects)
+              .append("/").append(StartLogic.MAX_RECONNECTS)
+              .append(" · ready ").append(readyOnce)
+              .append(" · picture ").append(renderedFrame)
+              .append(" · position ").append(fmtTime(curPosMs()));
+            long dur = durMs();
+            if (dur > 0) sb.append(" / ").append(fmtTime(dur));
+            if (videoW > 0)
+                sb.append(" · ").append(videoW).append('x')
+                  .append(videoH);
+            if (videoDecoder.length() > 0)
+                sb.append("\nV decoder ").append(videoDecoder);
+            if (audioDecoder.length() > 0
+                    || audioMime.length() > 0)
+                sb.append("\nA decoder ").append(audioDecoder)
+                  .append(" · ").append(audioMime);
+            if (lastHttpCode > 0)
+                sb.append("\nHTTP ").append(lastHttpCode);
+            sb.append("\n").append(why == null ? "" : why);
+            if (lastErrorHint != null
+                    && lastErrorHint.trim().length() > 0
+                    && (why == null
+                        || !why.contains(lastErrorHint.trim())))
+                sb.append("\ncause:").append(lastErrorHint);
+            BugReport.error(category, sb.toString());
+        } catch (Exception ignored) { }
+    }
+
     // ------------------------------------------------------------------
     // Fallback ladder — same engine always, exactly 3 retries
     // ------------------------------------------------------------------
@@ -2382,6 +2477,12 @@ public class PlayerActivity extends Activity {
         }
         lastLadderAt = now;
         String cleanWhy = why == null ? "" : why;
+        logError(kind == KIND_STALL ? "Playback stall"
+                : kind == KIND_SILENT ? "No sound"
+                : kind == KIND_NOPICTURE ? "No picture"
+                : kind == KIND_ENDED ? "Stream ended early"
+                : kind == KIND_RUNTIME ? "Player internal error"
+                : "Playback error", cleanWhy);
         // Manifest malformed: this form is proven bad. Mark
         // it, revert to the original form, and do not spend
         // this retry on another form flip (UA/reconnect on
@@ -2838,6 +2939,9 @@ public class PlayerActivity extends Activity {
     }
 
     private void exhausted(String why) {
+        if (!gaveUp)
+            logError("Dead after " + StartLogic.MAX_RECONNECTS
+                    + " retries", why);
         gaveUp = true;
         hideAudioLine();
         if (player != null) {
@@ -3214,6 +3318,10 @@ public class PlayerActivity extends Activity {
                     } else {
                         seekDone();
                         pendingSeekMs = 0;
+                        logError("Seek failed",
+                                "Seek not supported (unseekable) "
+                                        + "target "
+                                        + fmtTime(target));
                         Toast.makeText(this,
                                 "Seek not supported on this stream",
                                 Toast.LENGTH_SHORT).show();
@@ -3225,6 +3333,9 @@ public class PlayerActivity extends Activity {
         } catch (Exception e) {
             seekDone();
             pendingSeekMs = 0;
+            lastErrorHint = " " + e.getClass().getSimpleName()
+                    + ": " + e.getMessage();
+            logError("Seek failed", "target " + fmtTime(target));
             Toast.makeText(this, "Seek not supported on this stream",
                     Toast.LENGTH_SHORT).show();
         }

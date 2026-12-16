@@ -1154,6 +1154,103 @@ final class Ui {
         } catch (Exception ignored) { }
     }
 
+    // Built-in redirect resolution (see
+    // StartLogic.builtInResolveFirst): final CDN URL per
+    // stream URL + UA, 10 min (CDN tokens expire; a Built-in
+    // pre-ready error clears the entry so the retry
+    // re-resolves instead of repeating a stale token).
+    private static final java.util.Map<String, String>
+            RESOLVED = new java.util.LinkedHashMap<>();
+    private static final java.util.Map<String, Long>
+            RESOLVED_AT = new java.util.HashMap<>();
+
+    static String cachedResolved(String url, String ua) {
+        synchronized (RESOLVED) {
+            String key = ua + "\n" + url;
+            Long at = RESOLVED_AT.get(key);
+            if (at == null
+                    || System.currentTimeMillis() - at > 600_000L)
+                return null;
+            return RESOLVED.get(key);
+        }
+    }
+
+    static void clearResolved(String url, String ua) {
+        synchronized (RESOLVED) {
+            String key = ua + "\n" + url;
+            RESOLVED.remove(key);
+            RESOLVED_AT.remove(key);
+        }
+    }
+
+    /** Resolve on a worker thread, answer on the UI handler.
+     *  Never worse than direct: any failure answers the
+     *  original URL. Cached answers return at once. */
+    static void resolveBuiltInUrl(final String url,
+            final String ua, final android.os.Handler ui,
+            final StrAction done) {
+        String hit = cachedResolved(url, ua);
+        if (hit != null) { done.run(hit); return; }
+        new Thread(() -> {
+            final String out = resolveRedirects(url, ua);
+            synchronized (RESOLVED) {
+                String key = ua + "\n" + url;
+                RESOLVED.put(key, out);
+                RESOLVED_AT.put(key, System.currentTimeMillis());
+                while (RESOLVED.size() > 64) {
+                    String first = RESOLVED.keySet()
+                            .iterator().next();
+                    RESOLVED.remove(first);
+                    RESOLVED_AT.remove(first);
+                }
+            }
+            ui.post(() -> done.run(out));
+        }, "builtin-resolve").start();
+    }
+
+    /** Follow redirects manually, cross-protocol included,
+     *  same UA every hop, headers only: Range bytes=0-0 and
+     *  disconnect before any body, so a 1-connection account
+     *  slot is held only for the header exchange. Final
+     *  2xx/416 answers the final URL; anything else (auth,
+     *  404 form not served, timeout) answers the original
+     *  so the ladder's UA/form steps still decide. */
+    private static String resolveRedirects(String url,
+            String ua) {
+        String current = url;
+        for (int hop = 0; hop <= 5; hop++) {
+            java.net.HttpURLConnection c = null;
+            try {
+                c = (java.net.HttpURLConnection)
+                        new java.net.URL(current).openConnection();
+                c.setConnectTimeout(2500);
+                c.setReadTimeout(2500);
+                c.setInstanceFollowRedirects(false);
+                c.setRequestProperty("User-Agent", ua);
+                c.setRequestProperty("Range", "bytes=0-0");
+                c.setRequestProperty("Accept", "*/*");
+                c.setRequestProperty("Connection", "close");
+                int code = c.getResponseCode();
+                if (StartLogic.isRedirectCode(code)) {
+                    String loc = c.getHeaderField("Location");
+                    if (loc == null || loc.trim().length() == 0)
+                        return url;
+                    current = new java.net.URL(
+                            new java.net.URL(current),
+                            loc.trim()).toString();
+                    continue;
+                }
+                return code >= 200 && code < 300 || code == 416
+                        ? current : url;
+            } catch (Exception e) {
+                return url;
+            } finally {
+                if (c != null) c.disconnect();
+            }
+        }
+        return url;
+    }
+
     /** Learned/preferred audio + subtitle track selection,
      *  shared by preview and fullscreen: fullscreen selected
      *  them on prepared, preview never did, so preview could
