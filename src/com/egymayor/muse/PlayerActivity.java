@@ -125,6 +125,7 @@ public class PlayerActivity extends Activity {
     private ArrayList<String> urls, names, keys, cats, servers, altUrls;
     private int idx, prevIdx = -1, uaIdx, defaultUaIdx, fmtIdx;
     private boolean live, fill = true, readyOnce, renderedFrame, userPaused, gaveUp;
+    private boolean reconnectPending; // counted retry waiting out backoff
     private boolean quran;
     private int repeatMode = StartLogic.REPEAT_OFF;
     private Button repeatBtn;
@@ -803,7 +804,13 @@ public class PlayerActivity extends Activity {
         acctKey = acct != null && acct.length() > 0 ? acct
                 : host.length() > 0 ? host : "default";
         silentFlipDone = vodAltDone = noRangeDone = false;
-        runtimeFlipDone = safePlayerDone = altUrlDone = false; safePlayer = true;
+        runtimeFlipDone = safePlayerDone = altUrlDone = false;
+        // Plain/safe player is ONLY runtime-recovery step 2, never
+        // the default: as default it meant DefaultLoadControl
+        // buffering, no FFmpeg (Media3 silent on AC3/EAC3/DTS,
+        // one-tap Switch included), no PCM probe, hidden load
+        // retries. Fresh items start on the full player.
+        safePlayer = false;
         gaveUp = userPaused = false;
         uaRotations = reconnects = stallCount = 0;
         for (int k = 0; k < fmtTried.length; k++) fmtTried[k] = false;
@@ -831,6 +838,19 @@ public class PlayerActivity extends Activity {
         curTextLang = parts.length > 1 && parts[1].length() > 0
                 ? parts[1] : store.setting("text_lang", "ar");
         pendingSeekMs = live ? 0 : store.resume(keys.get(idx));
+    }
+
+    /** Manual restart (Retry / player switch / list type /
+     *  external return / network revive): recovery state from
+     *  the failed attempt must not stick. Without this a manual
+     *  Retry after the runtime steps stayed on the plain safe
+     *  player (DefaultLoadControl buffering, no FFmpeg) forever. */
+    private void resetRecovery() {
+        runtimeFlipDone = safePlayerDone = altUrlDone = false;
+        safePlayer = false;
+        silentFlipDone = false;
+        swAudio = StartLogic.swAudioFor(quran,
+                store.setting("decoder", "Software (FFmpeg audio)"));
     }
 
     private String engineKey() {
@@ -862,6 +882,7 @@ public class PlayerActivity extends Activity {
 
     /** (Re)start the current item on the current engine/form/UA. */
     private void startEngine() {
+        reconnectPending = false;
         hideAudioLine(); // stale line never survives an attempt
         if (quran) engine = Learn.ENGINE_MEDIA3; // never Built-in
         attemptGen++;
@@ -1142,7 +1163,12 @@ public class PlayerActivity extends Activity {
         loadControl = null;
         player = new ExoPlayer.Builder(this, renderers)
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(this)
-                        .setDataSourceFactory(http))
+                        .setDataSourceFactory(http)
+                        // Same exact 3-retry budget: no hidden
+                        // Media3 internal load retries here either.
+                        .setLoadErrorHandlingPolicy(
+                                new DefaultLoadErrorHandlingPolicy(
+                                        StartLogic.loadRetryCount(live))))
                 .setLoadControl(new DefaultLoadControl())
                 .setSeekBackIncrementMs(10000)
                 .setSeekForwardIncrementMs(30000)
@@ -1740,6 +1766,7 @@ public class PlayerActivity extends Activity {
                 + StartLogic.MAX_RECONNECTS + " in "
                 + Math.max(1, delay / 1000) + "s (" + shortWhy(why) + ")");
         showBar();
+        reconnectPending = true;
         final int gen = attemptGen, at = idx;
         ui.postDelayed(() -> {
             // Stop on user zap/back/pause: gen/idx guard + pause check.
@@ -2162,7 +2189,8 @@ public class PlayerActivity extends Activity {
             showBar(); return; // no restart, no buffering
         }
         gaveUp = false;
-        silentFlipDone = vodAltDone = false;
+        resetRecovery();
+        vodAltDone = false;
         uaRotations = reconnects = stallCount = 0;
         for (int k = 0; k < fmtTried.length; k++)
             fmtTried[k] = false;
@@ -2241,6 +2269,7 @@ public class PlayerActivity extends Activity {
                     msg.setText("List type: " + labels[w]);
                     gaveUp = false;
                     reconnects = 0;
+                    resetRecovery();
                     startEngine();
                     showBar();
                 }));
@@ -3138,6 +3167,7 @@ public class PlayerActivity extends Activity {
     private void retryNow() {
         gaveUp = false;
         reconnects = 0;
+        resetRecovery();
         if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
         msg.setText("Reconnecting…");
         startEngine();
@@ -3660,6 +3690,7 @@ public class PlayerActivity extends Activity {
             externalReturn = false;
             gaveUp = false;
             reconnects = 0;
+            resetRecovery();
             startEngine();
             return;
         }
@@ -3685,7 +3716,7 @@ public class PlayerActivity extends Activity {
         // onPause runs before Main onResume, so the hand-back is
         // waiting when Main resumes; onDestroy then has nothing
         // to release. PiP / Home (not finishing) never hands back.
-        if (isFinishing() && player != null
+        if (isFinishing() && player != null && !safePlayer
                 && StartLogic.handBackToPreview(live, quran,
                         !Learn.ENGINE_BUILTIN.equals(engine),
                         player.getPlaybackState(),
@@ -3737,11 +3768,20 @@ public class PlayerActivity extends Activity {
                 @Override public void onAvailable(
                         android.net.Network n) {
                     ui.post(() -> {
-                        // Network returned: reconnect all media at
-                        // once instead of waiting out the backoff.
-                        if (!userPaused && (gaveUp || reconnects > 0)) {
+                        // Network returned: reconnect at once
+                        // instead of waiting out the backoff, but
+                        // never multiply the budget. Mid-budget:
+                        // only a counted retry already waiting may
+                        // start now (flapping must not restart a
+                        // running attempt or reset the count).
+                        // After dead: network return is a new
+                        // incident, fresh budget + full player.
+                        if (!userPaused && (gaveUp || reconnectPending)) {
+                            if (gaveUp) {
+                                reconnects = 0;
+                                resetRecovery();
+                            }
                             gaveUp = false;
-                            reconnects = 0;
                             if (!live && pendingSeekMs == 0)
                                 pendingSeekMs = curPosMs();
                             msg.setText("Network back — reconnecting…");
