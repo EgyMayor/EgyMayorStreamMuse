@@ -104,21 +104,91 @@ final class StartLogic {
     }
 
     /** Score a display mode for AFR; lower wins, -1 = reject.
-     *  Never switch UP in resolution: the old pick took the
-     *  widest matching mode, so FHD 25fps on a 1080p60 box could
-     *  jump to 2160p50 and make the weak composer scale every
-     *  frame (not smooth, while Built-in never switched mode).
-     *  Same resolution first, then the rate nearest 60 (25 -> 50
-     *  and 30 -> 60 beat 25/30), even multiples beat 2.5x. */
+     *  SAME resolution only, never up or down: the old pick
+     *  took the widest matching mode, so FHD 25fps on a
+     *  1080p60 box could jump to 2160p50 and make the weak
+     *  composer scale every frame, and a down-switch lands
+     *  on 720p50 or 576i50 (interlaced HDMI out) when no
+     *  same-resolution 50Hz mode exists. Built-in never
+     *  switches mode and is smooth, so AFR may only change
+     *  the rate at the current resolution (25 -> 50 and
+     *  30 -> 60 beat 25/30, even multiples beat 2.5x). */
     static int refreshModeScore(float fps, float rate, int w, int h,
             int curW, int curH) {
         if (!refreshRateMatches(fps, rate)) return -1;
-        if (curW > 0 && (w > curW || h > curH)) return -1;
+        if (curW > 0 && (w != curW || h != curH)) return -1;
         int score = (int) (Math.abs(rate - 60f) * 10);
         float multiple = Math.round(rate / fps);
         if (Math.abs(rate - fps * multiple) >= 1.5f) score += 500;
-        if (curW > 0 && (w != curW || h != curH)) score += 10000;
         return score;
+    }
+
+    /** Pick the AFR mode index, or -1 = do not switch.
+     *  Ahmed 2026-12-16: 720x576 live on Media3 flickered /
+     *  not smooth, Built-in smooth, audio fine. AFR is the
+     *  one display-path difference (Built-in never switches
+     *  mode): a 25fps stream makes it switch 60 -> 50Hz, and
+     *  TV boxes list BOTH 1080p50 and 1080i50, which the
+     *  public Display.Mode API cannot tell apart (same
+     *  width/height/refresh rate). Picking the interlaced
+     *  twin puts interlaced HDMI out to the TV: flicker /
+     *  twitter on scaled SD. So a best mode with an exact
+     *  duplicate (same size, rate within 0.5Hz) is ambiguous
+     *  and must NOT be picked; staying on the current
+     *  progressive mode is what Built-in does. A unique
+     *  same-resolution match still switches as before. */
+    static int pickRefreshModeIndex(float fps, float[] rates,
+            int[] ws, int[] hs, int curW, int curH) {
+        if (fps <= 0 || rates == null) return -1;
+        int best = -1, bestScore = Integer.MAX_VALUE;
+        for (int i = 0; i < rates.length; i++) {
+            int score = refreshModeScore(fps, rates[i], ws[i],
+                    hs[i], curW, curH);
+            if (score >= 0 && score < bestScore) {
+                bestScore = score;
+                best = i;
+            }
+        }
+        if (best < 0) return -1;
+        for (int i = 0; i < rates.length; i++) {
+            if (i == best) continue;
+            if (ws[i] == ws[best] && hs[i] == hs[best]
+                    && Math.abs(rates[i] - rates[best]) < 0.5f)
+                return -1; // i/p twin: cannot tell, do not switch
+        }
+        return best;
+    }
+
+    // ---- SD interlaced field-rate decoder hints -----------------
+    /** 480/576-line broadcast SD at 25/29.97fps is interlaced
+     *  (576i50 / 480i59.94): the stream frame rate Media3
+     *  reports is half the field rate the decoder/display
+     *  pipeline must process. Media3 hands the decoder that
+     *  25 as KEY_FRAME_RATE and as the operating-rate hint,
+     *  while Built-in's platform pipeline knows the fields.
+     *  On Allwinner OMX that can clock deinterlace/output at
+     *  frame rate instead of field rate (flicker, not
+     *  smooth; audio unaffected). Hint the field rate for
+     *  SD only: progressive SD gets a harmless higher hint
+     *  at a size any box decodes trivially, HD/4K untouched. */
+    static boolean sdFieldRateHint(int height, float fps) {
+        return (height == 480 || height == 576)
+                && fps >= 23f && fps <= 30f;
+    }
+
+    /** Operating-rate hint: field rate for interlaced SD,
+     *  otherwise Media3's own value unchanged. */
+    static float decoderOperatingRate(float base, int height,
+            float fps) {
+        return sdFieldRateHint(height, fps)
+                ? Math.max(base, fps * 2f) : base;
+    }
+
+    /** KEY_FRAME_RATE hint for decoder configure: field rate
+     *  for interlaced SD, 0 = leave Media3's value alone. */
+    static int decoderFrameRateHint(int height, float fps) {
+        return sdFieldRateHint(height, fps)
+                ? Math.round(fps * 2f) : 0;
     }
 
     /** Matroska cues off = faster start from 0 (no range trip to
@@ -1011,6 +1081,41 @@ final class StartLogic {
         if (c.contains("video/")) return true;
         if (c.contains("audio/")) return false;
         return true;
+    }
+
+    /** Decoder failure is about audio: cause text naming an
+     *  audio mime and no video mime. The rescue is flipping
+     *  the audio decoder mode (platform <-> FFmpeg) once,
+     *  inside the 3 retries; form/UA retries cannot fix a
+     *  decoder that rejects the audio stream. */
+    static boolean audioDecoderFailure(int errorCode,
+            String errorCodeName, String causeText) {
+        if (!isDecoderFailure(errorCode, errorCodeName)) return false;
+        String c = causeText == null ? ""
+                : causeText.toLowerCase(java.util.Locale.US);
+        return c.contains("audio/") && !c.contains("video/");
+    }
+
+    /** Mime to query platform decoders with when the stream
+     *  mime has none. MPEG audio Layer I/II (MP1/MP2, the SD
+     *  broadcast audio): panels/TS label it audio/mpeg-L2,
+     *  but platform codecs declare only audio/mpeg (MP3) --
+     *  the same decoder Built-in configures as audio/mpeg
+     *  and plays MP2 through smoothly. Media3 has no MP2
+     *  alternative-mime mapping, so it fell to FFmpeg
+     *  software audio even after hardware-first: audio clock
+     *  paced SD live unevenly (flicker, Ahmed 2026-12-16),
+     *  tunneling could not engage. Querying audio/mpeg
+     *  returns the platform MP3 decoder infos, whose
+     *  codecMimeType (audio/mpeg) is what Media3 configures
+     *  the codec with. Everything else queries as-is. */
+    static String decoderQueryMime(String mime) {
+        if (mime == null) return null;
+        String m = mime.trim().toLowerCase(java.util.Locale.US);
+        if (m.equals("audio/mpeg-l2") || m.equals("audio/mpeg-l1")
+                || m.equals("audio/x-mpeg-l2"))
+            return "audio/mpeg";
+        return mime;
     }
 
     /** Software (Google/Android or softwareOnly) video decoder. */

@@ -1296,6 +1296,31 @@ public final class LogicTest {
                 && StartLogic.decoderSettingLabel(
                         StartLogic.DECODER_FFMPEG_FIRST)
                         .equals(StartLogic.DECODER_FFMPEG_FIRST));
+        check("MP2 queries platform MP3 decoder, others as-is",
+                "audio/mpeg".equals(
+                        StartLogic.decoderQueryMime("audio/mpeg-L2"))
+                && "audio/mpeg".equals(
+                        StartLogic.decoderQueryMime("audio/mpeg-L1"))
+                && "audio/mp4a-latm".equals(
+                        StartLogic.decoderQueryMime("audio/mp4a-latm"))
+                && "audio/ac3".equals(
+                        StartLogic.decoderQueryMime("audio/ac3"))
+                && "video/avc".equals(
+                        StartLogic.decoderQueryMime("video/avc"))
+                && StartLogic.decoderQueryMime(null) == null);
+        check("audio decoder failure flips audio, not video",
+                StartLogic.audioDecoderFailure(4001, "x",
+                        "audio/mpeg-L2 decoder")
+                && StartLogic.audioDecoderFailure(0,
+                        "ERROR_CODE_DECODER_INIT_FAILED",
+                        "OMX.allwinner.audio.decoder.mp3 audio/mpeg")
+                && !StartLogic.audioDecoderFailure(4001, "x",
+                        "video/avc decoder")
+                && !StartLogic.audioDecoderFailure(4001, "x",
+                        "audio/ac3 video/avc")
+                && !StartLogic.audioDecoderFailure(2004,
+                        "ERROR_CODE_IO_BAD_HTTP_STATUS",
+                        "audio/mpeg-L2"));
         check("AFR integer multiple, never up-switch resolution",
                 StartLogic.refreshRateMatches(25f, 50f)
                 && StartLogic.refreshRateMatches(30f, 60f)
@@ -1315,6 +1340,63 @@ public final class LogicTest {
                         1920, 1080, 1920, 1080)
                     < StartLogic.refreshModeScore(23.976f, 59.94f,
                         1920, 1080, 1920, 1080));
+        // Ahmed 2026-12-16: 720x576 Media3 flickering, Built-in
+        // smooth. AFR must never land on an interlaced mode:
+        // 1080i50 and 1080p50 are indistinguishable duplicates,
+        // and a down-switch can land on 576i50 outright.
+        check("AFR never down-switches resolution (576i trap)",
+                StartLogic.refreshModeScore(25f, 50f, 720, 576,
+                        1920, 1080) == -1
+                && StartLogic.refreshModeScore(25f, 50f, 1280, 720,
+                        1920, 1080) == -1
+                && StartLogic.pickRefreshModeIndex(25f,
+                        new float[]{60f, 50f},
+                        new int[]{1920, 720},
+                        new int[]{1080, 576}, 1920, 1080) == -1);
+        check("AFR skips ambiguous i/p twin mode, stays progressive",
+                StartLogic.pickRefreshModeIndex(25f,
+                        new float[]{60f, 50f, 50f},
+                        new int[]{1920, 1920, 1920},
+                        new int[]{1080, 1080, 1080},
+                        1920, 1080) == -1
+                && StartLogic.pickRefreshModeIndex(25f,
+                        new float[]{50f, 60f, 50f},
+                        new int[]{1920, 1920, 1920},
+                        new int[]{1080, 1080, 1080},
+                        1920, 1080) == -1);
+        check("AFR still switches to a unique same-resolution mode",
+                StartLogic.pickRefreshModeIndex(25f,
+                        new float[]{60f, 50f, 25f},
+                        new int[]{1920, 1920, 1920},
+                        new int[]{1080, 1080, 1080},
+                        1920, 1080) == 1
+                && StartLogic.pickRefreshModeIndex(30f,
+                        new float[]{50f, 60f},
+                        new int[]{1920, 1920},
+                        new int[]{1080, 1080}, 1920, 1080) == 1
+                && StartLogic.pickRefreshModeIndex(0f,
+                        new float[]{50f}, new int[]{1920},
+                        new int[]{1080}, 1920, 1080) == -1
+                && StartLogic.pickRefreshModeIndex(25f, null,
+                        null, null, 1920, 1080) == -1);
+        check("SD interlaced hints field rate, HD untouched",
+                StartLogic.sdFieldRateHint(576, 25f)
+                && StartLogic.sdFieldRateHint(480, 29.97f)
+                && !StartLogic.sdFieldRateHint(1080, 25f)
+                && !StartLogic.sdFieldRateHint(720, 25f)
+                && !StartLogic.sdFieldRateHint(576, 50f)
+                && !StartLogic.sdFieldRateHint(576, -1f)
+                && StartLogic.decoderOperatingRate(25f, 576, 25f)
+                    == 50f
+                && StartLogic.decoderOperatingRate(25f, 1080, 25f)
+                    == 25f
+                && StartLogic.decoderOperatingRate(100f, 576, 25f)
+                    == 100f
+                && StartLogic.decoderFrameRateHint(576, 25f) == 50
+                && StartLogic.decoderFrameRateHint(480, 29.97f)
+                    == 60
+                && StartLogic.decoderFrameRateHint(1080, 25f) == 0
+                && StartLogic.decoderFrameRateHint(576, 50f) == 0);
         check("only absolute http(s) audio links launch",
                 StartLogic.playableAudioUrl(
                         "https://server8.mp3quran.net/x/001.mp3")

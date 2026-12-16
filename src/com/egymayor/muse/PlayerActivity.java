@@ -138,6 +138,7 @@ public class PlayerActivity extends Activity {
     private boolean runtimeFlipDone, safePlayer, safePlayerDone, altUrlDone;
     private boolean videoSwFallback; // this file: software video decoder
     private boolean videoDecoderSuspect; // HW decoder failed/black/hung
+    private boolean audioDecoderSuspect; // audio decoder rejected stream
     private boolean runtimeSpeedReset; // recovery attempts at 1x
     private boolean learnedDone, healthDone, adopted;
     private int contentKind; // 0 live 1 movie 2 series 3 episode
@@ -170,6 +171,11 @@ public class PlayerActivity extends Activity {
     private volatile int probePeak, probeEncoding;
     private String audioMime = "", videoDecoder = "", audioDecoder = "";
     private long droppedFramesTotal, lastDroppedNoteAt;
+    // AFR mode this window forced (0 = none) + last diagnostic
+    // note, so a stale 50Hz/interlaced pick never survives a
+    // zap/engine switch and notes do not spam per zap.
+    private int afrModeId;
+    private String lastAfrNote = "";
 
     private int boostDb;
     private LoudnessEnhancer loudness;
@@ -678,9 +684,13 @@ public class PlayerActivity extends Activity {
         LinearLayout rightCol = new LinearLayout(this);
         rightCol.setOrientation(LinearLayout.VERTICAL);
         rightCol.setGravity(Gravity.END);
-        // Side Previous/Next: only arrows, up/down, no text (Ahmed).
+        // Side Previous/Next: only arrows, up/down, no text and
+        // no box background (Ahmed); full 52x40dp click/focus
+        // area kept, shadow keeps arrow readable on bright video.
         // Bottom transport bar keeps Previous/Next text.
         Button prevPill = Ui.button(this, StartLogic.SIDE_PREV_LABEL);
+        prevPill.setBackground(Ui.arrowBg(this));
+        prevPill.setShadowLayer(4, 0, 0, 0xFF000000);
         prevPill.setTextSize(18);
         prevPill.setPadding(0, 0, 0, 0);
         prevPill.setMinHeight(0); prevPill.setMinimumHeight(0);
@@ -691,6 +701,8 @@ public class PlayerActivity extends Activity {
                 Ui.dp(this, StartLogic.SIDE_ARROW_W_DP),
                 Ui.dp(this, StartLogic.SIDE_ARROW_H_DP)));
         Button nextPill = Ui.button(this, StartLogic.SIDE_NEXT_LABEL);
+        nextPill.setBackground(Ui.arrowBg(this));
+        nextPill.setShadowLayer(4, 0, 0, 0xFF000000);
         nextPill.setTextSize(18);
         nextPill.setPadding(0, 0, 0, 0);
         nextPill.setMinHeight(0); nextPill.setMinimumHeight(0);
@@ -877,6 +889,7 @@ public class PlayerActivity extends Activity {
         videoSwFallback = !quran
                 && Learn.learnedVideoSw(store, keys.get(idx));
         videoDecoderSuspect = false;
+        audioDecoderSuspect = false;
         runtimeFlipDone = safePlayerDone = altUrlDone = false;
         runtimeSpeedReset = false;
         // Plain/safe player is ONLY runtime-recovery step 2, never
@@ -987,11 +1000,13 @@ public class PlayerActivity extends Activity {
         probePeak = 0;
         audioMime = "";
         videoDecoderSuspect = false;
+        audioDecoderSuspect = false;
         videoDecoder = ""; // never show last attempt's decoder (stale OMX line)
         audioDecoder = "";
         droppedFramesTotal = 0; lastDroppedNoteAt = 0;
         videoW = videoH = 0;
         if (Learn.ENGINE_BUILTIN.equals(engine)) {
+            clearAfrMode(); // Built-in never switches mode
             if (player != null) {
                 try { player.clearVideoSurfaceView(surface); } catch (Exception ignored) { }
                 player.stop();
@@ -1244,6 +1259,11 @@ public class PlayerActivity extends Activity {
                             && (hasVideoTrack()
                                 || StartLogic.hardwareDecoderName(
                                         videoDecoder))));
+            // Audio decoder rejected the stream (e.g. platform
+            // MP3 decoder refusing MP2 on some box): flip audio
+            // mode once instead of burning form/UA retries.
+            audioDecoderSuspect = StartLogic.audioDecoderFailure(
+                    e.errorCode, e.getErrorCodeName(), lastErrorHint);
             BugReport.note("player error " + e.getErrorCodeName()
                     + " quran=" + quran + " sw=" + swAudio
                     + " vsw=" + videoSwFallback
@@ -1259,6 +1279,7 @@ public class PlayerActivity extends Activity {
             applyQualityCushion();
             applyAspect();
             if (store.settingBool("afr", true)) matchRefreshRate();
+            else clearAfrMode();
         }
         @Override public void onRenderedFirstFrame() {
             onFirstFrame();
@@ -1391,7 +1412,7 @@ public class PlayerActivity extends Activity {
                 // Plain player must not resurrect the hardware
                 // decoder this file already failed on.
                 .setMediaCodecSelector(
-                        Ui.videoDecoderSelector(videoSwFallback));
+                        Ui.decoderSelector(videoSwFallback));
         loadControl = null;
         int[] safeD = StartLogic.adaptiveDurationsMs(cushionMs, live, quran);
         DefaultExtractorsFactory safeExtractors = Ui.media3Extractors(
@@ -1895,6 +1916,26 @@ public class PlayerActivity extends Activity {
         lastLadderAt = now;
         String cleanWhy = why == null ? "" : why;
 
+        // Audio decoder rejected this stream: flip platform
+        // <-> FFmpeg once (counts in the 3 retries), same
+        // engine. Form/UA reconnects would re-pick the same
+        // rejecting decoder and die.
+        if (audioDecoderSuspect && !silentFlipDone
+                && Learn.ENGINE_MEDIA3.equals(engine)) {
+            if (!claimRetry(cleanWhy)) return;
+            audioDecoderSuspect = false;
+            silentFlipDone = true;
+            swAudio = !swAudio;
+            if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
+            msg.setText("Audio decoder failed — retry "
+                    + reconnects + "/" + StartLogic.MAX_RECONNECTS
+                    + ", trying the "
+                    + (swAudio ? "software (FFmpeg)" : "hardware")
+                    + " audio decoder…");
+            scheduleRetryStart(true);
+            return;
+        }
+        audioDecoderSuspect = false;
         // Hardware video decoder failed/black/hung on THIS file:
         // rebuild same engine on the software video decoder
         // (counts in the 3 retries). EnableDecoderFallback alone
@@ -3779,7 +3820,36 @@ public class PlayerActivity extends Activity {
                 : String.format(Locale.US, "%d:%02d", m, sec);
     }
 
-    /** AFR: switch display mode to the video frame rate when possible. */
+    /** AFR diagnostic note, deduped: the next report photo
+     *  must show which mode AFR picked/skipped and why
+     *  (720x576 flicker: interlaced-mode pick is inferred,
+     *  not yet device-proven). Counts/sizes only, no names. */
+    private void noteAfr(String note) {
+        if (note.equals(lastAfrNote)) return;
+        lastAfrNote = note;
+        BugReport.note(note);
+    }
+
+    /** Undo an AFR mode this window forced: a stale 50Hz (or
+     *  interlaced) pick must not survive a zap to a stream
+     *  with no AFR decision, or a switch to Built-in. */
+    private void clearAfrMode() {
+        if (afrModeId == 0) return;
+        afrModeId = 0;
+        try {
+            WindowManager.LayoutParams lp =
+                    getWindow().getAttributes();
+            lp.preferredDisplayModeId = 0;
+            getWindow().setAttributes(lp);
+        } catch (Exception ignored) { }
+    }
+
+    /** AFR: switch display mode to the video frame rate when
+     *  possible. Media3 fullscreen only; Built-in and preview
+     *  never switch mode (preview carries into fullscreen,
+     *  where this runs on video size). Same resolution only
+     *  and never an ambiguous i/p twin mode: see
+     *  StartLogic.pickRefreshModeIndex. */
     private void matchRefreshRate() {
         try {
             float fps = 0;
@@ -3788,7 +3858,7 @@ public class PlayerActivity extends Activity {
                 for (int i = 0; i < g.length; i++)
                     if (g.isTrackSelected(i)) fps = g.getTrackFormat(i).frameRate;
             }
-            if (fps <= 0) return;
+            if (fps <= 0) { clearAfrMode(); return; }
             android.view.Display display = getWindowManager().getDefaultDisplay();
             android.view.Display.Mode cur = display.getMode();
             // Current mode already paces evenly: never switch
@@ -3797,26 +3867,43 @@ public class PlayerActivity extends Activity {
                     cur.getRefreshRate())
                     && Math.abs(cur.getRefreshRate() - 60f) <= 10f)
                 return;
-            // Same resolution, integer-multiple rate nearest 60.
-            // The old widest-mode pick could up-switch FHD to a
-            // 2160p mode and make the weak composer scale every
-            // frame: Media3 not smooth, Built-in (no AFR) smooth.
-            android.view.Display.Mode best = null;
-            int bestScore = Integer.MAX_VALUE;
-            for (android.view.Display.Mode m : display.getSupportedModes()) {
-                int score = StartLogic.refreshModeScore(fps,
-                        m.getRefreshRate(), m.getPhysicalWidth(),
-                        m.getPhysicalHeight(), cur.getPhysicalWidth(),
-                        cur.getPhysicalHeight());
-                if (score >= 0 && score < bestScore) {
-                    bestScore = score;
-                    best = m;
-                }
+            android.view.Display.Mode[] modes =
+                    display.getSupportedModes();
+            float[] rates = new float[modes.length];
+            int[] ws = new int[modes.length];
+            int[] hs = new int[modes.length];
+            for (int i = 0; i < modes.length; i++) {
+                rates[i] = modes[i].getRefreshRate();
+                ws[i] = modes[i].getPhysicalWidth();
+                hs[i] = modes[i].getPhysicalHeight();
             }
-            if (best != null && best.getModeId() != cur.getModeId()) {
+            int pick = StartLogic.pickRefreshModeIndex(fps, rates,
+                    ws, hs, cur.getPhysicalWidth(),
+                    cur.getPhysicalHeight());
+            String curLabel = cur.getPhysicalWidth() + "x"
+                    + cur.getPhysicalHeight() + "@"
+                    + Math.round(cur.getRefreshRate());
+            if (pick < 0) {
+                // No unique same-resolution match (or i/p twin):
+                // stay progressive like Built-in, undo any
+                // earlier forced mode in this window.
+                clearAfrMode();
+                noteAfr("afr skip fps=" + fps + " cur=" + curLabel
+                        + " modes=" + modes.length + " video="
+                        + videoW + "x" + videoH);
+                return;
+            }
+            android.view.Display.Mode best = modes[pick];
+            if (best.getModeId() != cur.getModeId()) {
                 WindowManager.LayoutParams lp = getWindow().getAttributes();
                 lp.preferredDisplayModeId = best.getModeId();
                 getWindow().setAttributes(lp);
+                afrModeId = best.getModeId();
+                noteAfr("afr switch fps=" + fps + " " + curLabel
+                        + "->" + best.getPhysicalWidth() + "x"
+                        + best.getPhysicalHeight() + "@"
+                        + Math.round(best.getRefreshRate())
+                        + " video=" + videoW + "x" + videoH);
             }
         } catch (Exception ignored) { }
     }

@@ -147,7 +147,7 @@ final class Ui {
     static final class HighlightDrawable
             extends android.graphics.drawable.Drawable {
         static final int PILL = 0, CAT = 1, ROW = 2, FIELD = 3,
-                DIALOG = 4;
+                DIALOG = 4, ARROW = 5;
         private static final HighlightLogic.Arbiter ARBITER =
                 new HighlightLogic.Arbiter();
         private static final java.util.Set<HighlightDrawable> LIVE =
@@ -286,6 +286,7 @@ final class Ui {
             focused = f;
             if (active && host() != null) claim();
             else release();
+            syncText();
             invalidateSelf();
             return true;
         }
@@ -297,16 +298,24 @@ final class Ui {
         /** Selected pill text must follow its fill: dark on-accent
          *  text on a suppressed (dark) pill would vanish. */
         private void syncText() {
-            if (kind != PILL || !selected) return;
             View v = host();
             if (!(v instanceof TextView)) return;
-            int want = ARBITER.selectionMayPaint(id)
-                    ? ON_ACCENT : DIM;
+            int want;
+            if (kind == ARROW) {
+                // Only the arrow (Ahmed): no box/fill/outline.
+                // Focus/press shows as accent-coloured arrow,
+                // still under the one-highlight arbiter.
+                want = ARBITER.isHighlighted(id) ? ACCENT : TXT;
+            } else if (kind == PILL && selected) {
+                want = ARBITER.selectionMayPaint(id)
+                        ? ON_ACCENT : DIM;
+            } else return;
             TextView t = (TextView) v;
             if (t.getCurrentTextColor() != want) t.setTextColor(want);
         }
 
         @Override public void draw(android.graphics.Canvas canvas) {
+            if (kind == ARROW) return; // arrow only, no box
             // Pure paint: no claim, no setTextColor, no invalidate
             // here. Mutating during draw repainted tabs with old +
             // new text/weight overlaid (ghost double text).
@@ -398,6 +407,13 @@ final class Ui {
         return new HighlightDrawable(c, HighlightDrawable.PILL, selected);
     }
 
+    /** Side Previous/Next: arrow only, no box background
+     *  (Ahmed). View keeps its full click/focus area; focus
+     *  recolours the arrow via the one-highlight arbiter. */
+    static android.graphics.drawable.Drawable arrowBg(Context c) {
+        return new HighlightDrawable(c, HighlightDrawable.ARROW, false);
+    }
+
     /** Reuse the view's HighlightDrawable (same arbiter id):
      *  replacing it on every paint/bind orphaned the owner id,
      *  leaving selected fill + focus outline = two highlights. */
@@ -455,19 +471,25 @@ final class Ui {
         return 0;
     }
 
-    /** Shared Media3 video-decoder order for fullscreen, safe
+    /** Shared Media3 decoder order for fullscreen, safe
      *  player and preview (Ahmed: preview = fullscreen). Normal:
      *  vendor hardware first, software last (vendor-first fixes
      *  green-cast/no-picture where software was picked ahead of
-     *  the box's own). softwareFirst (per-file hardware failure):
-     *  hardware video decoders are excluded when a software one
-     *  exists, so the retry really decodes in software instead of
+     *  the box's own; same for audio, whose clock paces video).
+     *  softwareFirst (per-file hardware failure): hardware
+     *  video decoders are excluded when a software one exists,
+     *  so the retry really decodes in software instead of
      *  re-picking the failing Allwinner/vendor decoder; with no
      *  software decoder the full list stays (never unplayable).
-     *  Audio keeps Media3's default order (FFmpeg preference is
-     *  the extension renderer mode). */
+     *  MP1/MP2 audio: no platform codec declares audio/mpeg-L2,
+     *  so Media3 fell to FFmpeg software audio (SD live flicker,
+     *  Built-in smooth); fall back to the platform MP3 decoder
+     *  infos (StartLogic.decoderQueryMime), configured as
+     *  audio/mpeg exactly like Built-in. Direct L2 decoders,
+     *  where a box declares them, still win. FFmpeg preference
+     *  itself is the extension renderer mode. */
     static androidx.media3.exoplayer.mediacodec.MediaCodecSelector
-            videoDecoderSelector(boolean softwareFirst) {
+            decoderSelector(boolean softwareFirst) {
         return (mimeType, requiresSecureDecoder,
                 requiresTunnelingDecoder) -> {
             java.util.List<androidx.media3.exoplayer.mediacodec
@@ -477,8 +499,34 @@ final class Ui {
                             .getDecoderInfos(mimeType,
                                     requiresSecureDecoder,
                                     requiresTunnelingDecoder);
-            if (mimeType == null || !mimeType.startsWith("video/")
-                    || infos.size() < 2)
+            if (infos.isEmpty()) {
+                String query = StartLogic.decoderQueryMime(mimeType);
+                if (query != null && !query.equals(mimeType))
+                    infos = androidx.media3.exoplayer.mediacodec
+                            .MediaCodecSelector.DEFAULT
+                            .getDecoderInfos(query,
+                                    requiresSecureDecoder,
+                                    requiresTunnelingDecoder);
+            }
+            if (mimeType == null || infos.size() < 2)
+                return infos;
+            if (mimeType.startsWith("audio/")) {
+                java.util.List<androidx.media3.exoplayer.mediacodec
+                        .MediaCodecInfo> sorted =
+                        new java.util.ArrayList<>(infos);
+                java.util.Collections.sort(sorted, (a, b) ->
+                        Integer.compare(
+                                StartLogic.videoDecoderRank(a.name,
+                                        a.softwareOnly,
+                                        a.hardwareAccelerated, a.vendor,
+                                        false),
+                                StartLogic.videoDecoderRank(b.name,
+                                        b.softwareOnly,
+                                        b.hardwareAccelerated, b.vendor,
+                                        false)));
+                return sorted;
+            }
+            if (!mimeType.startsWith("video/"))
                 return infos;
             java.util.List<androidx.media3.exoplayer.mediacodec
                     .MediaCodecInfo> sorted =
@@ -506,6 +554,66 @@ final class Ui {
                                     softwareFirst)));
             return sorted;
         };
+    }
+
+    /** Media3 video renderer with SD field-rate decoder hints
+     *  (see StartLogic.sdFieldRateHint): 576i25/480i29.97 must
+     *  reach the decoder as 50/59.94 fields, not 25/29.97
+     *  frames, or Allwinner OMX deinterlace/output can run at
+     *  frame rate (Ahmed: 720x576 Media3 flickering, Built-in
+     *  smooth, audio fine). Everything else is Media3's own:
+     *  same decoder selector, fallback, joining time and
+     *  adapter factory the default factory would have used.
+     *  Preview and fullscreen share it via media3Renderers;
+     *  the plain safe player stays bare Media3 on purpose
+     *  (runtime-check recovery removes our suspects). */
+    static final class FieldRateVideoRenderer extends
+            androidx.media3.exoplayer.video.MediaCodecVideoRenderer {
+        FieldRateVideoRenderer(Context c,
+                androidx.media3.exoplayer.mediacodec
+                        .MediaCodecAdapter.Factory adapterFactory,
+                androidx.media3.exoplayer.mediacodec
+                        .MediaCodecSelector selector,
+                long allowedJoiningMs, boolean decoderFallback,
+                android.os.Handler handler,
+                androidx.media3.exoplayer.video
+                        .VideoRendererEventListener listener,
+                int maxDroppedToNotify) {
+            super(c, adapterFactory, selector, allowedJoiningMs,
+                    decoderFallback, handler, listener,
+                    maxDroppedToNotify);
+        }
+
+        @Override protected float getCodecOperatingRateV23(
+                float operatingRate,
+                androidx.media3.common.Format format,
+                androidx.media3.common.Format[] streamFormats) {
+            return StartLogic.decoderOperatingRate(
+                    super.getCodecOperatingRateV23(operatingRate,
+                            format, streamFormats),
+                    format.height, format.frameRate);
+        }
+
+        @Override protected androidx.media3.exoplayer.mediacodec
+                .MediaCodecAdapter.Configuration
+                getMediaCodecConfiguration(
+                androidx.media3.exoplayer.mediacodec.MediaCodecInfo
+                        codecInfo,
+                androidx.media3.common.Format format,
+                android.media.MediaCrypto crypto,
+                float codecMaxInputSize) {
+            androidx.media3.exoplayer.mediacodec
+                    .MediaCodecAdapter.Configuration cfg =
+                    super.getMediaCodecConfiguration(codecInfo,
+                            format, crypto, codecMaxInputSize);
+            int hint = StartLogic.decoderFrameRateHint(
+                    format.height, format.frameRate);
+            if (hint > 0 && cfg.mediaFormat != null)
+                cfg.mediaFormat.setInteger(
+                        android.media.MediaFormat.KEY_FRAME_RATE,
+                        hint);
+            return cfg;
+        }
     }
 
     /** ONE Media3 renderers setup for preview AND fullscreen
@@ -559,6 +667,41 @@ final class Ui {
                 }
                 return b.build();
             }
+
+            @Override protected void buildVideoRenderers(
+                    Context c, int extensionMode,
+                    androidx.media3.exoplayer.mediacodec
+                            .MediaCodecSelector selector,
+                    boolean decoderFallback,
+                    android.os.Handler handler,
+                    androidx.media3.exoplayer.video
+                            .VideoRendererEventListener listener,
+                    long allowedJoiningMs,
+                    java.util.ArrayList<androidx.media3.exoplayer
+                            .Renderer> out) {
+                // Default list first (extension renderer, if
+                // ever shipped, stays), then swap the stock
+                // video renderer for the field-rate-hint one
+                // built with the exact same parameters.
+                int before = out.size();
+                super.buildVideoRenderers(c, extensionMode,
+                        selector, decoderFallback, handler,
+                        listener, allowedJoiningMs, out);
+                for (int i = before; i < out.size(); i++) {
+                    if (out.get(i) instanceof androidx.media3
+                            .exoplayer.video
+                            .MediaCodecVideoRenderer) {
+                        out.set(i, new FieldRateVideoRenderer(c,
+                                getCodecAdapterFactory(), selector,
+                                allowedJoiningMs, decoderFallback,
+                                handler, listener,
+                                androidx.media3.exoplayer
+                                        .DefaultRenderersFactory
+                                        .MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY));
+                        break;
+                    }
+                }
+            }
         };
         // swAudio = FFmpeg FIRST (explicit pick / flip rescue
         // only). Otherwise platform audio first with FFmpeg as
@@ -572,7 +715,7 @@ final class Ui {
                         : androidx.media3.exoplayer.DefaultRenderersFactory
                                 .EXTENSION_RENDERER_MODE_ON)
                 .setEnableDecoderFallback(true)
-                .setMediaCodecSelector(videoDecoderSelector(videoSw));
+                .setMediaCodecSelector(decoderSelector(videoSw));
         return renderers;
     }
 

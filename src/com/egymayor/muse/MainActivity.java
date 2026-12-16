@@ -863,6 +863,8 @@ public class MainActivity extends Activity {
     private boolean previewVideoSw; // this channel: software video decoder
     private boolean previewBuiltVideoSw; // mode baked into previewPlayer
     private boolean previewDecoderSuspect; // HW decoder failed/black
+    private boolean previewAudioSuspect; // audio decoder rejected stream
+    private boolean previewAudioFlip; // this channel: flipped audio mode
     private boolean previewReady; // READY but no frame = black suspect
     private long previewStartedAtMs; // old-scene drift anchor
     private long previewStartPosMs;
@@ -967,6 +969,8 @@ public class MainActivity extends Activity {
             previewEngine = "";
             previewVideoSw = Learn.learnedVideoSw(store, it.key());
             previewDecoderSuspect = false;
+            previewAudioSuspect = false;
+            previewAudioFlip = false;
             previewReady = false;
         }
         previewItem = it;
@@ -1069,6 +1073,9 @@ public class MainActivity extends Activity {
                                 e.getErrorCodeName(), cause.toString())
                             || StartLogic.isRuntimeCheck(e.errorCode,
                                     e.getErrorCodeName()));
+                previewAudioSuspect = StartLogic.audioDecoderFailure(
+                        e.errorCode, e.getErrorCodeName(),
+                        cause.toString());
                 ui.removeCallbacks(previewTimeout);
                 previewFailed();
             }
@@ -1185,6 +1192,9 @@ public class MainActivity extends Activity {
         // Actual mode baked into the returned player: fullscreen
         // ladder may have flipped it away from the setting.
         previewSwAudio = backSwAudio;
+        previewAudioFlip = backSwAudio != StartLogic.swAudioFor(false,
+                store.setting("decoder", StartLogic.DECODER_AUTO));
+        previewAudioSuspect = false;
         previewPassthrough = store.settingBool("passthrough", false);
         previewVideoSw = backVideoSw
                 || Learn.learnedVideoSw(store, key);
@@ -1578,7 +1588,8 @@ public class MainActivity extends Activity {
                 stopPreviewMp(true); // one player, one connection
                 boolean swAudio = StartLogic.swAudioFor(false,
                         store.setting("decoder",
-                                StartLogic.DECODER_AUTO));
+                                StartLogic.DECODER_AUTO))
+                        != previewAudioFlip;
                 boolean passthrough =
                         store.settingBool("passthrough", false);
                 if (previewPlayer != null && (swAudio != previewSwAudio
@@ -1760,10 +1771,19 @@ public class MainActivity extends Activity {
             previewVideoSw = true;
             Learn.rememberVideoSw(store, previewItem.key());
         }
+        // Audio decoder rejected this channel: flip platform
+        // <-> FFmpeg once (counts in the 3), same engine,
+        // carried into fullscreen via previewSwAudio. Form
+        // flip waits, like the video-decoder fallback.
+        boolean audioFallback = previewAudioSuspect
+                && !previewAudioFlip && !decoderFallback
+                && Learn.ENGINE_MEDIA3.equals(previewEngine);
+        previewAudioSuspect = false;
+        if (audioFallback) previewAudioFlip = true;
         // TS first / M3U first: first retry tries the other
         // form, same engine (only means only: never here).
         // Later retries reconnect the same form/engine.
-        if (!decoderFallback && previewFmt == 0
+        if (!decoderFallback && !audioFallback && previewFmt == 0
                 && StartLogic.liveAltAllowed(lf)
                 && !StartLogic.liveVariant(raw, lf, 1)
                         .equals(StartLogic.liveVariant(raw, lf, 0)))
@@ -1775,7 +1795,9 @@ public class MainActivity extends Activity {
                 + previewRetries + "/" + StartLogic.MAX_RECONNECTS
                 + (decoderFallback
                     ? " (software video decoder)"
-                    : previewHttpCode > 0
+                    : audioFallback
+                        ? " (other audio decoder)"
+                        : previewHttpCode > 0
                         ? " (HTTP " + previewHttpCode + ")" : "")
                 + "\u2026");
         // Release the old connection during backoff, like
@@ -7275,6 +7297,11 @@ public class MainActivity extends Activity {
                 previewPlayer = back;
                 previewEngine = Learn.ENGINE_MEDIA3;
                 previewSwAudio = backSwAudio;
+                previewAudioFlip = backSwAudio
+                        != StartLogic.swAudioFor(false,
+                                store.setting("decoder",
+                                        StartLogic.DECODER_AUTO));
+                previewAudioSuspect = false;
                 previewPassthrough =
                         store.settingBool("passthrough", false);
                 previewItem = it;
