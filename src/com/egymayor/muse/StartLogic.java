@@ -43,6 +43,15 @@ final class StartLogic {
     }
 
     /** Speed after one press: next in list, NOT cyclic (stays 2x). */
+    /** Recovery attempts after a runtime check run at 1x: speed
+     *  != 1 on encoded/passthrough audio (plain player, AC3/DTS)
+     *  is itself a runtime-check suspect, so retrying plain at
+     *  the stored 1.50x can only fail the same way. Stored speed
+     *  is untouched; manual speed pick clears the reset. */
+    static float effectiveSpeed(float speed, boolean runtimeReset) {
+        return runtimeReset ? 1f : speed;
+    }
+
     static float nextSpeed(float speed) {
         return SPEEDS[Math.min(speedIndex(speed) + 1,
                 SPEEDS.length - 1)];

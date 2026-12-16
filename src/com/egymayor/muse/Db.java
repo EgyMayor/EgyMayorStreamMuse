@@ -960,7 +960,9 @@ final class Db extends SQLiteOpenHelper {
     private final java.util.Map<String, long[]> totalsCache =
             new java.util.HashMap<>();
 
+    private volatile long totalsGen;
     void invalidateTotals() {
+        totalsGen++;
         synchronized (totalsCache) { totalsCache.clear(); }
         synchronized (perAcctCache) { perAcctCache.clear(); }
     }
@@ -976,6 +978,7 @@ final class Db extends SQLiteOpenHelper {
             java.util.Map<String, Long> hit = perAcctCache.get(key);
             if (hit != null) return new java.util.HashMap<>(hit);
         }
+        final long gen = totalsGen;
         java.util.Map<String, Long> out = new java.util.HashMap<>();
         java.util.List<String> args = codesFor(acctIds);
         args.add(String.valueOf(kind));
@@ -985,7 +988,9 @@ final class Db extends SQLiteOpenHelper {
                 args.toArray(new String[0]))) {
             while (c.moveToNext()) out.put(acctFor(c.getString(0)), c.getLong(1));
         } catch (Exception ignored) { }
-        synchronized (perAcctCache) {
+        // Write landed mid-query: do not cache stale counts
+        // (counts flickered back to pre-refresh numbers).
+        if (gen == totalsGen) synchronized (perAcctCache) {
             perAcctCache.put(key, new java.util.HashMap<>(out));
         }
         return out;
@@ -997,13 +1002,16 @@ final class Db extends SQLiteOpenHelper {
             long[] hit = totalsCache.get(key);
             if (hit != null) return hit.clone();
         }
+        final long gen = totalsGen;
         long[] out = new long[3];
         try (Cursor c = getReadableDatabase().rawQuery(
                 "SELECT kind,COUNT(*) FROM items WHERE acctId IN (" + marks(acctIds.size())
                         + ") GROUP BY kind", codesFor(acctIds).toArray(new String[0]))) {
             while (c.moveToNext()) if (c.getInt(0) < 3) out[c.getInt(0)] = c.getLong(1);
         }
-        synchronized (totalsCache) { totalsCache.put(key, out.clone()); }
+        if (gen == totalsGen) synchronized (totalsCache) {
+            totalsCache.put(key, out.clone());
+        }
         return out;
     }
 

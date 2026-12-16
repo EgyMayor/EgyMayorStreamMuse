@@ -139,6 +139,7 @@ public class PlayerActivity extends Activity {
     private String engine = Learn.ENGINE_MEDIA3;
     private boolean silentFlipDone, vodAltDone, noRangeDone;
     private boolean runtimeFlipDone, safePlayer, safePlayerDone, altUrlDone;
+    private boolean runtimeSpeedReset; // recovery attempts at 1x
     private boolean learnedDone, healthDone, adopted;
     private int contentKind; // 0 live 1 movie 2 series 3 episode
     private int uaRotations, reconnects, stallCount;
@@ -325,7 +326,7 @@ public class PlayerActivity extends Activity {
         startAt = lastAdvanceAt = System.currentTimeMillis();
         lastPos = -1;
         player.setVolume(1f);
-        player.setPlaybackSpeed(speed);
+        player.setPlaybackSpeed(StartLogic.effectiveSpeed(speed, runtimeSpeedReset));
         VideoSize vs = player.getVideoSize();
         videoW = vs.width; videoH = vs.height;
         applyAspect();
@@ -823,6 +824,7 @@ public class PlayerActivity extends Activity {
                 : host.length() > 0 ? host : "default";
         silentFlipDone = vodAltDone = noRangeDone = false;
         runtimeFlipDone = safePlayerDone = altUrlDone = false;
+        runtimeSpeedReset = false;
         // Plain/safe player is ONLY runtime-recovery step 2, never
         // the default: as default it meant DefaultLoadControl
         // buffering, no FFmpeg (Media3 silent on AC3/EAC3/DTS,
@@ -875,6 +877,7 @@ public class PlayerActivity extends Activity {
      *  player (DefaultLoadControl buffering, no FFmpeg) forever. */
     private void resetRecovery() {
         runtimeFlipDone = safePlayerDone = altUrlDone = false;
+        runtimeSpeedReset = false;
         safePlayer = false;
         silentFlipDone = false;
         swAudio = StartLogic.swAudioFor(quran,
@@ -1136,7 +1139,7 @@ public class PlayerActivity extends Activity {
                 if (!live && pendingSeekMs > 0 && player.getDuration() > pendingSeekMs)
                     player.seekTo(pendingSeekMs);
                 pendingSeekMs = 0;
-                player.setPlaybackSpeed(speed);
+                player.setPlaybackSpeed(StartLogic.effectiveSpeed(speed, runtimeSpeedReset));
                 applyBoost(player.getAudioSessionId());
                 checkAudio();
             }
@@ -1752,8 +1755,11 @@ public class PlayerActivity extends Activity {
                 safePlayerDone = true;
                 safePlayer = true;
                 swAudio = false;
+                // Plain player may pass AC3/DTS through encoded;
+                // stored speed != 1 there runtime-checks again.
+                runtimeSpeedReset = speed != 1f;
                 msg.setText("Player internal error — trying the "
-                        + "plain player…");
+                        + "plain player at 1.00x…");
                 startEngine();
             } else if (step == StartLogic.RUNTIME_ALT_URL) {
                 if (!claimRetry(cleanWhy)) return;
@@ -2090,9 +2096,10 @@ public class PlayerActivity extends Activity {
             if (Learn.ENGINE_BUILTIN.equals(engine)) {
                 if (mp != null)
                     mp.setPlaybackParams(new PlaybackParams()
-                            .setSpeed(speed).setPitch(1f));
+                            .setSpeed(StartLogic.effectiveSpeed(speed,
+                                    runtimeSpeedReset)).setPitch(1f));
             } else if (player != null) {
-                player.setPlaybackSpeed(speed);
+                player.setPlaybackSpeed(StartLogic.effectiveSpeed(speed, runtimeSpeedReset));
             }
         } catch (Exception ignored) {
             // Some live streams/boxes reject speed on the platform player.
@@ -2212,24 +2219,22 @@ public class PlayerActivity extends Activity {
                         StartLogic.speedIndex(speed), (d, w) -> {
                     d.dismiss();
                     speed = StartLogic.SPEEDS[w];
+                    runtimeSpeedReset = false;
                     store.setSetting("speed", String.valueOf(speed));
                     if (speedBtn != null)
                         speedBtn.setText(speedLabel());
                     setSpeedNow();
-                    Toast.makeText(this, speedLabel(),
-                            Toast.LENGTH_SHORT).show();
-                    showBar();
+                    showBar(); // label shows speed; toast overlapped controls
                 }));
     }
 
     private void cycleSpeed() {
         // Not cyclic: stops at 2.00x, no wrap to 0.50x.
         speed = StartLogic.nextSpeed(speed);
+        runtimeSpeedReset = false;
         store.setSetting("speed", String.valueOf(speed));
         if (speedBtn != null) speedBtn.setText(speedLabel());
         setSpeedNow();
-        Toast.makeText(this, String.format(Locale.US, "Speed %.2f×", speed),
-                Toast.LENGTH_SHORT).show();
         showBar();
     }
 

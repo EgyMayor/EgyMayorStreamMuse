@@ -1133,6 +1133,10 @@ public final class LogicTest {
                         == StartLogic.RUNTIME_GIVE_UP
                 && StartLogic.runtimeRecoveryStep(true, true, false, false)
                         == StartLogic.RUNTIME_GIVE_UP);
+        check("runtime recovery plain player runs at 1x, stored kept",
+                StartLogic.effectiveSpeed(1.5f, true) == 1f
+                && StartLogic.effectiveSpeed(1.5f, false) == 1.5f
+                && StartLogic.effectiveSpeed(0.5f, true) == 1f);
         check("quran platform audio first, IPTV keeps decoder setting",
                 !StartLogic.swAudioFor(true, "Software (FFmpeg audio)")
                 && !StartLogic.swAudioFor(true, "Hardware")

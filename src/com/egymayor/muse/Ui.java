@@ -158,12 +158,12 @@ final class Ui {
 
         private final int id = nextId++;
         private final int kind;
-        private final boolean selected;
+        private boolean selected;
         private final float radiusPx, strokePx;
         private final android.graphics.Paint paint =
                 new android.graphics.Paint(
                         android.graphics.Paint.ANTI_ALIAS_FLAG);
-        private boolean focused, checked, drawnOnce, pressed, listSel;
+        private boolean focused, checked, pressed, listSel;
         private long claimSeq;
         private int alpha = 255;
 
@@ -182,6 +182,34 @@ final class Ui {
                 d.syncText();
                 d.invalidateSelf();
             }
+        }
+
+        void setSelected(boolean sel) {
+            if (selected == sel) return;
+            selected = sel;
+            syncText();
+            invalidateSelf();
+            // Selected fill yields/returns vs current owner.
+            invalidateChanged(ARBITER.owner(), id);
+        }
+
+        private boolean attachClaimDone;
+        @Override protected void onBoundsChange(
+                android.graphics.Rect bounds) {
+            super.onBoundsChange(bounds);
+            if (attachClaimDone) return;
+            attachClaimDone = true;
+            View v = host();
+            if (v == null) return;
+            // Assigned to an already focused/pressed/selected view:
+            // claim after layout, never during draw (draw-time
+            // claim + text-colour change ghosted double text).
+            v.post(() -> {
+                if (host() != v) return;
+                focused = v.isFocused();
+                if (focused || v.isPressed() || v.isSelected())
+                    claim();
+            });
         }
 
         private View host() {
@@ -279,20 +307,9 @@ final class Ui {
         }
 
         @Override public void draw(android.graphics.Canvas canvas) {
-            if (!drawnOnce) {
-                // Background assigned to an already focused/hovered
-                // view (paintTabs after tab focus): claim now, as
-                // no state change will follow. Later claims come
-                // only from onStateChange (latest interaction).
-                drawnOnce = true;
-                View v = host();
-                if (v != null) {
-                    focused = v.isFocused();
-                    if (focused || v.isPressed())
-                        claim();
-                }
-            }
-            syncText();
+            // Pure paint: no claim, no setTextColor, no invalidate
+            // here. Mutating during draw repainted tabs with old +
+            // new text/weight overlaid (ghost double text).
             boolean mine = ARBITER.isHighlighted(id);
             boolean sel = isSelected();
             boolean selPaints = sel && ARBITER.selectionMayPaint(id);
@@ -379,6 +396,20 @@ final class Ui {
     /** Pill button background (tabs, top bar, player controls). */
     static android.graphics.drawable.Drawable pillBg(Context c, boolean selected) {
         return new HighlightDrawable(c, HighlightDrawable.PILL, selected);
+    }
+
+    /** Reuse the view's HighlightDrawable (same arbiter id):
+     *  replacing it on every paint/bind orphaned the owner id,
+     *  leaving selected fill + focus outline = two highlights. */
+    static void setBg(View v, int kind, boolean selected) {
+        android.graphics.drawable.Drawable bg = v.getBackground();
+        if (bg instanceof HighlightDrawable
+                && ((HighlightDrawable) bg).kind == kind) {
+            ((HighlightDrawable) bg).setSelected(selected);
+        } else {
+            v.setBackground(new HighlightDrawable(
+                    v.getContext(), kind, selected));
+        }
     }
 
     /** Category background; selected fill yields to the one highlight. */
@@ -674,7 +705,10 @@ final class Ui {
         // recycled checked rows carry the accent tint too.
         android.widget.ListView lv = d.getListView();
         if (lv != null) {
-            lv.setSelector(dialogRowBg(c));
+            // Transparent: row background is the one highlight;
+            // selector + row both painting = two highlights.
+            lv.setSelector(new android.graphics.drawable
+                    .ColorDrawable(0));
             lv.setDivider(new android.graphics.drawable
                     .ColorDrawable(LINE));
             lv.setDividerHeight(Math.max(1, dp(c, 1)));
@@ -702,7 +736,7 @@ final class Ui {
                     dp(c, 6));
             ct.setCheckMarkTintList(
                     android.content.res.ColorStateList.valueOf(ACCENT));
-            ct.setBackground(dialogRowBg(c));
+            setBg(ct, HighlightDrawable.DIALOG, false);
             // NEVER clickable: a clickable row child consumes the
             // mouse/touch ACTION_UP, so the dialog ListView never
             // fires onItemClick (Ahmed v0.9.20: surah resume /

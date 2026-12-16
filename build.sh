@@ -28,7 +28,9 @@ javac -encoding UTF-8 -d /tmp/muse-test \
   tests/LogicTest.java
 java -cp /tmp/muse-test com.egymayor.muse.LogicTest
 rm -rf build && mkdir -p build/classes build/dex build/gen
-# Extract AARs
+# Extract AARs (clean first: stale extracted AARs were still
+# dexed after removal, e.g. dash/rtsp/smoothstreaming)
+rm -rf libs/extracted
 mkdir -p libs/extracted
 for a in libs/*.aar; do
   d="libs/extracted/$(basename "$a" .aar)"
@@ -58,7 +60,18 @@ javac -encoding UTF-8 -source 17 -target 17 -cp "$CP" -d build/classes @build/so
 INPUTS="$(find build/classes -name '*.class')"
 for j in libs/extracted/*/classes.jar libs/*.jar; do INPUTS="$INPUTS $j"; done
 # R8 shrink (Media3 1.8.1 = last Android 5/API21 compatible; 1.11.1 needs API23)
-java -cp "$HOME/workspace/toolchain/cmdline-tools/lib/r8.jar" com.android.tools.r8.R8 --release --min-api 21 --lib "$AJAR" --pg-conf proguard-rules.pro --output build/dex $INPUTS
+# Consumer rules shipped in each AAR (reflection constructors)
+# must reach R8; manual build previously dropped them.
+PG="--pg-conf proguard-rules.pro"
+for f in libs/extracted/*/proguard.txt; do [ -f "$f" ] && PG="$PG --pg-conf $f"; done
+java -cp "$HOME/workspace/toolchain/cmdline-tools/lib/r8.jar" com.android.tools.r8.R8 --release --min-api 21 --lib "$AJAR" $PG --output build/dex $INPUTS
+# JNI/reflection names must survive R8 or FFmpeg/HLS die silently.
+for c in "Landroidx/media3/decoder/ffmpeg/FfmpegLibrary;" \
+         "Landroidx/media3/decoder/ffmpeg/FfmpegAudioDecoder;" \
+         "Landroidx/media3/decoder/ffmpeg/FfmpegAudioRenderer;" \
+         "Landroidx/media3/exoplayer/hls/HlsMediaSource\$Factory;"; do
+  grep -aqF "$c" build/dex/classes.dex || { echo "R8 stripped $c"; exit 1; }
+done
 cd build && zip -q unsigned.apk -j dex/classes*.dex && cd ..
 # FFmpeg software-audio engine (AC3/E-AC3/DTS/TrueHD...): stored, page-aligned
 mkdir -p build/lib/arm64-v8a build/lib/armeabi-v7a
@@ -72,7 +85,7 @@ if [ ! -f muse-debug.keystore ]; then
     -storepass android -keypass android -dname "CN=EgyMayorStreamMuse"
 fi
 "$BT/apksigner" sign --ks muse-debug.keystore --ks-pass pass:android \
-  --out EgyMayorStreamMuse-v0.9.85.apk build/aligned.apk
-"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.85.apk | head -n 2
-ls -lh EgyMayorStreamMuse-v0.9.85.apk
-sha256sum EgyMayorStreamMuse-v0.9.85.apk
+  --out EgyMayorStreamMuse-v0.9.86.apk build/aligned.apk
+"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.86.apk | head -n 2
+ls -lh EgyMayorStreamMuse-v0.9.86.apk
+sha256sum EgyMayorStreamMuse-v0.9.86.apk

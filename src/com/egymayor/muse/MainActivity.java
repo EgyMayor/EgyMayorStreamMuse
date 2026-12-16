@@ -48,6 +48,8 @@ public class MainActivity extends Activity {
     private Db db;
     private Db.Query query;
     private long totalShown;
+    private int totalShownTab = -1;
+    private boolean totalShownExact; // provisional page total never displays
     private boolean loadingPage;
     private int baseOffset; // shown[] is a sliding window of <=600 rows
     private String expiry = "", connections = "";
@@ -1711,6 +1713,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        setItemsLoading(false, null); // Opening badge never stays
         BugReport.setListener(bugListener);
         Posters.setPaused(false);
         seriesProgressCache.clear();
@@ -2216,6 +2219,7 @@ public class MainActivity extends Activity {
                 if (screen != SCR_HOME || t == tab) return;
                 navPush();
                 tab = t; selCat = null; selSpecial = 0;
+                totalShown = 0; totalShownExact = false;
                 // Stale category filter must not hide the new
                 // section's categories ("xx" left only All).
                 if (catSearch != null
@@ -2258,7 +2262,7 @@ public class MainActivity extends Activity {
         // (paintTabs only covers Live/Movies/Series).
         quranTab.setBackground(Ui.pillBg(this, false));
         quranTab.setTextSize(ScrollLogic.tabSp());
-        quranTab.setTypeface(android.graphics.Typeface.DEFAULT);
+        quranTab.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         quranTab.setTextColor(Ui.DIM);
         quranTab.setNextFocusDownId(idCatSearch);
         // Quran opens on OK/click only, so D-pad can pass through
@@ -3373,13 +3377,12 @@ public class MainActivity extends Activity {
     private void paintTabs() {
         for (int i = 0; i < tabBtns.size(); i++) {
             Button b = tabBtns.get(i);
-            b.setBackground(Ui.pillBg(this, i == tab));
-            // Same size selected/unselected (v0.9.9 height fix):
-            // selection is accent fill + weight only, never taller.
+            // Reuse drawable (arbiter id stable) + same weight
+            // always: new bg + bold<->normal repaint ghosted
+            // double tab text and orphaned the highlight owner.
+            Ui.setBg(b, Ui.HighlightDrawable.PILL, i == tab);
             b.setTextSize(ScrollLogic.tabSp());
-            b.setTypeface(i == tab
-                    ? android.graphics.Typeface.DEFAULT_BOLD
-                    : android.graphics.Typeface.DEFAULT);
+            b.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
             b.setTextColor(i == tab ? Ui.ON_ACCENT : Ui.DIM);
         }
     }
@@ -4458,6 +4461,7 @@ public class MainActivity extends Activity {
         long total = lastTotals[Math.min(tab, 2)];
         if (total <= 0) return "";
         if ((selCat != null || selSpecial != 0 || searchActive)
+                && totalShownExact && totalShownTab == tab
                 && totalShown > 0 && totalShown != total)
             sb.append(ScrollLogic.formatGrouped(totalShown))
               .append(" of ");
@@ -4554,11 +4558,12 @@ public class MainActivity extends Activity {
         // Totals/meta are DB work: never on the UI thread (the
         // trailing/fling-retry publishes arrive there).
         final long seq = ++publishSeq;
+        final int pubTab0 = tab;
         new Thread(() -> {
         List<String> ids = targetIds();
         if (ids.isEmpty()) return;
         long[] t = db.totals(ids);
-        final int pubTab = tab;
+        final int pubTab = pubTab0;
         java.util.Map<String, Long> perServer =
                 db.countsByAccount(ids, pubTab);
         long oldest = Long.MAX_VALUE;
@@ -4948,7 +4953,7 @@ public class MainActivity extends Activity {
         if (screen != SCR_HOME || search == null) return;
         if (targetIds().isEmpty() && selSpecial == 0) {
             shown.clear();
-            totalShown = 0;
+            totalShown = 0; totalShownExact = true; totalShownTab = tab;
             baseOffset = 0;
             bindItems(true, false);
             if (status != null) setTextIfChanged(status,
@@ -4982,6 +4987,7 @@ public class MainActivity extends Activity {
         preserveNextBind = false;
         final boolean restore = restoreItemsPending;
         restoreItemsPending = false;
+        final int loadTab = tab;
         final String statusTemplate = pendingBindStatus;
         pendingBindStatus = null;
         setItemsLoading(true, loadingLabel);
@@ -5011,6 +5017,9 @@ public class MainActivity extends Activity {
                 // more; the count below makes it exact.
                 totalShown = base + result.size()
                         + (result.size() >= PAGE ? PAGE : 0);
+                totalShownTab = loadTab;
+                totalShownExact = result.size() < PAGE;
+                refreshStatusLine(null, progressSummary());
                 baseOffset = base;
                 bindItems(preserve, restore);
             });
@@ -5021,6 +5030,8 @@ public class MainActivity extends Activity {
             ui.post(() -> {
                 if (token != itemsToken || screen != SCR_HOME) return;
                 totalShown = total;
+                totalShownTab = loadTab; totalShownExact = true;
+                refreshStatusLine(null, progressSummary());
                 if (statusTemplate != null && status != null)
                     setTextIfChanged(status, String.format(
                             java.util.Locale.US, statusTemplate, total));
@@ -5257,7 +5268,8 @@ public class MainActivity extends Activity {
                     pendingUserItemsToken = 0;
                 if (token != itemsToken || screen != SCR_HOME) return;
                 shown.clear(); shown.addAll(result);
-                totalShown = result.size(); baseOffset = 0;
+                totalShown = result.size(); totalShownExact = true;
+                totalShownTab = tab; baseOffset = 0;
                 bindItems(preserve, restore);
             });
         }, "keys").start();
@@ -5316,7 +5328,8 @@ public class MainActivity extends Activity {
                         pendingUserItemsToken = 0;
                     if (token != itemsToken || screen != SCR_HOME) return;
                     shown.clear(); shown.addAll(result);
-                    totalShown = result.size(); baseOffset = 0;
+                    totalShown = result.size(); totalShownExact = true;
+                totalShownTab = tab; baseOffset = 0;
                     bindItems(false, false);
                     status.setText(result.size()
                             + " result(s) for “" + q + "”");
@@ -5898,10 +5911,9 @@ public class MainActivity extends Activity {
                     // change (was: new drawable stack every bind).
                     h.appliedSelected = sel;
                     h.name.setTextColor(selected ? Ui.TXT : Ui.DIM);
-                    h.name.setTypeface(selected
-                            ? android.graphics.Typeface.DEFAULT_BOLD
-                            : android.graphics.Typeface.DEFAULT);
-                    h.row.setBackground(Ui.catBg(getContext(), selected));
+                    h.name.setTypeface(
+                            android.graphics.Typeface.DEFAULT_BOLD);
+                    Ui.setBg(h.row, Ui.HighlightDrawable.CAT, selected);
                 }
                 return h.row;
             }
@@ -8608,9 +8620,7 @@ public class MainActivity extends Activity {
             btn.setTextSize(ScrollLogic.tabSp());
             btn.setBackground(Ui.pillBg(this, t == 3));
             btn.setTextColor(t == 3 ? Ui.ON_ACCENT : Ui.DIM);
-            btn.setTypeface(t == 3
-                    ? android.graphics.Typeface.DEFAULT_BOLD
-                    : android.graphics.Typeface.DEFAULT);
+            btn.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
             if (t < 3) {
                 btn.setOnClickListener(v -> {
                     if (screen != SCR_QURAN) return; // stale tab
@@ -9329,7 +9339,7 @@ public class MainActivity extends Activity {
                     boolean sel = quranLevel == QLV_LIST
                             && Integer.parseInt(c[1]) == quranCatKind
                             && c[2].equals(quranCatValue);
-                    row.setBackground(Ui.catBg(getContext(), sel));
+                    Ui.setBg(row, Ui.HighlightDrawable.CAT, sel);
                     row.setLayoutParams(
                             new android.widget.AbsListView.LayoutParams(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
