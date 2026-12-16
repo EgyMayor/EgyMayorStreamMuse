@@ -140,14 +140,17 @@ final class StartLogic {
         return p < 1 ? 1 : p > 100 ? 100 : p;
     }
 
-    // ---- auto-reconnect (all media) ------------------------------
-    static final int MAX_RECONNECTS = 999;
+    // ---- retry before dead (all media, Ahmed 2026-12-16) -------
+    /** Initial attempt + exactly 3 same-engine retries, then
+     *  dead/error. Every ladder restart counts (form, UA, decoder,
+     *  safe mode, stall, no-picture, silent, error, preview);
+     *  Media3 internal load retries are off so none are hidden.
+     *  Healthy playback / manual switch / manual Retry resets. */
+    static final int MAX_RECONNECTS = 3;
 
-    /** Backoff 0.5/1.5/3/6/12s capped + jitter 0..499ms.
-     *  First retry is quick (most live drops are a panel hiccup);
-     *  later attempts still back off so a dead server is not hammered. */
+    /** Backoff 0.5/1.5/3s + jitter 0..499ms for retries 1/2/3. */
     static long reconnectDelayMs(int attempt, long jitterSeed) {
-        long[] steps = {500, 1500, 3000, 6000, 12000};
+        long[] steps = {500, 1500, 3000};
         int i = attempt < 1 ? 0 : Math.min(attempt - 1, steps.length - 1);
         long jitter = Math.abs(jitterSeed % 500);
         return steps[i] + jitter;
@@ -168,6 +171,18 @@ final class StartLogic {
                 || w.contains("behind the live window")
                 || w.contains("unreachable") || w.contains("reset")
                 || w.contains("eof") || w.contains("http error");
+    }
+
+    /** Persist a dead mark only for stream-side failures after
+     *  the 3 retries: never transient network, and never player
+     *  faults (silent/unsupported/internal) a manual player
+     *  switch may fix. The dead/error message shows either way. */
+    static boolean shouldMarkDead(String why) {
+        if (isTransientWhy(why)) return false;
+        String w = why == null ? "" : why.toLowerCase(java.util.Locale.US);
+        return !w.contains("silent") && !w.contains("no sound")
+                && !w.contains("unsupported")
+                && !w.contains("internal");
     }
 
     /** Position to resume after a drop: VOD/Quran keep position,
@@ -385,13 +400,10 @@ final class StartLogic {
         return quran ? 15000 : readTimeoutMs(live);
     }
 
-    // ---- engine choice: Quran audio is Media3, always -------------
-    /** Quran (surah MP3 + radio) plays on Media3 first and only:
-     *  the platform Built-in player fails it with error -38/0 on
-     *  Ahmed's box, so a manual Built-in setting, a learned
-     *  Built-in win, or an automatic rescue switch must never put
-     *  Quran on Built-in. Non-Quran keeps manual > learned >
-     *  Media3-first (Built-in is its one rescue switch). */
+    // ---- engine choice: per type, manual only ------------------
+    /** Quran is Media3 only (Built-in error -38/0). Other types
+     *  use the stored per-type manual pick, else the default.
+     *  Learned engines and Auto rescue are gone. */
     // ---- live list type (TS / M3U), shared preview + fullscreen --
     /** Live URL in the form the list-type setting asks for.
      *  fmt 0 = preferred form, 1 = other form, 2 = bare (no ext).
@@ -463,21 +475,79 @@ final class StartLogic {
         return UAS[i];
     }
 
-    static String engineFor(boolean quran, String manual, String learned) {
-        if (quran) return "Media3";
-        if ("Media3".equals(manual) || "Built-in".equals(manual))
-            return manual;
-        if ("Media3".equals(learned) || "Built-in".equals(learned))
-            return learned;
-        return "Media3";
+    /** Per-type player (Ahmed 2026-12-16): no Auto, no learned
+     *  engine, no automatic switch while playing. Defaults:
+     *  Live Built-in, Movies/Series/Quran Media3. A manual pick
+     *  in the fullscreen player menu is stored per type and
+     *  wins. Kind: 0 live, 1 movie, 2 series, 3 episode. */
+    static String engineSettingKey(int kind, boolean quran) {
+        if (quran) return "engine_quran";
+        return kind == 0 ? "engine_live"
+                : kind == 1 ? "engine_movie" : "engine_series";
     }
 
-    /** Automatic engine switch is armed once, and never for Quran:
-     *  Quran failures retry on Media3 (decoder flip / UA / bounded
-     *  reconnect), never toggle into the Built-in -38/0 loop. */
+    static String defaultEngine(int kind, boolean quran) {
+        return !quran && kind == 0 ? "Built-in" : "Media3";
+    }
+
+    static String engineForType(int kind, boolean quran,
+            String stored) {
+        if (quran) return "Media3"; // Built-in fails Quran -38/0
+        if ("Media3".equals(stored) || "Built-in".equals(stored))
+            return stored;
+        return defaultEngine(kind, quran);
+    }
+
+    /** Never auto-switch engine: stall/error reconnects the
+     *  same player; only the user switches, in Player menu. */
     static boolean shouldSwitchEngine(boolean quran,
             boolean autoSwitched) {
-        return !quran && !autoSwitched;
+        return false;
+    }
+
+    // ---- Built-in silent audio: one-tap Media3 line ----------
+    // Built-in is Android's own player: AAC/MP2 on most phones,
+    // no AC3/EAC3/DTS decoder. Media3 carries our FFmpeg audio
+    // extension, which decodes those. Never auto-switch: show
+    // a line under the picture, user taps Switch (Ahmed).
+    /** Display label for audio codecs FFmpeg-in-Media3 decodes
+     *  but the platform player usually cannot; "" otherwise. */
+    static String media3AudioCodec(String mime) {
+        if (mime == null) return "";
+        String m = mime.trim().toLowerCase(java.util.Locale.US);
+        if (m.equals("audio/ac3") || m.equals("audio/vnd.dolby.ac3")
+                || m.equals("ac-3") || m.equals("ac3")) return "AC3";
+        if (m.equals("audio/eac3") || m.equals("audio/vnd.dolby.eac3")
+                || m.equals("audio/ec3") || m.equals("ec-3")
+                || m.equals("eac3")) return "EAC3";
+        if (m.startsWith("audio/vnd.dts") || m.equals("audio/dts")
+                || m.equals("dts") || m.startsWith("dtsc")
+                || m.startsWith("dtse") || m.startsWith("dtsh")
+                || m.startsWith("dtsl")) return "DTS";
+        if (m.equals("audio/true-hd") || m.equals("audio/vnd.dolby.mlp")
+                || m.equals("audio/mlp") || m.equals("mlpa"))
+            return "TrueHD";
+        return "";
+    }
+
+    /** True only for a known FFmpeg codec with no platform
+     *  decoder on this device (TVs that ship AC3 stay quiet).
+     *  Unknown/AAC mime with a missing decoder is NOT trusted
+     *  here: an incomplete track format would cry wolf on
+     *  every channel. That case is caught by the platform's
+     *  AUDIO_NOT_PLAYING / no-selected-audio-track signals. */
+    static boolean audioNeedsMedia3(String mime,
+            boolean hasPlatformDecoder) {
+        return !hasPlatformDecoder
+                && media3AudioCodec(mime).length() > 0;
+    }
+
+    /** Line under the picture; codec named when known. */
+    static String audioNeedsMedia3Line(String mime) {
+        String codec = media3AudioCodec(mime);
+        return codec.length() > 0
+                ? codec + " audio needs Media3 player"
+                : "Audio needs Media3 player";
     }
 
     // ---- FAILED_RUNTIME_CHECK recovery (Ahmed 2026-12-12) ----------
@@ -555,10 +625,10 @@ final class StartLogic {
         return startTimeoutMs(live, attempt);
     }
 
-    /** Media3 load-error retries before surfacing to the ladder.
-     *  Live gets one: each internal retry is silent buffering time
-     *  before the visible form/engine failover can even start. */
-    static int loadRetryCount(boolean live) { return live ? 1 : 3; }
+    /** Media3 internal load-error retries: none. The visible
+     *  ladder owns the exact 3-retry budget; hidden internal
+     *  retries only add silent buffering and multiply attempts. */
+    static int loadRetryCount(boolean live) { return 0; }
 
     /** Preview debounce: warm the focused channel almost at once,
      *  still enough to skip channels flashed past while scrolling.
@@ -619,12 +689,12 @@ final class StartLogic {
 
     // ---- black-screen / no-picture policy ---------------------------
     /** Ready but no rendered frame this long = black screen, not slow:
-     *  switch engine. Live is tighter (zap must show fast); a channel
+     *  reconnect same player. Live is tighter (zap must show fast); a channel
      *  that reported "started in 1.0s" with no frame by 4.0s is black. */
     static long noPictureLimitMs(boolean live) { return live ? 4000 : 5000; }
 
     /**
-     * True when this attempt must fail over for no picture. Fires while
+     * True when this attempt must reconnect for no picture. Fires while
      * playing OR buffering OR position advancing (Built-in MediaPlayer
      * reports not-playing while it buffers a black picture, which used
      * to exempt exactly the black channels). Never for audio-only

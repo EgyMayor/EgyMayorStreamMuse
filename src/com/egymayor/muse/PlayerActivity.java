@@ -63,27 +63,29 @@ import java.util.Map;
  * Playback built to survive real IPTV providers, absorbing EgyMayor
  * Stream 1.1.48's survival layer:
  *  - Two engines: Media3 ExoPlayer (HLS/DASH/RTSP/SmoothStreaming/
- *    progressive) and the platform MediaPlayer ("Built-in"). Auto policy:
- *    Auto → Media3 first for everything (same engine as the live
- *    preview, so preview→fullscreen never changes decoder; Built-in
- *    MediaPlayer showed black on many Allwinner channels); per-item/host
- *    learned engine overrides the default, a manual picker overrides all.
- *    One automatic engine switch per open, never a loop.
+ *    progressive) and the platform MediaPlayer ("Built-in"). Per-type
+ *    defaults (Ahmed 2026-12-16): Live Built-in, Movies/Series/Quran
+ *    Media3; preview uses the Live choice. NO automatic engine switch
+ *    while playing (it caused buffering/restarts): stall/error
+ *    retries the same player exactly 3 times, then dead/error;
+ *    only the user switches, in the fullscreen Player menu,
+ *    remembered per type.
  *  - Silent-audio probe (TeeAudioProcessor byte/peak tap on decoded PCM):
  *    0 bytes after 4 s or near-zero peak after 12 s escalates decoder
- *    mode (FFmpeg ↔ platform), then engine; working mode is remembered
+ *    mode (FFmpeg ↔ platform) once; working mode is remembered
  *    per audio mime. AC3/E-AC3/DTS/TrueHD are forced to decoded PCM in
  *    Auto (passthrough only when the user explicitly enabled it), since
  *    passthrough played silent on real boxes. Built-in has no PCM tap,
  *    so silent detection there relies on error/no-picture only.
  *  - No-picture detection (READY but no rendered first frame in 4 s live
- *    / 5 s VOD, playing or buffering → switch engine; nothing is
+ *    / 5 s VOD, playing or buffering → reconnect same player; nothing is
  *    learned as "good" until a frame renders), decoder-first ordering for
  *    video, TS AUD/non-IDR extractor flags for direct .ts.
- *  - Fallback ladder: no-Range safe mode → URL form (.m3u8↔.ts live,
- *    container↔.m3u8 VOD) → engine switch → User-Agent rotation →
- *    reconnect → mark channel dead (zapping skips dead; 16 s of advancing
- *    playback clears the mark). Winning form/UA/engine are learned.
+ *  - Fallback ladder (same engine always, ONE budget of 3 retries
+ *    total): no-Range safe mode / URL form / User-Agent / decoder
+ *    / reconnect all count; after retry 3 fails, dead/error and
+ *    the user switches player in the menu. Healthy playback
+ *    resets the budget; 16 s advancing clears any dead mark.
  *  - Adaptive buffer learning per account, preview carry-over adoption,
  *    volume boost past system max, brightness, colour keys, numeric
  *    zap + last-channel, VOD seek bar, per-item track-language and
@@ -107,6 +109,8 @@ public class PlayerActivity extends Activity {
     private boolean surfaceReady, pendingBuiltIn;
     private TextView title, msg, timeCur, timeDur;
     private LinearLayout bar, seekRow, topBar, volWrap, brightWrap, chevCol;
+    private LinearLayout audioLine; // Built-in silent-audio one-tap line
+    private TextView audioLineText;
     private SeekBar seekBar;
     private TextView volumePct, brightnessPct, infoTv, clockTv, seekLabel;
     private TextView bigGlyph, speakerBtn;
@@ -132,9 +136,10 @@ public class PlayerActivity extends Activity {
 
     // Per-open ladder state (reset on every fresh item, never loops).
     private String engine = Learn.ENGINE_MEDIA3;
-    private boolean autoSwitched, silentFlipDone, vodAltDone, noRangeDone;
+    private boolean silentFlipDone, vodAltDone, noRangeDone;
     private boolean runtimeFlipDone, safePlayer, safePlayerDone, altUrlDone;
-    private boolean amodeApplied, learnedDone, healthDone, adopted;
+    private boolean learnedDone, healthDone, adopted;
+    private int contentKind; // 0 live 1 movie 2 series 3 episode
     private int uaRotations, reconnects, stallCount;
     private final boolean[] fmtTried = new boolean[3];
     private String host = "", acctKey = "";
@@ -210,7 +215,6 @@ public class PlayerActivity extends Activity {
         BugReport.install(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         store = new Store(this);
-        Learn.forgetEnginesOnce(store); // black channels taught old wins
         Ui.applyTheme(store.setting("theme_colour", "Red"));
         try { speed = Float.parseFloat(store.setting("speed", "1.0")); }
         catch (Exception ignored) { }
@@ -228,6 +232,7 @@ public class PlayerActivity extends Activity {
         idx = getIntent().getIntExtra("start", 0);
         live = getIntent().getBooleanExtra("live", false);
         quran = getIntent().getBooleanExtra("quran", false);
+        contentKind = getIntent().getIntExtra("kind", live ? 0 : 1);
         BugReport.note("player live=" + live + " quran=" + quran
                 + " items=" + (urls == null ? 0 : urls.size()));
         // Quran surahs repeat the whole list by default (Ahmed);
@@ -367,8 +372,6 @@ public class PlayerActivity extends Activity {
         boolean playing = false;
         try { playing = mp.isPlaying(); } catch (Exception ignored) { }
         if (playing && videoW > 0) {
-            Learn.rememberEngine(store, keys.get(idx), host,
-                    Learn.ENGINE_BUILTIN);
             readyOnce = true;
             readyAt = System.currentTimeMillis();
             renderedFrame = true;
@@ -380,6 +383,7 @@ public class PlayerActivity extends Activity {
         }
         try { mp.setVolume(1f, 1f); } catch (Exception ignored) { }
         setSpeedNow();
+        if (playing) checkBuiltInAudio(); // silent in preview too
         updateEngineBtn();
         updateSeekRow();
     }
@@ -430,6 +434,43 @@ public class PlayerActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
         msgLp.topMargin = Ui.dp(this, 70);
         root.addView(msg, msgLp);
+
+        // Built-in silent audio (AC3/EAC3/DTS, no platform
+        // decoder): line under the picture + one-tap Switch to
+        // Media3. Picture keeps playing, nothing switches on
+        // its own (Ahmed). Stays up when controls auto-hide;
+        // Left/Right reaches Switch, OK presses it.
+        audioLine = new LinearLayout(this);
+        audioLine.setOrientation(LinearLayout.HORIZONTAL);
+        audioLine.setGravity(Gravity.CENTER_VERTICAL);
+        audioLine.setBackground(Ui.round(this, 0xCC000000, Ui.LINE, 10));
+        audioLine.setPadding(Ui.dp(this, 14), Ui.dp(this, 4),
+                Ui.dp(this, 6), Ui.dp(this, 4));
+        audioLineText = Ui.text(this, "", 14, Ui.TXT, true);
+        audioLineText.setSingleLine(true);
+        audioLineText.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        audioLine.addView(audioLineText, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button audioSwitch = Ui.primaryButton(this, "Switch");
+        audioSwitch.setContentDescription(
+                "Switch to Media3 player for audio");
+        audioSwitch.setTextSize(13);
+        audioSwitch.setMinHeight(Ui.dp(this, 36));
+        audioSwitch.setMinimumHeight(Ui.dp(this, 36));
+        audioSwitch.setOnClickListener(v ->
+                manualSwitchEngine(Learn.ENGINE_MEDIA3));
+        LinearLayout.LayoutParams asLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 36));
+        asLp.leftMargin = Ui.dp(this, 10);
+        audioLine.addView(audioSwitch, asLp);
+        audioLine.setVisibility(View.GONE);
+        FrameLayout.LayoutParams alLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        alLp.bottomMargin = Ui.dp(this, 96); // above transport bar
+        alLp.leftMargin = alLp.rightMargin = Ui.dp(this, 16);
+        root.addView(audioLine, alLp);
 
         // Top bar (Ahmed's EgyMayor view): title + tech info line,
         // clock, Player and channel-list buttons. No version pill.
@@ -761,9 +802,9 @@ public class PlayerActivity extends Activity {
         String acct = getIntent().getStringExtra("acctId");
         acctKey = acct != null && acct.length() > 0 ? acct
                 : host.length() > 0 ? host : "default";
-        autoSwitched = silentFlipDone = vodAltDone = noRangeDone = false;
+        silentFlipDone = vodAltDone = noRangeDone = false;
         runtimeFlipDone = safePlayerDone = altUrlDone = false; safePlayer = true;
-        amodeApplied = gaveUp = userPaused = false;
+        gaveUp = userPaused = false;
         uaRotations = reconnects = stallCount = 0;
         for (int k = 0; k < fmtTried.length; k++) fmtTried[k] = false;
         int learnedFmt = Learn.learnedFmt(store, keys.get(idx));
@@ -792,15 +833,15 @@ public class PlayerActivity extends Activity {
         pendingSeekMs = live ? 0 : store.resume(keys.get(idx));
     }
 
+    private String engineKey() {
+        return StartLogic.engineSettingKey(contentKind, quran);
+    }
+
     private String chooseEngine() {
-        // Quran audio is Media3 first and only (Ahmed: Built-in
-        // error -38/0): manual Built-in setting and any learned
-        // Built-in win are ignored for Quran, never a fallback.
-        // Non-Quran: manual > learned > Media3 first (preview
-        // engine, picture proven; Built-in is the one rescue).
-        return StartLogic.engineFor(quran,
-                store.setting("engine", Learn.ENGINE_AUTO),
-                Learn.learnedEngine(store, keys.get(idx), host));
+        // Per-type manual pick, else default. No Auto, no learned
+        // engine, no rescue switch (Ahmed 2026-12-16).
+        return StartLogic.engineForType(contentKind, quran,
+                store.setting(engineKey(), ""));
     }
 
     private void startFresh(int i) {
@@ -821,6 +862,7 @@ public class PlayerActivity extends Activity {
 
     /** (Re)start the current item on the current engine/form/UA. */
     private void startEngine() {
+        hideAudioLine(); // stale line never survives an attempt
         if (quran) engine = Learn.ENGINE_MEDIA3; // never Built-in
         attemptGen++;
         attemptsThisItem++;
@@ -984,7 +1026,6 @@ public class PlayerActivity extends Activity {
                 player.setPlaybackSpeed(speed);
                 applyBoost(player.getAudioSessionId());
                 checkAudio();
-                applyLearnedAmode();
             }
             if (state == Player.STATE_ENDED && !gaveUp) onEnded(false);
         }
@@ -1265,23 +1306,6 @@ public class PlayerActivity extends Activity {
         ts.setParameters(b);
     }
 
-    /** If this audio mime previously needed the other decoder mode, flip once. */
-    private void applyLearnedAmode() {
-        if (quran) return; // platform-first; flip only on failure
-        if (amodeApplied || audioMime.length() == 0
-                || !Learn.ENGINE_MEDIA3.equals(engine)) return;
-        String learned = Learn.learnedAmode(store, audioMime);
-        if (learned.length() == 0) return;
-        boolean wantSw = "SW".equals(learned);
-        if (wantSw == swAudio) return;
-        amodeApplied = true;
-        swAudio = wantSw;
-        if (!live) pendingSeekMs = curPosMs();
-        msg.setText("Using remembered " + (wantSw ? "software" : "hardware")
-                + " audio decoder for this codec…");
-        startEngine();
-    }
-
     /** Warn honestly when a stream has audio the box cannot decode. */
     private void checkAudio() {
         if (!Learn.ENGINE_MEDIA3.equals(engine) || player == null) return;
@@ -1297,24 +1321,9 @@ public class PlayerActivity extends Activity {
             }
         }
         if (hasAudio && !supported && !gaveUp) {
-            if (quran && !silentFlipDone) {
-                // Quran never falls back to Built-in (-38/0): flip
-                // the Media3 audio decoder once instead.
-                silentFlipDone = true;
-                swAudio = !swAudio;
-                if (!live) pendingSeekMs = curPosMs();
-                msg.setText("Trying the " + (swAudio
-                        ? "software (FFmpeg)" : "hardware")
-                        + " audio decoder…");
-                startEngine();
-            } else if (StartLogic.shouldSwitchEngine(quran,
-                    autoSwitched)) {
-                msg.setText("This channel's audio codec is not supported here — trying the other engine…");
-                switchEngine("unsupported audio codec");
-            } else {
-                msg.setText("This channel's audio codec is not supported by this box. "
-                        + "Try External.");
-            }
+            // Same-engine decoder flip, then same-engine retries:
+            // counts in the 3-retry budget, never auto-switch.
+            ladder("audio codec unsupported on " + engine, KIND_SILENT);
         } else if (!hasAudio) {
             msg.setText("This stream carries no audio track.");
         }
@@ -1359,6 +1368,15 @@ public class PlayerActivity extends Activity {
             if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
                 onFirstFrame();
                 if (readyOnce) msg.setText("");
+                checkBuiltInAudio(); // tracks may populate late
+            } else if (what == 804) { // AUDIO_NOT_PLAYING (API 26+)
+                // Picture playing, audio not: one-tap line, keep
+                // playing. Codec name if the track check knows it.
+                String line = Ui.builtInAudioNeedsMedia3(mp);
+                showAudioLine(line != null && line.length() > 0
+                        ? line : StartLogic.audioNeedsMedia3Line(""));
+            } else if (what == MediaPlayer.MEDIA_INFO_METADATA_UPDATE) {
+                checkBuiltInAudio();
             } else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) {
                 mpBuffering = true;
                 if (readyOnce) msg.setText("Buffering…");
@@ -1372,12 +1390,12 @@ public class PlayerActivity extends Activity {
             if (!Learn.ENGINE_BUILTIN.equals(engine) || gaveUp)
                 return true;
             if (quran) {
-                // Unreachable by construction; if it ever happens,
-                // go one-way back to Media3 instead of laddering
-                // Built-in error -38/0 in a loop.
+                // Unreachable by construction (Quran is Media3 only);
+                // defensive restart still counts in the 3 retries.
+                if (!claimRetry("Quran player error")) return true;
                 engine = Learn.ENGINE_MEDIA3;
-                autoSwitched = true;
-                msg.setText("Quran plays on Media3 — retrying…");
+                msg.setText("Quran plays on Media3 — retry "
+                        + reconnects + "/" + StartLogic.MAX_RECONNECTS + "…");
                 startEngine();
             } else ladder("Built-in player error " + what + "/"
                     + extra, KIND_ERROR);
@@ -1411,16 +1429,38 @@ public class PlayerActivity extends Activity {
         try { mp.reset(); } catch (Exception ignored) { }
     }
 
+    /** Show/hide the one-tap Media3 line. Never steals focus:
+     *  an OK meant for Pause must not switch player. Remote
+     *  Left/Right cycles onto Switch (moveControlFocus). */
+    private void showAudioLine(String line) {
+        if (audioLine == null) return;
+        if (line == null || line.length() == 0
+                || !Learn.ENGINE_BUILTIN.equals(engine) || gaveUp) {
+            audioLine.setVisibility(View.GONE);
+            return;
+        }
+        audioLineText.setText(line);
+        audioLine.setVisibility(View.VISIBLE);
+    }
+
+    private void hideAudioLine() {
+        if (audioLine != null) audioLine.setVisibility(View.GONE);
+    }
+
     private void checkBuiltInAudio() {
-        // No PCM tap exists for the platform player, so silent-audio
-        // detection is impossible here; error/no-picture cover failures.
-        try {
-            boolean hasAudio = false;
-            for (MediaPlayer.TrackInfo t : mp.getTrackInfo())
-                if (t.getTrackType() == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO)
-                    hasAudio = true;
-            if (!hasAudio) msg.setText("This stream carries no audio track.");
-        } catch (Exception ignored) { }
+        // No PCM tap for the platform player, but track format +
+        // decoder list (API 26+) and AUDIO_NOT_PLAYING tell us
+        // the picture is playing silent (AC3/EAC3/DTS). Show
+        // the one-tap line; do NOT ladder/restart the picture.
+        if (!Learn.ENGINE_BUILTIN.equals(engine) || gaveUp) {
+            hideAudioLine();
+            return;
+        }
+        String line = Ui.builtInAudioNeedsMedia3(mp);
+        if (line == null) { // no audio track: Media3 cannot help
+            hideAudioLine();
+            msg.setText("This stream carries no audio track.");
+        } else showAudioLine(line);
     }
 
     private boolean builtInHasVideo() {
@@ -1506,8 +1546,20 @@ public class PlayerActivity extends Activity {
     }
 
     // ------------------------------------------------------------------
-    // Fallback ladder — bounded, one engine switch, never loops
+    // Fallback ladder — same engine always, exactly 3 retries
     // ------------------------------------------------------------------
+    /** Claim one of the 3 retries for a ladder restart. False =
+     *  budget spent (dead/error shown) or user paused. */
+    private boolean claimRetry(String why) {
+        if (userPaused) return false;
+        if (!StartLogic.shouldReconnect(reconnects, userPaused, gaveUp)) {
+            exhausted(why);
+            return false;
+        }
+        reconnects++;
+        return true;
+    }
+
     private void ladder(String why, int kind) {
         if (gaveUp) return;
         long now = System.currentTimeMillis();
@@ -1527,10 +1579,11 @@ public class PlayerActivity extends Activity {
         if (kind == KIND_ERROR && !noRangeDone
                 && Learn.ENGINE_MEDIA3.equals(engine)
                 && looksNoRange(cleanWhy + " " + lastErrorHint)) {
+            if (!claimRetry(cleanWhy)) return;
             noRangeDone = true;
             Learn.rememberNoRange(store, host);
             if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
-            msg.setText("Server does not support seeking (no Range) — retrying in safe mode…");
+            msg.setText("Server does not support seeking (no Range) — retry " + reconnects + "/" + StartLogic.MAX_RECONNECTS + " in safe mode…");
             startEngine();
             return;
         }
@@ -1542,6 +1595,7 @@ public class PlayerActivity extends Activity {
                     safePlayerDone, altUrlDone, hasAltUrl());
             if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
             if (step == StartLogic.RUNTIME_FLIP_DECODER) {
+                if (!claimRetry(cleanWhy)) return;
                 runtimeFlipDone = true;
                 silentFlipDone = true;
                 swAudio = !swAudio;
@@ -1550,6 +1604,7 @@ public class PlayerActivity extends Activity {
                         + " audio decoder…");
                 startEngine();
             } else if (step == StartLogic.RUNTIME_SAFE_PLAYER) {
+                if (!claimRetry(cleanWhy)) return;
                 safePlayerDone = true;
                 safePlayer = true;
                 swAudio = false;
@@ -1557,55 +1612,43 @@ public class PlayerActivity extends Activity {
                         + "plain player…");
                 startEngine();
             } else if (step == StartLogic.RUNTIME_ALT_URL) {
+                if (!claimRetry(cleanWhy)) return;
                 altUrlDone = true;
                 msg.setText("Player internal error — trying the "
                         + "other audio quality link…");
                 startEngine();
-            } else if (StartLogic.shouldSwitchEngine(quran,
-                    autoSwitched)) {
-                switchEngine(shortWhy(cleanWhy));
             } else {
-                gaveUp = true;
-                if (player != null) player.stop();
-                msg.setText("Could not play this "
-                        + (quran ? "Quran audio" : "stream")
-                        + " (player internal error"
-                        + (lastErrorHint.length() > 0
-                                ? ": " + shortWhy(lastErrorHint.trim())
-                                : "")
-                        + "). Press MENU → Retry or Back. "
-                        + "Settings → Bug report shows the report.");
-                showBar();
+                // Recovery steps done: spend any remaining retry
+                // budget reconnecting same engine before dead.
+                reconnect(cleanWhy + (lastErrorHint.length() > 0
+                        ? ": " + shortWhy(lastErrorHint.trim()) : ""));
             }
             return;
         }
         if (kind == KIND_SILENT) {
             if (Learn.ENGINE_MEDIA3.equals(engine) && !silentFlipDone) {
+                if (!claimRetry(cleanWhy)) return;
                 silentFlipDone = true;
                 swAudio = !swAudio;
                 if (!live) pendingSeekMs = curPosMs();
-                msg.setText("No sound — trying the "
+                msg.setText("No sound — retry " + reconnects + "/"
+                        + StartLogic.MAX_RECONNECTS + ", trying the "
                         + (swAudio ? "software (FFmpeg)" : "hardware")
                         + " audio decoder…");
                 startEngine();
                 return;
             }
-            if (StartLogic.shouldSwitchEngine(quran, autoSwitched)) {
-                switchEngine("silent audio"); return;
-            }
-            gaveUp = true;
-            msg.setText(quran
-                    ? "This Quran audio plays without sound on Media3. "
-                        + "Try MENU → Retry or another reciter."
-                    : "This stream plays without sound on both engines. "
-                        + "Try MENU → Retry, External or another channel.");
-            showBar();
+            // Flip already tried: remaining retries reconnect the
+            // same engine; only then dead/error + switch hint.
+            reconnect(cleanWhy);
             return;
         }
         if (kind == KIND_NOPICTURE) {
-            if (StartLogic.shouldSwitchEngine(quran, autoSwitched)) {
-                switchEngine("no picture");
-            } else reconnect("no picture"); // Quran: Media3 retry
+            // Same player reconnect; never auto-switch engine.
+            msg.setText("No picture on " + engine
+                    + " — reconnecting. Switch player in the "
+                    + "Player menu if it stays black.");
+            reconnect("no picture");
             return;
         }
         if (kind == KIND_STALL) {
@@ -1615,35 +1658,34 @@ public class PlayerActivity extends Activity {
             cushionMs = StartLogic.growCushionOnStall(cushionMs);
             applyCushion(true);
             cleanSinceMs = System.currentTimeMillis();
-            if (stallCount >= 2 && StartLogic.shouldSwitchEngine(
-                    quran, autoSwitched)) {
-                switchEngine("repeated stalls"); return;
-            } // Quran stalls reconnect on Media3 (cushion grown)
+            // Repeated stalls: cushion grown, reconnect SAME player.
+            // No engine switch (Ahmed: auto switch = buffering).
             msg.setText("Stream stalled — reconnecting (buffer auto-grown to "
                     + StartLogic.formatSeconds(cushionMs) + ")…");
             reconnect("stall");
             return;
         }
-        // ERROR / ENDED / NOPICTURE after the switch: form → engine → UA
-        // → reconnect → dead.
+        // ERROR / ENDED: form → UA → reconnect same engine → dead.
         if (live && nextFmt()) {
-            msg.setText("Trying " + formLabel() + " (" + shortWhy(cleanWhy) + ")…");
+            if (!claimRetry(cleanWhy)) return;
+            msg.setText("Retry " + reconnects + "/" + StartLogic.MAX_RECONNECTS
+                    + ": trying " + formLabel() + " (" + shortWhy(cleanWhy) + ")…");
             startEngine();
             return;
         }
         if (!live && !vodAltDone && !variant(urls.get(idx), 1).equals(urls.get(idx))) {
+            if (!claimRetry(cleanWhy)) return;
             vodAltDone = true;
             fmtIdx = 1;
             if (pendingSeekMs == 0) pendingSeekMs = curPosMs();
-            msg.setText("Trying alternate form " + formLabel()
+            msg.setText("Retry " + reconnects + "/" + StartLogic.MAX_RECONNECTS
+                    + ": trying alternate form " + formLabel()
                     + " (" + shortWhy(cleanWhy) + ")…");
             startEngine();
             return;
         }
-        if (StartLogic.shouldSwitchEngine(quran, autoSwitched)) {
-            switchEngine(shortWhy(cleanWhy)); return;
-        } // Quran errors: UA rotation, then bounded reconnect
         if (uaRotations < 2) {
+            if (!claimRetry(cleanWhy)) return;
             uaRotations++;
             uaIdx = (uaIdx + 1) % UAS.length;
             for (int k = 0; k < fmtTried.length; k++) fmtTried[k] = false;
@@ -1651,7 +1693,7 @@ public class PlayerActivity extends Activity {
             fmtIdx = live && learnedFmt >= 0 && learnedFmt <= 2 ? learnedFmt : 0;
             vodAltDone = false;
             if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
-            msg.setText("Trying another player name (" + shortWhy(cleanWhy) + ")…");
+            msg.setText("Retry " + reconnects + "/" + StartLogic.MAX_RECONNECTS + ": trying another player name (" + shortWhy(cleanWhy) + ")…");
             startEngine();
             return;
         }
@@ -1682,37 +1724,6 @@ public class PlayerActivity extends Activity {
         return false;
     }
 
-    private void switchEngine(String why) {
-        if (quran) {
-            // Never toggle Quran into Built-in (error -38/0 loop).
-            // One-way back to Media3 if somehow on Built-in.
-            autoSwitched = true;
-            if (!Learn.ENGINE_MEDIA3.equals(engine)) {
-                engine = Learn.ENGINE_MEDIA3;
-                if (!live && pendingSeekMs == 0)
-                    pendingSeekMs = curPosMs();
-                msg.setText("Quran plays on Media3 — retrying…");
-                updateEngineBtn();
-                startEngine();
-            }
-            return;
-        }
-        autoSwitched = true;
-        // The other engine gets the preferred form first, not whichever
-        // form happened to fail last on this one. Still bounded: the
-        // switch itself happens once, UA/reconnect counters persist.
-        for (int k = 0; k < fmtTried.length; k++) fmtTried[k] = false;
-        int learnedFmt = Learn.learnedFmt(store, keys.get(idx));
-        fmtIdx = live && learnedFmt >= 0 && learnedFmt <= 2 ? learnedFmt : 0;
-        vodAltDone = false;
-        engine = Learn.ENGINE_BUILTIN.equals(engine)
-                ? Learn.ENGINE_MEDIA3 : Learn.ENGINE_BUILTIN;
-        if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
-        msg.setText("Trying the " + engine + " engine (" + why + ")…");
-        updateEngineBtn();
-        startEngine();
-    }
-
     private void reconnect(String why) {
         if (!StartLogic.shouldReconnect(reconnects, userPaused, gaveUp)) {
             if (!userPaused) exhausted(why);
@@ -1739,17 +1750,20 @@ public class PlayerActivity extends Activity {
 
     private void exhausted(String why) {
         gaveUp = true;
+        hideAudioLine();
         if (player != null) player.stop();
         stopBuiltIn();
         String dead = "";
-        if (live && !quran && !StartLogic.isTransientWhy(why)
-                && !readyOnce) {
+        if (live && !quran && StartLogic.shouldMarkDead(why)) {
             Learn.markDead(store, keys.get(idx));
             dead = " Marked dead — zapping will skip it (reset in Settings).";
         }
-        msg.setText("Could not play this stream (" + shortWhy(why) + ")." + dead
-                + " Press MENU → Retry, try External,"
-                + " zap to another channel, or press Back.");
+        msg.setText("Dead after " + StartLogic.MAX_RECONNECTS
+                + " retries on " + engine + " (" + shortWhy(why) + ")."
+                + dead + (quran
+                    ? " Press MENU → Retry, try another reciter, or Back."
+                    : " Switch player in the Player menu, press "
+                        + "MENU → Retry, try External, or Back."));
         showBar();
     }
 
@@ -1774,12 +1788,12 @@ public class PlayerActivity extends Activity {
         if (playing && pos > lastPos && lastPos >= 0 && pos - lastPos < 5000) {
             advancingMs += tickDelta;
             lastAdvanceAt = now;
-            // Learn only with picture proven: black-but-advancing
-            // audio must never teach that this engine is the winner.
+            // Learn decoder only with picture proven. Engine is
+            // per-type manual/default, never learned.
             if (advancingMs >= 5000 && !learnedDone
                     && StartLogic.pictureProven(renderedFrame, quran)) {
                 learnedDone = true;
-                Learn.rememberEngine(store, keys.get(idx), host, engine);
+                reconnects = 0; // healthy: next incident gets 3 retries
                 if (audioMime.length() > 0
                         && Learn.ENGINE_MEDIA3.equals(engine) && probeBytes > 0
                         && probePeak >= 32)
@@ -1836,11 +1850,11 @@ public class PlayerActivity extends Activity {
         // Black screen: ready, video track, but no rendered frame.
         // Checked BEFORE the playing gate: Built-in reports
         // not-playing while buffering a black picture, and that
-        // exempted exactly the black channels from failover.
+        // exempted exactly the black channels from reconnect.
         if (!quran && StartLogic.shouldFailNoPicture(readyOnce,
                 renderedFrame, hasVideoTrack(), userPaused, playing,
                 buffering, advancingMs > 0, now - readyAt, live)) {
-            msg.setText("Black screen — trying the other engine…");
+            msg.setText("Black screen — reconnecting same player…");
             ladder("no picture", KIND_NOPICTURE);
             return;
         }
@@ -2135,44 +2149,71 @@ public class PlayerActivity extends Activity {
                 "HH:mm", Locale.US).format(new java.util.Date()));
     }
 
+    /** The ONLY engine switch: user tap (Player menu or the
+     *  silent-audio Switch line). Remembered per type, retry
+     *  budget reset, VOD position kept. */
+    private void manualSwitchEngine(String picked) {
+        String type = quran ? "Quran" : contentKind == 0 ? "Live"
+                : contentKind == 1 ? "Movies" : "Series";
+        store.setSetting(engineKey(), picked);
+        hideAudioLine();
+        if (picked.equals(engine) && !gaveUp) {
+            msg.setText("Player: " + picked + " (" + type + ")");
+            showBar(); return; // no restart, no buffering
+        }
+        gaveUp = false;
+        silentFlipDone = vodAltDone = false;
+        uaRotations = reconnects = stallCount = 0;
+        for (int k = 0; k < fmtTried.length; k++)
+            fmtTried[k] = false;
+        engine = picked;
+        if (!live && pendingSeekMs == 0)
+            pendingSeekMs = curPosMs();
+        updateEngineBtn();
+        msg.setText("Switching to " + engine + " player\u2026");
+        startEngine();
+        showBar();
+    }
+
     private void pickEngine() {
-        // Quran audio is Media3-only (Built-in error -38/0): do
-        // not even offer Built-in here, and a stored Built-in
-        // setting shows as Auto for Quran.
+        // Manual switch only (Ahmed 2026-12-16): no Auto option.
+        // Pick is remembered per type (Live/Movies/Series/Quran).
+        // Quran is Media3-only (Built-in error -38/0).
+        String type = quran ? "Quran" : contentKind == 0 ? "Live"
+                : contentKind == 1 ? "Movies" : "Series";
         String[] opts = quran
-                ? new String[]{Learn.ENGINE_AUTO, Learn.ENGINE_MEDIA3}
-                : new String[]{Learn.ENGINE_AUTO, Learn.ENGINE_MEDIA3,
+                ? new String[]{Learn.ENGINE_MEDIA3}
+                : new String[]{Learn.ENGINE_MEDIA3,
                         Learn.ENGINE_BUILTIN, "External"};
-        String cur = store.setting("engine", Learn.ENGINE_AUTO);
+        String cur = chooseEngine();
         int sel = 0;
-        for (int i = 0; i < opts.length; i++) if (opts[i].equals(cur)) sel = i;
-        Ui.showCyclic(Ui.dialog(this).setTitle("Playback engine")
-                .setSingleChoiceItems(quran ? new String[]{
-                        "Auto (Media3 for Quran audio)", "Media3"}
-                        : live ? new String[]{
-                        "Auto (Media3 first, Built-in rescue, learned per channel)",
-                        "Media3", "Built-in (platform player)", "External (choose app)", "Apply player (" + engine + ") to all live", "List type: " + listTypeLabel() + " \u25be"}
-                        : new String[]{
-                        "Auto (Media3 first, Built-in rescue, learned per channel)",
-                        "Media3", "Built-in (platform player)", "External (choose app)"}, sel, (d, w) -> {
+        for (int i = 0; i < opts.length; i++)
+            if (opts[i].equals(cur)) sel = i;
+        String[] labels = quran
+                ? new String[]{"Media3 (Quran player)"}
+                : live && !quran ? new String[]{
+                        "Media3", "Built-in (platform player)",
+                        "External (choose app)",
+                        "Apply player (" + engine + ") to all live",
+                        "List type: " + listTypeLabel() + " \u25be"}
+                : new String[]{"Media3",
+                        "Built-in (platform player)",
+                        "External (choose app)"};
+        Ui.showCyclic(Ui.dialog(this)
+                .setTitle("Player \u2014 " + type)
+                .setSingleChoiceItems(labels, sel, (d, w) -> {
                     d.dismiss();
-                    if (w==5 && live) { pickListType(); return; } if (w==4 && !quran) { store.setSetting("engine", engine); msg.setText("Player applied to all live"); return; } if (w>=3 && !quran) { external(); return; }
-                    store.setSetting("engine", opts[w]);
-                    // A manual pick is a fresh open: one rescue switch is
-                    // armed again, and the choice is learned for this item.
-                    autoSwitched = false;
-                    gaveUp = false;
-                    silentFlipDone = vodAltDone = false;
-                    uaRotations = reconnects = stallCount = 0;
-                    for (int k = 0; k < fmtTried.length; k++) fmtTried[k] = false;
-                    engine = chooseEngine();
-                    if (Learn.isEngine(opts[w]))
-                        Learn.rememberEngine(store, keys.get(idx), host, engine);
-                    if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
-                    updateEngineBtn();
-                    msg.setText("Switching to " + engine + " engine…");
-                    startEngine();
-                    showBar();
+                    if (live && !quran && w == 4) {
+                        pickListType(); return;
+                    }
+                    if (live && !quran && w == 3) {
+                        store.setSetting("engine_live", engine);
+                        msg.setText("Player applied to all live: "
+                                + engine);
+                        showBar(); return;
+                    }
+                    if (!quran && w == 2) { external(); return; }
+                    manualSwitchEngine(opts[w]);
                 }));
     }
 
@@ -2295,6 +2336,7 @@ public class PlayerActivity extends Activity {
                     try { mp.selectTrack(trackIdx.get(w)); }
                     catch (Exception ignored) { }
                     rememberTrackChoice(type, langs.get(w));
+                    checkBuiltInAudio(); // line follows the track
                 }));
     }
 
@@ -3187,7 +3229,7 @@ public class PlayerActivity extends Activity {
      */
     private void diagnostics() {
         StringBuilder sb = new StringBuilder();
-        int kind = getIntent().getIntExtra("kind", live ? 0 : 1);
+        int kind = contentKind;
         String type = quran ? (live ? "Quran radio" : "Quran surah")
                 : kind == 0 ? "Live channel" : kind == 1 ? "Movie"
                 : kind == 2 ? "Series" : live ? "Live" : "Video";
@@ -3205,12 +3247,8 @@ public class PlayerActivity extends Activity {
         sb.append("Host: ").append(emptyDash(host))
                 .append("  ·  Stream: ").append(formLabel()).append("\n");
         sb.append("Player name (UA): ").append(UAS[uaIdx]).append("\n");
-        sb.append("Engine: ").append(engine)
-                .append(" (setting: ")
-                .append(store.setting("engine", Learn.ENGINE_AUTO))
-                .append(", learned: ")
-                .append(emptyDash(Learn.learnedEngine(store, keys.get(idx), host)))
-                .append(")\n");
+        sb.append("Player: ").append(engine)
+                .append(" (per-type choice, no auto switch)\n");
         sb.append("State: ").append(userPaused ? "Paused"
                         : isPlayingNow() ? "Playing"
                         : readyOnce ? "Buffering" : "Loading")
@@ -3590,6 +3628,7 @@ public class PlayerActivity extends Activity {
         showBar(); // visible + resets the 5s auto-hide while moving
         java.util.ArrayList<View> f = new java.util.ArrayList<>();
         collectFocusables(topBar, f);
+        collectFocusables(audioLine, f);
         collectFocusables(edgeL, f);
         collectFocusables(chevCol, f);
         collectFocusables(bar, f);

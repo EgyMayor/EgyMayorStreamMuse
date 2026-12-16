@@ -11,7 +11,7 @@ import java.util.List;
  * Everything the player discovers about a channel / host / account that
  * actually worked is remembered here so the next open starts from the
  * winning combination instead of re-running the whole fallback ladder:
- * engine, URL form, User-Agent, audio decoder mode, buffer level,
+ * URL form, User-Agent, audio decoder mode, buffer level,
  * no-Range safe mode, track languages, aspect, and dead-channel marks.
  *
  * Keys are item keys (acctId:kind:id); hosts are bare host names.
@@ -33,7 +33,6 @@ final class Learn {
 
     static final String ENGINE_MEDIA3 = "Media3";
     static final String ENGINE_BUILTIN = "Built-in";
-    static final String ENGINE_AUTO = "Auto";
 
     private static final int DEAD_CAP = 500;
 
@@ -60,40 +59,8 @@ final class Learn {
     }
 
     // ---- engine ------------------------------------------------------
-    /** Learned engine for an item, then its host; "" when unknown. */
-    static String learnedEngine(Store st, String key, String host) {
-        // Quran is Media3-only; a Built-in "win" learned before
-        // that rule (or for an mp3quran host) must not reopen it
-        // on the engine that fails with error -38/0.
-        if (QuranLogic.isQuranKey(key)) return "";
-        String e = st.setting("learn_engine_" + san(key), "");
-        if (isEngine(e)) return e;
-        e = st.setting("learn_engine_host_" + san(host), "");
-        return isEngine(e) ? e : "";
-    }
-
     static boolean isEngine(String e) {
         return ENGINE_MEDIA3.equals(e) || ENGINE_BUILTIN.equals(e);
-    }
-
-    /**
-     * One-time: forget learned engines saved before picture-gated
-     * learning. Black-but-advancing channels used to teach the app
-     * that the black engine was the winner for that channel/host,
-     * so they reopened black forever. Runs once, then learning
-     * (now frame-proven only) rebuilds from real picture.
-     */
-    static void forgetEnginesOnce(Store st) {
-        if ("1".equals(st.setting("learn_engine_v2", ""))) return;
-        st.removeSettingsWithPrefix("learn_engine_");
-        st.setSetting("learn_engine_v2", "1");
-    }
-
-    static void rememberEngine(Store st, String key, String host, String engine) {
-        if (!isEngine(engine) || QuranLogic.isQuranKey(key)) return;
-        st.setSetting("learn_engine_" + san(key), engine);
-        if (host != null && host.length() > 0)
-            st.setSetting("learn_engine_host_" + san(host), engine);
     }
 
     // ---- URL form + User-Agent --------------------------------------

@@ -857,6 +857,10 @@ public class MainActivity extends Activity {
     private android.view.SurfaceView previewSurface;
     private TextView previewTitle;
     private Button previewMute;
+    private LinearLayout previewAudioLine; // Built-in silent-audio line
+    private TextView previewAudioText;
+    private Button previewSwitchBtn;
+    private int previewListFocusId;
     private androidx.media3.exoplayer.ExoPlayer previewPlayer;
     private android.media.MediaPlayer previewMp;
     private String previewKey = "";
@@ -874,7 +878,6 @@ public class MainActivity extends Activity {
     private int previewRetries;
     private int previewAttempt;
     private String previewEngine = ""; // engine actually previewing
-    private boolean previewEngineSwitched; // Auto rescue used once
     private int previewMpGen; // invalidates stale Built-in callbacks
     private boolean previewSwAudio = true; // decoder setting baked in
     private final Runnable previewStart = () -> {
@@ -912,7 +915,6 @@ public class MainActivity extends Activity {
                 || previewBox == null || itemLocked(it)) return;
         if (!it.key().equals(previewKey)) {
             previewRetries = 0;
-            previewEngineSwitched = false;
             previewEngine = "";
         }
         previewItem = it;
@@ -940,16 +942,13 @@ public class MainActivity extends Activity {
             @Override public void onRenderedFirstFrame() {
                 if (gen == previewPlayerGen) {
                     previewRendered = true;
+                    previewRetries = 0; // healthy preview resets budget
                     ui.removeCallbacks(previewTimeout);
                     // Picture proven in preview: learn it, so the
                     // next preview/fullscreen starts on the winner.
-                    if (previewItem != null) {
-                        Learn.rememberEngine(store, previewItem.key(),
-                                Learn.hostOf(previewUrl),
-                                Learn.ENGINE_MEDIA3);
+                    if (previewItem != null)
                         Learn.rememberFmt(store, previewItem.key(),
                                 previewFmt);
-                    }
                 }
             }
             @Override public void onVideoSizeChanged(
@@ -994,11 +993,8 @@ public class MainActivity extends Activity {
             stopPreview(true); // any stale preview player goes first
             previewMp = backMp;
             previewEngine = Learn.ENGINE_BUILTIN;
-            // Fullscreen may have changed engine/list type/speed:
-            // preview state must describe the returned player,
-            // not the pre-fullscreen preview (stale rescue flag
-            // or fmt would misdirect the next preview failure).
-            previewEngineSwitched = false;
+            // Fullscreen may have changed player/list type/speed:
+            // preview state must describe the returned player.
             previewFmt = StartLogic.fmtForLiveUrl(url0(it),
                     store.setting("live_format", "TS only"),
                     carriedUrl, previewFmt);
@@ -1030,6 +1026,7 @@ public class MainActivity extends Activity {
             applyPreviewMpSpeed(backMp);
             if (!playing) try { backMp.start(); }
             catch (Exception ignored) { }
+            if (playing) checkPreviewBuiltInAudio();
             ui.removeCallbacks(previewTimeout);
             if (!previewRendered)
                 ui.postDelayed(previewTimeout,
@@ -1044,7 +1041,6 @@ public class MainActivity extends Activity {
         previewPlayer = back;
         previewLoadControl = load;
         previewEngine = Learn.ENGINE_MEDIA3;
-        previewEngineSwitched = false;
         previewFmt = StartLogic.fmtForLiveUrl(url0(it),
                 store.setting("live_format", "TS only"), url,
                 previewFmt);
@@ -1154,6 +1150,7 @@ public class MainActivity extends Activity {
             try { p.setVolume(v, v); } catch (Exception ignored) { }
             applyPreviewMpSpeed(p);
             try { p.start(); } catch (Exception ignored) { }
+            checkPreviewBuiltInAudio();
         });
         mp.setOnVideoSizeChangedListener((p, w, h) -> {
             if (gen != previewMpGen) return;
@@ -1161,18 +1158,23 @@ public class MainActivity extends Activity {
             applyPreviewAspect();
         });
         mp.setOnInfoListener((p, what, extra) -> {
-            if (gen == previewMpGen && what
-                    == android.media.MediaPlayer
-                            .MEDIA_INFO_VIDEO_RENDERING_START) {
+            if (gen != previewMpGen) return true;
+            if (what == android.media.MediaPlayer
+                    .MEDIA_INFO_VIDEO_RENDERING_START) {
                 previewRendered = true;
+                previewRetries = 0; // healthy preview resets budget
                 ui.removeCallbacks(previewTimeout);
-                if (previewItem != null) {
-                    Learn.rememberEngine(store, previewItem.key(),
-                            Learn.hostOf(previewUrl),
-                            Learn.ENGINE_BUILTIN);
+                if (previewItem != null)
                     Learn.rememberFmt(store, previewItem.key(),
                             previewFmt);
-                }
+                checkPreviewBuiltInAudio();
+            } else if (what == 804) { // AUDIO_NOT_PLAYING
+                String line = Ui.builtInAudioNeedsMedia3(p);
+                showPreviewAudioLine(line != null && line.length() > 0
+                        ? line : StartLogic.audioNeedsMedia3Line(""));
+            } else if (what == android.media.MediaPlayer
+                    .MEDIA_INFO_METADATA_UPDATE) {
+                checkPreviewBuiltInAudio();
             }
             return true;
         });
@@ -1184,10 +1186,50 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** One-tap Media3 line in preview (Built-in silent audio,
+     *  AC3/EAC3/DTS): picture keeps playing, no auto-switch,
+     *  no focus steal. Remote: Right into preview, Down/Right
+     *  onto Switch, OK presses; Left returns to the list. */
+    private void showPreviewAudioLine(String line) {
+        if (previewAudioLine == null) return;
+        if (line == null || line.length() == 0
+                || !Learn.ENGINE_BUILTIN.equals(previewEngine)) {
+            hidePreviewAudioLine();
+            return;
+        }
+        previewAudioText.setText(line);
+        previewAudioLine.setVisibility(View.VISIBLE);
+        if (previewBox != null && previewSwitchBtn != null) {
+            previewBox.setNextFocusDownId(previewSwitchBtn.getId());
+            previewBox.setNextFocusRightId(previewSwitchBtn.getId());
+        }
+    }
+
+    private void hidePreviewAudioLine() {
+        if (previewAudioLine != null)
+            previewAudioLine.setVisibility(View.GONE);
+        if (previewBox != null) {
+            previewBox.setNextFocusDownId(View.NO_ID);
+            previewBox.setNextFocusRightId(View.NO_ID);
+        }
+    }
+
+    private void checkPreviewBuiltInAudio() {
+        if (previewMp == null
+                || !Learn.ENGINE_BUILTIN.equals(previewEngine)) {
+            hidePreviewAudioLine();
+            return;
+        }
+        String line = Ui.builtInAudioNeedsMedia3(previewMp);
+        // null = no audio track at all: Media3 cannot help,
+        // no Switch offered in preview.
+        showPreviewAudioLine(line == null ? "" : line);
+    }
+
     /**
-     * Preview linked with live settings (Ahmed): same engine
-     * choice as fullscreen (manual > learned per channel/host >
-     * Media3 first, Built-in rescue in Auto), same list type
+     * Preview linked with live settings (Ahmed): same player
+     * as fullscreen Live (per-type manual pick, default
+     * Built-in, never auto-switched), same list type
      * (TS / M3U / TS first / M3U first, only means only), same
      * User-Agent (learned for host, else Player name setting),
      * same speed and aspect. Exactly ONE preview player exists
@@ -1196,16 +1238,11 @@ public class MainActivity extends Activity {
      * account and a stale player can never be carried over.
      */
     private void playPreviewUrl(Item it) {
+        hidePreviewAudioLine(); // stale line never survives
         try {
             String raw = url0(it);
             String host = Learn.hostOf(raw);
-            String manual = store.setting("engine", Learn.ENGINE_AUTO);
-            String engine = previewEngineSwitched
-                    && Learn.ENGINE_AUTO.equals(manual)
-                    && Learn.isEngine(previewEngine)
-                    ? previewEngine
-                    : StartLogic.engineFor(false, manual,
-                            Learn.learnedEngine(store, it.key(), host));
+            String engine = engineForKind(0, false);
             previewEngine = engine;
             String url = StartLogic.liveVariant(raw,
                     store.setting("live_format", "TS only"), previewFmt);
@@ -1300,13 +1337,13 @@ public class MainActivity extends Activity {
             ui.removeCallbacks(previewTimeout);
             ui.postDelayed(previewTimeout, StartLogic.PREVIEW_TIMEOUT_MS);
         } catch (Exception e) {
-            if (previewTitle != null)
-                previewTitle.setText(it.name + "  \u00b7  preview unavailable");
+            previewFailed(); // counts in the 3-retry budget
         }
     }
 
-    /** Preview error/hang fallback: HLS -> TS, then bounded
-     *  auto-reconnect with backoff, then an honest unavailable. */
+    /** Preview error/hang: same engine, exactly 3 retries total
+     *  (form alt counts), then preview unavailable. Fullscreen
+     *  still opens on OK; user switches player there. */
     /**
      * Preview uses the same aspect policy as fullscreen
      * (default Fill): Fill stretches to the whole preview box,
@@ -1339,43 +1376,44 @@ public class MainActivity extends Activity {
     }
 
     private void previewFailed() {
+        hidePreviewAudioLine();
         if (previewItem == null
                 || !previewItem.key().equals(previewKey)) return;
         String lf = store.setting("live_format", "TS only");
         String raw = url0(previewItem);
+        if (previewRetries >= StartLogic.MAX_RECONNECTS) {
+            if (previewTitle != null) previewTitle.setText(
+                    previewItem.name + "  \u00b7  preview dead after "
+                    + StartLogic.MAX_RECONNECTS + " retries"
+                    + "  \u00b7  OK for fullscreen");
+            return;
+        }
         if (previewFmt == 0 && StartLogic.liveAltAllowed(lf)
                 && !StartLogic.liveVariant(raw, lf, 1)
                         .equals(StartLogic.liveVariant(raw, lf, 0))) {
             // TS first / M3U first: try the other form, same engine.
             // TS only / M3U only never reach here: only means only.
+            // Counts as one of the 3 retries.
+            previewRetries++;
             previewFmt = 1;
+            if (previewTitle != null) previewTitle.setText(
+                    previewItem.name + "  \u00b7  preview retry "
+                    + previewRetries + "/" + StartLogic.MAX_RECONNECTS
+                    + "\u2026");
             playPreviewUrl(previewItem);
-        } else if (!previewEngineSwitched
-                && Learn.ENGINE_AUTO.equals(
-                        store.setting("engine", Learn.ENGINE_AUTO))
-                && Learn.isEngine(previewEngine)) {
-            // Auto rescue, same as fullscreen: one engine switch.
-            // A manual Built-in/Media3 choice is never overridden.
-            previewEngineSwitched = true;
-            previewEngine = Learn.ENGINE_BUILTIN.equals(previewEngine)
-                    ? Learn.ENGINE_MEDIA3 : Learn.ENGINE_BUILTIN;
-            previewFmt = 0;
-            playPreviewUrl(previewItem);
-        } else if (previewRetries < 999) {
+        } else {
+            // Reconnect SAME preview player; no engine switch.
             previewRetries++;
             Item it = previewItem;
             if (previewTitle != null) previewTitle.setText(
-                    it.name + "  \u00b7  reconnecting preview\u2026");
+                    it.name + "  \u00b7  preview retry " + previewRetries
+                    + "/" + StartLogic.MAX_RECONNECTS + "\u2026");
             ui.postDelayed(() -> {
                 if (it.key().equals(previewKey)
                         && screen == SCR_HOME && tab == 0)
                     playPreviewUrl(it);
             }, StartLogic.reconnectDelayMs(
                     previewRetries, System.nanoTime()));
-        } else if (previewTitle != null) {
-            previewTitle.setText(previewItem.name
-                    + "  \u00b7  preview unavailable"
-                    + "  \u00b7  OK for fullscreen");
         }
     }
 
@@ -1385,6 +1423,7 @@ public class MainActivity extends Activity {
      * only leaving Live / disabling preview gives the width back.
      */
     private void stopPreview(boolean release) {
+        hidePreviewAudioLine();
         // No-op guard: this runs on every search keystroke; with
         // nothing previewing/scheduled it must not touch the
         // player, title or column (native stop can block).
@@ -2405,6 +2444,53 @@ public class MainActivity extends Activity {
                         Gravity.BOTTOM | Gravity.START);
         fub.leftMargin = Ui.dp(this, 8); fub.bottomMargin = Ui.dp(this, 8);
         previewBox.addView(previewFull, fub);
+        // Built-in silent-audio one-tap line, under the picture
+        // above Fullscreen/Mute. Manual Switch only.
+        previewAudioLine = new LinearLayout(this);
+        previewAudioLine.setOrientation(LinearLayout.HORIZONTAL);
+        previewAudioLine.setGravity(Gravity.CENTER_VERTICAL);
+        previewAudioLine.setBackground(
+                Ui.round(this, 0xCC000000, Ui.LINE, 10));
+        previewAudioLine.setPadding(Ui.dp(this, 10), Ui.dp(this, 3),
+                Ui.dp(this, 4), Ui.dp(this, 3));
+        previewAudioText = Ui.text(this, "", 11, Ui.TXT, true);
+        previewAudioText.setSingleLine(true);
+        previewAudioText.setEllipsize(
+                android.text.TextUtils.TruncateAt.END);
+        previewAudioLine.addView(previewAudioText,
+                new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        previewSwitchBtn = Ui.primaryButton(this, "Switch");
+        previewSwitchBtn.setId(View.generateViewId());
+        previewSwitchBtn.setContentDescription(
+                "Switch preview to Media3 player for audio");
+        previewSwitchBtn.setTextSize(11);
+        previewSwitchBtn.setMinHeight(Ui.dp(this, 28));
+        previewSwitchBtn.setMinimumHeight(Ui.dp(this, 28));
+        previewSwitchBtn.setPadding(Ui.dp(this, 8), 0, Ui.dp(this, 8), 0);
+        previewSwitchBtn.setOnClickListener(v -> {
+            if (previewItem == null) return;
+            // Manual switch, remembered for Live; preview and
+            // fullscreen share it. One player: playPreviewUrl
+            // releases the Built-in player first.
+            store.setSetting("engine_live", Learn.ENGINE_MEDIA3);
+            previewRetries = 0;
+            hidePreviewAudioLine();
+            playPreviewUrl(previewItem);
+        });
+        LinearLayout.LayoutParams pswLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 28));
+        pswLp.leftMargin = Ui.dp(this, 6);
+        previewAudioLine.addView(previewSwitchBtn, pswLp);
+        previewAudioLine.setVisibility(View.GONE);
+        android.widget.FrameLayout.LayoutParams palLp =
+                new android.widget.FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        palLp.leftMargin = palLp.rightMargin = Ui.dp(this, 8);
+        palLp.bottomMargin = Ui.dp(this, 44); // above Fullscreen/Mute
+        previewBox.addView(previewAudioLine, palLp);
         previewBox.setFocusable(true);
         previewBox.setOnClickListener(v -> previewToFullscreen());
         previewBox.setOnKeyListener((v, key, ev) -> {
@@ -2502,6 +2588,9 @@ public class MainActivity extends Activity {
         body.addView(previewCol, pclp);
         int idPreview = View.generateViewId();
         previewBox.setId(idPreview);
+        previewListFocusId = idItemList;
+        if (previewSwitchBtn != null)
+            previewSwitchBtn.setNextFocusLeftId(idItemList);
         previewBox.setNextFocusLeftId(idItemList);
         itemList.setNextFocusRightId(idPreview);
         itemGrid.setNextFocusRightId(idPreview);
@@ -6119,7 +6208,22 @@ public class MainActivity extends Activity {
                             Toast.makeText(MainActivity.this,
                                     "Episodes changed — try again",
                                     Toast.LENGTH_SHORT).show();
-                        }, null);
+                        },
+                        key -> {
+                            for (Item e2 : shownEps)
+                                if (e2.key().equals(key)) {
+                                    episodeMenu(e2, all,
+                                            dialogRef[0],
+                                            episodeList);
+                                    return;
+                                }
+                        });
+                row.setOnContextClickListener(v -> {
+                    if (epos >= 0 && epos < shownEps.size())
+                        episodeMenu(shownEps.get(epos), all,
+                                dialogRef[0], episodeList);
+                    return true;
+                });
                 return row;
             }
         };
@@ -6173,6 +6277,13 @@ public class MainActivity extends Activity {
         });
         episodeList.setOnItemClickListener((p, v, pos, id) ->
                 openEpisode(dialog, shownEps, all, pos));
+        // Remote long-OK: same menu as long-press/right-click.
+        episodeList.setOnItemLongClickListener((p, v, pos, id) -> {
+            if (pos >= 0 && pos < shownEps.size())
+                episodeMenu(shownEps.get(pos), all, dialog,
+                        episodeList);
+            return true;
+        });
         int seasonPos = Math.max(0, seasons.indexOf(initialSeason));
         seasonList.setSelection(seasonPos);
         bindEpisodes[0].run();
@@ -6182,6 +6293,23 @@ public class MainActivity extends Activity {
             episodeList.setSelectionFromTop(0, 0);
             episodeList.requestFocus();
         });
+    }
+
+    /** Long-select an episode: same menu as Movies/Series
+     *  (favourites + Remove from Continue). It did nothing
+     *  before (audit 2026-12-16). Play keeps episode siblings
+     *  so next-episode still crosses seasons; removal rebinds
+     *  rows in place, selection/scroll untouched. */
+    private void episodeMenu(Item ep, List<Item> all,
+            AlertDialog dialog, ListView episodeList) {
+        itemMenu(ep, all,
+                () -> { if (dialog != null) dialog.dismiss(); },
+                () -> {
+                    if (episodeList.getAdapter()
+                            instanceof ArrayAdapter)
+                        ((ArrayAdapter<?>) episodeList.getAdapter())
+                                .notifyDataSetChanged();
+                });
     }
 
     private long lastEpisodeOpenAt;
@@ -6269,6 +6397,21 @@ public class MainActivity extends Activity {
       } catch (Exception e) {
         playError("Could not play " + it.name, e);
       }
+    }
+
+    /** Per-type internal player: manual pick else default
+     *  (Live Built-in, Movies/Series/Quran Media3). */
+    private String engineForKind(int kind, boolean quran) {
+        return StartLogic.engineForType(kind, quran,
+                store.setting(StartLogic.engineSettingKey(kind, quran),
+                        ""));
+    }
+
+    private String enginesSummary() {
+        return "Live " + engineForKind(0, false)
+                + " \u00b7 Movies " + engineForKind(1, false)
+                + " \u00b7 Series " + engineForKind(2, false)
+                + " \u00b7 Quran Media3";
     }
 
     private String playerChoiceFor(int kind) {
@@ -7171,8 +7314,7 @@ public class MainActivity extends Activity {
             "Clear watch history",
             "Clear favourites",
             "About EgyMayorStreamMuse",
-            "Engine: " + store.setting("engine", "Auto")
-                    + " (Quran: Media3)",
+            "Player per type: " + enginesSummary(),
             "UI size: " + uiSize(),
             "Hide duplicate titles: "
                     + (store.settingBool("dedupe_titles", false) ? "On" : "Off"),
@@ -7393,9 +7535,7 @@ public class MainActivity extends Activity {
                                         settingsDialog();
                                     });
                             break;
-                        case 24: pickSetting("Engine", "engine",
-                                new String[]{"Auto", "Media3", "Built-in"});
-                            break;
+                        case 24: enginesDialog(); break;
                         case 25: pickSetting("UI size", "ui_size",
                                 new String[]{"S", "M", "L"}); break;
                         case 26:
@@ -7518,7 +7658,7 @@ public class MainActivity extends Activity {
                     + StorageLogic.formatBytes(db.storageBytes())
                     + " \u00b7 posters "
                     + StorageLogic.formatBytes(Posters.diskCacheBytes())
-                    + "\nEngine: " + store.setting("engine", "Auto")
+                    + "\nPlayer per type: " + enginesSummary()
                     + " \u00b7 UI size: " + uiSize()
                     + " \u00b7 Dead channels: " + Learn.deadCount(store);
             String report = BugReport.fullReport(this, store, extra);
@@ -7560,7 +7700,7 @@ public class MainActivity extends Activity {
                     + getResources().getDisplayMetrics().widthPixels + "x"
                     + getResources().getDisplayMetrics().heightPixels
                     + " @ " + getResources().getDisplayMetrics().density
-                    + "\nEngine: " + store.setting("engine", "Auto")
+                    + "\nPlayer per type: " + enginesSummary()
                     + " · UI size: " + uiSize()
                     + " · Dedupe titles: "
                     + (store.settingBool("dedupe_titles", false)
@@ -7629,6 +7769,38 @@ public class MainActivity extends Activity {
                     store.setSetting("sort", SORTS[w]);
                     settingsDialog();
                 }));
+    }
+
+    /** Settings copy of fullscreen Player menu: per-type
+     *  Media3/Built-in, no Auto. Quran Media3 only. */
+    private void enginesDialog() {
+        String[] names = {"Live", "Movies", "Series"};
+        String[] opts = new String[4];
+        for (int k = 0; k < 3; k++)
+            opts[k] = names[k] + " player: " + engineForKind(k, false);
+        opts[3] = "Quran player: Media3";
+        Ui.showCyclic(Ui.dialog(this).setTitle("Player per type")
+                .setItems(opts, (d, w) -> {
+                    if (w == 3) { settingsDialog(); return; }
+                    String[] vals = {Learn.ENGINE_MEDIA3,
+                            Learn.ENGINE_BUILTIN};
+                    int sel = vals[0].equals(engineForKind(w, false))
+                            ? 0 : 1;
+                    Ui.showCyclic(Ui.dialog(this)
+                            .setTitle(names[w] + " player")
+                            .setSingleChoiceItems(new String[]{
+                                    "Media3",
+                                    "Built-in (platform player)"},
+                                    sel, (d2, w2) -> {
+                                        store.setSetting(
+                                                StartLogic
+                                                .engineSettingKey(w, false),
+                                                vals[w2]);
+                                        enginesDialog();
+                                    }));
+                })
+                .setNegativeButton("Back",
+                        (d, w) -> settingsDialog()));
     }
 
     private void playersDialog() {
@@ -7790,17 +7962,25 @@ public class MainActivity extends Activity {
 
 
     // ---------- Item menu: favourite / catch-up ----------
-    private void itemMenu(Item it) {
+    private void itemMenu(Item it) { itemMenu(it, null, null, null); }
+
+    /** Same menu everywhere (audit 2026-12-16): home list/grid,
+     *  episodes screen. siblings/beforePlay/afterChange let the
+     *  episodes dialog play with episode siblings, close itself
+     *  first, and rebind its rows after a removal. */
+    private void itemMenu(Item it, List<Item> siblings,
+            Runnable beforePlay, Runnable afterChange) {
         java.util.List<String> opts = new ArrayList<>();
         opts.add(it.kind == 2 ? "▶ Open series" : "▶ Play");
         opts.add(store.favs.contains(it.key()) ? "Remove from favourites" : "★ Add to favourites");
         // Series always offered: its Continue rows are episodes,
         // so presence cannot be known from the series key alone.
-        // Movie/episode only when actually in Continue.
-        if (it.kind == 2 || ((it.kind == 1 || it.kind == 3)
-                && store.inHistory(it.key())))
+        // Channel/movie/episode only when actually in Continue
+        // (Live Continue rows are channels: they were missing).
+        if (it.kind == 2 || store.inHistory(it.key()))
             opts.add("Remove this " + (it.kind == 2 ? "series"
-                    : it.kind == 3 ? "episode" : "movie")
+                    : it.kind == 3 ? "episode"
+                    : it.kind == 0 ? "channel" : "movie")
                     + " from Continue watching");
         if (it.kind == 0)
             opts.add(Learn.isDead(store, it.key())
@@ -7811,10 +7991,15 @@ public class MainActivity extends Activity {
                 .setItems(opts.toArray(new String[0]), (d, w) -> {
                     String o = opts.get(w);
                     if (o.startsWith("▶")) {
-                        int idx = shown.indexOf(it);
-                        open(it, baseOffset + Math.max(0, idx));
+                        if (siblings != null) {
+                            if (beforePlay != null) beforePlay.run();
+                            play(it, siblings);
+                        } else {
+                            int idx = shown.indexOf(it);
+                            open(it, baseOffset + Math.max(0, idx));
+                        }
                     } else if (o.contains("Continue watching")) {
-                        removeFromContinue(it);
+                        removeFromContinue(it, afterChange);
                     } else if (o.contains("favourites")) {
                         boolean now = store.toggleFav(it.key());
                         Toast.makeText(this, (now ? "★ Added: " : "Removed: ") + it.name,
@@ -7823,6 +8008,7 @@ public class MainActivity extends Activity {
                         applyCatFilter();
                         preserveNextBind = true;
                         refreshItems();
+                        if (afterChange != null) afterChange.run();
                     } else if (o.startsWith("Clear dead")) {
                         Learn.clearDead(store, it.key());
                         refreshItems();
@@ -7830,7 +8016,10 @@ public class MainActivity extends Activity {
                         Learn.markDead(store, it.key());
                         refreshItems();
                     } else if (o.startsWith("Catch-up")) catchup(it);
-                    else externalPlay(it);
+                    else {
+                        if (beforePlay != null) beforePlay.run();
+                        externalPlay(it);
+                    }
                 }).show();
     }
 
@@ -7840,13 +8029,13 @@ public class MainActivity extends Activity {
      *  resume points included; episode ids come from the cache
      *  or one get_series_info fetch, so old entries remove too.
      *  Honest toast: removed only if a row actually went. */
-    private void removeFromContinue(Item it) {
+    private void removeFromContinue(Item it, Runnable afterChange) {
         if (it.kind != 2) {
             java.util.Set<String> keys =
                     new java.util.HashSet<>();
             keys.add(it.key());
             finishRemoveFromContinue(it,
-                    store.removeHistoryKeys(keys));
+                    store.removeHistoryKeys(keys), afterChange);
             return;
         }
         java.util.Set<String> keys = new java.util.HashSet<>();
@@ -7857,12 +8046,12 @@ public class MainActivity extends Activity {
         if (cached != null && !cached.isEmpty()) {
             for (Item ep : cached) keys.add(ep.key());
             finishRemoveFromContinue(it,
-                    store.removeHistoryKeys(keys));
+                    store.removeHistoryKeys(keys), afterChange);
             return;
         }
         if (owner == null || owner.isM3u()) {
             finishRemoveFromContinue(it,
-                    store.removeHistoryKeys(keys));
+                    store.removeHistoryKeys(keys), afterChange);
             return;
         }
         Toast.makeText(this, "Removing from Continue: " + it.name,
@@ -7873,7 +8062,7 @@ public class MainActivity extends Activity {
                 for (Item ep : eps)
                     keys.add(owner.id + ":3:" + ep.id);
                 ui.post(() -> finishRemoveFromContinue(it,
-                        store.removeHistoryKeys(keys)));
+                        store.removeHistoryKeys(keys), afterChange));
             } catch (Exception e) {
                 ui.post(() -> Toast.makeText(this,
                         "Could not remove — server did not answer. "
@@ -7882,7 +8071,8 @@ public class MainActivity extends Activity {
         }, "remove-continue").start();
     }
 
-    private void finishRemoveFromContinue(Item it, int removed) {
+    private void finishRemoveFromContinue(Item it, int removed,
+            Runnable afterChange) {
         Toast.makeText(this, removed > 0
                 ? "Removed from Continue: " + it.name
                 : "Not in Continue: " + it.name,
@@ -7892,6 +8082,7 @@ public class MainActivity extends Activity {
         applyCatFilter();
         preserveNextBind = true;
         refreshItems();
+        if (afterChange != null) afterChange.run();
     }
 
     private void externalPlay(Item it) {
@@ -9796,6 +9987,10 @@ public class MainActivity extends Activity {
         if (!r.key.isEmpty())
             items.add(store.favs.contains(r.key)
                     ? "★ Remove favourite" : "☆ Add favourite");
+        // Quran has its own Continue list; removal was missing
+        // here while Movies/Series got it (audit 2026-12-16).
+        if (!r.key.isEmpty() && store.inHistory(r.key))
+            items.add("Remove from Continue watching");
         if (r.action == 2 && store.resume(r.key) > 0)
             items.add("↺ Play from start");
         if (items.isEmpty()) return;
@@ -9809,6 +10004,21 @@ public class MainActivity extends Activity {
                                 Toast.LENGTH_SHORT).show();
                         quranBindCats();
                         quranRebuildRows(false);
+                    } else if (it.contains("Continue watching")) {
+                        java.util.Set<String> keys =
+                                new java.util.HashSet<>();
+                        keys.add(r.key);
+                        int removed =
+                                store.removeHistoryKeys(keys);
+                        Toast.makeText(this, removed > 0
+                                ? "Removed from Continue: "
+                                        + r.title
+                                : "Not in Continue: " + r.title,
+                                Toast.LENGTH_SHORT).show();
+                        if (removed > 0) {
+                            quranBindCats();
+                            quranRebuildRows(false);
+                        }
                     } else if (it.contains("from start")) {
                         store.setResume(r.key, 0, 0);
                         quranPlaySurahNow((Quran.Recitation) r.ref,

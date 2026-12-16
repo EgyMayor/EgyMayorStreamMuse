@@ -337,15 +337,16 @@ public final class LogicTest {
                 StartLogic.reconnectDelayMs(1, 0) == 500
                 && StartLogic.reconnectDelayMs(2, 0) == 1500
                 && StartLogic.reconnectDelayMs(3, 0) == 3000
-                && StartLogic.reconnectDelayMs(4, 0) == 6000
-                && StartLogic.reconnectDelayMs(5, 0) == 12000
-                && StartLogic.reconnectDelayMs(9, 0) == 12000
+                && StartLogic.reconnectDelayMs(4, 0) == 3000
                 && StartLogic.reconnectDelayMs(1, 123) == 623
                 && StartLogic.reconnectDelayMs(1, -123) == 623);
-        check("reconnect caps / user pause / gave up",
-                StartLogic.shouldReconnect(0, false, false)
-                && StartLogic.shouldReconnect(7, false, false)
-                && StartLogic.shouldReconnect(8, false, false)
+        check("exactly 3 retries before dead / pause / gave up",
+                StartLogic.MAX_RECONNECTS == 3
+                && StartLogic.shouldReconnect(0, false, false)
+                && StartLogic.shouldReconnect(1, false, false)
+                && StartLogic.shouldReconnect(2, false, false)
+                && !StartLogic.shouldReconnect(3, false, false)
+                && !StartLogic.shouldReconnect(4, false, false)
                 && !StartLogic.shouldReconnect(0, true, false)
                 && !StartLogic.shouldReconnect(0, false, true));
         check("transient why never marks dead",
@@ -354,6 +355,14 @@ public final class LogicTest {
                 && StartLogic.isTransientWhy("stall")
                 && !StartLogic.isTransientWhy("decoder could not start")
                 && !StartLogic.isTransientWhy("stream format not recognised"));
+        check("dead mark only stream-side after retries",
+                StartLogic.shouldMarkDead("decoder could not start")
+                && StartLogic.shouldMarkDead("no picture")
+                && !StartLogic.shouldMarkDead("network connection failed")
+                && !StartLogic.shouldMarkDead("stall")
+                && !StartLogic.shouldMarkDead("silent audio")
+                && !StartLogic.shouldMarkDead("audio codec unsupported")
+                && !StartLogic.shouldMarkDead("player internal error"));
         check("reconnect resume: live edge, VOD/Quran position kept",
                 StartLogic.reconnectResumeMs(true, 60000, 0) == 0
                 && StartLogic.reconnectResumeMs(false, 60000, 0) == 60000
@@ -446,9 +455,8 @@ public final class LogicTest {
         check("http timeouts short for live failover",
                 StartLogic.connectTimeoutMs(true) == 3500
                 && StartLogic.readTimeoutMs(true) == 6000
-                && StartLogic.loadRetryCount(true) == 1
-                && StartLogic.loadRetryCount(true)
-                        < StartLogic.loadRetryCount(false));
+                && StartLogic.loadRetryCount(true) == 0
+                && StartLogic.loadRetryCount(false) == 0);
 
         System.out.println("QuranLogic details / download (v0.9.15)");
         check("v3 server maps to recitation code",
@@ -937,21 +945,37 @@ public final class LogicTest {
                 && ScrollLogic.previewHeightDp(632, 360) == 216
                 && ScrollLogic.previewHeightDp(100, 540) == 110);
 
-        System.out.println("Quran Media3-only, no Built-in -38/0 loop");
-        check("quran ignores manual Built-in setting",
-                StartLogic.engineFor(true, "Built-in", "")
+        System.out.println("Per-type player, no auto switch");
+        check("defaults Live Built-in Movies/Series/Quran Media3",
+                StartLogic.engineForType(0, false, "").equals("Built-in")
+                && StartLogic.engineForType(1, false, "").equals("Media3")
+                && StartLogic.engineForType(2, false, "").equals("Media3")
+                && StartLogic.engineForType(3, false, "").equals("Media3")
+                && StartLogic.engineForType(0, true, "Built-in")
                         .equals("Media3")
-                && StartLogic.engineFor(true, "Auto", "Built-in")
+                && StartLogic.engineForType(1, true, null)
+                        .equals("Media3"));
+        check("manual per-type pick wins, Auto/learned ignored",
+                StartLogic.engineForType(0, false, "Media3")
                         .equals("Media3")
-                && StartLogic.engineFor(true, null, null)
-                        .equals("Media3"));
-        check("non-quran manual > learned > Media3 first",
-                StartLogic.engineFor(false, "Built-in", "Media3")
+                && StartLogic.engineForType(1, false, "Built-in")
                         .equals("Built-in")
-                && StartLogic.engineFor(false, "Auto", "Built-in")
+                && StartLogic.engineForType(2, false, "Built-in")
                         .equals("Built-in")
-                && StartLogic.engineFor(false, "Auto", "")
-                        .equals("Media3"));
+                && StartLogic.engineForType(0, false, "Auto")
+                        .equals("Built-in")
+                && StartLogic.engineForType(1, false, "Auto")
+                        .equals("Media3")
+                && StartLogic.engineSettingKey(0, false)
+                        .equals("engine_live")
+                && StartLogic.engineSettingKey(1, false)
+                        .equals("engine_movie")
+                && StartLogic.engineSettingKey(2, false)
+                        .equals("engine_series")
+                && StartLogic.engineSettingKey(3, false)
+                        .equals("engine_series")
+                && StartLogic.engineSettingKey(0, true)
+                        .equals("engine_quran"));
         System.out.println("Preview linked with live settings (Ahmed)");
         check("list type only means only, both directions, query kept",
                 StartLogic.liveVariant("http://h/live/1.m3u8?t=x",
@@ -992,11 +1016,30 @@ public final class LogicTest {
                         "http://other/9.ts", 1) == 1
                 && StartLogic.fmtForLiveUrl("http://h/1.ts", "TS only",
                         "", 2) == 2);
-        check("quran never auto-switches engine, others once",
+        check("never auto-switches engine, any type",
                 !StartLogic.shouldSwitchEngine(true, false)
                 && !StartLogic.shouldSwitchEngine(true, true)
-                && StartLogic.shouldSwitchEngine(false, false)
+                && !StartLogic.shouldSwitchEngine(false, false)
                 && !StartLogic.shouldSwitchEngine(false, true));
+        check("Built-in AC3/EAC3/DTS no decoder needs Media3 line",
+                StartLogic.audioNeedsMedia3("audio/ac3", false)
+                && StartLogic.audioNeedsMedia3("audio/eac3", false)
+                && StartLogic.audioNeedsMedia3("audio/vnd.dts", false)
+                && StartLogic.audioNeedsMedia3("audio/vnd.dts.hd", false)
+                && StartLogic.audioNeedsMedia3("audio/true-hd", false)
+                && StartLogic.audioNeedsMedia3Line("audio/ac3")
+                        .equals("AC3 audio needs Media3 player")
+                && StartLogic.audioNeedsMedia3Line("audio/eac3")
+                        .equals("EAC3 audio needs Media3 player")
+                && StartLogic.audioNeedsMedia3Line("")
+                        .equals("Audio needs Media3 player"));
+        check("platform decoder present or AAC: no Media3 line",
+                !StartLogic.audioNeedsMedia3("audio/ac3", true)
+                && !StartLogic.audioNeedsMedia3("audio/mp4a-latm", false)
+                && !StartLogic.audioNeedsMedia3("audio/mpeg", false)
+                && !StartLogic.audioNeedsMedia3(null, false)
+                && StartLogic.media3AudioCodec("audio/mp4a-latm")
+                        .equals(""));
         System.out.println("Quran runtime-check recovery, no reconnect loop");
         check("runtime check recognised by code and name",
                 StartLogic.isRuntimeCheck(1004, "x")

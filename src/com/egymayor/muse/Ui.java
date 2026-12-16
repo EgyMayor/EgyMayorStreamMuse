@@ -400,6 +400,61 @@ final class Ui {
         return b;
     }
 
+    /**
+     * Built-in (platform MediaPlayer) silent-audio check, shared
+     * by fullscreen and preview. Returns the one-tap line text
+     * ("AC3 audio needs Media3 player") when an audio track is
+     * present but this device has no platform decoder for its
+     * codec, or no audio track is selected; "" when audio is
+     * fine/unknown; null when the stream has no audio track at
+     * all (Media3 cannot invent one, so no Switch is offered).
+     * Track format/selected-track APIs are API 26+; older
+     * Android relies on MEDIA_INFO_AUDIO_NOT_PLAYING instead.
+     * Picture keeps playing either way: never auto-switch.
+     */
+    static String builtInAudioNeedsMedia3(
+            android.media.MediaPlayer mp) {
+        if (mp == null) return "";
+        try {
+            boolean hasAudio = false;
+            String needs = "";
+            int selected = android.os.Build.VERSION.SDK_INT >= 26
+                    ? mp.getSelectedTrack(android.media.MediaPlayer
+                            .TrackInfo.MEDIA_TRACK_TYPE_AUDIO) : -2;
+            android.media.MediaPlayer.TrackInfo[] infos =
+                    mp.getTrackInfo();
+            for (int i = 0; i < infos.length; i++) {
+                android.media.MediaPlayer.TrackInfo t = infos[i];
+                if (t.getTrackType() != android.media.MediaPlayer
+                        .TrackInfo.MEDIA_TRACK_TYPE_AUDIO) continue;
+                hasAudio = true;
+                if (android.os.Build.VERSION.SDK_INT < 26) continue;
+                android.media.MediaFormat f = t.getFormat();
+                if (f == null) continue;
+                String mime = f.getString(
+                        android.media.MediaFormat.KEY_MIME);
+                boolean hasDecoder = false;
+                try {
+                    hasDecoder = new android.media.MediaCodecList(
+                            android.media.MediaCodecList.REGULAR_CODECS)
+                            .findDecoderForFormat(f) != null;
+                } catch (Exception ignored) { }
+                if (i == selected && hasDecoder)
+                    return ""; // playing track decodes: silent no more
+                if ((selected < 0 || i == selected)
+                        && StartLogic.audioNeedsMedia3(mime, hasDecoder))
+                    needs = StartLogic.audioNeedsMedia3Line(mime);
+            }
+            if (!hasAudio) return null;
+            if (needs.length() > 0) return needs;
+            if (selected == -1)
+                return StartLogic.audioNeedsMedia3Line("");
+            return "";
+        } catch (Exception e) {
+            return ""; // unknown: never cry wolf, picture plays
+        }
+    }
+
     static Button primaryButton(Context c, String label) {
         Button b = button(c, label);
         b.setBackground(pillBg(c, true));
