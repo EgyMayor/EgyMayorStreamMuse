@@ -43,8 +43,6 @@ import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
 import androidx.media3.exoplayer.audio.TeeAudioProcessor;
-import androidx.media3.exoplayer.mediacodec.MediaCodecInfo;
-import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
@@ -80,7 +78,8 @@ import java.util.Map;
  *  - No-picture detection (READY but no rendered first frame in 4 s live
  *    / 5 s VOD, playing or buffering → reconnect same player; nothing is
  *    learned as "good" until a frame renders), decoder-first ordering for
- *    video, TS AUD/non-IDR extractor flags for direct .ts.
+ *    video with per-file software-video-decoder fallback when the
+ *    hardware decoder fails/blacks/hangs, TS AUD/non-IDR flags.
  *  - Fallback ladder (same engine always, ONE budget of 3 retries
  *    total): no-Range safe mode / URL form / User-Agent / decoder
  *    / reconnect all count; after retry 3 fails, dead/error and
@@ -139,6 +138,8 @@ public class PlayerActivity extends Activity {
     private String engine = Learn.ENGINE_MEDIA3;
     private boolean silentFlipDone, vodAltDone, noRangeDone;
     private boolean runtimeFlipDone, safePlayer, safePlayerDone, altUrlDone;
+    private boolean videoSwFallback; // this file: software video decoder
+    private boolean videoDecoderSuspect; // HW decoder failed/black/hung
     private boolean runtimeSpeedReset; // recovery attempts at 1x
     private boolean learnedDone, healthDone, adopted;
     private int contentKind; // 0 live 1 movie 2 series 3 episode
@@ -163,7 +164,7 @@ public class PlayerActivity extends Activity {
     // ExoPlayer build fingerprint: rebuild only when one of these changes.
     private int builtUa = -1;
     private boolean builtSw, builtNoRange, probeInstalled;
-    private boolean builtLive, builtQuran, builtSafe;
+    private boolean builtLive, builtQuran, builtSafe, builtVideoSw;
 
     // Silent-audio probe (Media3 only; see class doc).
     private volatile long probeBytes;
@@ -269,6 +270,9 @@ public class PlayerActivity extends Activity {
             AdaptiveLoadControl carriedLoad =
                     carryKey != null && carryKey.equals(keys.get(idx))
                             ? Learn.carryLoadControl() : null;
+            boolean carriedVideoSw = carryKey != null
+                    && carryKey.equals(keys.get(idx))
+                    && Learn.carryVideoSw();
             ExoPlayer carried = carryKey != null && carryKey.equals(keys.get(idx))
                     ? Learn.adopt(carryKey) : null;
             android.media.MediaPlayer carriedMp = carried == null
@@ -278,7 +282,8 @@ public class PlayerActivity extends Activity {
             if (carried == null && carriedMp == null)
                 Learn.releaseCarry();
             String carriedUrl = Learn.carryUrl();
-            if (carried != null) adoptCarried(carried, carriedUrl);
+            if (carried != null) adoptCarried(carried, carriedUrl,
+                    carriedVideoSw);
             else if (carriedMp != null)
                 adoptCarriedMp(carriedMp, carriedUrl);
             else startFresh(idx);
@@ -294,8 +299,13 @@ public class PlayerActivity extends Activity {
     }
 
     /** Preview carry-over: take over the running player, no reconnect. */
-    private void adoptCarried(ExoPlayer carried, String carriedUrl) {
+    private void adoptCarried(ExoPlayer carried, String carriedUrl,
+            boolean carriedVideoSw) {
         resetOpenState(idx);
+        // Preview already fell back for this file: keep its mode,
+        // do not rebuild/retry hardware in fullscreen.
+        videoSwFallback = carriedVideoSw
+                || Learn.learnedVideoSw(store, keys.get(idx));
         // The preview may be on the alt form (not yet learned):
         // fmtIdx must match the stream actually playing, or
         // currentUrl/external/hand-back report the wrong form.
@@ -310,6 +320,7 @@ public class PlayerActivity extends Activity {
         builtUa = uaIdx; builtSw = swAudio;
         builtNoRange = Learn.noRange(store, host);
         builtLive = live; builtQuran = quran; builtSafe = false;
+        builtVideoSw = videoSwFallback;
         applyCushion(false); // retune adopted preview cushion in place
         player.addListener(exoListener);
         if (player.getPlayerError() != null
@@ -825,6 +836,11 @@ public class PlayerActivity extends Activity {
         acctKey = acct != null && acct.length() > 0 ? acct
                 : host.length() > 0 ? host : "default";
         silentFlipDone = vodAltDone = noRangeDone = false;
+        // Per file only: a file whose hardware video decoder
+        // proved bad starts software; every other file hardware.
+        videoSwFallback = !quran
+                && Learn.learnedVideoSw(store, keys.get(idx));
+        videoDecoderSuspect = false;
         runtimeFlipDone = safePlayerDone = altUrlDone = false;
         runtimeSpeedReset = false;
         // Plain/safe player is ONLY runtime-recovery step 2, never
@@ -933,6 +949,7 @@ public class PlayerActivity extends Activity {
         probeBytes = 0;
         probePeak = 0;
         audioMime = "";
+        videoDecoderSuspect = false;
         videoDecoder = ""; // never show last attempt's decoder (stale OMX line)
         audioDecoder = "";
         videoW = videoH = 0;
@@ -1157,8 +1174,22 @@ public class PlayerActivity extends Activity {
             // Cause class/message into breadcrumbs (sanitized there:
             // no URLs/secrets) so Ahmed's bug-report photo/share
             // finally says WHY, not only the error code name.
+            // Video-decoder failure (not audio): ladder rebuilds
+            // this file on the software video decoder instead of
+            // retrying the failing hardware decoder unchanged.
+            // Runtime check on a video item is suspect too.
+            videoDecoderSuspect = !quran && !videoSwFallback
+                    && (StartLogic.videoDecoderFailure(e.errorCode,
+                            e.getErrorCodeName(), lastErrorHint)
+                        || (StartLogic.isRuntimeCheck(e.errorCode,
+                                e.getErrorCodeName())
+                            && (hasVideoTrack()
+                                || StartLogic.hardwareDecoderName(
+                                        videoDecoder))));
             BugReport.note("player error " + e.getErrorCodeName()
                     + " quran=" + quran + " sw=" + swAudio
+                    + " vsw=" + videoSwFallback
+                    + " vdec=" + videoDecoder
                     + " safe=" + safePlayer + " cause=" + lastErrorHint);
             if (StartLogic.isRuntimeCheck(e.errorCode,
                     e.getErrorCodeName()))
@@ -1241,13 +1272,15 @@ public class PlayerActivity extends Activity {
         // (and vice versa) just because UA/decoder match.
         if (player != null && builtUa == uaIdx && builtSw == swAudio
                 && builtNoRange == noRange && builtLive == live
-                && builtQuran == quran && builtSafe == safePlayer)
+                && builtQuran == quran && builtSafe == safePlayer
+                && builtVideoSw == videoSwFallback)
             return;
         if (player != null) player.release();
         buildPlayer(noRange);
         builtUa = uaIdx; builtSw = swAudio;
         builtNoRange = noRange;
         builtLive = live; builtQuran = quran; builtSafe = safePlayer;
+        builtVideoSw = videoSwFallback;
         adopted = false;
     }
 
@@ -1272,7 +1305,11 @@ public class PlayerActivity extends Activity {
                 new DefaultRenderersFactory(this);
         renderers.setExtensionRendererMode(
                         DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
-                .setEnableDecoderFallback(true);
+                .setEnableDecoderFallback(true)
+                // Plain player must not resurrect the hardware
+                // decoder this file already failed on.
+                .setMediaCodecSelector(
+                        Ui.videoDecoderSelector(videoSwFallback));
         loadControl = null;
         int[] safeD = StartLogic.adaptiveDurationsMs(cushionMs, live, quran);
         player = new ExoPlayer.Builder(this, renderers)
@@ -1373,7 +1410,8 @@ public class PlayerActivity extends Activity {
                         ? DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
                         : DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
                 .setEnableDecoderFallback(true)
-                .setMediaCodecSelector(platformFirstSelector());
+                .setMediaCodecSelector(
+                        Ui.videoDecoderSelector(videoSwFallback));
         DefaultTrackSelector tracks = new DefaultTrackSelector(this);
         tracks.setParameters(tracks.buildUponParameters()
                 .setPreferredAudioLanguage(curAudioLang)
@@ -1420,34 +1458,6 @@ public class PlayerActivity extends Activity {
         probeInstalled = true;
         player.addListener(exoListener);
         player.addAnalyticsListener(analytics);
-    }
-
-    /**
-     * Platform (vendor) video decoders first, Google/Android software
-     * decoders last: vendor-first fixes green-cast/no-picture channels
-     * where the software decoder was picked ahead of the box's own.
-     * Audio keeps Media3's default order (FFmpeg preference is handled
-     * by the extension renderer mode).
-     */
-    private static MediaCodecSelector platformFirstSelector() {
-        return (mimeType, requiresSecureDecoder, requiresTunnelingDecoder) -> {
-            List<MediaCodecInfo> infos = MediaCodecSelector.DEFAULT.getDecoderInfos(
-                    mimeType, requiresSecureDecoder, requiresTunnelingDecoder);
-            if (mimeType == null || !mimeType.startsWith("video/") || infos.size() < 2)
-                return infos;
-            List<MediaCodecInfo> sorted = new ArrayList<>(infos);
-            java.util.Collections.sort(sorted,
-                (a, b) -> Integer.compare(decoderRank(a), decoderRank(b)));
-            return sorted;
-        };
-    }
-
-    private static int decoderRank(MediaCodecInfo i) {
-        String n = i.name == null ? "" : i.name.toLowerCase(Locale.US);
-        if (n.startsWith("omx.google") || n.startsWith("c2.android")) return 3;
-        if (i.vendor && i.hardwareAccelerated) return 0;
-        if (i.hardwareAccelerated) return 1;
-        return 2;
     }
 
     private void applyTrackPrefs() {
@@ -1751,6 +1761,24 @@ public class PlayerActivity extends Activity {
         lastLadderAt = now;
         String cleanWhy = why == null ? "" : why;
 
+        // Hardware video decoder failed/black/hung on THIS file:
+        // rebuild same engine on the software video decoder
+        // (counts in the 3 retries). EnableDecoderFallback alone
+        // only covers decoder-init failure; decoding failure,
+        // runtime check and black screen retried hardware forever.
+        if (videoDecoderSuspect && !videoSwFallback && !quran
+                && Learn.ENGINE_MEDIA3.equals(engine)) {
+            if (!claimRetry(cleanWhy)) return;
+            videoDecoderSuspect = false;
+            videoSwFallback = true;
+            Learn.rememberVideoSw(store, keys.get(idx));
+            if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
+            msg.setText("Hardware video decoder failed — retry "
+                    + reconnects + "/" + StartLogic.MAX_RECONNECTS
+                    + ", trying software video decoder…");
+            scheduleRetryStart(true);
+            return;
+        }
         // No-Range safe mode first for Matroska/range failures (Media3).
         if (kind == KIND_ERROR && !noRangeDone
                 && Learn.ENGINE_MEDIA3.equals(engine)
@@ -2040,6 +2068,12 @@ public class PlayerActivity extends Activity {
         if (!readyOnce && now - startAt
                 > StartLogic.startTimeoutMs(live, attemptsThisItem,
                         quran)) {
+            // Decoder started, no frame, never ready: hardware
+            // decoder hung on this file (network alone never
+            // initialises a decoder).
+            if (!quran && !renderedFrame
+                    && StartLogic.hardwareDecoderName(videoDecoder))
+                videoDecoderSuspect = true;
             ladder("timed out waiting for the stream", KIND_ERROR);
             return;
         }
@@ -2050,6 +2084,9 @@ public class PlayerActivity extends Activity {
         if (!quran && StartLogic.shouldFailNoPicture(readyOnce,
                 renderedFrame, hasVideoTrack(), userPaused, playing,
                 buffering, advancingMs > 0, now - readyAt, live)) {
+            if (!quran && Learn.ENGINE_MEDIA3.equals(engine)
+                    && StartLogic.hardwareDecoderName(videoDecoder))
+                videoDecoderSuspect = true;
             msg.setText("Black screen — reconnecting same player…");
             ladder("no picture", KIND_NOPICTURE);
             return;
@@ -4023,7 +4060,7 @@ public class PlayerActivity extends Activity {
                 player.clearVideoSurfaceView(surface);
             } catch (Exception ignored) { }
             Learn.handOver(player, loadControl,
-                    keys.get(idx), currentUrl());
+                    keys.get(idx), currentUrl(), videoSwFallback);
             player = null;
             loadControl = null;
         } else if (isFinishing() && live && !quran && mp != null

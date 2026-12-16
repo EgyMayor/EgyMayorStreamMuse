@@ -857,6 +857,10 @@ public class MainActivity extends Activity {
     private String previewEngine = ""; // engine actually previewing
     private int previewMpGen; // invalidates stale Built-in callbacks
     private boolean previewSwAudio = true; // decoder setting baked in
+    private boolean previewVideoSw; // this channel: software video decoder
+    private boolean previewBuiltVideoSw; // mode baked into previewPlayer
+    private boolean previewDecoderSuspect; // HW decoder failed/black
+    private boolean previewReady; // READY but no frame = black suspect
     private long previewStartedAtMs; // old-scene drift anchor
     private long previewStartPosMs;
     private final Runnable previewStart = () -> {
@@ -871,8 +875,13 @@ public class MainActivity extends Activity {
         if ((previewPlayer != null || previewMp != null)
                 && previewItem != null
                 && previewItem.key().equals(previewKey)
-                && !previewRendered)
+                && !previewRendered) {
+            // Ready but black: hardware decoder suspect, same
+            // per-file software fallback as fullscreen.
+            if (previewReady && previewPlayer != null)
+                previewDecoderSuspect = true;
             previewFailed();
+        }
     };
 
     private boolean previewEnabled() {
@@ -910,6 +919,9 @@ public class MainActivity extends Activity {
             previewRetries = 0;
             previewHttpCode = 0;
             previewEngine = "";
+            previewVideoSw = Learn.learnedVideoSw(store, it.key());
+            previewDecoderSuspect = false;
+            previewReady = false;
         }
         previewItem = it;
         previewKey = it.key();
@@ -962,11 +974,30 @@ public class MainActivity extends Activity {
                                     true));
                 applyPreviewAspect();
             }
+            @Override public void onPlaybackStateChanged(int state) {
+                if (gen == previewPlayerGen)
+                    previewReady = state
+                            == androidx.media3.common.Player.STATE_READY;
+            }
             @Override public void onPlayerError(
                     androidx.media3.common.PlaybackException e) {
                 if (gen != previewPlayerGen || previewPlayer == null)
                     return;
                 previewHttpCode = Ui.httpCodeOf(e);
+                StringBuilder cause = new StringBuilder();
+                Throwable c = e.getCause();
+                int depth = 0;
+                while (c != null && depth++ < 4) {
+                    cause.append(' ').append(c.getClass().getSimpleName());
+                    if (c.getMessage() != null)
+                        cause.append(": ").append(c.getMessage());
+                    c = c.getCause();
+                }
+                previewDecoderSuspect = !previewVideoSw
+                        && (StartLogic.videoDecoderFailure(e.errorCode,
+                                e.getErrorCodeName(), cause.toString())
+                            || StartLogic.isRuntimeCheck(e.errorCode,
+                                    e.getErrorCodeName()));
                 ui.removeCallbacks(previewTimeout);
                 previewFailed();
             }
@@ -1045,6 +1076,7 @@ public class MainActivity extends Activity {
         }
         AdaptiveLoadControl load = Learn.carryLoadControl();
         String url = Learn.carryUrl();
+        boolean backVideoSw = Learn.carryVideoSw();
         androidx.media3.exoplayer.ExoPlayer back = Learn.adopt(key);
         if (back == null) return true;
         stopPreview(true); // any stale preview player goes first
@@ -1066,6 +1098,10 @@ public class MainActivity extends Activity {
         previewSwAudio = StartLogic.swAudioFor(false,
                 store.setting("decoder",
                         "Software (FFmpeg audio)"));
+        previewVideoSw = backVideoSw
+                || Learn.learnedVideoSw(store, key);
+        previewBuiltVideoSw = previewVideoSw;
+        previewDecoderSuspect = false;
         previewItem = it;
         previewKey = key;
         previewUrl = url;
@@ -1383,6 +1419,8 @@ public class MainActivity extends Activity {
                     Learn.learnedUa(store, host));
             previewVideoW = previewVideoH = 0;
             previewRendered = false;
+            previewReady = false;
+            previewDecoderSuspect = false;
             previewStartedAtMs = 0; previewStartPosMs = 0;
             applyPreviewAspect();
             if (Learn.ENGINE_BUILTIN.equals(engine)) {
@@ -1408,10 +1446,12 @@ public class MainActivity extends Activity {
                 boolean swAudio = StartLogic.swAudioFor(false,
                         store.setting("decoder",
                                 "Software (FFmpeg audio)"));
-                if (previewPlayer != null && swAudio != previewSwAudio)
-                    stopPreviewExo(true); // decoder setting changed
+                if (previewPlayer != null && (swAudio != previewSwAudio
+                        || previewVideoSw != previewBuiltVideoSw))
+                    stopPreviewExo(true); // decoder mode changed
                 if (previewPlayer == null) {
                     previewSwAudio = swAudio;
+                    previewBuiltVideoSw = previewVideoSw;
                     androidx.media3.exoplayer.DefaultRenderersFactory renderers =
                             new androidx.media3.exoplayer.DefaultRenderersFactory(this);
                     renderers.setExtensionRendererMode(swAudio
@@ -1419,7 +1459,10 @@ public class MainActivity extends Activity {
                                     .EXTENSION_RENDERER_MODE_PREFER
                             : androidx.media3.exoplayer.DefaultRenderersFactory
                                     .EXTENSION_RENDERER_MODE_ON)
-                            .setEnableDecoderFallback(true);
+                            .setEnableDecoderFallback(true)
+                            .setMediaCodecSelector(
+                                    Ui.videoDecoderSelector(
+                                            previewVideoSw));
                     int seedTier = StartLogic.cushionForName(it.name);
                     int pc = seedTier > 0 ? seedTier
                             : StartLogic.PREVIEW_CUSHION_MS;
@@ -1556,10 +1599,23 @@ public class MainActivity extends Activity {
                     + "  \u00b7  OK for fullscreen");
             return;
         }
+        // Hardware video decoder failed/black on this channel:
+        // first retry rebuilds preview on software video decoder
+        // (same engine, counts in the 3), remembered per channel
+        // and carried into fullscreen. Form flip waits.
+        boolean decoderFallback = previewDecoderSuspect
+                && !previewVideoSw
+                && Learn.ENGINE_MEDIA3.equals(previewEngine);
+        previewDecoderSuspect = false;
+        if (decoderFallback) {
+            previewVideoSw = true;
+            Learn.rememberVideoSw(store, previewItem.key());
+        }
         // TS first / M3U first: first retry tries the other
         // form, same engine (only means only: never here).
         // Later retries reconnect the same form/engine.
-        if (previewFmt == 0 && StartLogic.liveAltAllowed(lf)
+        if (!decoderFallback && previewFmt == 0
+                && StartLogic.liveAltAllowed(lf)
                 && !StartLogic.liveVariant(raw, lf, 1)
                         .equals(StartLogic.liveVariant(raw, lf, 0)))
             previewFmt = 1;
@@ -1568,8 +1624,10 @@ public class MainActivity extends Activity {
         if (previewTitle != null) previewTitle.setText(
                 it.name + "  \u00b7  preview retry "
                 + previewRetries + "/" + StartLogic.MAX_RECONNECTS
-                + (previewHttpCode > 0
-                    ? " (HTTP " + previewHttpCode + ")" : "")
+                + (decoderFallback
+                    ? " (software video decoder)"
+                    : previewHttpCode > 0
+                        ? " (HTTP " + previewHttpCode + ")" : "")
                 + "\u2026");
         // Release the old connection during backoff, like
         // fullscreen: retrying beside a slot the server still
@@ -6945,7 +7003,8 @@ public class MainActivity extends Activity {
         // player; an errored one restarts on the same player.
         if (StartLogic.carryPreviewToFullscreen(
                 previewPlayer != null, previewKey, it.key())) {
-            Learn.handOver(previewPlayer, previewLoadControl, it.key(), previewUrl);
+            Learn.handOver(previewPlayer, previewLoadControl, it.key(),
+                    previewUrl, previewVideoSw);
             i.putExtra("carryKey", it.key());
             previewPlayerGen++; // preview listener goes inert
             previewPlayer = null; previewLoadControl = null;

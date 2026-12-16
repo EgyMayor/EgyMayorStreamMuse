@@ -828,6 +828,66 @@ final class StartLogic {
         return !"Hardware".equals(decoderSetting);
     }
 
+    // ---- video decoder fallback (Allwinner theory) ----------------
+    // setEnableDecoderFallback(true) only falls to the next decoder
+    // when decoder *initialisation* fails. A vendor hardware decoder
+    // that initialises, then fails decoding / runtime-checks / shows
+    // black, was retried unchanged and died. Per file: try hardware
+    // first; on a video-decoder failure rebuild that item with the
+    // software video decoder (hardware excluded when software
+    // exists), inside the same 3-retry budget, same engine.
+    /** PlaybackException decoder codes 4001-4006. */
+    static boolean isDecoderFailure(int errorCode, String errorCodeName) {
+        if (errorCode >= 4001 && errorCode <= 4006) return true;
+        return errorCodeName != null
+                && (errorCodeName.startsWith("ERROR_CODE_DECODER_")
+                    || errorCodeName.startsWith("ERROR_CODE_DECODING_"));
+    }
+
+    /** Decoder failure is about video, not audio: cause text naming
+     *  an audio mime only (AC3/AAC...) must not flip the video
+     *  decoder; unknown cause on a video item is treated as video. */
+    static boolean videoDecoderFailure(int errorCode,
+            String errorCodeName, String causeText) {
+        if (!isDecoderFailure(errorCode, errorCodeName)) return false;
+        String c = causeText == null ? ""
+                : causeText.toLowerCase(java.util.Locale.US);
+        if (c.contains("video/")) return true;
+        if (c.contains("audio/")) return false;
+        return true;
+    }
+
+    /** Software (Google/Android or softwareOnly) video decoder. */
+    static boolean softwareVideoDecoder(String name,
+            boolean softwareOnly, boolean hardwareAccelerated) {
+        String n = name == null ? ""
+                : name.toLowerCase(java.util.Locale.US);
+        return softwareOnly || !hardwareAccelerated
+                || n.startsWith("omx.google") || n.startsWith("c2.android");
+    }
+
+    /** Decoder order: hardware-first normally (vendor, other HW,
+     *  other, software last); software-first after a per-file
+     *  hardware failure. */
+    static int videoDecoderRank(String name, boolean softwareOnly,
+            boolean hardwareAccelerated, boolean vendor,
+            boolean softwareFirst) {
+        boolean sw = softwareVideoDecoder(name, softwareOnly,
+                hardwareAccelerated);
+        if (softwareFirst) return sw ? 0 : hardwareAccelerated ? 2 : 1;
+        if (sw) return 3;
+        if (vendor && hardwareAccelerated) return 0;
+        if (hardwareAccelerated) return 1;
+        return 2;
+    }
+
+    /** Hardware decoder name already initialised (black-screen /
+     *  start-timeout suspect), not a software one. */
+    static boolean hardwareDecoderName(String name) {
+        return name != null && name.length() > 0
+                && !softwareVideoDecoder(name, false, true);
+    }
+
     /** Only absolute http(s) audio links may reach the player: a
      *  relative/empty mp3quran link (missing base in a cached
      *  catalogue) fails inside Media3 as a runtime check and then

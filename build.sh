@@ -66,9 +66,16 @@ PG="--pg-conf proguard-rules.pro"
 for f in libs/extracted/*/proguard.txt; do [ -f "$f" ] && PG="$PG --pg-conf $f"; done
 java -cp "$HOME/workspace/toolchain/cmdline-tools/lib/r8.jar" com.android.tools.r8.R8 --release --min-api 21 --lib "$AJAR" $PG --output build/dex $INPUTS
 # JNI/reflection names must survive R8 or FFmpeg/HLS die silently.
+# Media3 names generally must survive (see proguard-rules.pro:
+# renamed/optimized Media3 played nothing, v0.9.82-v0.9.87).
 for c in "Landroidx/media3/decoder/ffmpeg/FfmpegLibrary;" \
          "Landroidx/media3/decoder/ffmpeg/FfmpegAudioDecoder;" \
          "Landroidx/media3/decoder/ffmpeg/FfmpegAudioRenderer;" \
+         "Landroidx/media3/exoplayer/ExoPlayer;" \
+         "Landroidx/media3/exoplayer/DefaultRenderersFactory;" \
+         "Landroidx/media3/exoplayer/source/DefaultMediaSourceFactory;" \
+         "Landroidx/media3/extractor/DefaultExtractorsFactory;" \
+         "Landroidx/media3/datasource/DefaultHttpDataSource;" \
          "Landroidx/media3/exoplayer/hls/HlsMediaSource\$Factory;"; do
   grep -aqF "$c" build/dex/classes.dex || { echo "R8 stripped $c"; exit 1; }
 done
@@ -85,7 +92,7 @@ if [ ! -f muse-debug.keystore ]; then
     -storepass android -keypass android -dname "CN=EgyMayorStreamMuse"
 fi
 "$BT/apksigner" sign --ks muse-debug.keystore --ks-pass pass:android \
-  --out EgyMayorStreamMuse-v0.9.87.apk build/aligned.apk
-"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.87.apk | head -n 2
-ls -lh EgyMayorStreamMuse-v0.9.87.apk
-sha256sum EgyMayorStreamMuse-v0.9.87.apk
+  --out EgyMayorStreamMuse-v0.9.88.apk build/aligned.apk
+"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.88.apk | head -n 2
+ls -lh EgyMayorStreamMuse-v0.9.88.apk
+sha256sum EgyMayorStreamMuse-v0.9.88.apk

@@ -98,6 +98,22 @@ final class Learn {
         st.setSetting("learn_amode_" + san(mime), software ? "SW" : "HW");
     }
 
+    // ---- software video decoder per item ----------------------------
+    /** This exact file/channel proved its hardware video decoder
+     *  fails (decoder error / black screen): start it on the
+     *  software video decoder. Per file only, never global: other
+     *  files still try fast hardware first. */
+    static boolean learnedVideoSw(Store st, String key) {
+        return key != null && key.length() > 0
+                && "1".equals(st.setting(
+                        "learn_videosw_" + san(key), ""));
+    }
+
+    static void rememberVideoSw(Store st, String key) {
+        if (key != null && key.length() > 0)
+            st.setSetting("learn_videosw_" + san(key), "1");
+    }
+
     // ---- no-Range safe mode per host --------------------------------
     static boolean noRange(Store st, String host) {
         return host != null && host.length() > 0
@@ -245,6 +261,7 @@ final class Learn {
     private static AdaptiveLoadControl carryLoad;
     private static String carryKey = "";
     private static String carryUrl = "";
+    private static boolean carryVideoSw; // carried player decoder mode
 
     static synchronized void handOver(ExoPlayer player, String key, String url) {
         handOver(player, null, key, url);
@@ -254,12 +271,25 @@ final class Learn {
      *  the adopted preview player's cushion without rebuilding it. */
     static synchronized void handOver(ExoPlayer player,
             AdaptiveLoadControl load, String key, String url) {
+        handOver(player, load, key, url, false);
+    }
+
+    /** Carry the video-decoder mode too: a preview that fell back
+     *  to software must not hand fullscreen a player it thinks is
+     *  hardware (rebuild fingerprint / hand-back would lie). */
+    static synchronized void handOver(ExoPlayer player,
+            AdaptiveLoadControl load, String key, String url,
+            boolean videoSw) {
         releaseCarryLocked();
         carryPlayer = player;
         carryLoad = load;
         carryKey = key == null ? "" : key;
         carryUrl = url == null ? "" : url;
+        carryVideoSw = videoSw;
     }
+
+    /** Decoder mode of the carried player (call before adopt). */
+    static synchronized boolean carryVideoSw() { return carryVideoSw; }
 
     /** Load control of the carried player (call before adopt), or null. */
     static synchronized AdaptiveLoadControl carryLoadControl() {
@@ -291,6 +321,7 @@ final class Learn {
         carryMp = null;
         carryKey = "";
         carryUrl = "";
+        carryVideoSw = false;
         return p;
     }
 
@@ -306,6 +337,7 @@ final class Learn {
         carryLoad = null;
         carryKey = "";
         carryUrl = "";
+        carryVideoSw = false;
         return p;
     }
 
@@ -323,5 +355,6 @@ final class Learn {
         carryLoad = null;
         carryKey = "";
         carryUrl = "";
+        carryVideoSw = false;
     }
 }

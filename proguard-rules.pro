@@ -1,5 +1,13 @@
 # R8 shrink, one universal APK. Keep app + reflection-loaded classes.
 -keep class com.egymayor.muse.** { *; }
+# Media3 must not be renamed/optimized by our old R8 (8.2.33):
+# since R8 + Media3 1.8.1 (v0.9.82) nothing played on Media3
+# (Live/Movies/Series/Quran/preview/safe player), Built-in fine.
+# Shrinking unused Media3 classes is still allowed; names and
+# members of everything kept stay exact. Playback > 0.5 MB.
+-keep,allowshrinking class androidx.media3.** { *; }
+-keep,allowshrinking interface androidx.media3.** { *; }
+-dontoptimize
 # FFmpeg JNI: native symbols + JNI_OnLoad FindClass bind by exact
 # class/method name (FfmpegLibrary, FfmpegAudioDecoder, native
 # callback setOutputBuffer). Keeping only the renderer renamed the

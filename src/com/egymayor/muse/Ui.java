@@ -455,6 +455,59 @@ final class Ui {
         return 0;
     }
 
+    /** Shared Media3 video-decoder order for fullscreen, safe
+     *  player and preview (Ahmed: preview = fullscreen). Normal:
+     *  vendor hardware first, software last (vendor-first fixes
+     *  green-cast/no-picture where software was picked ahead of
+     *  the box's own). softwareFirst (per-file hardware failure):
+     *  hardware video decoders are excluded when a software one
+     *  exists, so the retry really decodes in software instead of
+     *  re-picking the failing Allwinner/vendor decoder; with no
+     *  software decoder the full list stays (never unplayable).
+     *  Audio keeps Media3's default order (FFmpeg preference is
+     *  the extension renderer mode). */
+    static androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+            videoDecoderSelector(boolean softwareFirst) {
+        return (mimeType, requiresSecureDecoder,
+                requiresTunnelingDecoder) -> {
+            java.util.List<androidx.media3.exoplayer.mediacodec
+                    .MediaCodecInfo> infos =
+                    androidx.media3.exoplayer.mediacodec
+                            .MediaCodecSelector.DEFAULT
+                            .getDecoderInfos(mimeType,
+                                    requiresSecureDecoder,
+                                    requiresTunnelingDecoder);
+            if (mimeType == null || !mimeType.startsWith("video/")
+                    || infos.size() < 2)
+                return infos;
+            java.util.List<androidx.media3.exoplayer.mediacodec
+                    .MediaCodecInfo> sorted =
+                    new java.util.ArrayList<>(infos);
+            if (softwareFirst) {
+                java.util.List<androidx.media3.exoplayer.mediacodec
+                        .MediaCodecInfo> sw =
+                        new java.util.ArrayList<>();
+                for (androidx.media3.exoplayer.mediacodec
+                        .MediaCodecInfo i : infos)
+                    if (StartLogic.softwareVideoDecoder(i.name,
+                            i.softwareOnly, i.hardwareAccelerated))
+                        sw.add(i);
+                if (!sw.isEmpty()) sorted = sw;
+            }
+            java.util.Collections.sort(sorted, (a, b) ->
+                    Integer.compare(
+                            StartLogic.videoDecoderRank(a.name,
+                                    a.softwareOnly,
+                                    a.hardwareAccelerated, a.vendor,
+                                    softwareFirst),
+                            StartLogic.videoDecoderRank(b.name,
+                                    b.softwareOnly,
+                                    b.hardwareAccelerated, b.vendor,
+                                    softwareFirst)));
+            return sorted;
+        };
+    }
+
     /** One Built-in setup for preview AND fullscreen (Ahmed:
      *  "Why preview and build in are not the same"): preview
      *  created its MediaPlayer bare, fullscreen set media/movie

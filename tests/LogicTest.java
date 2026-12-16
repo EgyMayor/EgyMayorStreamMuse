@@ -1146,6 +1146,33 @@ public final class LogicTest {
                 StartLogic.effectiveSpeed(1.5f, true) == 1f
                 && StartLogic.effectiveSpeed(1.5f, false) == 1.5f
                 && StartLogic.effectiveSpeed(0.5f, true) == 1f);
+        check("video decoder failure codes, audio mime excluded",
+                StartLogic.videoDecoderFailure(4001, "x", "video/avc")
+                && StartLogic.videoDecoderFailure(4003, "x", "")
+                && StartLogic.videoDecoderFailure(0,
+                        "ERROR_CODE_DECODING_FAILED", "OMX.allwinner")
+                && !StartLogic.videoDecoderFailure(4003, "x",
+                        "audio/ac3 decoder")
+                && !StartLogic.videoDecoderFailure(2004,
+                        "ERROR_CODE_IO_BAD_HTTP_STATUS", "video/avc")
+                && !StartLogic.isDecoderFailure(1004,
+                        "ERROR_CODE_FAILED_RUNTIME_CHECK"));
+        check("decoder order hardware first, software after failure",
+                StartLogic.videoDecoderRank("OMX.allwinner.video.decoder",
+                        false, true, true, false) == 0
+                && StartLogic.videoDecoderRank("c2.android.avc.decoder",
+                        true, false, false, false) == 3
+                && StartLogic.videoDecoderRank("c2.android.avc.decoder",
+                        true, false, false, true) == 0
+                && StartLogic.videoDecoderRank("OMX.allwinner.video.decoder",
+                        false, true, true, true) == 2
+                && StartLogic.softwareVideoDecoder(
+                        "omx.google.h264.decoder", false, true)
+                && StartLogic.hardwareDecoderName(
+                        "OMX.allwinner.video.decoder")
+                && !StartLogic.hardwareDecoderName(
+                        "c2.android.avc.decoder")
+                && !StartLogic.hardwareDecoderName(""));
         check("quran platform audio first, IPTV keeps decoder setting",
                 !StartLogic.swAudioFor(true, "Software (FFmpeg audio)")
                 && !StartLogic.swAudioFor(true, "Hardware")
