@@ -76,7 +76,7 @@ jobs:
           # Tap a surah row by its ayah count. "114" matched the header
           # count "114 surahs" in run 16, so the player never opened.
           tap_contains "286 ayahs"; shot 21-player 6
-          adb shell dumpsys activity activities | grep -i -m1 topResumedActivity | tee out/player-activity.txt
+          adb shell dumpsys activity activities | grep -i -m1 -E 'topResumedActivity|mResumedActivity|ResumedActivity:' | tee out/player-activity.txt
           grep -qi PlayerActivity out/player-activity.txt || { echo "PLAYER DID NOT OPEN"; FAIL=1; }
           adb shell input tap 1200 540; shot 22-player-tap 2
           key 4;    shot 23-player-back 2
@@ -91,7 +91,7 @@ jobs:
           shot 28-portrait 3; expect 28-portrait Settings
           adb shell settings put system user_rotation 1
           shot 29-landscape 3; expect 29-landscape Settings
-          adb shell dumpsys activity activities | grep -i -m1 topResumedActivity | tee out/top-activity.txt
+          adb shell dumpsys activity activities | grep -i -m1 -E 'topResumedActivity|mResumedActivity|ResumedActivity:' | tee out/top-activity.txt
           adb shell pidof com.egymayor.muse | tee out/pid.txt
           test -s out/pid.txt || FAIL=1
           adb logcat -d > out/logcat.txt
