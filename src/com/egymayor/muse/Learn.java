@@ -173,14 +173,33 @@ final class Learn {
             st.setSetting("learn_norange_" + san(host), "1");
     }
 
-    // ---- automatic buffer cushion (learned, no manual setting) -------
+    // ---- buffer cushion: Auto learned, or manual size ---------------
+    /** Manual buffer size ms from the player top bar; 0 = Auto. */
+    static int manualBufferMs(Store st) {
+        return StartLogic.bufferSettingMs(
+                st.setting("buffer_cushion_ms", ""));
+    }
+
     /**
      * Learned cushion ms for this channel, else its account, else the
-     * legacy Small/Auto/Large level as a one-time seed. The app manages
+     * legacy Small/Auto/Large level as a one-time seed. Auto manages
      * this itself (grow on stall/rebuffer, shrink on clean playback);
-     * there is no user buffer setting any more.
+     * a manual size from the top bar wins exactly everywhere
+     * (fullscreen + preview, same player).
      */
     static int learnedCushionMs(Store st, String key, String acct) {
+        int manual = manualBufferMs(st);
+        if (manual > 0) return manual;
+        int channel = StartLogic.parseCushionMs(
+                st.setting("learn_cushion_" + san(key), ""));
+        int account = StartLogic.parseCushionMs(
+                st.setting("learn_cushion_acct_" + san(acct), ""));
+        return StartLogic.initialCushionMs(channel, account,
+                learnedBuffer(st, acct));
+    }
+
+    /** Auto cushion ignoring any manual size (picking Auto again). */
+    static int autoCushionMs(Store st, String key, String acct) {
         int channel = StartLogic.parseCushionMs(
                 st.setting("learn_cushion_" + san(key), ""));
         int account = StartLogic.parseCushionMs(

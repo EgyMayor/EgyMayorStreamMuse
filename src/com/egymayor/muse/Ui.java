@@ -654,6 +654,201 @@ final class Ui {
         }
     }
 
+
+    /** AudioSink wrapper: hold a transient AudioTrack init
+     *  failure inside the sink instead of surfacing it as a
+     *  player error. Media3 retries init for only 200ms;
+     *  Ahmed's box rejected a plain stereo PCM16 track once
+     *  and played the same config on the counted retry
+     *  (Attempts 2, Stream info 2026-12-16) -- previous
+     *  track still releasing / HDMI renegotiating. Retrying
+     *  the same unconsumed buffer (init throws before the
+     *  buffer is taken, verified in Media3 1.8.1) for up to
+     *  StartLogic.AUDIO_INIT_HOLD_MS rides that out with no
+     *  restart, no counted retry, no backoff. A config the
+     *  box truly rejects still throws after the window and
+     *  the ladder (sink-off/flip/plain/stereo) runs as
+     *  before. Shared preview + fullscreen + safe player. */
+    static androidx.media3.exoplayer.audio.AudioSink retryingSink(
+            androidx.media3.exoplayer.audio.AudioSink delegate) {
+        return new RetryingAudioSink(delegate);
+    }
+
+    static final class RetryingAudioSink implements
+            androidx.media3.exoplayer.audio.AudioSink {
+        private final androidx.media3.exoplayer.audio.AudioSink d;
+        private long initFailSinceMs, initLastTryMs;
+
+        RetryingAudioSink(
+                androidx.media3.exoplayer.audio.AudioSink d) {
+            this.d = d;
+        }
+
+        private void clearHold() {
+            initFailSinceMs = 0;
+            initLastTryMs = 0;
+        }
+
+        @Override public boolean handleBuffer(
+                java.nio.ByteBuffer buffer,
+                long presentationTimeUs, int encodedAccessUnitCount)
+                throws androidx.media3.exoplayer.audio.AudioSink
+                        .InitializationException,
+                androidx.media3.exoplayer.audio.AudioSink
+                        .WriteException {
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (initFailSinceMs > 0
+                    && !StartLogic.audioInitRetryDue(
+                            initLastTryMs, now))
+                return false; // throttled: buffer not consumed
+            try {
+                boolean done = d.handleBuffer(buffer,
+                        presentationTimeUs,
+                        encodedAccessUnitCount);
+                clearHold();
+                return done;
+            } catch (androidx.media3.exoplayer.audio.AudioSink
+                    .InitializationException e) {
+                now = android.os.SystemClock.elapsedRealtime();
+                if (initFailSinceMs == 0) initFailSinceMs = now;
+                initLastTryMs = now;
+                if (StartLogic.holdAudioInitError(
+                        initFailSinceMs, now))
+                    return false;
+                clearHold();
+                throw e;
+            }
+        }
+
+        @Override public void setListener(
+                androidx.media3.exoplayer.audio.AudioSink
+                        .Listener listener) {
+            d.setListener(listener);
+        }
+        @Override public void setPlayerId(
+                androidx.media3.exoplayer.analytics.PlayerId id) {
+            d.setPlayerId(id);
+        }
+        @Override public void setClock(
+                androidx.media3.common.util.Clock clock) {
+            d.setClock(clock);
+        }
+        @Override public boolean supportsFormat(
+                androidx.media3.common.Format format) {
+            return d.supportsFormat(format);
+        }
+        @Override public int getFormatSupport(
+                androidx.media3.common.Format format) {
+            return d.getFormatSupport(format);
+        }
+        @Override public androidx.media3.exoplayer.audio
+                .AudioOffloadSupport getFormatOffloadSupport(
+                androidx.media3.common.Format format) {
+            return d.getFormatOffloadSupport(format);
+        }
+        @Override public long getCurrentPositionUs(
+                boolean sourceEnded) {
+            return d.getCurrentPositionUs(sourceEnded);
+        }
+        @Override public void configure(
+                androidx.media3.common.Format inputFormat,
+                int specifiedBufferSize, int[] outputChannels)
+                throws androidx.media3.exoplayer.audio.AudioSink
+                        .ConfigurationException {
+            clearHold(); // new format: fresh hold window
+            d.configure(inputFormat, specifiedBufferSize,
+                    outputChannels);
+        }
+        @Override public void play() { d.play(); }
+        @Override public void handleDiscontinuity() {
+            d.handleDiscontinuity();
+        }
+        @Override public void playToEndOfStream()
+                throws androidx.media3.exoplayer.audio.AudioSink
+                        .WriteException {
+            d.playToEndOfStream();
+        }
+        @Override public boolean isEnded() { return d.isEnded(); }
+        @Override public boolean hasPendingData() {
+            return d.hasPendingData();
+        }
+        @Override public void setPlaybackParameters(
+                androidx.media3.common.PlaybackParameters params) {
+            d.setPlaybackParameters(params);
+        }
+        @Override public androidx.media3.common
+                .PlaybackParameters getPlaybackParameters() {
+            return d.getPlaybackParameters();
+        }
+        @Override public void setSkipSilenceEnabled(
+                boolean enabled) {
+            d.setSkipSilenceEnabled(enabled);
+        }
+        @Override public boolean getSkipSilenceEnabled() {
+            return d.getSkipSilenceEnabled();
+        }
+        @Override public void setAudioAttributes(
+                androidx.media3.common.AudioAttributes attrs) {
+            d.setAudioAttributes(attrs);
+        }
+        @Override public androidx.media3.common.AudioAttributes
+                getAudioAttributes() {
+            return d.getAudioAttributes();
+        }
+        @Override public void setAudioSessionId(int sessionId) {
+            d.setAudioSessionId(sessionId);
+        }
+        @Override public void setAuxEffectInfo(
+                androidx.media3.common.AuxEffectInfo info) {
+            d.setAuxEffectInfo(info);
+        }
+        @Override public void setPreferredDevice(
+                android.media.AudioDeviceInfo device) {
+            d.setPreferredDevice(device);
+        }
+        @Override public void setOutputStreamOffsetUs(
+                long offsetUs) {
+            d.setOutputStreamOffsetUs(offsetUs);
+        }
+        @Override public long getAudioTrackBufferSizeUs() {
+            return d.getAudioTrackBufferSizeUs();
+        }
+        @Override public void enableTunnelingV21() {
+            clearHold();
+            d.enableTunnelingV21();
+        }
+        @Override public void disableTunneling() {
+            clearHold();
+            d.disableTunneling();
+        }
+        @Override public void setOffloadMode(int mode) {
+            d.setOffloadMode(mode);
+        }
+        @Override public void setOffloadDelayPadding(
+                int delay, int padding) {
+            d.setOffloadDelayPadding(delay, padding);
+        }
+        @Override public void setVolume(float volume) {
+            d.setVolume(volume);
+        }
+        @Override public void pause() {
+            clearHold(); // resume gets a fresh window
+            d.pause();
+        }
+        @Override public void flush() {
+            clearHold();
+            d.flush();
+        }
+        @Override public void reset() {
+            clearHold();
+            d.reset();
+        }
+        @Override public void release() {
+            clearHold();
+            d.release();
+        }
+    }
+
     /** ONE Media3 renderers setup for preview AND fullscreen
      *  (Ahmed: preview and players use same player): preview
      *  built a bare DefaultRenderersFactory, so it had no
@@ -747,7 +942,7 @@ final class Ui {
                                             .ENCODING_PCM_16BIT},
                                     maxCh));
                 }
-                return b.build();
+                return retryingSink(b.build());
             }
 
             @Override protected void buildVideoRenderers(

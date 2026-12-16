@@ -118,6 +118,7 @@ public class PlayerActivity extends Activity {
     private View dimView, volFade, brightFade, edgeL, edgeR;
     private EdgeSlider volumeBar, brightnessBar;
     private Button engineBtn, boostBtn, speedBtn, playBtn, aspectBtn;
+    private Button listTypeBtn, bufferBtn;
     private long seekAccumMs;
     // User seek in flight (any input, both engines): watchdog
     // stall patience + no rebuffer-grow + fast resume apply
@@ -164,9 +165,9 @@ public class PlayerActivity extends Activity {
     private int uaRotations, reconnects, stallCount;
     private final boolean[] fmtTried = new boolean[4];
     private String host = "", acctKey = "";
-    // Fully automatic buffer: learned cushion ms, retuned live in
-    // place via the mutable load control (no manual setting, no
-    // player rebuild when it grows/shrinks).
+    // Buffer cushion ms: Auto learned, or manual size from the
+    // top bar. Retuned live in place via the mutable load
+    // control (no player rebuild when it changes).
     private int cushionMs = StartLogic.CUSHION_DEFAULT_MS;
     private int cushionTierMs; // quality tier floor, 0 = unknown yet
     private boolean cushionGrown; // rebuffer/stall grew it this open
@@ -669,6 +670,32 @@ public class PlayerActivity extends Activity {
         compactTopButton(infoBtn);
         topBar.addView(infoBtn, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 32)));
+        // List type + buffer size in the top bar (Ahmed):
+        // configure without opening Player menu / Settings.
+        // Quran has no list type (audio as given): buffer only.
+        if (!quran) {
+            listTypeBtn = Ui.button(this, "");
+            listTypeBtn.setContentDescription("List type");
+            listTypeBtn.setOnClickListener(v -> pickListType());
+            compactTopButton(listTypeBtn);
+            LinearLayout.LayoutParams ltLp =
+                    new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Ui.dp(this, 32));
+            ltLp.leftMargin = Ui.dp(this, 6);
+            topBar.addView(listTypeBtn, ltLp);
+        }
+        bufferBtn = Ui.button(this, "");
+        bufferBtn.setContentDescription("Buffer size");
+        bufferBtn.setOnClickListener(v -> pickBuffer());
+        compactTopButton(bufferBtn);
+        LinearLayout.LayoutParams bufLp =
+                new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Ui.dp(this, 32));
+        bufLp.leftMargin = Ui.dp(this, 6);
+        topBar.addView(bufferBtn, bufLp);
+        updateTopButtons();
         Button listBtn = Ui.button(this, listLabel());
         listBtn.setOnClickListener(v -> channelListDialog());
         compactTopButton(listBtn);
@@ -1025,7 +1052,7 @@ public class PlayerActivity extends Activity {
         cushionGrown = false;
         pausedAtMs = 0;
         endedIdx = -1;
-        if (cushionTierMs > 0)
+        if (cushionTierMs > 0 && Learn.manualBufferMs(store) == 0)
             cushionMs = StartLogic.applyQualityCushion(cushionMs,
                     cushionTierMs, false);
         cleanSinceMs = System.currentTimeMillis();
@@ -1247,6 +1274,14 @@ public class PlayerActivity extends Activity {
      *  place, no rebuild) and optionally remember it for this
      *  channel/account. */
     private void applyCushion(boolean remember) {
+        int manual = Learn.manualBufferMs(store);
+        if (manual > 0) {
+            // Manual size is exact: auto grow/shrink/tier must
+            // not move it, and it must not pollute the learned
+            // Auto cushion for when he returns to Auto.
+            cushionMs = manual;
+            remember = false;
+        }
         if (loadControl != null)
             loadControl.update(
                     StartLogic.adaptiveDurationsMs(cushionMs, live, quran),
@@ -1254,6 +1289,7 @@ public class PlayerActivity extends Activity {
                             streamBitrateBps(), live, quran));
         if (remember && keys != null && idx >= 0 && idx < keys.size())
             Learn.rememberCushionMs(store, keys.get(idx), acctKey, cushionMs);
+        updateTopButtons();
     }
 
     /** Quality tier from real height/bitrate once known (name
@@ -1270,9 +1306,11 @@ public class PlayerActivity extends Activity {
                 names.get(idx));
         if (tier <= 0) return;
         cushionTierMs = tier;
-        int nc = StartLogic.applyQualityCushion(cushionMs, tier,
-                cushionGrown);
-        if (nc != cushionMs) cushionMs = nc;
+        if (Learn.manualBufferMs(store) == 0) {
+            int nc = StartLogic.applyQualityCushion(cushionMs,
+                    tier, cushionGrown);
+            if (nc != cushionMs) cushionMs = nc;
+        }
         applyCushion(false); // byte cap follows tier + real bitrate
     }
 
@@ -1425,7 +1463,14 @@ public class PlayerActivity extends Activity {
                 applyCushion(true);
                 cleanSinceMs = System.currentTimeMillis();
             }
-            if (state == Player.STATE_READY) seekDone();
+            if (state == Player.STATE_READY) {
+                boolean wasSeek = seekPending;
+                seekDone();
+                // Seek landed: queued target must not stick
+                // and pull a later retry back to it. First
+                // READY keeps it for the resume logic below.
+                if (wasSeek && readyOnce) pendingSeekMs = 0;
+            }
             if (state == Player.STATE_READY && !readyOnce) {
                 onReadyCommon();
                 // No second seek when resume was the initial
@@ -1646,7 +1691,8 @@ public class PlayerActivity extends Activity {
                     buildAudioSink(android.content.Context c,
                             boolean floatOut,
                             boolean playbackParams) {
-                return new androidx.media3.exoplayer.audio
+                return Ui.retryingSink(
+                        new androidx.media3.exoplayer.audio
                         .DefaultAudioSink.Builder(c)
                         .setEnableFloatOutput(false)
                         .setEnableAudioTrackPlaybackParams(
@@ -1657,7 +1703,7 @@ public class PlayerActivity extends Activity {
                                         android.media.AudioFormat
                                                 .ENCODING_PCM_16BIT},
                                         2))
-                        .build();
+                        .build());
             }
         };
         renderers.setExtensionRendererMode(
@@ -1670,8 +1716,8 @@ public class PlayerActivity extends Activity {
         loadControl = null;
         int[] safeD = StartLogic.adaptiveDurationsMs(cushionMs, live, quran);
         DefaultExtractorsFactory safeExtractors = Ui.media3Extractors(
-                StartLogic.disableMatroskaCues(live, false,
-                        pendingSeekMs));
+                StartLogic.disableMatroskaCues(live,
+                        Learn.noRange(store, host), pendingSeekMs));
         player = new ExoPlayer.Builder(this, renderers)
                 .setWakeMode(androidx.media3.common.C
                         .WAKE_MODE_NETWORK)
@@ -1976,7 +2022,10 @@ public class PlayerActivity extends Activity {
             applyAspect();
         });
         mp.setOnSeekCompleteListener(p -> {
-            if (Learn.ENGINE_BUILTIN.equals(engine)) seekDone();
+            if (Learn.ENGINE_BUILTIN.equals(engine)) {
+                seekDone();
+                pendingSeekMs = 0;
+            }
         });
         mp.setOnInfoListener((p, what, extra) -> {
             if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
@@ -2829,6 +2878,14 @@ public class PlayerActivity extends Activity {
         long tickDelta = lastTickAt > 0
                 ? Math.min(2000, Math.max(0, now - lastTickAt)) : 1000;
         lastTickAt = now;
+        if (seekPending && playing
+                && Math.abs(pos - seekTargetMs) < 3000) {
+            // Seek inside the buffer never leaves READY, so
+            // no state change fired seekDone: position
+            // advancing at the target is the landing proof.
+            seekDone();
+            pendingSeekMs = 0;
+        }
         if (playing && pos > lastPos && lastPos >= 0 && pos - lastPos < 5000) {
             advancingMs += tickDelta;
             lastAdvanceAt = now;
@@ -2864,6 +2921,7 @@ public class PlayerActivity extends Activity {
         // network headroom. In place, never a restart.
         if (readyOnce && playing && !inRebuffer
                 && Learn.ENGINE_MEDIA3.equals(engine)
+                && Learn.manualBufferMs(store) == 0
                 && now - lastAdaptAt > 15000) {
             lastAdaptAt = now;
             int adapted = StartLogic.shrinkCushionOnClean(cushionMs,
@@ -3016,11 +3074,13 @@ public class PlayerActivity extends Activity {
     }
 
     /** Every seek input funnels here (seek bar, ± pills/buttons,
-     *  remote Up/Down, media FF/REW), both engines. 4K seek
-     *  fixes (Ahmed 2026-12-16, seek failed a couple of tries
-     *  then worked): cue-index rebuild on first Matroska seek,
+     *  remote Up/Down, media FF/REW), both engines. Seek
+     *  fixes: in-place seek (no cue-index player rebuild --
+     *  that was the movie seek buffering, Ahmed 2026-12-17),
+     *  TS/MPEG-form VOD restarts on the original container,
      *  seek tolerance + fast resume (load control), watchdog
-     *  patience while seekPending, and a seek before ready /
+     *  patience while seekPending with a cue-indexed stall
+     *  fallback at the target, and a seek before ready /
      *  during retry backoff / after dead is queued as the
      *  restart position instead of being dropped or toasted. */
     private void seekToMs(long ms) {
@@ -3030,6 +3090,11 @@ public class PlayerActivity extends Activity {
         if (dur > 0) target = Math.min(target, dur);
         seekPending = true;
         seekTargetMs = target;
+        // Queued target survives a stall ladder: reconnect
+        // initial-seeks here, never back to the pre-seek
+        // position. Cleared when the seek lands (READY /
+        // onSeekComplete / advancing at target in tick).
+        pendingSeekMs = target;
         lastPos = -1;
         lastAdvanceAt = System.currentTimeMillis();
         if (inRebuffer) rebufferSinceMs = lastAdvanceAt;
@@ -3038,22 +3103,33 @@ public class PlayerActivity extends Activity {
             String m = msg.getText().toString();
             if (m.length() == 0 || m.startsWith("Buffering")
                     || m.startsWith("Seeking"))
-                msg.setText("Seeking…");
+                msg.setText("Seeking\u2026");
         }
+        // Movie/series on an invented TS/MPEG form cannot
+        // seek (no index, Range ignored -> discarding from
+        // the start, buffering forever): restart on the
+        // original container at the target. Manual seek,
+        // retry budget untouched, same engine.
+        boolean toOriginal = StartLogic
+                .seekNeedsOriginalContainer(formLive(), quran,
+                        urls.get(idx),
+                        store.setting("live_format", "TS only"),
+                        fmtIdx);
         try {
             if (gaveUp) {
                 // Dead after 3 retries: a seek is the user asking
-                // again — restart at the target, fresh budget,
+                // again -- restart at the target, fresh budget,
                 // same engine (never auto-switch).
-                pendingSeekMs = target;
                 gaveUp = false;
                 reconnects = 0;
                 resetRecovery();
                 resetFormAndUa();
+                if (toOriginal) fmtIdx = 0;
+                pendingSeekMs = target;
                 startEngine();
                 seekPending = true;
                 seekTargetMs = target;
-                if (msg != null) msg.setText("Seeking…");
+                if (msg != null) msg.setText("Seeking\u2026");
                 if (loadControl != null)
                     loadControl.setSeekResume(true);
                 return;
@@ -3062,42 +3138,43 @@ public class PlayerActivity extends Activity {
                 // Counted retry waiting out backoff: the restart
                 // initial-seeks to pendingSeekMs, so queue there
                 // instead of seeking the dying player.
+                if (toOriginal) fmtIdx = 0;
                 pendingSeekMs = target;
+                return;
+            }
+            if (toOriginal) {
+                fmtIdx = 0;
+                pendingSeekMs = target;
+                startEngine();
+                seekPending = true;
+                seekTargetMs = target;
+                if (msg != null) msg.setText("Seeking\u2026");
+                lastAdvanceAt = System.currentTimeMillis();
+                if (loadControl != null)
+                    loadControl.setSeekResume(true);
                 return;
             }
             if (Learn.ENGINE_BUILTIN.equals(engine)) {
                 if (mp == null || !readyOnce) {
                     // seekTo before prepared throws on the
                     // platform player; onPrepared applies this.
-                    pendingSeekMs = target;
                     return;
                 }
                 mp.seekTo((int) target);
             } else if (player != null) {
-                if (!readyOnce) pendingSeekMs = target;
-                if (StartLogic.seekNeedsCueIndex(live, quran,
-                        builtCuesOff, Learn.noRange(store, host),
-                        target, currentUrl())) {
-                    // One rebuild with the Matroska cue index,
-                    // initial position = target. Manual seek,
-                    // not a failure: retry budget untouched,
-                    // old player released before the new opens.
-                    pendingSeekMs = target;
-                    startEngine();
-                    seekPending = true;
-                    seekTargetMs = target;
-                    if (msg != null) msg.setText("Seeking…");
-                    lastAdvanceAt = System.currentTimeMillis();
-                    if (loadControl != null)
-                        loadControl.setSeekResume(true);
-                    return;
-                }
+                // In place, same player/connection/decoder:
+                // cue-less Matroska binary-searches, MP4/HLS
+                // seek by index/segment, sync-frame tolerance
+                // + fast seek-resume land it. Rebuilding the
+                // player for the cue index was the buffering
+                // (decoder release + reconnect + cue read).
+                // A real stall ladders to a cue-indexed
+                // reconnect at this same target.
                 player.seekTo(target);
-            } else {
-                pendingSeekMs = target;
             }
         } catch (Exception e) {
             seekDone();
+            pendingSeekMs = 0;
             Toast.makeText(this, "Seek not supported on this stream",
                     Toast.LENGTH_SHORT).show();
         }
@@ -3384,17 +3461,91 @@ public class PlayerActivity extends Activity {
     // ------------------------------------------------------------------
     /** Top-bar buttons only: shorter, tighter padding. */
     private void compactTopButton(Button b) {
-        b.setTextSize(13);
+        boolean narrow = getResources().getDisplayMetrics()
+                .widthPixels < Ui.dp(this, 720);
+        b.setTextSize(narrow ? 11 : 13);
         b.setIncludeFontPadding(false);
         b.setMinHeight(Ui.dp(this, 32));
         b.setMinimumHeight(Ui.dp(this, 32));
-        b.setPadding(Ui.dp(this, 10), Ui.dp(this, 2),
-                Ui.dp(this, 10), Ui.dp(this, 2));
+        b.setPadding(Ui.dp(this, narrow ? 6 : 10),
+                Ui.dp(this, 2),
+                Ui.dp(this, narrow ? 6 : 10), Ui.dp(this, 2));
     }
 
     private void updateEngineBtn() {
         if (engineBtn != null) engineBtn.setText("Player ▾");
+        updateTopButtons();
         updateInfoLine();
+    }
+
+    /** Top-bar List type + Buffer labels, set-if-changed so
+     *  the bar never ghosts/reflows on every tick. Narrow
+     *  (portrait) screens get short labels, title keeps room. */
+    private void updateTopButtons() {
+        if (store == null) return;
+        boolean narrow = getResources().getDisplayMetrics()
+                .widthPixels < Ui.dp(this, 720);
+        if (listTypeBtn != null) {
+            String t = (narrow ? "" : "List: ")
+                    + listTypeLabel() + " \u25be";
+            if (!t.equals(listTypeBtn.getText().toString()))
+                listTypeBtn.setText(t);
+        }
+        if (bufferBtn != null) {
+            String t = "Buffer: " + (narrow
+                    ? (cushionMs / 1000) + "s"
+                    : StartLogic.bufferLabel(
+                            store.setting("buffer_cushion_ms", ""),
+                            cushionMs)) + " \u25be";
+            if (!t.equals(bufferBtn.getText().toString()))
+                bufferBtn.setText(t);
+        }
+    }
+
+    /** Buffer size drop list (Ahmed, top bar): Auto learned,
+     *  or fixed cushion ahead. Applies in place on Media3
+     *  (same player/connection, no restart, position kept);
+     *  Built-in buffer is platform-owned, so the size applies
+     *  to Media3 + preview. Startup threshold unchanged. */
+    private void pickBuffer() {
+        String cur = store.setting("buffer_cushion_ms", "");
+        int sel = StartLogic.bufferIndex(cur);
+        String[] labels = new String[
+                StartLogic.BUFFER_LABELS.length];
+        for (int i = 0; i < labels.length; i++)
+            labels[i] = i == 0
+                    ? "Auto (learned, now "
+                            + StartLogic.formatSeconds(cushionMs)
+                            + ")"
+                    : StartLogic.BUFFER_LABELS[i] + " ahead";
+        Ui.showCyclic(Ui.dialog(this).setTitle("Buffer size")
+                .setSingleChoiceItems(labels, sel, (d, w) -> {
+                    d.dismiss();
+                    int ms = StartLogic.BUFFER_VALUES_MS[w];
+                    store.setSetting("buffer_cushion_ms",
+                            ms > 0 ? Integer.toString(ms) : "");
+                    if (ms > 0) {
+                        cushionMs = ms;
+                        cushionGrown = false;
+                    } else {
+                        // Back to Auto: learned cushion + tier.
+                        cushionMs = Learn.autoCushionMs(store,
+                                keys.get(idx), acctKey);
+                        if (cushionTierMs > 0)
+                            cushionMs = StartLogic
+                                    .applyQualityCushion(cushionMs,
+                                            cushionTierMs, false);
+                    }
+                    applyCushion(false);
+                    msg.setText("Buffer: " + StartLogic.bufferLabel(
+                            store.setting("buffer_cushion_ms", ""),
+                            cushionMs)
+                            + (safePlayer ? " (next start)"
+                                    : Learn.ENGINE_MEDIA3.equals(engine)
+                                    ? "" : " (Media3 player)"));
+                    updateTopButtons();
+                    showBar();
+                }));
     }
 
     /** Title set-if-changed + full bar repaint: repeated
@@ -3557,6 +3708,7 @@ public class PlayerActivity extends Activity {
                 .setSingleChoiceItems(labels, sel, (d, w) -> {
                     d.dismiss();
                     store.setSetting("live_format", values[w]);
+                    updateTopButtons();
                     msg.setText("List type: " + labels[w]);
                     gaveUp = false;
                     reconnects = 0;
@@ -4920,6 +5072,11 @@ public class PlayerActivity extends Activity {
                 .append(StartLogic.formatSeconds(bufferedAheadMs()))
                 .append(" \u00b7 cushion ")
                 .append(StartLogic.formatSeconds(cushionMs))
+                .append(" (")
+                .append(StartLogic.bufferLabel(
+                        store.setting("buffer_cushion_ms", ""),
+                        cushionMs))
+                .append(")")
                 .append(" \u00b7 stream ")
                 .append(StartLogic.formatBitrate(streamBps))
                 .append(" \u00b7 network ~")
@@ -4931,10 +5088,18 @@ public class PlayerActivity extends Activity {
                 .append(" \u00b7 reconnects ").append(reconnects)
                 .append(" \u00b7 UA ").append(UAS[uaIdx]);
         if (lastErrorHint != null && lastErrorHint.length() > 0)
-            sb.append("\nLast error: ").append(shortWhy(lastErrorHint));
+            // FULL error, wrapped (Ahmed: cannot see last
+            // error full -- shortWhy cut it at 90 chars).
+            sb.append("\nLast error: ")
+                    .append(StartLogic.infoErrorText(lastErrorHint));
         // One page: plain text view, no ScrollView. Lines wrap
-        // on narrow/portrait screens instead of scrolling.
-        TextView body = Ui.text(this, sb.toString(), 14, Ui.TXT, false);
+        // on narrow/portrait screens instead of scrolling;
+        // long full error shrinks the text so it still fits.
+        String info = sb.toString();
+        TextView body = Ui.text(this, info,
+                info.length() > 850 ? 12 : 14, Ui.TXT, false);
+        body.setSingleLine(false);
+        body.setEllipsize(null);
         body.setPadding(Ui.dp(this, 20), Ui.dp(this, 12),
                 Ui.dp(this, 20), Ui.dp(this, 12));
         body.setTextIsSelectable(true);

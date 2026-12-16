@@ -1063,7 +1063,9 @@ public class MainActivity extends Activity {
                 // Real height known: preview cushion = quality
                 // tier (SD 8/HD 12/FHD 15/4K 20 ahead), in place.
                 int tier = StartLogic.cushionForHeight(vs.height);
-                if (tier > previewCushionMs) previewCushionMs = tier;
+                if (tier > previewCushionMs
+                        && Learn.manualBufferMs(store) == 0)
+                    previewCushionMs = tier;
                 if (previewLoadControl != null)
                     previewLoadControl.update(
                             StartLogic.previewBufferDurationsMs(
@@ -1099,18 +1101,20 @@ public class MainActivity extends Activity {
                 if (state == androidx.media3.common.Player.STATE_BUFFERING
                         && previewRendered && !previewInRebuffer) {
                     previewInRebuffer = true;
-                    previewCushionMs = StartLogic
-                            .growCushionOnRebufferEntry(
-                                    previewCushionMs > 0
-                                            ? previewCushionMs
-                                            : StartLogic.PREVIEW_CUSHION_MS);
+                    if (Learn.manualBufferMs(store) == 0)
+                        previewCushionMs = StartLogic
+                                .growCushionOnRebufferEntry(
+                                        previewCushionMs > 0
+                                                ? previewCushionMs
+                                                : StartLogic.PREVIEW_CUSHION_MS);
                     if (previewLoadControl != null)
                         previewLoadControl.update(
                                 StartLogic.previewBufferDurationsMs(
                                         previewCushionMs),
                                 StartLogic.targetBufferBytesFor(
                                         previewCushionMs, 0, true));
-                    if (previewItem != null)
+                    if (previewItem != null
+                            && Learn.manualBufferMs(store) == 0)
                         Learn.rememberCushionMs(store,
                                 previewItem.key(), previewItem.acctId,
                                 previewCushionMs);
@@ -1262,7 +1266,9 @@ public class MainActivity extends Activity {
         int tier = StartLogic.qualityCushionMs(
                 back.getVideoSize().height, 0, it.name);
         // Never shrink below learned/grown cushion on hand-back.
-        int pc = Math.max(tier > 0 ? tier
+        int manualBuf = Learn.manualBufferMs(store);
+        int pc = manualBuf > 0 ? manualBuf
+                : Math.max(tier > 0 ? tier
                         : StartLogic.PREVIEW_CUSHION_MS,
                 Math.max(Learn.learnedCushionMs(store, key, it.acctId),
                         load != null ? load.cushionMs() : 0));
@@ -1405,7 +1411,9 @@ public class MainActivity extends Activity {
      *  startup stays 250ms. Built-in buffer is platform-owned. */
     private void applyPreviewQualityCushion(int heightPx) {
         int tier = StartLogic.cushionForHeight(heightPx);
-        if (tier > previewCushionMs) previewCushionMs = tier;
+        if (tier > previewCushionMs
+                && Learn.manualBufferMs(store) == 0)
+            previewCushionMs = tier;
         if (previewLoadControl == null || previewCushionMs <= 0)
             return;
         previewLoadControl.update(
@@ -1556,7 +1564,8 @@ public class MainActivity extends Activity {
             } else if (what == android.media.MediaPlayer
                     .MEDIA_INFO_BUFFERING_START) {
                 if (!previewMpBuffering && previewRendered
-                        && previewItem != null) {
+                        && previewItem != null
+                        && Learn.manualBufferMs(store) == 0) {
                     previewCushionMs = StartLogic
                             .growCushionOnRebufferEntry(
                                     previewCushionMs > 0
@@ -1703,7 +1712,8 @@ public class MainActivity extends Activity {
             previewCushionMs = Learn.learnedCushionMs(store,
                     it.key(), it.acctId);
             int nameTier = StartLogic.cushionForName(it.name);
-            if (nameTier > previewCushionMs)
+            if (nameTier > previewCushionMs
+                    && Learn.manualBufferMs(store) == 0)
                 previewCushionMs = nameTier;
             Posters.setPlaybackPaused(true); // stream first
             previewRendered = false;
@@ -8485,7 +8495,9 @@ public class MainActivity extends Activity {
         String[] labels = {
             "Check for updates: " + Updater.lastCheckSummary(this),
             "Automatic update check: Always on",
-            "Buffer: Automatic (app managed)",
+            "Buffer: " + StartLogic.bufferLabel(
+                    store.setting("buffer_cushion_ms", ""),
+                    Learn.learnedCushionMs(store, "", "")),
             "Stream format (Live/Movies/Series): " + StartLogic.listTypeLabel(store.setting("live_format", "TS only")),
             "Preferred audio language: " + store.setting("audio_lang", "ar"),
             "Preferred subtitle language: " + store.setting("text_lang", "ar"),
@@ -8675,11 +8687,7 @@ public class MainActivity extends Activity {
                                     "Updates are forced and always checked",
                                     Toast.LENGTH_SHORT).show();
                             new Updater(this).check(true); break;
-                        case 2:
-                            Toast.makeText(this,
-                                    "Buffer is automatic: fast start, cushion adapts per channel",
-                                    Toast.LENGTH_SHORT).show();
-                            break;
+                        case 2: pickBufferSetting(); break;
                         case 3: pickListTypeSetting(); break;
                         case 4: pickSetting("Preferred audio language", "audio_lang",
                                 new String[]{"ar", "en", "fr", "tr", "hi", "ur"}); break;
@@ -9202,6 +9210,26 @@ public class MainActivity extends Activity {
      *  (TS / HLS (M3U) / MPEG / ... first); raw stored values
      *  ("TS only") were shown here, a different name for the
      *  same setting on the duplicate surface. */
+    /** Same buffer size as the player top bar (duplicate
+     *  surface, same setting): Auto learned or fixed ahead. */
+    private void pickBufferSetting() {
+        String cur = store.setting("buffer_cushion_ms", "");
+        int sel = StartLogic.bufferIndex(cur);
+        String[] labels = new String[
+                StartLogic.BUFFER_LABELS.length];
+        for (int i = 0; i < labels.length; i++)
+            labels[i] = i == 0 ? "Auto (learned)"
+                    : StartLogic.BUFFER_LABELS[i] + " ahead";
+        Ui.showCyclic(Ui.dialog(this).setTitle("Buffer size")
+                .setSingleChoiceItems(labels, sel, (d, w) -> {
+                    d.dismiss();
+                    int ms = StartLogic.BUFFER_VALUES_MS[w];
+                    store.setSetting("buffer_cushion_ms",
+                            ms > 0 ? Integer.toString(ms) : "");
+                    settingsDialog();
+                }));
+    }
+
     private void pickListTypeSetting() {
         Ui.showCyclic(Ui.dialog(this)
                 .setTitle("Stream format (Live/Movies/Series)")

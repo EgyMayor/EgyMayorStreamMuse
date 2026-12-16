@@ -311,34 +311,14 @@ final class StartLogic {
         return !live && pendingSeekMs <= 0;
     }
 
-    /** Matroska container by URL extension (query/fragment cut):
-     *  Xtream VOD URLs end .mkv, the cue-index decision needs it. */
-    static boolean isMatroskaUrl(String url) {
-        if (url == null) return false;
-        String u = url.toLowerCase(java.util.Locale.ROOT);
-        int q = u.indexOf('?'), h = u.indexOf('#');
-        int cut = q < 0 ? h : h < 0 ? q : Math.min(q, h);
-        if (cut >= 0) u = u.substring(0, cut);
-        return u.endsWith(".mkv") || u.endsWith(".mka")
-                || u.endsWith(".webm");
-    }
-
-    /** First user seek in a cue-less Matroska VOD: binary-search
-     *  seeking over HTTP is ~15-20 range probes on a 4K file, so
-     *  the seek buffers for seconds, the stall watchdog ladders
-     *  it, and only the rebuild (cues on, because pendingSeek>0)
-     *  seeks well — Ahmed 2026-12-16 "couldn't seek, after a
-     *  couple of tries could seek". Rebuild once WITH the cue
-     *  index at the seek target instead: fast start kept, first
-     *  seek pays one cue read, every later seek is indexed.
-     *  No-Range hosts cannot read cues, so they keep binary
-     *  search; seek to 0 needs no index. */
-    static boolean seekNeedsCueIndex(boolean live, boolean quran,
-            boolean cuesOff, boolean noRange, long targetMs,
-            String url) {
-        return !live && !quran && cuesOff && !noRange
-                && targetMs > 0 && isMatroskaUrl(url);
-    }
+    /** First user seek in a cue-less Matroska VOD seeks IN
+     *  PLACE (binary-search seek map, sync-frame tolerance,
+     *  fast seek-resume): rebuilding the whole player for
+     *  the cue index meant decoder release + reconnect +
+     *  cue read at file end before the picture moved --
+     *  "movie cannot seek, buffering" (Ahmed 2026-12-17).
+     *  If in-place probing really stalls, the seek stall
+     *  ladder reconnects at the target with cues on. */
 
     /** VOD/Quran seek tolerance: exact seek makes the 4K hardware
      *  decoder decode-and-discard from the keyframe to the exact
@@ -349,12 +329,78 @@ final class StartLogic {
         return live ? 0 : 2_000_000L;
     }
 
-    /** A user seek buffering is not a stall: cue read / binary
-     *  search / 4K refill legitimately takes longer than the 12s
-     *  frozen-position limit, and laddering it cancels the seek
-     *  and burns a retry. Seek gets its own patience. */
+    /** A user seek buffering is not a stall, but 30s of
+     *  "Seeking..." is a dead seek, not patience (Ahmed
+     *  2026-12-17: movie cannot seek, buffering). 12s covers
+     *  binary-search probes / 4K refill on a working panel;
+     *  past that the stall ladder reconnects at the seek
+     *  target with the cue index on (pendingSeekMs > 0), so
+     *  the fallback is indexed instead of more buffering. */
     static long seekStallLimitMs(boolean live) {
-        return live ? stallLimitMs(true, true, false) : 30000;
+        return live ? stallLimitMs(true, true, false) : 12000;
+    }
+
+    /** Movie/series seek on an invented TS/MPEG form buffers
+     *  forever: progressive TS has no index, the extractor
+     *  estimates a byte offset, and panels that ignore Range
+     *  serve from the start while it discards to the target.
+     *  The original container (.mkv/.mp4) seeks by index/
+     *  range. A seek therefore restarts a TS/MPEG-form VOD
+     *  on the original container at the target; HLS seeks
+     *  by segment in place, live/catch-up/Quran never. */
+    static boolean seekNeedsOriginalContainer(boolean formLive,
+            boolean quran, String url, String format, int fmt) {
+        if (formLive || quran || url == null || fmt == 0)
+            return false;
+        String cur = streamVariant(url, format, fmt, false);
+        String orig = streamVariant(url, format, 0, false);
+        if (cur.equals(orig)) return false;
+        return isStreamFormUrl(cur) && !isStreamFormUrl(orig);
+    }
+
+    private static boolean isStreamFormUrl(String url) {
+        String u = url.toLowerCase(java.util.Locale.US);
+        int q = u.indexOf('?');
+        if (q >= 0) u = u.substring(0, q);
+        return u.endsWith(".ts") || u.endsWith(".mpeg")
+                || u.endsWith(".mpg");
+    }
+
+    /** Full last-error text for Stream info (Ahmed: cannot
+     *  see last error full -- it was cut at 90 chars with
+     *  an ellipsis). Whole cause chain, wrapped by the
+     *  dialog; only URLs are stripped, they can carry
+     *  credentials and the box promises host only. */
+    static String infoErrorText(String hint) {
+        if (hint == null) return "";
+        return hint.trim().replaceAll("https?://\\S+", "[url]");
+    }
+
+    // AudioTrack init hold: Media3 retries a rejected
+    // AudioTrack for only 200ms, then throws. On Ahmed's
+    // Allwinner box a plain stereo PCM16 track (44100,12,2)
+    // was rejected once and the SAME config played on the
+    // counted retry (Attempts 2 in Stream info): the HAL
+    // was still releasing the previous track / renegotiating
+    // HDMI, not a bad config. Holding the error inside the
+    // sink and retrying the same buffer for up to 1.5s
+    // rides out that transient with no restart, no counted
+    // retry and no backoff; a truly rejected config
+    // (tunneling/surround) still surfaces to the ladder
+    // after the window, unchanged.
+    static final long AUDIO_INIT_HOLD_MS = 1500;
+    static final long AUDIO_INIT_RETRY_MS = 50;
+
+    static boolean holdAudioInitError(long firstFailMs,
+            long nowMs) {
+        return firstFailMs > 0
+                && nowMs - firstFailMs < AUDIO_INIT_HOLD_MS;
+    }
+
+    static boolean audioInitRetryDue(long lastTryMs,
+            long nowMs) {
+        return lastTryMs <= 0
+                || nowMs - lastTryMs >= AUDIO_INIT_RETRY_MS;
     }
 
     static float nextSpeed(float speed) {
@@ -585,6 +631,43 @@ final class StartLogic {
                 : ms > CUSHION_MAX_MS ? CUSHION_MAX_MS : ms;
     }
 
+    // Manual buffer size (Ahmed, player top bar): Auto keeps
+    // the learned/quality cushion; a size fixes the cushion
+    // ahead (startup threshold unchanged, so first frame stays
+    // fast; VOD may bank up to 2x, Quran up to 30s). Stored
+    // as ms, ""/0 = Auto.
+    static final int[] BUFFER_VALUES_MS = {
+            0, 6000, 8000, 12000, 15000, 20000, 30000};
+    static final String[] BUFFER_LABELS = {
+            "Auto", "6s", "8s", "12s", "15s", "20s", "30s"};
+
+    /** Stored manual buffer ms; 0 = Auto (junk/negative too). */
+    static int bufferSettingMs(String stored) {
+        int v = parseCushionMs(stored);
+        return v <= 0 ? 0 : clampCushionMs(v);
+    }
+
+    /** Manual size wins exactly; Auto uses the learned cushion. */
+    static int effectiveCushionMs(int manualMs, int autoMs) {
+        return manualMs > 0 ? clampCushionMs(manualMs)
+                : clampCushionMs(autoMs);
+    }
+
+    /** Top-bar/settings label with the size actually in use. */
+    static String bufferLabel(String stored, int currentMs) {
+        int manual = bufferSettingMs(stored);
+        int cur = clampCushionMs(currentMs) / 1000;
+        return manual > 0 ? (manual / 1000) + "s"
+                : "Auto " + cur + "s";
+    }
+
+    static int bufferIndex(String stored) {
+        int manual = bufferSettingMs(stored);
+        for (int i = 0; i < BUFFER_VALUES_MS.length; i++)
+            if (BUFFER_VALUES_MS[i] == manual) return i;
+        return 0;
+    }
+
     // ---- quality tiers (Ahmed 2026-12-16: SD/HD/FHD/4K, fast
     // start, no buffering) ---------------------------------------
     // Cushion AHEAD by quality; startup stays ~0.4s live / 0.25s
@@ -696,7 +779,11 @@ final class StartLogic {
      * picture, no fill-stop-refill burst loop.
      */
     static int[] adaptiveDurationsMs(int cushionMs, boolean live, boolean quran) {
-        if (quran) return new int[]{6000, 30000, QURAN_STARTUP_MS, 1000};
+        if (quran) {
+            int c = clampCushionMs(cushionMs);
+            return new int[]{c, Math.max(30000, c),
+                    QURAN_STARTUP_MS, 1000};
+        }
         if (live) {
             int c = clampCushionMs(cushionMs);
             return new int[]{c, c, LIVE_STARTUP_MS, rebufferMs(c)};

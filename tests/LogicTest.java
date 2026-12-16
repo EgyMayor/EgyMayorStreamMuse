@@ -448,6 +448,19 @@ public final class LogicTest {
                         == 8 * 1024 * 1024
                 && StartLogic.targetBufferBytesFor(12000, 0, false)
                         == 48 * 1024 * 1024);
+        check("manual buffer size: Auto learned, size exact, label/index",
+                StartLogic.bufferSettingMs("") == 0
+                && StartLogic.bufferSettingMs("junk") == 0
+                && StartLogic.bufferSettingMs("20000") == 20000
+                && StartLogic.bufferSettingMs("999999") == 30000
+                && StartLogic.effectiveCushionMs(20000, 8000) == 20000
+                && StartLogic.effectiveCushionMs(0, 8000) == 8000
+                && "Auto 15s".equals(StartLogic.bufferLabel("", 15000))
+                && "20s".equals(StartLogic.bufferLabel("20000", 8000))
+                && StartLogic.bufferIndex("20000") == 5
+                && StartLogic.bufferIndex("") == 0
+                && StartLogic.adaptiveDurationsMs(20000, true, false)[0] == 20000
+                && StartLogic.adaptiveDurationsMs(20000, false, true)[0] == 20000);
         check("vod startup fast, cushion behind picture",
                 vodAuto[2] == 500 && vodAuto[1] == 24000 && vodAuto[3] == 2500);
         check("cushion initial: channel > account > legacy seed, clamped",
@@ -1470,30 +1483,47 @@ public final class LogicTest {
                 && !StartLogic.disableMatroskaCues(false, false, 60000)
                 && StartLogic.disableMatroskaCues(false, true, 60000)
                 && !StartLogic.disableMatroskaCues(true, false, 0));
-        check("4K seek: cue index on first MKV seek, tolerance, patience",
-                StartLogic.seekNeedsCueIndex(false, false, true, false,
-                        600000, "http://h:80/movie/u/p/1.mkv")
-                && StartLogic.seekNeedsCueIndex(false, false, true,
-                        false, 600000, "http://h/movie/u/p/1.MKV?x=1")
-                && !StartLogic.seekNeedsCueIndex(false, false, false,
-                        false, 600000, "http://h/movie/u/p/1.mkv")
-                && !StartLogic.seekNeedsCueIndex(false, false, true,
-                        true, 600000, "http://h/movie/u/p/1.mkv")
-                && !StartLogic.seekNeedsCueIndex(false, false, true,
-                        false, 0, "http://h/movie/u/p/1.mkv")
-                && !StartLogic.seekNeedsCueIndex(false, false, true,
-                        false, 600000, "http://h/movie/u/p/1.mp4")
-                && !StartLogic.seekNeedsCueIndex(true, false, true,
-                        false, 600000, "http://h/live/u/p/1.mkv")
+        check("movie seek: TS/MPEG form to original, in-place else",
+                // TS first VOD order: 0 original, 1 .ts, 2 .m3u8, 3 .mpeg
+                StartLogic.seekNeedsOriginalContainer(false, false,
+                        "http://h/movie/u/p/1.mkv", "TS first", 1)
+                && StartLogic.seekNeedsOriginalContainer(false, false,
+                        "http://h/movie/u/p/1.mkv", "TS first", 3)
+                && !StartLogic.seekNeedsOriginalContainer(false, false,
+                        "http://h/movie/u/p/1.mkv", "TS first", 0)
+                && !StartLogic.seekNeedsOriginalContainer(false, false,
+                        "http://h/movie/u/p/1.mkv", "TS first", 2)
+                && !StartLogic.seekNeedsOriginalContainer(true, false,
+                        "http://h/live/u/p/1.ts", "TS first", 1)
+                && !StartLogic.seekNeedsOriginalContainer(false, true,
+                        "http://h/quran/1.mp3", "TS first", 1)
+                && !StartLogic.seekNeedsOriginalContainer(false, false,
+                        "http://h/files/1.mkv", "TS first", 1)
                 && StartLogic.seekToleranceUs(false) == 2_000_000L
                 && StartLogic.seekToleranceUs(true) == 0
-                && StartLogic.seekStallLimitMs(false) == 30000
-                && StartLogic.seekStallLimitMs(false)
-                        > StartLogic.stallLimitMs(false, true, false)
+                && StartLogic.seekStallLimitMs(false) == 12000
                 && StartLogic.shouldStartPlaybackMs(500, true, true,
                         500, 2500)
                 && !StartLogic.shouldStartPlaybackMs(500, true, false,
                         500, 2500));
+        check("info last error full, urls stripped only",
+                StartLogic.infoErrorText(
+                        " AudioSink$InitializationException: "
+                        + "AudioTrack init failed 0 "
+                        + "Config(44100,12,2,44100) Format(1, null)")
+                        .contains("Format(1, null)")
+                && StartLogic.infoErrorText(
+                        "x http://h/movie/u/p/1.mkv y")
+                        .equals("x [url] y")
+                && StartLogic.infoErrorText(null).equals(""));
+        check("audio init hold rides transient, then surfaces",
+                StartLogic.holdAudioInitError(1000, 1000)
+                && StartLogic.holdAudioInitError(1000, 2499)
+                && !StartLogic.holdAudioInitError(1000, 2500)
+                && !StartLogic.holdAudioInitError(0, 1000)
+                && StartLogic.audioInitRetryDue(0, 1000)
+                && !StartLogic.audioInitRetryDue(1000, 1049)
+                && StartLogic.audioInitRetryDue(1000, 1050));
         check("runtime recovery plain player runs at 1x, pick kept",
                 StartLogic.effectiveSpeed(1.5f, true) == 1f
                 && StartLogic.effectiveSpeed(1.5f, false) == 1.5f
