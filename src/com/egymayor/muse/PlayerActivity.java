@@ -132,6 +132,7 @@ public class PlayerActivity extends Activity {
     private int videoW, videoH;
     private long zapAt, readyAt, startAt, lastPos, lastAdvanceAt, lastLadderAt;
     private long advancingMs, pendingSeekMs;
+    private boolean initialSeekApplied; // resume baked into setMediaItem
     private int attemptGen;
 
     // Per-open ladder state (reset on every fresh item, never loops).
@@ -970,7 +971,15 @@ public class PlayerActivity extends Activity {
                 try { player.clearVideoSurfaceView(surface); }
                 catch (Exception ignored) { }
             } else player.setVideoSurfaceView(surface);
-            player.setMediaItem(mediaItemFor(currentUrl()));
+            // Resume as the INITIAL position: extractor opens at
+            // the resume point directly. Loading from 0, reaching
+            // READY, then seeking rebuffered a second time and
+            // inflated every resume start (2.8s movie starts).
+            initialSeekApplied = !live && pendingSeekMs > 0;
+            if (initialSeekApplied)
+                player.setMediaItem(mediaItemFor(currentUrl()),
+                        pendingSeekMs);
+            else player.setMediaItem(mediaItemFor(currentUrl()));
             player.prepare();
             player.play();
         }
@@ -1096,9 +1105,11 @@ public class PlayerActivity extends Activity {
         long ms = (System.nanoTime() - zapAt) / 1_000_000;
         readyMs = ms;
         msg.setText("");
-        title.setText((idx + 1) + ". " + names.get(idx) + (live ? "   ● LIVE" : "")
-                + "   · " + engine + " · started in "
-                + StartLogic.formatSeconds(ms));
+        // Title = name only. Engine/decoder/start live in the
+        // info line below; repeating them here showed the same
+        // "Media3 / started in 2.8s" twice (Ahmed photo).
+        title.setText((idx + 1) + ". " + names.get(idx)
+                + (live ? "   \u25cf LIVE" : ""));
         applyQualityCushion(); // bitrate known by ready
         // Form/UA are learned in onFirstFrame(), not here: ready with
         // a black screen must not be remembered as the winning combo.
@@ -1157,8 +1168,12 @@ public class PlayerActivity extends Activity {
             }
             if (state == Player.STATE_READY && !readyOnce) {
                 onReadyCommon();
-                if (!live && pendingSeekMs > 0 && player.getDuration() > pendingSeekMs)
+                // No second seek when resume was the initial
+                // position (that seek was the extra rebuffer).
+                if (!live && !initialSeekApplied && pendingSeekMs > 0
+                        && player.getDuration() > pendingSeekMs)
                     player.seekTo(pendingSeekMs);
+                initialSeekApplied = false;
                 pendingSeekMs = 0;
                 player.setPlaybackSpeed(StartLogic.effectiveSpeed(speed, runtimeSpeedReset));
                 applyBoost(player.getAudioSessionId());
@@ -1312,8 +1327,15 @@ public class PlayerActivity extends Activity {
                         Ui.videoDecoderSelector(videoSwFallback));
         loadControl = null;
         int[] safeD = StartLogic.adaptiveDurationsMs(cushionMs, live, quran);
+        DefaultExtractorsFactory safeExtractors =
+                new DefaultExtractorsFactory()
+                .setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
+                        | DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS);
+        if (!live)
+            safeExtractors.setMatroskaExtractorFlags(
+                    MatroskaExtractor.FLAG_DISABLE_SEEK_FOR_CUES);
         player = new ExoPlayer.Builder(this, renderers)
-                .setMediaSourceFactory(new DefaultMediaSourceFactory(this)
+                .setMediaSourceFactory(new DefaultMediaSourceFactory(this, safeExtractors)
                         .setDataSourceFactory(http)
                         // Same exact 3-retry budget: no hidden
                         // Media3 internal load retries here either.
@@ -1441,7 +1463,13 @@ public class PlayerActivity extends Activity {
         DefaultExtractorsFactory extractors = new DefaultExtractorsFactory()
                 .setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
                         | DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS);
-        if (noRange)
+        // VOD MKV: cues usually sit at the END of the file, so
+        // reading them before the first frame costs extra range
+        // round-trips on every movie/episode start (2.8s starts).
+        // Start without cues; seeking falls back to binary
+        // search. Live keeps cues (TS/HLS unaffected anyway),
+        // no-Range hosts need this regardless.
+        if (noRange || !live)
             extractors.setMatroskaExtractorFlags(MatroskaExtractor.FLAG_DISABLE_SEEK_FOR_CUES);
         player = new ExoPlayer.Builder(this, renderers)
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(this, extractors)

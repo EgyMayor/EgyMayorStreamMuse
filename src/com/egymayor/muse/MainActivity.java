@@ -2417,6 +2417,9 @@ public class MainActivity extends Activity {
             bar.addView(home, barLp(1.0f, 0));
         }
         acctBtn = headerBtn(acctLabel());
+        // Long custom names ellipsise inside the button instead
+        // of pushing the header row off-screen.
+        acctBtn.setEllipsize(android.text.TextUtils.TruncateAt.END);
         acctBtn.setNextFocusDownId(idSearch);
         acctBtn.setOnClickListener(v -> {
             if (store.accounts().isEmpty()) showLogin();
@@ -3558,9 +3561,10 @@ public class MainActivity extends Activity {
     }
 
     private String acctLabel() {
-        if (store.accounts().isEmpty()) return "Add account";
-        if (allMode) return "Account";
-        return "Account";
+        Account a = acct != null ? acct : store.account();
+        return ScrollLogic.accountButtonLabel(
+                !store.accounts().isEmpty(), allMode,
+                a == null ? "" : a.name);
     }
 
     private final java.util.Map<String, String> acctNames = new java.util.HashMap<>();
@@ -8802,6 +8806,7 @@ public class MainActivity extends Activity {
         View gap = new View(this);
         bar.addView(gap, new LinearLayout.LayoutParams(Ui.dp(this, 18), 1));
         Button acctB = headerBtn(acctLabel());
+        acctB.setEllipsize(android.text.TextUtils.TruncateAt.END);
         acctB.setNextFocusDownId(idSearch);
         // Account is never required here; the button stays for
         // switching/adding without leaving the tab's flow.

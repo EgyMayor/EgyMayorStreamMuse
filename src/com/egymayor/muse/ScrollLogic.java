@@ -27,6 +27,18 @@ import java.util.List;
 public final class ScrollLogic {
     private ScrollLogic() { }
 
+    /** Header Account button label (main + Quran, Ahmed
+     *  2026-12-16 "Where account name"): the account name is
+     *  always on the button, "Account X" / "Account All";
+     *  no account yet = "Add account". */
+    public static String accountButtonLabel(boolean hasAccount,
+            boolean allMode, String accountName) {
+        if (!hasAccount) return "Add account";
+        if (allMode) return "Account All";
+        String n = accountName == null ? "" : accountName.trim();
+        return n.length() > 0 ? "Account " + n : "Account";
+    }
+
     /** Server badge text in All-accounts / all-accounts search:
      *  the account name, trimmed; "" (no badge) for a single
      *  account or an unknown/blank name. Badge is separate from

@@ -233,7 +233,7 @@ final class StartLogic {
     // and holds enough media to keep playing while cushion fills.
     static final int LIVE_STARTUP_MS = 400;
     static final int PREVIEW_STARTUP_MS = 250;
-    static final int VOD_STARTUP_MS = 500;
+    static final int VOD_STARTUP_MS = 250;
     static final int QURAN_STARTUP_MS = 300;
     /** Learned cushion bounds: enough to ride panel hiccups, capped so
      *  a weak box never holds minutes of 4K in RAM. */
@@ -249,7 +249,7 @@ final class StartLogic {
 
     // ---- quality tiers (Ahmed 2026-12-16: SD/HD/FHD/4K, fast
     // start, no buffering) ---------------------------------------
-    // Cushion AHEAD by quality; startup stays ~0.4s live / 0.5s
+    // Cushion AHEAD by quality; startup stays ~0.4s live / 0.25s
     // VOD at every tier (cushion fills behind the picture, it
     // never delays the first frame). Higher quality = bigger
     // segments/bitrate spikes, so more seconds ahead to ride a
@@ -362,7 +362,7 @@ final class StartLogic {
         }
         // VOD: min = quality tier ahead (SD 8 / HD 12 / FHD 15 /
         // 4K 20), max = 2x tier so a fast network banks more
-        // ahead (SD 16 / HD 24 / FHD 30 / 4K 40), startup 0.5s,
+        // ahead (SD 16 / HD 24 / FHD 30 / 4K 40), startup 0.25s,
         // resume after rebuffer 1.5s. No 12s floor: SD VOD must
         // be allowed its 8s tier.
         int c = clampCushionMs(cushionMs);

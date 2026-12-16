@@ -409,7 +409,7 @@ public final class LogicTest {
                 && StartLogic.targetBufferBytesFor(12000, 0, false)
                         == 48 * 1024 * 1024);
         check("vod startup fast, cushion behind picture",
-                vodAuto[2] == 500 && vodAuto[1] == 24000 && vodAuto[3] == 1500);
+                vodAuto[2] == 250 && vodAuto[1] == 24000 && vodAuto[3] == 1500);
         check("cushion initial: channel > account > legacy seed, clamped",
                 StartLogic.initialCushionMs(20000, 9000, "Large") == 20000
                 && StartLogic.initialCushionMs(0, 9000, "Large") == 9000
@@ -497,7 +497,7 @@ public final class LogicTest {
                 && StartLogic.adaptiveDurationsMs(8000, false, false)[0] == 8000
                 && StartLogic.adaptiveDurationsMs(8000, false, false)[1] == 16000
                 && StartLogic.adaptiveDurationsMs(20000, false, false)[1] == 40000
-                && StartLogic.adaptiveDurationsMs(20000, false, false)[2] == 500
+                && StartLogic.adaptiveDurationsMs(20000, false, false)[2] == 250
                 && StartLogic.previewBufferDurationsMs(20000)[0] == 20000
                 && StartLogic.previewBufferDurationsMs(20000)[2] == 250);
         check("shrink/network never below quality tier floor",
@@ -908,6 +908,15 @@ public final class LogicTest {
         check("no badge unknown/blank name",
                 ScrollLogic.serverBadge(true, false, null).isEmpty()
                 && ScrollLogic.serverBadge(true, false, "  ").isEmpty());
+        check("account button shows name main+Quran",
+                ScrollLogic.accountButtonLabel(true, false, "X")
+                        .equals("Account X")
+                && ScrollLogic.accountButtonLabel(true, true, "X")
+                        .equals("Account All")
+                && ScrollLogic.accountButtonLabel(false, false, "")
+                        .equals("Add account")
+                && ScrollLogic.accountButtonLabel(true, false, " ")
+                        .equals("Account"));
 
         System.out.println("Default aspect Fill (v0.9.33)");
         check("unset default is Fill",
