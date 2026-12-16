@@ -508,6 +508,127 @@ final class Ui {
         };
     }
 
+    /** ONE Media3 renderers setup for preview AND fullscreen
+     *  (Ahmed: preview and players use same player): preview
+     *  built a bare DefaultRenderersFactory, so it had no
+     *  passthrough/forced-PCM audio sink and no PCM tap, and a
+     *  preview player carried into fullscreen kept that bare
+     *  sink for the whole session (passthrough setting ignored,
+     *  silent-audio probe dead). sink = fullscreen probe tap;
+     *  preview passes a no-op sink, same chain either way. */
+    static androidx.media3.exoplayer.DefaultRenderersFactory
+            media3Renderers(Context ctx, boolean swAudio,
+                    boolean videoSw, boolean passthrough,
+                    androidx.media3.exoplayer.audio
+                            .TeeAudioProcessor.AudioBufferSink sink) {
+        final androidx.media3.exoplayer.audio.TeeAudioProcessor tee =
+                new androidx.media3.exoplayer.audio.TeeAudioProcessor(sink);
+        androidx.media3.exoplayer.DefaultRenderersFactory renderers =
+                new androidx.media3.exoplayer.DefaultRenderersFactory(ctx) {
+            @Override protected androidx.media3.exoplayer.audio.AudioSink
+                    buildAudioSink(Context c, boolean floatOut,
+                            boolean playbackParams) {
+                androidx.media3.exoplayer.audio.DefaultAudioSink.Builder b =
+                        new androidx.media3.exoplayer.audio
+                                .DefaultAudioSink.Builder(c)
+                                .setEnableFloatOutput(floatOut)
+                                .setEnableAudioTrackPlaybackParams(
+                                        playbackParams)
+                                .setAudioProcessors(
+                                        new androidx.media3.common.audio
+                                                .AudioProcessor[]{tee});
+                if (passthrough) {
+                    // User explicitly wants AC3/E-AC3/DTS passthrough.
+                    b.setAudioCapabilities(
+                            new androidx.media3.exoplayer.audio
+                                    .AudioCapabilities(new int[]{
+                                    android.media.AudioFormat.ENCODING_AC3,
+                                    android.media.AudioFormat.ENCODING_E_AC3,
+                                    android.media.AudioFormat.ENCODING_DTS,
+                                    android.media.AudioFormat.ENCODING_DTS_HD,
+                                    android.media.AudioFormat
+                                            .ENCODING_PCM_16BIT}, 8));
+                } else {
+                    // Auto: force AC3/E-AC3/DTS/TrueHD to decoded PCM;
+                    // passthrough played silent on real boxes.
+                    b.setAudioCapabilities(
+                            new androidx.media3.exoplayer.audio
+                                    .AudioCapabilities(new int[]{
+                                    android.media.AudioFormat
+                                            .ENCODING_PCM_16BIT}, 8));
+                }
+                return b.build();
+            }
+        };
+        // swAudio = FFmpeg FIRST (explicit pick / flip rescue
+        // only). Otherwise platform audio first with FFmpeg as
+        // fallback for codecs the platform cannot decode:
+        // FFmpeg-first plain AAC paced FHD live unevenly on a
+        // weak box (audio clock = frame clock) and blocked
+        // tunneling, while Built-in platform AAC was smooth.
+        renderers.setExtensionRendererMode(swAudio
+                        ? androidx.media3.exoplayer.DefaultRenderersFactory
+                                .EXTENSION_RENDERER_MODE_PREFER
+                        : androidx.media3.exoplayer.DefaultRenderersFactory
+                                .EXTENSION_RENDERER_MODE_ON)
+                .setEnableDecoderFallback(true)
+                .setMediaCodecSelector(videoDecoderSelector(videoSw));
+        return renderers;
+    }
+
+    /** ONE extractors setup for preview AND fullscreen: TS
+     *  AUD/non-IDR flags (direct .ts from IPTV panels) were
+     *  fullscreen-only, so preview could fail/black on a TS
+     *  channel fullscreen played. cuesOff = Matroska cue-seek
+     *  off (live/no-Range/from-0 VOD; see StartLogic). */
+    static androidx.media3.extractor.DefaultExtractorsFactory
+            media3Extractors(boolean cuesOff) {
+        androidx.media3.extractor.DefaultExtractorsFactory ex =
+                new androidx.media3.extractor.DefaultExtractorsFactory()
+                .setTsExtractorFlags(
+                        androidx.media3.extractor.ts
+                                .DefaultTsPayloadReaderFactory
+                                .FLAG_ALLOW_NON_IDR_KEYFRAMES
+                        | androidx.media3.extractor.ts
+                                .DefaultTsPayloadReaderFactory
+                                .FLAG_DETECT_ACCESS_UNITS);
+        if (cuesOff) ex.setMatroskaExtractorFlags(
+                androidx.media3.extractor.mkv.MatroskaExtractor
+                        .FLAG_DISABLE_SEEK_FOR_CUES);
+        return ex;
+    }
+
+    /** ONE track-prefs application for preview AND fullscreen:
+     *  preferred audio/subtitle language (learned per channel,
+     *  else setting), subtitles off, tunneling gated by speed.
+     *  Preview set none of these and adoptCarried never applied
+     *  fullscreen's, so the carried player kept default tracks
+     *  (wrong/silent audio language) and no tunneling. In-place
+     *  on the same player/connection, no reconnect. */
+    static void applyMedia3TrackPrefs(
+            androidx.media3.exoplayer.ExoPlayer player,
+            String audioLang, String textLang,
+            boolean tunneling, float speed, boolean ffmpegFirst) {
+        if (player == null || !(player.getTrackSelector()
+                instanceof androidx.media3.exoplayer.trackselection
+                        .DefaultTrackSelector)) return;
+        androidx.media3.exoplayer.trackselection.DefaultTrackSelector ts =
+                (androidx.media3.exoplayer.trackselection
+                        .DefaultTrackSelector) player.getTrackSelector();
+        androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+                .Parameters.Builder b = ts.buildUponParameters();
+        b.clearOverridesOfType(androidx.media3.common.C.TRACK_TYPE_AUDIO);
+        b.clearOverridesOfType(androidx.media3.common.C.TRACK_TYPE_TEXT);
+        b.setPreferredAudioLanguage(audioLang);
+        b.setPreferredTextLanguage(
+                "off".equals(textLang) ? null : textLang);
+        b.setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_TEXT,
+                "off".equals(textLang));
+        b.setTunnelingEnabled(StartLogic.tunnelingAllowed(
+                tunneling, speed, ffmpegFirst));
+        ts.setParameters(b);
+    }
+
     /** One Built-in setup for preview AND fullscreen (Ahmed:
      *  "Why preview and build in are not the same"): preview
      *  created its MediaPlayer bare, fullscreen set media/movie

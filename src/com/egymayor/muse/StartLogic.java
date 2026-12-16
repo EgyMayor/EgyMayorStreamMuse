@@ -67,9 +67,58 @@ final class StartLogic {
      *  speed does, and our PCM tap sits in that chain). Ahmed
      *  2026-12-16: full Media3 runtime-checked at Speed 1.50x,
      *  plain player (no tunneling) at 1.00x played. Tunneling
-     *  only ever at exactly 1.00x. */
-    static boolean tunnelingAllowed(boolean setting, float speed) {
-        return setting && speed == 1f;
+     *  only ever at exactly 1.00x, and only on the platform
+     *  audio path: tunneling is a MediaCodec audio+video pair,
+     *  so FFmpeg-first audio silently prevented it engaging at
+     *  all (the setting looked on, the box never tunnelled). */
+    static boolean tunnelingAllowed(boolean setting, float speed,
+            boolean ffmpegFirst) {
+        return setting && speed == 1f && !ffmpegFirst;
+    }
+
+    /** Tunneled audio can bypass the PCM tap entirely (decoded
+     *  in hardware straight to the output), so zero probe bytes
+     *  there is not silence and must not flip the decoder. Only
+     *  a known platform audio decoder counts: FFmpeg audio does
+     *  flow through the tap, so its silence is still detected. */
+    static boolean silentProbeApplicable(boolean tunneling,
+            float speed, boolean ffmpegFirst, String audioDecoder) {
+        if (!tunnelingAllowed(tunneling, speed, ffmpegFirst))
+            return true;
+        if (audioDecoder == null || audioDecoder.length() == 0)
+            return true;
+        return audioDecoder.toLowerCase(java.util.Locale.US)
+                .contains("ffmpeg");
+    }
+
+    // ---- AFR display-mode choice --------------------------------
+    /** Refresh rate is an integer multiple of the frame rate
+     *  (25 -> 50, 30 -> 60), or the standard 23.976/24 -> 59.94/60
+     *  fallback. Anything else is uneven frame pacing (judder). */
+    static boolean refreshRateMatches(float fps, float rate) {
+        if (fps <= 0 || rate <= 0) return false;
+        float multiple = Math.round(rate / fps);
+        if (multiple >= 1 && Math.abs(rate - fps * multiple) < 1.5f)
+            return true;
+        return fps > 23f && fps < 25f && rate > 58f && rate < 61f;
+    }
+
+    /** Score a display mode for AFR; lower wins, -1 = reject.
+     *  Never switch UP in resolution: the old pick took the
+     *  widest matching mode, so FHD 25fps on a 1080p60 box could
+     *  jump to 2160p50 and make the weak composer scale every
+     *  frame (not smooth, while Built-in never switched mode).
+     *  Same resolution first, then the rate nearest 60 (25 -> 50
+     *  and 30 -> 60 beat 25/30), even multiples beat 2.5x. */
+    static int refreshModeScore(float fps, float rate, int w, int h,
+            int curW, int curH) {
+        if (!refreshRateMatches(fps, rate)) return -1;
+        if (curW > 0 && (w > curW || h > curH)) return -1;
+        int score = (int) (Math.abs(rate - 60f) * 10);
+        float multiple = Math.round(rate / fps);
+        if (Math.abs(rate - fps * multiple) >= 1.5f) score += 500;
+        if (curW > 0 && (w != curW || h != curH)) score += 10000;
+        return score;
     }
 
     /** Matroska cues off = faster start from 0 (no range trip to
@@ -262,9 +311,15 @@ final class StartLogic {
     // instant rebuffer (the buffering Ahmed sees). 400/250ms is
     // still inside the <1s zap budget (network/keyframe dominate)
     // and holds enough media to keep playing while cushion fills.
-    static final int LIVE_STARTUP_MS = 400;
-    static final int PREVIEW_STARTUP_MS = 250;
-    static final int VOD_STARTUP_MS = 250;
+    // 600/400/500: 400/250/250 started on so little media that
+    // one jitter/segment gap emptied it straight into buffering
+    // (Ahmed: some media still buffering). Still sub-second
+    // first frame; the extra media is the jitter tolerance a
+    // realtime TS source cannot grow later (it sends realtime,
+    // so the initial burst IS the cushion).
+    static final int LIVE_STARTUP_MS = 600;
+    static final int PREVIEW_STARTUP_MS = 400;
+    static final int VOD_STARTUP_MS = 500;
     static final int QURAN_STARTUP_MS = 300;
     /** Learned cushion bounds: enough to ride panel hiccups, capped so
      *  a weak box never holds minutes of 4K in RAM. */
@@ -375,8 +430,11 @@ final class StartLogic {
         // Resume on 350-600ms and it drains straight back into
         // buffering. ~1.0-2.5s breaks the rebuffer loop; the
         // wait is one segment, not the whole cushion.
-        int v = clampCushionMs(cushionMs) / 10;
-        return v < 1000 ? 1000 : v > 2500 ? 2500 : v;
+        // Resume on 1.0-2.5s and one slow segment drains it
+        // straight back into buffering (loop). 2.0-4.0s: one
+        // longer wait, then it stays playing.
+        int v = clampCushionMs(cushionMs) / 6;
+        return v < 2000 ? 2000 : v > 4000 ? 4000 : v;
     }
 
     /**
@@ -397,7 +455,7 @@ final class StartLogic {
         // resume after rebuffer 1.5s. No 12s floor: SD VOD must
         // be allowed its 8s tier.
         int c = clampCushionMs(cushionMs);
-        return new int[]{c, Math.min(60000, c * 2), VOD_STARTUP_MS, 1500};
+        return new int[]{c, Math.min(60000, c * 2), VOD_STARTUP_MS, 2500};
     }
 
     /** Back-compat wrapper: level only seeds the cushion (see above). */
@@ -414,10 +472,10 @@ final class StartLogic {
     /** Preview on a known quality tier: same cushion ahead as
      *  fullscreen (preview carries into fullscreen, so a 4K
      *  preview on an 8s cushion only buffers on carry-over),
-     *  startup still 250ms, resume 800ms. */
+     *  startup still fast, resume 1500ms (800ms looped). */
     static int[] previewBufferDurationsMs(int cushionMs) {
         int c = clampCushionMs(cushionMs);
-        return new int[]{c, c, PREVIEW_STARTUP_MS, 800};
+        return new int[]{c, c, PREVIEW_STARTUP_MS, 1500};
     }
 
     // ---- cushion adaptation (grow on trouble, shrink on clean) -------
@@ -426,6 +484,15 @@ final class StartLogic {
      *  mutable load control needs no player rebuild/restart). */
     static int growCushionOnStall(int cushionMs) {
         return clampCushionMs((int) (clampCushionMs(cushionMs) * 1.5) + 2000);
+    }
+
+    /** Grow the moment a rebuffer STARTS, not only when it ends:
+     *  growing on exit meant the loader stopped at the old
+     *  cushion during the whole episode and resumed with the
+     *  same too-small cushion that just failed. Exit adds a
+     *  second grow only for a long episode. */
+    static int growCushionOnRebufferEntry(int cushionMs) {
+        return clampCushionMs((int) (clampCushionMs(cushionMs) * 1.25) + 1000);
     }
 
     /** An ordinary rebuffer episode grows gentler than a hard stall. */
@@ -526,17 +593,36 @@ final class StartLogic {
     static int targetBufferBytesFor(int cushionMs, long streamBitrateBps,
             boolean live, boolean quran) {
         if (quran) return 8 * 1024 * 1024; // audio: 30s is <1MB
-        if (!live) return 48 * 1024 * 1024;
-        long bps = streamBitrateBps > 0 ? streamBitrateBps : 8_000_000L;
+        // Unknown bitrate: assume the quality tier's bitrate,
+        // not a flat 8 Mb/s. Flat 8 starved FHD/4K preview and
+        // fullscreen (bitrate unknown at build): 4K 20s cushion
+        // capped at 30MB = ~9s of real 25 Mb/s media, so the
+        // cushion never filled and every hiccup buffered.
+        // VOD max cushion is 2x tier; its old flat 48MB cap
+        // stopped 4K VOD loading at ~15s of a 40s cushion.
+        long bps = streamBitrateBps > 0 ? streamBitrateBps
+                : assumedBitrateForCushionMs(cushionMs);
+        long cushion = live ? clampCushionMs(cushionMs)
+                : Math.min(60000, clampCushionMs(cushionMs) * 2L);
         // 1.5x headroom: at 1.25x the cap stopped loading well
         // before the cushion on high-bitrate channels, so the
         // cushion never actually filled (stop/start loading).
-        long bytes = clampCushionMs(cushionMs) / 1000L * bps / 8 * 3 / 2;
+        long bytes = cushion / 1000L * bps / 8 * 3 / 2;
         long heap = Runtime.getRuntime().maxMemory();
-        long min = 12L * 1024 * 1024;
+        long min = live ? 12L * 1024 * 1024 : 48L * 1024 * 1024;
         long max = heap <= 128L * 1024 * 1024
-                ? 32L * 1024 * 1024 : 64L * 1024 * 1024;
+                ? 64L * 1024 * 1024 : 96L * 1024 * 1024;
         return (int) (bytes < min ? min : bytes > max ? max : bytes);
+    }
+
+    /** Bitrate a cushion tier implies, for byte-cap sizing
+     *  before the real bitrate is known (SD/HD/FHD/4K tiers). */
+    static long assumedBitrateForCushionMs(int cushionMs) {
+        int c = clampCushionMs(cushionMs);
+        if (c <= CUSHION_SD_MS) return 2_500_000L;
+        if (c <= CUSHION_HD_MS) return 6_000_000L;
+        if (c <= CUSHION_FHD_MS) return 12_000_000L;
+        return 25_000_000L;
     }
 
     /** ABR cap by the smaller display side: a 2467x1280 phone
@@ -586,19 +672,30 @@ final class StartLogic {
         long need = rebuffering ? rebufferThresholdMs : startupMs;
         if (bufferedMs < need) return true;
         if (bufferedMs >= cushionMs) return false;
+        // Half the cushion is guaranteed regardless of bytes:
+        // allocator total includes back buffer + overhead, so
+        // the byte cap alone stopped loading far below the
+        // cushion on high-bitrate media (buffering loop).
+        if (bufferedMs < cushionMs / 2) return true;
         return totalBytes < byteCap;
     }
 
     /** HLS live edge: stay close (fast zap, low latency) but let
-     *  Media3 widen within min/max for long-segment panels; gentle
-     *  catch-up speed instead of rebuffering. {target,min,max} ms. */
+     *  Media3 widen within min/max for long-segment panels.
+     *  {target,min,max} ms. */
     // Target 4s: at 2.5s one slow 6-10s HLS segment emptied the
     // buffer. Max 12s lets a struggling channel fall back behind
-    // the edge instead of rebuffering / behind-live-window, and
-    // 1.05x catch-up actually closes the gap (1.03x took minutes).
+    // the edge instead of rebuffering / behind-live-window.
+    // NO live speed adjustment (was 0.95-1.05x): holding the
+    // offset by constantly time-stretching audio through Sonic
+    // makes the audio clock (which paces every video frame)
+    // wander, so FHD live juddered on Media3 while Built-in,
+    // which never stretches, was smooth on the same decoder.
+    // Drift is handled by the min/max window, behind-live-window
+    // recovery and jump-to-edge on return, not by stretching.
     static int[] liveOffsetMs() { return new int[]{4000, 1500, 12000}; }
-    static float liveMinSpeed() { return 0.95f; }
-    static float liveMaxSpeed() { return 1.05f; }
+    static float liveMinSpeed() { return 1f; }
+    static float liveMaxSpeed() { return 1f; }
 
     // ---- old scene on return to a live channel (Ahmed
     // 2026-12-16: "browsing channels and go back to channel i
@@ -855,15 +952,36 @@ final class StartLogic {
         return RUNTIME_GIVE_UP;
     }
 
-    /** Quran audio (MP3 surah / MP3-AAC radio) starts on the
-     *  platform audio decoder, whatever the IPTV decoder setting
-     *  says: FFmpeg-preferred is for AC3/DTS IPTV audio, and plain
-     *  MP3 through the FFmpeg extension is the prime suspect for
-     *  the runtime-check failure on Ahmed's box. FFmpeg remains
-     *  the one decoder-flip rescue if platform audio fails. */
+    /** Audio decoder order. Auto (default): platform decoder
+     *  first, FFmpeg fallback only for codecs the platform
+     *  cannot decode (AC3/EAC3/DTS/TrueHD on boxes without
+     *  them). FFmpeg-first for EVERYTHING (the old default)
+     *  put plain AAC through software decode on a weak box:
+     *  the audio clock paces video, so FHD live was not smooth
+     *  on Media3 while Built-in (platform AAC, same hardware
+     *  video decoder) was smooth, and tunneling could never
+     *  engage. The silent/runtime decoder flip still rescues
+     *  a platform decoder that fails, within the 3 retries. */
+    static final String DECODER_AUTO =
+            "Auto (hardware first, FFmpeg fallback)";
+    static final String DECODER_FFMPEG_FIRST = "FFmpeg first";
+
+    /** Stored value -> current label. The old default
+     *  "Software (FFmpeg audio)" and "Hardware" both mean Auto
+     *  now (FFmpeg fallback was always on in both), so an
+     *  existing install gets the smooth order without Ahmed
+     *  having to find the setting. */
+    static String decoderSettingLabel(String stored) {
+        return DECODER_FFMPEG_FIRST.equals(stored)
+                ? DECODER_FFMPEG_FIRST : DECODER_AUTO;
+    }
+
+    /** True only for explicit FFmpeg-first (manual pick or the
+     *  decoder-flip rescue). Quran MP3/AAC is platform-first
+     *  whatever the IPTV setting says. */
     static boolean swAudioFor(boolean quran, String decoderSetting) {
         if (quran) return false;
-        return !"Hardware".equals(decoderSetting);
+        return DECODER_FFMPEG_FIRST.equals(decoderSetting);
     }
 
     // ---- video decoder fallback (Allwinner theory) ----------------
@@ -949,22 +1067,34 @@ final class StartLogic {
         return kind.length() == 0 ? name : name + " (" + kind + ")";
     }
 
-    /** Top-bar details, EACH on its own line (Ahmed: full details
-     *  visible, need to see the text). One ellipsised line cut
-     *  the audio decoder/resolution/start off at "1…" on his TV.
-     *  Empty parts are skipped, never blank lines. */
+    /** Start/response time for the top bar's FIRST line, beside
+     *  the clock (Ahmed). Empty until playback is ready. */
+    static String startLabel(String start) {
+        return start == null || start.length() == 0
+                ? "" : "start " + start;
+    }
+
+    /** Top-bar details below the title (Ahmed: full details
+     *  visible, fewer lines). Resolution + player + type share
+     *  one short line; each decoder keeps its own full line so
+     *  nothing is ellipsised. Empty parts are skipped. */
     static String playerInfoLines(String engine, String videoLabel,
-            String audioLabel, String resolution, String type,
-            String start) {
+            String audioLabel, String resolution, String type) {
         StringBuilder sb = new StringBuilder();
-        String[] parts = {engine,
+        // Ahmed layout: line 1 title + start/response + clock,
+        // line 2 "1280x720 · Media3 · Live", then V and A
+        // decoders separate, full.
+        StringBuilder head = new StringBuilder();
+        for (String p : new String[]{resolution, engine, type}) {
+            if (p == null || p.length() == 0) continue;
+            if (head.length() > 0) head.append(" · ");
+            head.append(p);
+        }
+        String[] parts = {head.toString(),
                 videoLabel == null || videoLabel.length() == 0
                         ? "" : "V: " + videoLabel,
                 audioLabel == null || audioLabel.length() == 0
-                        ? "" : "A: " + audioLabel,
-                resolution, type,
-                start == null || start.length() == 0
-                        ? "" : "start " + start};
+                        ? "" : "A: " + audioLabel};
         for (String p : parts) {
             if (p == null || p.length() == 0) continue;
             if (sb.length() > 0) sb.append('\n');
@@ -1018,6 +1148,17 @@ final class StartLogic {
      *  still enough to skip channels flashed past while scrolling.
      *  A press never waits for this (it starts preview directly). */
     static final int PREVIEW_DELAY_MS = 80;
+
+    /** Preview stall after first frame: position frozen this
+     *  long while playing/buffering = hung connection, reconnect
+     *  same engine (preview had NO watchdog after first frame:
+     *  a stalled preview buffered/froze forever). */
+    static boolean previewStalled(boolean rendered,
+            boolean playingOrBuffering, long frozenMs,
+            boolean builtin) {
+        return rendered && playingOrBuffering
+                && frozenMs > stallLimitMs(true, true, builtin);
+    }
 
     /** Preview hang watchdog: no ready state in this long means the
      *  preview form is hung; fall to the other form / reconnect

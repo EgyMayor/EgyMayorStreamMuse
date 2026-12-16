@@ -465,12 +465,24 @@ final class Api {
                 }
                 r.beginObject();
                 while (r.hasNext()) {
-                    r.nextName(); // season number
+                    String season = r.nextName(); // season number
                     if (r.peek() != JsonToken.BEGIN_ARRAY) {
                         r.skipValue(); continue;
                     }
                     r.beginArray();
-                    while (r.hasNext()) out.add(readEpisode(r));
+                    while (r.hasNext()) {
+                        Item ep = readEpisode(r);
+                        // Keep the panel season: titles often
+                        // have no SxxExx, and without this the
+                        // seasons screen / player Episodes
+                        // dialog cannot group by season.
+                        try {
+                            int sn = Integer.parseInt(
+                                    season.trim());
+                            if (sn > 0) ep.cat = "Season " + sn;
+                        } catch (Exception ignored) { }
+                        out.add(ep);
+                    }
                     r.endArray();
                 }
                 r.endObject();

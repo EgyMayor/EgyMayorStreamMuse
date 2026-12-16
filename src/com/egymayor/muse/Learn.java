@@ -252,6 +252,16 @@ final class Learn {
         return sb.toString();
     }
 
+    // ---- fullscreen playback gate for background work -----------
+    // While fullscreen media plays, catalogue refresh stages
+    // wait between stages instead of competing for bandwidth
+    // (parallel multi-server downloads during playback were a
+    // buffering cause). Cached lists already show; refresh
+    // resumes on return. Never gates the player itself.
+    private static volatile boolean playbackActive;
+    static void setPlaybackActive(boolean v) { playbackActive = v; }
+    static boolean playbackActive() { return playbackActive; }
+
     // ---- preview carry-over holder ----------------------------------
     // Main hands a running preview player over; PlayerActivity adopts it
     // when the intent's carryKey matches. Exactly one holder at a time;
@@ -262,6 +272,7 @@ final class Learn {
     private static String carryKey = "";
     private static String carryUrl = "";
     private static boolean carryVideoSw; // carried player decoder mode
+    private static boolean carrySwAudio = true; // carried audio mode
 
     static synchronized void handOver(ExoPlayer player, String key, String url) {
         handOver(player, null, key, url);
@@ -274,22 +285,33 @@ final class Learn {
         handOver(player, load, key, url, false);
     }
 
-    /** Carry the video-decoder mode too: a preview that fell back
-     *  to software must not hand fullscreen a player it thinks is
-     *  hardware (rebuild fingerprint / hand-back would lie). */
     static synchronized void handOver(ExoPlayer player,
             AdaptiveLoadControl load, String key, String url,
             boolean videoSw) {
+        handOver(player, load, key, url, videoSw, true);
+    }
+
+    /** Carry BOTH decoder modes: a preview that fell back to
+     *  software video, or a fullscreen whose ladder flipped the
+     *  audio decoder, must not hand over a player the other side
+     *  thinks is hardware/setting-default (rebuild fingerprint
+     *  would lie and the flipped mode would silently persist
+     *  or be rebuilt away). */
+    static synchronized void handOver(ExoPlayer player,
+            AdaptiveLoadControl load, String key, String url,
+            boolean videoSw, boolean swAudio) {
         releaseCarryLocked();
         carryPlayer = player;
         carryLoad = load;
         carryKey = key == null ? "" : key;
         carryUrl = url == null ? "" : url;
         carryVideoSw = videoSw;
+        carrySwAudio = swAudio;
     }
 
-    /** Decoder mode of the carried player (call before adopt). */
+    /** Decoder modes of the carried player (call before adopt). */
     static synchronized boolean carryVideoSw() { return carryVideoSw; }
+    static synchronized boolean carrySwAudio() { return carrySwAudio; }
 
     /** Load control of the carried player (call before adopt), or null. */
     static synchronized AdaptiveLoadControl carryLoadControl() {
@@ -322,6 +344,7 @@ final class Learn {
         carryKey = "";
         carryUrl = "";
         carryVideoSw = false;
+        carrySwAudio = true;
         return p;
     }
 
@@ -338,6 +361,7 @@ final class Learn {
         carryKey = "";
         carryUrl = "";
         carryVideoSw = false;
+        carrySwAudio = true;
         return p;
     }
 
@@ -356,5 +380,6 @@ final class Learn {
         carryKey = "";
         carryUrl = "";
         carryVideoSw = false;
+        carrySwAudio = true;
     }
 }

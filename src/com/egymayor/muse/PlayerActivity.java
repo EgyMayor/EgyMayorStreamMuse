@@ -35,7 +35,6 @@ import androidx.media3.common.Player;
 import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.Tracks;
 import androidx.media3.common.VideoSize;
-import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter;
 import androidx.media3.exoplayer.DefaultLoadControl;
@@ -47,8 +46,6 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.extractor.DefaultExtractorsFactory;
-import androidx.media3.extractor.mkv.MatroskaExtractor;
-import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -111,7 +108,7 @@ public class PlayerActivity extends Activity {
     private LinearLayout audioLine; // Built-in silent-audio one-tap line
     private TextView audioLineText;
     private SeekBar seekBar;
-    private TextView volumePct, brightnessPct, infoTv, clockTv, seekLabel;
+    private TextView volumePct, brightnessPct, infoTv, startTv, clockTv, seekLabel;
     private TextView bigGlyph, speakerBtn;
     private View dimView, volFade, brightFade, edgeL, edgeR;
     private EdgeSlider volumeBar, brightnessBar;
@@ -172,6 +169,7 @@ public class PlayerActivity extends Activity {
     private volatile long probeBytes;
     private volatile int probePeak, probeEncoding;
     private String audioMime = "", videoDecoder = "", audioDecoder = "";
+    private long droppedFramesTotal, lastDroppedNoteAt;
 
     private int boostDb;
     private LoudnessEnhancer loudness;
@@ -274,6 +272,9 @@ public class PlayerActivity extends Activity {
             boolean carriedVideoSw = carryKey != null
                     && carryKey.equals(keys.get(idx))
                     && Learn.carryVideoSw();
+            boolean carriedSwAudio = carryKey == null
+                    || !carryKey.equals(keys.get(idx))
+                    || Learn.carrySwAudio();
             ExoPlayer carried = carryKey != null && carryKey.equals(keys.get(idx))
                     ? Learn.adopt(carryKey) : null;
             android.media.MediaPlayer carriedMp = carried == null
@@ -284,7 +285,7 @@ public class PlayerActivity extends Activity {
                 Learn.releaseCarry();
             String carriedUrl = Learn.carryUrl();
             if (carried != null) adoptCarried(carried, carriedUrl,
-                    carriedVideoSw);
+                    carriedVideoSw, carriedSwAudio);
             else if (carriedMp != null)
                 adoptCarriedMp(carriedMp, carriedUrl);
             else startFresh(idx);
@@ -301,7 +302,7 @@ public class PlayerActivity extends Activity {
 
     /** Preview carry-over: take over the running player, no reconnect. */
     private void adoptCarried(ExoPlayer carried, String carriedUrl,
-            boolean carriedVideoSw) {
+            boolean carriedVideoSw, boolean carriedSwAudio) {
         resetOpenState(idx);
         // Preview already fell back for this file: keep its mode,
         // do not rebuild/retry hardware in fullscreen.
@@ -317,7 +318,16 @@ public class PlayerActivity extends Activity {
         engine = Learn.ENGINE_MEDIA3;
         adopted = true;
         player = carried;
-        probeInstalled = false; // Main built it without our PCM tap
+        // Actual audio-decoder mode baked into the carried
+        // player, not the setting: fingerprint must not lie.
+        swAudio = carriedSwAudio;
+        // Preview now builds the same sink/PCM tap (Ui), but its
+        // tap is a no-op: silent probe stays off until a rebuild.
+        probeInstalled = false;
+        // Learned/preferred tracks + tunneling in place on the
+        // SAME player/connection (preview applied its own; the
+        // channel's learned choice must win in fullscreen).
+        applyTrackPrefs();
         builtUa = uaIdx; builtSw = swAudio;
         builtNoRange = Learn.noRange(store, host);
         builtLive = live; builtQuran = quran; builtSafe = false;
@@ -343,7 +353,7 @@ public class PlayerActivity extends Activity {
         VideoSize vs = player.getVideoSize();
         videoW = vs.width; videoH = vs.height;
         applyAspect();
-        title.setText((idx + 1) + ". " + names.get(idx) + (live ? "   ● LIVE" : ""));
+        setPlayerTitle((idx + 1) + ". " + names.get(idx) + (live ? "   ● LIVE" : ""));
         if (player.getPlaybackState() == Player.STATE_READY) {
             // Already rendering in the preview: onRenderedFirstFrame will
             // not fire again and there is no probe, so don't let the
@@ -390,7 +400,7 @@ public class PlayerActivity extends Activity {
         videoW = mp.getVideoWidth();
         videoH = mp.getVideoHeight();
         applyAspect();
-        title.setText((idx + 1) + ". " + names.get(idx)
+        setPlayerTitle((idx + 1) + ". " + names.get(idx)
                 + (live ? "   \u25cf LIVE" : ""));
         boolean playing = false;
         try { playing = mp.isPlaying(); } catch (Exception ignored) { }
@@ -507,7 +517,11 @@ public class PlayerActivity extends Activity {
         topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setBackgroundColor(0xB3000000); // 70% black
+        // Near-opaque + software layer: translucent hardware
+        // layer over the video surface ghosted old title text
+        // over new when title/info height changed (Ahmed).
+        topBar.setBackgroundColor(0xE6000000);
+        topBar.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
         topBar.setPadding(Ui.dp(this, 6), Ui.dp(this, 5),
                 Ui.dp(this, 10), Ui.dp(this, 5));
         LinearLayout titleCol = new LinearLayout(this);
@@ -518,24 +532,36 @@ public class PlayerActivity extends Activity {
         title.setMaxLines(2);
         title.setEllipsize(null);
         title.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 8), Ui.dp(this, 3));
-        // Full details, each on its own line, smaller: one
-        // ellipsised line cut audio/resolution/start off (Ahmed
-        // photo: "… (Software) · 1…"). No single-line, no
-        // ellipsize, enough lines for every detail.
+        // Fewer lines (Ahmed): resolution + player + type share
+        // one line, decoders separate full lines below. No
+        // ellipsize, so decoder names stay readable.
         infoTv = Ui.text(this, "", 11, 0xFFC8CCD4, false);
         infoTv.setSingleLine(false);
-        infoTv.setMaxLines(6);
+        infoTv.setMaxLines(3);
         infoTv.setEllipsize(null);
         infoTv.setLineSpacing(0, 0.95f);
         infoTv.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 8), 0);
-        titleCol.addView(title);
+        // Start/response time + clock IN the first line (Ahmed):
+        // title row, both at its end, top-aligned with the
+        // title's first line. They used to sit below / vertically
+        // centred in the tall bar, floating mid-bar.
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.TOP);
+        titleRow.addView(title, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        startTv = Ui.text(this, "", 13, 0xFFC8CCD4, true);
+        startTv.setSingleLine(true);
+        startTv.setPadding(Ui.dp(this, 8), Ui.dp(this, 2), 0, 0);
+        titleRow.addView(startTv);
+        clockTv = Ui.text(this, "", 14, Ui.TXT, true);
+        clockTv.setSingleLine(true);
+        clockTv.setPadding(Ui.dp(this, 8), 0, Ui.dp(this, 12), 0);
+        titleRow.addView(clockTv);
+        titleCol.addView(titleRow);
         titleCol.addView(infoTv);
         topBar.addView(titleCol, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        clockTv = Ui.text(this, "", 14, Ui.TXT, false);
-        clockTv.setSingleLine(true);
-        clockTv.setPadding(Ui.dp(this, 4), 0, Ui.dp(this, 12), 0);
-        topBar.addView(clockTv);
         Button infoBtn = Ui.button(this, StartLogic.INFO_LABEL);
         infoBtn.setContentDescription("Stream info");
         infoBtn.setOnClickListener(v -> diagnostics());
@@ -567,8 +593,8 @@ public class PlayerActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.CENTER_HORIZONTAL | Gravity.TOP);
-        // Below the taller top bar (title + each detail own line).
-        slLp.topMargin = Ui.dp(this, 140);
+        // Below the top bar (title + 3 detail lines).
+        slLp.topMargin = Ui.dp(this, 112);
         seekLabel.setVisibility(View.GONE);
         root.addView(seekLabel, slLp);
 
@@ -882,10 +908,10 @@ public class PlayerActivity extends Activity {
         cleanSinceMs = System.currentTimeMillis();
         lastAdaptAt = 0; rebufferSinceMs = 0; inRebuffer = false;
         rebufferCount = 0;
-        // Quran MP3/AAC: platform audio first (FFmpeg is the flip
-        // rescue); IPTV keeps the decoder setting (AC3/DTS need it).
+        // Platform audio first, FFmpeg fallback for AC3/DTS the
+        // platform cannot decode; FFmpeg-first only if picked.
         swAudio = StartLogic.swAudioFor(quran,
-                store.setting("decoder", "Software (FFmpeg audio)"));
+                store.setting("decoder", StartLogic.DECODER_AUTO));
         fill = AspectLogic.isFill(
                 Learn.learnedAspect(store, keys.get(idx)),
                 store.setting("aspect", AspectLogic.DEFAULT));
@@ -897,6 +923,7 @@ public class PlayerActivity extends Activity {
         curTextLang = parts.length > 1 && parts[1].length() > 0
                 ? parts[1] : store.setting("text_lang", "ar");
         pendingSeekMs = live ? 0 : store.resume(keys.get(idx));
+        updateInfoLine(); // clear last item's start time at once
     }
 
     /** Manual restart (Retry / player switch / list type /
@@ -910,7 +937,7 @@ public class PlayerActivity extends Activity {
         safePlayer = false;
         silentFlipDone = false;
         swAudio = StartLogic.swAudioFor(quran,
-                store.setting("decoder", "Software (FFmpeg audio)"));
+                store.setting("decoder", StartLogic.DECODER_AUTO));
     }
 
     private String engineKey() {
@@ -933,7 +960,7 @@ public class PlayerActivity extends Activity {
         }
         resetOpenState(i);
         engine = chooseEngine();
-        title.setText((idx + 1) + ". " + names.get(idx));
+        setPlayerTitle((idx + 1) + ". " + names.get(idx));
         msg.setText("Loading…");
         updateEngineBtn();
         updateSeekRow();
@@ -962,6 +989,7 @@ public class PlayerActivity extends Activity {
         videoDecoderSuspect = false;
         videoDecoder = ""; // never show last attempt's decoder (stale OMX line)
         audioDecoder = "";
+        droppedFramesTotal = 0; lastDroppedNoteAt = 0;
         videoW = videoH = 0;
         if (Learn.ENGINE_BUILTIN.equals(engine)) {
             if (player != null) {
@@ -1114,11 +1142,11 @@ public class PlayerActivity extends Activity {
         long ms = (System.nanoTime() - zapAt) / 1_000_000;
         readyMs = ms;
         msg.setText("");
-        // Title = name only. Engine/decoder/start live in the
-        // info line below; repeating them here showed the same
-        // "Media3 / started in 2.8s" twice (Ahmed photo).
-        title.setText((idx + 1) + ". " + names.get(idx)
+        // Title = name only; start/response sits beside the
+        // clock on the same first line, details below.
+        setPlayerTitle((idx + 1) + ". " + names.get(idx)
                 + (live ? "   \u25cf LIVE" : ""));
+        updateInfoLine();
         applyQualityCushion(); // bitrate known by ready
         // Form/UA are learned in onFirstFrame(), not here: ready with
         // a black screen must not be remembered as the winning combo.
@@ -1164,13 +1192,19 @@ public class PlayerActivity extends Activity {
                 rebufferSinceMs = System.currentTimeMillis();
                 rebufferCount++;
                 cleanSinceMs = rebufferSinceMs;
-                // No grow here AND on exit: that double-grew
-                // 12s -> ~30s in one rebuffer. Grow once, on
-                // exit, sized by how long it actually lasted.
+                // Grow NOW, in place: growing only on exit left
+                // the loader capped at the old cushion during
+                // the whole episode, resuming with the cushion
+                // that just failed (buffering loop). Exit adds
+                // a second grow only if it lasted >3s.
+                cushionMs = StartLogic.growCushionOnRebufferEntry(cushionMs);
+                cushionGrown = true;
+                applyCushion(true);
             } else if (state == Player.STATE_READY && inRebuffer) {
                 inRebuffer = false;
                 long dur = System.currentTimeMillis() - rebufferSinceMs;
-                cushionMs = StartLogic.growCushionOnRebuffer(cushionMs, dur);
+                if (dur > 3000)
+                    cushionMs = StartLogic.growCushionOnRebuffer(cushionMs, dur);
                 cushionGrown = true;
                 applyCushion(true);
                 cleanSinceMs = System.currentTimeMillis();
@@ -1247,6 +1281,21 @@ public class PlayerActivity extends Activity {
                                                         long initMs, long totalMs) {
             audioDecoder = name;
             updateInfoLine();
+        }
+        @Override public void onDroppedVideoFrames(EventTime t,
+                int droppedFrames, long elapsedMs) {
+            // Smoothness evidence for Ahmed's diagnostic photo:
+            // dropped frames = pacing/decoder trouble, distinct
+            // from buffering. Throttled, counts only.
+            droppedFramesTotal += droppedFrames;
+            long now = System.currentTimeMillis();
+            if (now - lastDroppedNoteAt > 30000) {
+                lastDroppedNoteAt = now;
+                BugReport.note("dropped frames total="
+                        + droppedFramesTotal + " vdec=" + videoDecoder
+                        + " adec=" + audioDecoder + " " + videoW
+                        + "x" + videoH + " live=" + live);
+            }
         }
     };
 
@@ -1345,13 +1394,9 @@ public class PlayerActivity extends Activity {
                         Ui.videoDecoderSelector(videoSwFallback));
         loadControl = null;
         int[] safeD = StartLogic.adaptiveDurationsMs(cushionMs, live, quran);
-        DefaultExtractorsFactory safeExtractors =
-                new DefaultExtractorsFactory()
-                .setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
-                        | DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS);
-        if (StartLogic.disableMatroskaCues(live, false, pendingSeekMs))
-            safeExtractors.setMatroskaExtractorFlags(
-                    MatroskaExtractor.FLAG_DISABLE_SEEK_FOR_CUES);
+        DefaultExtractorsFactory safeExtractors = Ui.media3Extractors(
+                StartLogic.disableMatroskaCues(live, false,
+                        pendingSeekMs));
         player = new ExoPlayer.Builder(this, renderers)
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(this, safeExtractors)
                         .setDataSourceFactory(http)
@@ -1393,7 +1438,8 @@ public class PlayerActivity extends Activity {
                 .setTransferListener(bandwidthMeter.getTransferListener());
         // PCM tap for silent-audio detection: count decoded bytes + peak.
         // Encoded passthrough buffers carry no peak; those are bytes-only.
-        TeeAudioProcessor tee = new TeeAudioProcessor(new TeeAudioProcessor.AudioBufferSink() {
+        TeeAudioProcessor.AudioBufferSink probeSink =
+                new TeeAudioProcessor.AudioBufferSink() {
             @Override public void flush(int sampleRate, int channelCount, int encoding) {
                 probeEncoding = encoding;
             }
@@ -1401,6 +1447,10 @@ public class PlayerActivity extends Activity {
                 ByteBuffer b = buf.duplicate();
                 int n = b.remaining();
                 probeBytes += n;
+                // Peak already proven: stop scanning every audio
+                // buffer on the renderer thread (weak-box CPU is
+                // frame pacing). Peak is monotonic per attempt.
+                if (probePeak >= 32) return;
                 int scanned = 0;
                 if (probeEncoding == android.media.AudioFormat.ENCODING_PCM_16BIT) {
                     while (b.remaining() >= 2 && scanned++ < 4096) {
@@ -1416,42 +1466,14 @@ public class PlayerActivity extends Activity {
                     probePeak = 32768; // encoded data flowing; peak unknowable
                 }
             }
-        });
-        DefaultRenderersFactory renderers = new DefaultRenderersFactory(this) {
-            @Override protected androidx.media3.exoplayer.audio.AudioSink buildAudioSink(
-                    android.content.Context ctx, boolean floatOut, boolean playbackParams) {
-                androidx.media3.exoplayer.audio.DefaultAudioSink.Builder b =
-                        new androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(ctx)
-                                .setEnableFloatOutput(floatOut)
-                                .setEnableAudioTrackPlaybackParams(playbackParams)
-                                .setAudioProcessors(new AudioProcessor[]{tee});
-                if (store.settingBool("passthrough", false)) {
-                    // User explicitly wants AC3/E-AC3/DTS passthrough to TV/AVR.
-                    b.setAudioCapabilities(new androidx.media3.exoplayer.audio.AudioCapabilities(
-                            new int[]{android.media.AudioFormat.ENCODING_AC3,
-                                    android.media.AudioFormat.ENCODING_E_AC3,
-                                    android.media.AudioFormat.ENCODING_DTS,
-                                    android.media.AudioFormat.ENCODING_DTS_HD,
-                                    android.media.AudioFormat.ENCODING_PCM_16BIT}, 8));
-                } else {
-                    // Auto: force AC3/E-AC3/DTS/TrueHD to decoded PCM
-                    // (FFmpeg/platform). Passthrough played silent on
-                    // real boxes; PCM also feeds the silent probe.
-                    b.setAudioCapabilities(new androidx.media3.exoplayer.audio.AudioCapabilities(
-                            new int[]{android.media.AudioFormat.ENCODING_PCM_16BIT}, 8));
-                }
-                return b.build();
-            }
         };
-        // Decoder choice: Software = FFmpeg audio preferred (fixes silent
-        // AC3/DTS channels); Hardware = platform decoder preferred,
-        // software only as fallback. Video is hardware either way.
-        renderers.setExtensionRendererMode(swAudio
-                        ? DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
-                        : DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
-                .setEnableDecoderFallback(true)
-                .setMediaCodecSelector(
-                        Ui.videoDecoderSelector(videoSwFallback));
+        // Same renderers/sink preview builds (Ui.media3Renderers):
+        // one player setup, whichever side built it. Decoder
+        // choice: Software = FFmpeg audio preferred (fixes silent
+        // AC3/DTS); Hardware = platform preferred, FFmpeg fallback.
+        DefaultRenderersFactory renderers = Ui.media3Renderers(this,
+                swAudio, videoSwFallback,
+                store.settingBool("passthrough", false), probeSink);
         DefaultTrackSelector tracks = new DefaultTrackSelector(this);
         tracks.setParameters(tracks.buildUponParameters()
                 .setPreferredAudioLanguage(curAudioLang)
@@ -1460,7 +1482,7 @@ public class PlayerActivity extends Activity {
                 .setTunnelingEnabled(StartLogic.tunnelingAllowed(
                         store.settingBool("tunneling", false),
                         StartLogic.effectiveSpeed(speed,
-                                runtimeSpeedReset))));
+                                runtimeSpeedReset), swAudio)));
         int capH = StartLogic.videoCapHeight(
                 getResources().getDisplayMetrics().widthPixels,
                 getResources().getDisplayMetrics().heightPixels);
@@ -1481,9 +1503,6 @@ public class PlayerActivity extends Activity {
         // No-Range safe mode: Matroska must not seek for cues (that needs
         // HTTP Range); Media3 1.4.1 exposes no chunkless-preparation
         // switch, so cue-seek-off + retry is the safe mode.
-        DefaultExtractorsFactory extractors = new DefaultExtractorsFactory()
-                .setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
-                        | DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS);
         // VOD MKV from 0: cues usually sit at the END of the
         // file, so reading them before the first frame costs
         // extra range round-trips (2.8s starts). Start without
@@ -1491,8 +1510,9 @@ public class PlayerActivity extends Activity {
         // HTTP runtime-checked the full player while the plain
         // retry from 0 played (Ahmed video 2026-12-16).
         // No-Range hosts cannot read cues regardless.
-        if (StartLogic.disableMatroskaCues(live, noRange, pendingSeekMs))
-            extractors.setMatroskaExtractorFlags(MatroskaExtractor.FLAG_DISABLE_SEEK_FOR_CUES);
+        DefaultExtractorsFactory extractors = Ui.media3Extractors(
+                StartLogic.disableMatroskaCues(live, noRange,
+                        pendingSeekMs));
         player = new ExoPlayer.Builder(this, renderers)
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(this, extractors)
                         .setDataSourceFactory(http)
@@ -1512,19 +1532,10 @@ public class PlayerActivity extends Activity {
 
     private void applyTrackPrefs() {
         if (safePlayer) return; // plain player stays plain
-        if (player == null || !(player.getTrackSelector() instanceof DefaultTrackSelector))
-            return;
-        DefaultTrackSelector ts = (DefaultTrackSelector) player.getTrackSelector();
-        DefaultTrackSelector.Parameters.Builder b = ts.buildUponParameters();
-        b.clearOverridesOfType(C.TRACK_TYPE_AUDIO);
-        b.clearOverridesOfType(C.TRACK_TYPE_TEXT);
-        b.setPreferredAudioLanguage(curAudioLang);
-        b.setPreferredTextLanguage("off".equals(curTextLang) ? null : curTextLang);
-        b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, "off".equals(curTextLang));
-        b.setTunnelingEnabled(StartLogic.tunnelingAllowed(
+        Ui.applyMedia3TrackPrefs(player, curAudioLang, curTextLang,
                 store.settingBool("tunneling", false),
-                StartLogic.effectiveSpeed(speed, runtimeSpeedReset)));
-        ts.setParameters(b);
+                StartLogic.effectiveSpeed(speed, runtimeSpeedReset),
+                swAudio);
     }
 
     /** Speed change must re-gate tunneling in place (no rebuild,
@@ -1540,7 +1551,7 @@ public class PlayerActivity extends Activity {
                 .setTunnelingEnabled(StartLogic.tunnelingAllowed(
                         store.settingBool("tunneling", false),
                         StartLogic.effectiveSpeed(speed,
-                                runtimeSpeedReset))));
+                                runtimeSpeedReset), swAudio)));
     }
 
     /** Warn honestly when a stream has audio the box cannot decode. */
@@ -1616,6 +1627,15 @@ public class PlayerActivity extends Activity {
                 checkBuiltInAudio();
                 refreshBuiltInDecoders();
             } else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) {
+                if (!mpBuffering && readyOnce && !userPaused) {
+                    // Built-in buffer is platform-owned, but the
+                    // learned cushion is ours: grow+remember it
+                    // so Media3/preview on this channel start
+                    // with the bigger cushion this channel needs.
+                    cushionMs = StartLogic.growCushionOnRebufferEntry(cushionMs);
+                    cushionGrown = true;
+                    applyCushion(true);
+                }
                 mpBuffering = true;
                 if (readyOnce) msg.setText("Buffering…");
             } else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_END) {
@@ -2220,7 +2240,12 @@ public class PlayerActivity extends Activity {
         // Silent audio (Media3 PCM probe only; adopted preview players
         // and Built-in have no tap and are exempt).
         if (Learn.ENGINE_MEDIA3.equals(engine) && probeInstalled
-                && audioTrackSelected()) {
+                && audioTrackSelected()
+                && StartLogic.silentProbeApplicable(
+                        store.settingBool("tunneling", false),
+                        StartLogic.effectiveSpeed(speed,
+                                runtimeSpeedReset), swAudio,
+                        audioDecoder)) {
             long sinceReady = now - readyAt;
             if (sinceReady > 4000 && probeBytes == 0 && advancingMs > 3000) {
                 ladder("silent audio (no decoded sound)", KIND_SILENT);
@@ -2410,8 +2435,9 @@ public class PlayerActivity extends Activity {
         return String.format(Locale.US, "Speed: %.2fx", speed);
     }
 
-    /** Speed opens a small transparent list (Ahmed): values
-     *  only (0.50x...), no redundant "Speed:" labels/title. */
+    /** Speed opens a small semi-dark list (Ahmed 2026-12-16:
+     *  smaller, NOT 100% transparent): values only (0.50x...),
+     *  no redundant "Speed:" labels/title/radio circles. */
     private void speedDialog() {
         String[] labels = new String[StartLogic.SPEEDS.length];
         for (int i = 0; i < labels.length; i++)
@@ -2428,42 +2454,63 @@ public class PlayerActivity extends Activity {
                     setSpeedNow();
                     showBar(); // label shows speed; toast overlapped controls
                 }));
-        // Compact + translucent over the picture. Post so this
-        // wins over Ui.styleDialog's queued row restyle.
+        // Compact + semi-dark over the picture (Ahmed photo:
+        // panel painted nothing, rows/radio circles huge).
+        // Run now AND post: post wins over Ui.styleDialog's
+        // queued row restyle, now covers rows already bound.
+        // Semi-dark paints on the LIST itself too, so it shows
+        // even if the window background does not repaint.
         android.widget.ListView lv = d.getListView();
-        if (lv != null) lv.post(() -> {
+        if (lv != null) {
+            Runnable compact = () -> {
             try {
+                int panel = android.graphics.Color
+                        .argb(235, 18, 20, 25);
                 android.view.Window win = d.getWindow();
                 if (win != null) {
-                    win.setDimAmount(0.15f);
+                    win.setDimAmount(0.35f);
                     win.setBackgroundDrawable(Ui.round(this,
-                            android.graphics.Color.argb(175, 20, 22, 27),
-                            Ui.LINE, 14));
-                    win.setLayout(Ui.dp(this, 190),
+                            panel, Ui.LINE, 12));
+                    win.setLayout(Ui.dp(this, 148),
                             android.view.ViewGroup.LayoutParams
                                     .WRAP_CONTENT);
                     clearPanelBg(win.getDecorView());
+                    win.getDecorView().invalidate();
                 }
-                lv.setBackgroundColor(0);
-                lv.setCacheColorHint(0);
+                lv.setBackground(Ui.round(this, panel,
+                        Ui.LINE, 12));
+                lv.setCacheColorHint(panel);
                 lv.setDivider(new android.graphics.drawable
                         .ColorDrawable(android.graphics.Color
-                                .argb(70, 255, 255, 255)));
-                lv.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 4));
+                                .argb(50, 255, 255, 255)));
+                lv.setDividerHeight(Math.max(1, Ui.dp(this, 1)));
+                lv.setPadding(Ui.dp(this, 4), Ui.dp(this, 4),
+                        Ui.dp(this, 4), Ui.dp(this, 4));
                 for (int i = 0; i < lv.getChildCount(); i++) {
                     android.view.View row = lv.getChildAt(i);
                     if (row instanceof android.widget.TextView) {
                         android.widget.TextView t =
                                 (android.widget.TextView) row;
-                        t.setTextSize(14);
+                        t.setTextSize(13);
                         t.setGravity(android.view.Gravity.CENTER);
-                        t.setMinHeight(Ui.dp(this, 38));
-                        t.setPadding(Ui.dp(this, 12), Ui.dp(this, 4),
-                                Ui.dp(this, 12), Ui.dp(this, 4));
+                        t.setMinHeight(Ui.dp(this, 32));
+                        t.setPadding(Ui.dp(this, 8), Ui.dp(this, 2),
+                                Ui.dp(this, 8), Ui.dp(this, 2));
+                        // No big radio circles: checked row's
+                        // accent fill already shows the speed.
+                        if (t instanceof android.widget
+                                .CheckedTextView)
+                            ((android.widget.CheckedTextView) t)
+                                    .setCheckMarkDrawable(
+                                            (android.graphics.drawable
+                                                    .Drawable) null);
                     }
                 }
             } catch (Exception ignored) { }
-        });
+            };
+            compact.run();
+            lv.post(compact);
+        }
     }
 
     /** Platform dialog panels are opaque; clear them so only the
@@ -2546,11 +2593,22 @@ public class PlayerActivity extends Activity {
         updateInfoLine();
     }
 
+    /** Title set-if-changed + full bar repaint: repeated
+     *  setText with height changes over the video surface
+     *  left ghost/overlapping old title text (Ahmed). */
+    private void setPlayerTitle(String t) {
+        if (title == null) return;
+        if (!t.equals(title.getText().toString())) title.setText(t);
+        if (topBar != null) {
+            topBar.requestLayout();
+            topBar.invalidate();
+        }
+    }
+
     private void updateInfoLine() {
         if (infoTv == null) return;
-        // Ahmed: full details, EACH on its own line, visible.
-        // Player, video decoder + hardware/software, audio
-        // decoder + hardware/software, resolution, type, start.
+        // Ahmed: start/response + clock first line; resolution
+        // + player + type one line; decoders separate full.
         String audio = "";
         if (audioDecoder.length() > 0 || audioMime.length() > 0) {
             StringBuilder a = new StringBuilder();
@@ -2562,18 +2620,37 @@ public class PlayerActivity extends Activity {
             }
             audio = a.toString();
         }
-        infoTv.setText(StartLogic.playerInfoLines(engine,
+        String info = StartLogic.playerInfoLines(engine,
                 !quran && videoDecoder.length() > 0
                         ? StartLogic.decoderLabel(videoDecoder) : "",
                 audio,
                 videoW > 0 && videoH > 0
                         ? videoW + "x" + videoH : "",
                 quran ? (live ? "Quran radio" : "Quran")
-                        : live ? "Live" : "Video",
-                readyMs >= 0
-                        ? StartLogic.formatSeconds(readyMs) : ""));
-        if (clockTv != null) clockTv.setText(new java.text.SimpleDateFormat(
-                "HH:mm", Locale.US).format(new java.util.Date()));
+                        : live ? "Live" : "Video");
+        boolean changed = false;
+        if (!info.equals(infoTv.getText().toString())) {
+            infoTv.setText(info);
+            changed = true;
+        }
+        if (startTv != null) {
+            String start = StartLogic.startLabel(readyMs >= 0
+                    ? StartLogic.formatSeconds(readyMs) : "");
+            if (!start.equals(startTv.getText().toString())) {
+                startTv.setText(start);
+                changed = true;
+            }
+        }
+        if (changed && topBar != null) {
+            topBar.requestLayout();
+            topBar.invalidate();
+        }
+        if (clockTv != null) {
+            String clock = new java.text.SimpleDateFormat(
+                    "HH:mm", Locale.US).format(new java.util.Date());
+            if (!clock.equals(clockTv.getText().toString()))
+                clockTv.setText(clock);
+        }
     }
 
     /** The ONLY engine switch: user tap (Player menu or the
@@ -3095,7 +3172,42 @@ public class PlayerActivity extends Activity {
                 new java.util.ArrayList<>(); // acctId|rawCat, null=All
         catLabels.add("All  ·  " + names.size());
         catIds.add(null);
+        // Episodes (kind 3): the left pane is SEASONS, not
+        // catalogue categories. Episodes are not in the
+        // catalogue category load below (kind <= 2), so the
+        // pane stayed on "All" alone (Ahmed photo). Season
+        // comes from cats ("Season N", set by MainActivity
+        // from the panel season key) or the title SxxExx.
+        final boolean episodes = kind == 3;
+        final int[] selSeason = {-1}; // -1 = All
+        if (episodes) {
+            java.util.TreeMap<Integer, Integer> seasonCounts =
+                    new java.util.TreeMap<>();
+            for (int i = 0; i < names.size(); i++) {
+                int sn = NameLogic.seasonOf(names.get(i),
+                        i < dCats.size() ? dCats.get(i) : "");
+                if (sn > 0) seasonCounts.put(sn,
+                        seasonCounts.containsKey(sn)
+                                ? seasonCounts.get(sn) + 1 : 1);
+            }
+            for (java.util.Map.Entry<Integer, Integer> e
+                    : seasonCounts.entrySet()) {
+                catLabels.add("Season " + e.getKey()
+                        + "  ·  " + e.getValue());
+                catIds.add("season:" + e.getKey());
+            }
+        }
         final String[] selCatId = {null};
+        if (episodes && idx >= 0 && idx < names.size()) {
+            // Open on the playing episode's season, like the
+            // seasons screen; All stays one pick away.
+            int cur = NameLogic.seasonOf(names.get(idx),
+                    idx < dCats.size() ? dCats.get(idx) : "");
+            if (cur > 0 && catIds.contains("season:" + cur)) {
+                selSeason[0] = cur;
+                selCatId[0] = "season:" + cur;
+            }
+        }
         final boolean[] selIsCurrentCat = {false};
         final java.util.List<Integer> catShown =
                 new java.util.ArrayList<>();
@@ -3112,7 +3224,8 @@ public class PlayerActivity extends Activity {
         searchRow.setOrientation(LinearLayout.HORIZONTAL);
         searchRow.setGravity(Gravity.CENTER_VERTICAL);
         android.widget.EditText catSearch =
-                Ui.field(this, "Search categories", false);
+                Ui.field(this, episodes ? "Search seasons"
+                        : "Search categories", false);
         searchRow.addView(catSearch, new LinearLayout.LayoutParams(
                 0, Ui.dp(this, 42), 1f));
         android.widget.EditText search =
@@ -3196,7 +3309,22 @@ public class PlayerActivity extends Activity {
                                 child.getTop()
                                         - catList.getPaddingTop());
                 }
+                if (id != null && id.startsWith("season:")) {
+                    // Filter only: d* stay the full episode
+                    // list, shown indices stay original, so
+                    // zap and Next/Prev still cross seasons.
+                    try {
+                        selSeason[0] = Integer.parseInt(
+                                id.substring(7));
+                    } catch (Exception ignored) {
+                        selSeason[0] = -1;
+                    }
+                    dIsCurrent[0] = true;
+                    rebuildCats[0].run(); rebuildChans[0].run();
+                    return;
+                }
                 if (id == null) { // All = the list we came from
+                    selSeason[0] = -1;
                     dUrls.clear(); dUrls.addAll(urls);
                     dNames.clear(); dNames.addAll(names);
                     dKeys.clear(); dKeys.addAll(keys);
@@ -3397,6 +3525,10 @@ public class PlayerActivity extends Activity {
                     search.getText().toString().trim());
             shown.clear();
             for (int i = 0; i < dNames.size(); i++) {
+                if (selSeason[0] > 0 && NameLogic.seasonOf(
+                        dNames.get(i), i < dCats.size()
+                                ? dCats.get(i) : "")
+                        != selSeason[0]) continue;
                 if (!q.isEmpty() && !SearchIndex.normalize(
                         dNames.get(i)).contains(q)) continue;
                 shown.add(i);
@@ -3441,6 +3573,10 @@ public class PlayerActivity extends Activity {
             int cur = shown.indexOf(idx);
             chanList.setSelectionFromTop(Math.max(0, cur), 0);
             chanList.requestFocus();
+            int catAt = catShown.indexOf(
+                    catIds.indexOf(selCatId[0]));
+            if (catAt > 0)
+                catList.setSelectionFromTop(catAt, 0);
         });
 
         // All categories from the catalogue (not just the current
@@ -3654,14 +3790,30 @@ public class PlayerActivity extends Activity {
             }
             if (fps <= 0) return;
             android.view.Display display = getWindowManager().getDefaultDisplay();
+            android.view.Display.Mode cur = display.getMode();
+            // Current mode already paces evenly: never switch
+            // (a mode switch mid-play itself judders/blanks).
+            if (StartLogic.refreshRateMatches(fps,
+                    cur.getRefreshRate())
+                    && Math.abs(cur.getRefreshRate() - 60f) <= 10f)
+                return;
+            // Same resolution, integer-multiple rate nearest 60.
+            // The old widest-mode pick could up-switch FHD to a
+            // 2160p mode and make the weak composer scale every
+            // frame: Media3 not smooth, Built-in (no AFR) smooth.
             android.view.Display.Mode best = null;
+            int bestScore = Integer.MAX_VALUE;
             for (android.view.Display.Mode m : display.getSupportedModes()) {
-                float r = m.getRefreshRate();
-                boolean match = Math.abs(r - fps) < 1.5f || Math.abs(r - fps * 2) < 1.5f;
-                if (match && (best == null || m.getPhysicalWidth() > best.getPhysicalWidth()))
+                int score = StartLogic.refreshModeScore(fps,
+                        m.getRefreshRate(), m.getPhysicalWidth(),
+                        m.getPhysicalHeight(), cur.getPhysicalWidth(),
+                        cur.getPhysicalHeight());
+                if (score >= 0 && score < bestScore) {
+                    bestScore = score;
                     best = m;
+                }
             }
-            if (best != null && best.getModeId() != display.getMode().getModeId()) {
+            if (best != null && best.getModeId() != cur.getModeId()) {
                 WindowManager.LayoutParams lp = getWindow().getAttributes();
                 lp.preferredDisplayModeId = best.getModeId();
                 getWindow().setAttributes(lp);
@@ -3818,8 +3970,9 @@ public class PlayerActivity extends Activity {
             sb.append("Audio decoder: ")
                     .append(StartLogic.decoderLabel(audioDecoder))
                     .append(" (").append(swAudio
-                            ? "software/FFmpeg preferred"
-                            : "hardware preferred").append(")\n");
+                            ? "FFmpeg first"
+                            : "hardware first, FFmpeg fallback")
+                    .append(")\n");
             sb.append("Audio probe: ").append(probeInstalled
                     ? probeBytes + " bytes, peak " + probePeak
                     : "not installed").append("\n");
@@ -4195,6 +4348,11 @@ public class PlayerActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        // Fullscreen playing: background catalogue refresh +
+        // posters yield bandwidth/CPU to the stream (8-server
+        // parallel refresh during playback = buffering).
+        Learn.setPlaybackActive(true);
+        Posters.setPlaybackPaused(true);
         readyAt = startAt = lastAdvanceAt = System.currentTimeMillis();
         lastPos = -1;
         if (externalReturn) {
@@ -4227,7 +4385,11 @@ public class PlayerActivity extends Activity {
 
     @Override protected void onPause() {
         super.onPause();
-        if (!isInPictureInPictureMode()) resumed = false;
+        if (!isInPictureInPictureMode()) {
+            resumed = false;
+            Learn.setPlaybackActive(false);
+            Posters.setPlaybackPaused(false);
+        }
         savePos();
         // Single player (Ahmed): Back hands the running live
         // player back to the preview instead of releasing it
@@ -4247,12 +4409,17 @@ public class PlayerActivity extends Activity {
                 player.clearVideoSurfaceView(surface);
             } catch (Exception ignored) { }
             Learn.handOver(player, loadControl,
-                    keys.get(idx), currentUrl(), videoSwFallback);
+                    keys.get(idx), currentUrl(), videoSwFallback,
+                    swAudio);
             player = null;
             loadControl = null;
         } else if (isFinishing() && live && !quran && mp != null
                 && Learn.ENGINE_BUILTIN.equals(engine)
-                && readyOnce && !gaveUp) {
+                && !gaveUp) {
+            // readyOnce NOT required: Back while still preparing
+            // hands the same player/connection to preview (its
+            // listeners + timeout take over) instead of releasing
+            // and reopening beside the dying connection.
             // Built-in hand-back: preview adopts the same player /
             // connection instead of reopening the stream.
             try { mp.setOnPreparedListener(null); } catch (Exception ignored) { }

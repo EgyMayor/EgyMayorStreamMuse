@@ -388,25 +388,31 @@ public final class LogicTest {
         int[] preview = StartLogic.previewBufferDurationsMs();
         int[] vodAuto = StartLogic.bufferDurationsMs("Auto", false, false);
         check("live first frame fast at any cushion (automatic)",
-                liveSmall[2] == 400 && liveAuto[2] == 400
-                && liveLarge[2] == 400 && preview[2] == 250
-                && StartLogic.adaptiveDurationsMs(45000, true, false)[2] == 400);
+                liveSmall[2] == 600 && liveAuto[2] == 600
+                && liveLarge[2] == 600 && preview[2] == 400
+                && StartLogic.adaptiveDurationsMs(45000, true, false)[2] == 600);
         check("live cushion steady min==max behind picture",
                 liveSmall[0] == liveSmall[1] && liveSmall[0] == 8000
                 && liveAuto[0] == liveAuto[1] && liveAuto[0] == 12000
                 && liveLarge[0] == liveLarge[1] && liveLarge[0] == 30000
                 && preview[0] == preview[1]);
         check("rebuffer resume breaks loop, capped, grows with cushion",
-                liveSmall[3] == 1000 && liveAuto[3] == 1200
-                && liveLarge[3] == 2500
-                && StartLogic.rebufferMs(45000) == 2500
-                && StartLogic.rebufferMs(6000) == 1000
-                && preview[3] == 800);
+                liveSmall[3] == 2000 && liveAuto[3] == 2000
+                && liveLarge[3] == 4000
+                && StartLogic.rebufferMs(45000) == 4000
+                && StartLogic.rebufferMs(6000) == 2000
+                && preview[3] == 1500);
         check("byte ceiling guard grows with cushion/bitrate, capped",
                 StartLogic.targetBufferBytesFor(6000, 8000000, true)
                         < StartLogic.targetBufferBytesFor(30000, 8000000, true)
                 && StartLogic.targetBufferBytesFor(45000, 100000000, true)
-                        == 64 * 1024 * 1024
+                        == 96 * 1024 * 1024
+                && StartLogic.targetBufferBytesFor(20000, 0, true)
+                        > 60 * 1024 * 1024
+                && StartLogic.assumedBitrateForCushionMs(20000)
+                        == 25000000L
+                && StartLogic.targetBufferBytesFor(20000, 25000000, false)
+                        > 48 * 1024 * 1024
                 && StartLogic.targetBufferBytesFor(6000, 1000000, true)
                         == 12 * 1024 * 1024
                 && StartLogic.targetBufferBytesFor(12000, 0, false, true)
@@ -414,7 +420,7 @@ public final class LogicTest {
                 && StartLogic.targetBufferBytesFor(12000, 0, false)
                         == 48 * 1024 * 1024);
         check("vod startup fast, cushion behind picture",
-                vodAuto[2] == 250 && vodAuto[1] == 24000 && vodAuto[3] == 1500);
+                vodAuto[2] == 500 && vodAuto[1] == 24000 && vodAuto[3] == 2500);
         check("cushion initial: channel > account > legacy seed, clamped",
                 StartLogic.initialCushionMs(20000, 9000, "Large") == 20000
                 && StartLogic.initialCushionMs(0, 9000, "Large") == 9000
@@ -428,7 +434,9 @@ public final class LogicTest {
                 StartLogic.growCushionOnStall(12000) == 20000
                 && StartLogic.growCushionOnStall(45000) == 30000
                 && StartLogic.growCushionOnRebuffer(12000, 1000) == 16000
-                && StartLogic.growCushionOnRebuffer(12000, 5000) == 19000);
+                && StartLogic.growCushionOnRebuffer(12000, 5000) == 19000
+                && StartLogic.growCushionOnRebufferEntry(12000) == 16000
+                && StartLogic.growCushionOnRebufferEntry(45000) == 30000);
         check("clean shrink only after long clean + plenty ahead",
                 StartLogic.shrinkCushionOnClean(20000, 60000, 16000) == 18000
                 && StartLogic.shrinkCushionOnClean(20000, 30000, 16000) == 20000
@@ -444,7 +452,7 @@ public final class LogicTest {
                 StartLogic.cushionAfterStart(12000, 1500) == 15400
                 && StartLogic.cushionAfterStart(12000, 500) == 12000
                 && StartLogic.adaptiveDurationsMs(
-                        StartLogic.cushionAfterStart(12000, 1500), true, false)[2] == 400);
+                        StartLogic.cushionAfterStart(12000, 1500), true, false)[2] == 600);
         check("account cushion EMA smooths one bad channel",
                 StartLogic.emaCushionMs(0, 20000) == 20000
                 && StartLogic.emaCushionMs(12000, 20000) == 14000);
@@ -455,8 +463,15 @@ public final class LogicTest {
                 && !StartLogic.shouldStartPlaybackMs(300, true, 80, 600)
                 && StartLogic.shouldContinueLoadingMs(100, 12000, 0, 1000, false, 80, 600)
                 && !StartLogic.shouldContinueLoadingMs(12000, 12000, 0, 1000, false, 80, 600)
-                && !StartLogic.shouldContinueLoadingMs(5000, 12000, 2000, 1000, false, 80, 600)
+                && !StartLogic.shouldContinueLoadingMs(7000, 12000, 2000, 1000, false, 80, 600)
+                && StartLogic.shouldContinueLoadingMs(5000, 12000, 999999, 1000, false, 80, 600)
                 && StartLogic.shouldContinueLoadingMs(50, 12000, 999999, 1000, false, 80, 600));
+        check("preview stall watchdog after first frame",
+                StartLogic.previewStalled(true, true, 10001, false)
+                && !StartLogic.previewStalled(true, true, 9000, false)
+                && StartLogic.previewStalled(true, true, 8001, true)
+                && !StartLogic.previewStalled(false, true, 99999, false)
+                && !StartLogic.previewStalled(true, false, 99999, false));
         check("quality cushion SD8 HD12 FHD15 4K20, grown kept",
                 StartLogic.cushionForHeight(480) == 8000
                 && StartLogic.cushionForHeight(720) == 12000
@@ -497,14 +512,15 @@ public final class LogicTest {
         check("tier durations live/VOD/preview, fast start all",
                 StartLogic.adaptiveDurationsMs(8000, true, false)[0] == 8000
                 && StartLogic.adaptiveDurationsMs(20000, true, false)[0] == 20000
-                && StartLogic.adaptiveDurationsMs(20000, true, false)[2] == 400
-                && StartLogic.adaptiveDurationsMs(20000, true, false)[3] == 2000
+                && StartLogic.adaptiveDurationsMs(20000, true, false)[2] == 600
+                && StartLogic.adaptiveDurationsMs(20000, true, false)[3] == 3333
                 && StartLogic.adaptiveDurationsMs(8000, false, false)[0] == 8000
                 && StartLogic.adaptiveDurationsMs(8000, false, false)[1] == 16000
                 && StartLogic.adaptiveDurationsMs(20000, false, false)[1] == 40000
-                && StartLogic.adaptiveDurationsMs(20000, false, false)[2] == 250
+                && StartLogic.adaptiveDurationsMs(20000, false, false)[2] == 500
                 && StartLogic.previewBufferDurationsMs(20000)[0] == 20000
-                && StartLogic.previewBufferDurationsMs(20000)[2] == 250);
+                && StartLogic.previewBufferDurationsMs(20000)[2] == 400
+                && StartLogic.previewBufferDurationsMs(20000)[3] == 1500);
         check("shrink/network never below quality tier floor",
                 StartLogic.shrinkCushionOnClean(20000, 60000, 16000,
                         20000) == 20000
@@ -517,13 +533,13 @@ public final class LogicTest {
                         false) == StartLogic.EDGE_NONE
                 && StartLogic.liveEdgeAction(true, false, 2001, 0, true,
                         false) == StartLogic.EDGE_SEEK);
-        check("live edge close with gentle catch-up",
+        check("live edge close, no speed stretch (frame pacing)",
                 StartLogic.liveOffsetMs()[0] == 4000
                 && StartLogic.liveOffsetMs()[2] == 12000
                 && StartLogic.liveOffsetMs()[1] < StartLogic.liveOffsetMs()[0]
                 && StartLogic.liveOffsetMs()[2] > StartLogic.liveOffsetMs()[0]
-                && StartLogic.liveMinSpeed() < 1f
-                && StartLogic.liveMaxSpeed() > 1f);
+                && StartLogic.liveMinSpeed() == 1f
+                && StartLogic.liveMaxSpeed() == 1f);
         check("ABR cap by smaller display side, 4K TV uncapped",
                 StartLogic.videoCapHeight(2467, 1280) == 1080
                 && StartLogic.videoCapHeight(1280, 720) == 720
@@ -1167,10 +1183,17 @@ public final class LogicTest {
                 && StartLogic.runtimeRecoveryStep(true, true, false, false,
                         false, false)
                         == StartLogic.RUNTIME_GIVE_UP);
-        check("tunneling only at 1.00x, MKV cues kept for resume",
-                StartLogic.tunnelingAllowed(true, 1f)
-                && !StartLogic.tunnelingAllowed(true, 1.5f)
-                && !StartLogic.tunnelingAllowed(false, 1f)
+        check("tunneling only 1.00x platform audio, cues for resume",
+                StartLogic.tunnelingAllowed(true, 1f, false)
+                && !StartLogic.tunnelingAllowed(true, 1.5f, false)
+                && !StartLogic.tunnelingAllowed(false, 1f, false)
+                && !StartLogic.tunnelingAllowed(true, 1f, true)
+                && !StartLogic.silentProbeApplicable(true, 1f, false,
+                        "OMX.allwinner.audio.decoder.aac")
+                && StartLogic.silentProbeApplicable(true, 1f, false,
+                        "ffmpegLavc60.3.100-aac")
+                && StartLogic.silentProbeApplicable(false, 1f, false,
+                        "OMX.allwinner.audio.decoder.aac")
                 && StartLogic.disableMatroskaCues(false, false, 0)
                 && !StartLogic.disableMatroskaCues(false, false, 60000)
                 && StartLogic.disableMatroskaCues(false, true, 60000)
@@ -1223,17 +1246,21 @@ public final class LogicTest {
                         .equals(StartLogic.decoderLabel(
                                 "OMX.allwinner.video.decoder.avc"))
                 && "—".equals(StartLogic.decoderLabel("")));
-        check("top bar full details each own line, none clipped",
+        check("top bar fewer lines, decoders separate full",
                 StartLogic.playerInfoLines("Media3",
                         "OMX.allwinner.video.decoder.avc (Hardware)",
                         "mp4a-latm / c2.android.aac.decoder (Software)",
-                        "1920x816", "Video", "1.3s").equals(
-                        "Media3\n"
+                        "1280x720", "Live").equals(
+                        "1280x720 · Media3 · Live\n"
                         + "V: OMX.allwinner.video.decoder.avc (Hardware)\n"
-                        + "A: mp4a-latm / c2.android.aac.decoder (Software)\n"
-                        + "1920x816\nVideo\nstart 1.3s")
+                        + "A: mp4a-latm / c2.android.aac.decoder (Software)")
                 && StartLogic.playerInfoLines("Media3", "", "",
-                        "", "Quran", "").equals("Media3\nQuran"));
+                        "", "Quran").equals("Media3 · Quran")
+                && StartLogic.playerInfoLines("", "", "",
+                        "", "").equals("")
+                && "start 1.4s".equals(StartLogic.startLabel("1.4s"))
+                && "".equals(StartLogic.startLabel(""))
+                && "".equals(StartLogic.startLabel(null)));
         check("continue one series, episodes E01 E02 E03 collapse",
                 ScrollLogic.continueGroupKey(3, "a:3:11",
                         "a:2:99", "DOCTOR.S1.E03").equals(
@@ -1253,11 +1280,41 @@ public final class LogicTest {
                                 "OTHER.S1.E03"))
                 && ScrollLogic.continueGroupKey(1, "a:1:5", "",
                         "Movie").equals("key:a:1:5"));
-        check("quran platform audio first, IPTV keeps decoder setting",
-                !StartLogic.swAudioFor(true, "Software (FFmpeg audio)")
-                && !StartLogic.swAudioFor(true, "Hardware")
-                && StartLogic.swAudioFor(false, "Software (FFmpeg audio)")
-                && !StartLogic.swAudioFor(false, "Hardware"));
+        check("platform audio first, FFmpeg fallback, old value=auto",
+                !StartLogic.swAudioFor(true, StartLogic.DECODER_FFMPEG_FIRST)
+                && !StartLogic.swAudioFor(false, StartLogic.DECODER_AUTO)
+                && !StartLogic.swAudioFor(false, "Software (FFmpeg audio)")
+                && !StartLogic.swAudioFor(false, "Hardware")
+                && !StartLogic.swAudioFor(false, null)
+                && StartLogic.swAudioFor(false,
+                        StartLogic.DECODER_FFMPEG_FIRST)
+                && StartLogic.decoderSettingLabel(
+                        "Software (FFmpeg audio)")
+                        .equals(StartLogic.DECODER_AUTO)
+                && StartLogic.decoderSettingLabel("Hardware")
+                        .equals(StartLogic.DECODER_AUTO)
+                && StartLogic.decoderSettingLabel(
+                        StartLogic.DECODER_FFMPEG_FIRST)
+                        .equals(StartLogic.DECODER_FFMPEG_FIRST));
+        check("AFR integer multiple, never up-switch resolution",
+                StartLogic.refreshRateMatches(25f, 50f)
+                && StartLogic.refreshRateMatches(30f, 60f)
+                && !StartLogic.refreshRateMatches(25f, 60f)
+                && StartLogic.refreshRateMatches(23.976f, 59.94f)
+                && StartLogic.refreshModeScore(25f, 50f, 1920, 1080,
+                        1920, 1080) >= 0
+                && StartLogic.refreshModeScore(25f, 50f, 3840, 2160,
+                        1920, 1080) == -1
+                && StartLogic.refreshModeScore(25f, 60f, 1920, 1080,
+                        1920, 1080) == -1
+                && StartLogic.refreshModeScore(25f, 50f, 1920, 1080,
+                        1920, 1080)
+                    < StartLogic.refreshModeScore(25f, 25f, 1920, 1080,
+                        1920, 1080)
+                && StartLogic.refreshModeScore(23.976f, 47.952f,
+                        1920, 1080, 1920, 1080)
+                    < StartLogic.refreshModeScore(23.976f, 59.94f,
+                        1920, 1080, 1920, 1080));
         check("only absolute http(s) audio links launch",
                 StartLogic.playableAudioUrl(
                         "https://server8.mp3quran.net/x/001.mp3")
@@ -1468,6 +1525,21 @@ public final class LogicTest {
                 NameLogic.sameStem("U2", "U") && NameLogic.sameStem("MH3", "MH2")
                 && !NameLogic.sameStem("U2", "H")
                 && !NameLogic.sameStem("My 2", "My"));
+
+        check("season from SxxExx / Season N / NxNN, else 0",
+                NameLogic.seasonOf("DOCTOR.S1.E03") == 1
+                && NameLogic.seasonOf("Show S02 E10") == 2
+                && NameLogic.seasonOf("Show Season 3 Episode 1") == 3
+                && NameLogic.seasonOf("Show 2x05") == 2
+                && NameLogic.seasonOf("Episode 5") == 0
+                && NameLogic.seasonOf(null) == 0);
+        check("panel season cat wins, title fallback, label",
+                NameLogic.seasonOf("Episode 5", "Season 2") == 2
+                && NameLogic.seasonOf("DOCTOR.S1.E03", "Drama") == 1
+                && NameLogic.seasonOf("Episode 5", "Drama") == 0
+                && "Season 2".equals(
+                        NameLogic.seasonLabel("Episode 5", "Season 2"))
+                && "".equals(NameLogic.seasonLabel("Episode 5", "")));
 
         System.out.println("Watch progress");
         check("progress pct known/unknown/clamped",

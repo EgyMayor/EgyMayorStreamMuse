@@ -18,6 +18,40 @@ final class NameLogic {
         }
     }
 
+    /** Season number from SxxExx / "Season N" / NxNN in the
+     *  title, else 0. Shared by the seasons screen and the
+     *  player Episodes dialog (Ahmed 2026-12-16: seasons
+     *  missing there, left pane only "All"). */
+    static int seasonOf(String name) {
+        if (name == null) return 0;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(?i)\\bS(\\d{1,2})[ ._-]?E\\d{1,3}\\b")
+                .matcher(name);
+        if (m.find()) return Integer.parseInt(m.group(1));
+        m = java.util.regex.Pattern
+                .compile("(?i)season\\s*(\\d{1,2})").matcher(name);
+        if (m.find()) return Integer.parseInt(m.group(1));
+        m = java.util.regex.Pattern
+                .compile("\\b(\\d{1,2})x\\d{1,3}\\b").matcher(name);
+        if (m.find()) return Integer.parseInt(m.group(1));
+        return 0;
+    }
+
+    /** Season for an episode: the panel's season key (carried
+     *  in cat as "Season N" by Api.episodes) wins, because
+     *  episode titles often carry no SxxExx at all; the title
+     *  is the fallback. 0 = unknown. */
+    static int seasonOf(String name, String cat) {
+        int fromCat = seasonOf(cat);
+        return fromCat > 0 ? fromCat : seasonOf(name);
+    }
+
+    /** "Season N" label for the player cats list, "" unknown. */
+    static String seasonLabel(String name, String cat) {
+        int n = seasonOf(name, cat);
+        return n > 0 ? "Season " + n : "";
+    }
+
     /** U, U2, U3... are variants of base U (not "U home"). */
     static boolean isVariant(String name, String base) {
         if (name == null || base == null) return false;

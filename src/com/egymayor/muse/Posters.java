@@ -104,6 +104,14 @@ final class Posters {
     private static final long PAUSE_MAX_MS = 5000;
 
     static volatile boolean paused;
+    /** Fullscreen/preview playing: Idle poster fetches yield
+     *  bandwidth to the stream (Always mode still wins: the
+     *  user explicitly asked for posters at all times). */
+    private static volatile boolean playbackPaused;
+    static void setPlaybackPaused(boolean p) {
+        playbackPaused = p;
+        if (!p) schedulePendingCheck(0);
+    }
     private static volatile long pausedAt;
     private static volatile String mode = "Idle";
     private static volatile Context appCtx;
@@ -211,6 +219,7 @@ final class Posters {
         String m = mode();
         if ("Always".equals(m)) return true;
         if (!"Idle".equals(m)) return false;
+        if (playbackPaused) return false;
         if (!paused) return true;
         // Lost scroll-end event (view rebuilt mid-fling, tab switch):
         // never stay paused forever.
