@@ -499,6 +499,18 @@ final class Ui {
                             .getDecoderInfos(mimeType,
                                     requiresSecureDecoder,
                                     requiresTunnelingDecoder);
+            if (infos.isEmpty() && requiresTunnelingDecoder) {
+                // No tunneling decoder for this mime: fall back
+                // to the normal list instead of returning empty
+                // (empty = track unsupported = black screen with
+                // tunneling on). The renderer then plays
+                // untunneled; smooth path where supported,
+                // never unplayable where not.
+                infos = androidx.media3.exoplayer.mediacodec
+                        .MediaCodecSelector.DEFAULT
+                        .getDecoderInfos(mimeType,
+                                requiresSecureDecoder, false);
+            }
             if (infos.isEmpty()) {
                 String query = StartLogic.decoderQueryMime(mimeType);
                 if (query != null && !query.equals(mimeType))
@@ -592,6 +604,16 @@ final class Ui {
                     super.getCodecOperatingRateV23(operatingRate,
                             format, streamFormats),
                     format.height, format.frameRate);
+        }
+
+        @Override protected boolean shouldDropOutputBuffer(
+                long earlyUs, long elapsedRealtimeUs,
+                boolean isLastBuffer) {
+            // Present late frames like Built-in; Media3's
+            // -30ms drop judders on weak decoders (see
+            // StartLogic.dropOutputBuffer).
+            return StartLogic.dropOutputBuffer(earlyUs,
+                    isLastBuffer);
         }
 
         @Override protected androidx.media3.exoplayer.mediacodec
@@ -769,6 +791,13 @@ final class Ui {
                 "off".equals(textLang));
         b.setTunnelingEnabled(StartLogic.tunnelingAllowed(
                 tunneling, speed, ffmpegFirst));
+        // Seamless ABR switches only: Media3 allows
+        // non-seamless adaptiveness by default, so an HLS
+        // variant switch can reconfigure/reinit the decoder
+        // mid-play (judder/black flash on weak boxes).
+        // Seamless switches (same mime, adaptive codec) stay.
+        b.setAllowVideoNonSeamlessAdaptiveness(false);
+        b.setAllowAudioNonSeamlessAdaptiveness(false);
         ts.setParameters(b);
     }
 

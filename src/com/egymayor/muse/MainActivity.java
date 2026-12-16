@@ -872,6 +872,7 @@ public class MainActivity extends Activity {
     private boolean previewDecoderSuspect; // HW decoder failed/black
     private boolean previewAudioSuspect; // audio decoder rejected stream
     private boolean previewAudioFlip; // this channel: flipped audio mode
+    private boolean previewTunnelingOff; // this channel: tunneling failed
     private boolean previewReady; // READY but no frame = black suspect
     private long previewStartedAtMs; // old-scene drift anchor
     private long previewStartPosMs;
@@ -978,6 +979,7 @@ public class MainActivity extends Activity {
             previewDecoderSuspect = false;
             previewAudioSuspect = false;
             previewAudioFlip = false;
+            previewTunnelingOff = false;
             previewReady = false;
         }
         previewItem = it;
@@ -1204,6 +1206,7 @@ public class MainActivity extends Activity {
         String url = Learn.carryUrl();
         boolean backVideoSw = Learn.carryVideoSw();
         boolean backSwAudio = Learn.carrySwAudio();
+        boolean backTunnelingOff = Learn.carryTunnelingOff();
         String backVDec = Learn.carryVideoDecoder();
         String backADec = Learn.carryAudioDecoder();
         String backAMime = Learn.carryAudioMime();
@@ -1248,6 +1251,7 @@ public class MainActivity extends Activity {
                 || Learn.learnedVideoSw(store, key);
         previewBuiltVideoSw = previewVideoSw;
         previewDecoderSuspect = false;
+        previewTunnelingOff = backTunnelingOff;
         previewItem = it;
         previewKey = key;
         previewUrl = url;
@@ -1593,7 +1597,8 @@ public class MainActivity extends Activity {
         String text = parts.length > 1 && parts[1].length() > 0
                 ? parts[1] : store.setting("text_lang", "ar");
         Ui.applyMedia3TrackPrefs(previewPlayer, audio, text,
-                store.settingBool("tunneling", false),
+                store.settingBool("tunneling", true)
+                        && !previewTunnelingOff,
                 StartLogic.initialSpeed(), previewSwAudio);
     }
 
@@ -1703,6 +1708,9 @@ public class MainActivity extends Activity {
                     int capH = StartLogic.videoCapHeight(
                             getResources().getDisplayMetrics().widthPixels,
                             getResources().getDisplayMetrics().heightPixels);
+                    pts.setParameters(pts.buildUponParameters()
+                            .setAllowVideoNonSeamlessAdaptiveness(false)
+                            .setAllowAudioNonSeamlessAdaptiveness(false));
                     if (capH > 0) pts.setParameters(
                             pts.buildUponParameters()
                                     .setMaxVideoSize(capH * 16 / 9, capH));
@@ -1845,7 +1853,15 @@ public class MainActivity extends Activity {
         // first retry rebuilds preview on software video decoder
         // (same engine, counts in the 3), remembered per channel
         // and carried into fullscreen. Form flip waits.
+        // Tunneling (default on) black/failed this channel:
+        // first retry without it, before software video.
+        boolean tunnelingFallback = previewDecoderSuspect
+                && !previewTunnelingOff
+                && store.settingBool("tunneling", true)
+                && Learn.ENGINE_MEDIA3.equals(previewEngine);
+        if (tunnelingFallback) previewTunnelingOff = true;
         boolean decoderFallback = previewDecoderSuspect
+                && !tunnelingFallback
                 && !previewVideoSw
                 && Learn.ENGINE_MEDIA3.equals(previewEngine);
         previewDecoderSuspect = false;
@@ -1859,13 +1875,15 @@ public class MainActivity extends Activity {
         // flip waits, like the video-decoder fallback.
         boolean audioFallback = previewAudioSuspect
                 && !previewAudioFlip && !decoderFallback
+                && !tunnelingFallback
                 && Learn.ENGINE_MEDIA3.equals(previewEngine);
         previewAudioSuspect = false;
         if (audioFallback) previewAudioFlip = true;
         // TS first / M3U first: first retry tries the other
         // form, same engine (only means only: never here).
         // Later retries reconnect the same form/engine.
-        if (!decoderFallback && !audioFallback && previewFmt == 0
+        if (!decoderFallback && !audioFallback
+                && !tunnelingFallback && previewFmt == 0
                 && StartLogic.liveAltAllowed(lf)
                 && !StartLogic.liveVariant(raw, lf, 1)
                         .equals(StartLogic.liveVariant(raw, lf, 0)))
@@ -1875,7 +1893,9 @@ public class MainActivity extends Activity {
         if (previewTitle != null) previewTitle.setText(
                 it.name + "  \u00b7  preview retry "
                 + previewRetries + "/" + StartLogic.MAX_RECONNECTS
-                + (decoderFallback
+                + (tunnelingFallback
+                    ? " (without tunneling)"
+                    : decoderFallback
                     ? " (software video decoder)"
                     : audioFallback
                         ? " (other audio decoder)"
@@ -7326,7 +7346,7 @@ public class MainActivity extends Activity {
             Learn.handOver(previewPlayer, previewLoadControl, it.key(),
                     previewUrl, previewVideoSw, previewSwAudio,
                     previewVideoDecoder, previewAudioDecoder,
-                    previewAudioMime);
+                    previewAudioMime, previewTunnelingOff);
             i.putExtra("carryKey", it.key());
             previewPlayerGen++; // preview listener goes inert
             previewPlayer = null; previewLoadControl = null;
@@ -8139,7 +8159,7 @@ public class MainActivity extends Activity {
             "Unhide all categories",
             "Audio passthrough (AC3/DTS to TV/AVR): " + (store.settingBool("passthrough", false) ? "On" : "Off"),
             "Match screen refresh rate (AFR): " + (store.settingBool("afr", true) ? "On" : "Off"),
-            "Tunneling (smoother live/4K on some boxes): " + (store.settingBool("tunneling", false) ? "On" : "Off"),
+            "Tunneling (smoother live/4K): " + (store.settingBool("tunneling", true) ? "On" : "Off"),
             "Clear watch history",
             "Clear favourites",
             "About EgyMayorStreamMuse",
@@ -8349,7 +8369,7 @@ public class MainActivity extends Activity {
                             store.setSettingBool("afr", !store.settingBool("afr", true));
                             settingsDialog(); break;
                         case 19:
-                            store.setSettingBool("tunneling", !store.settingBool("tunneling", false));
+                            store.setSettingBool("tunneling", !store.settingBool("tunneling", true));
                             settingsDialog(); break;
                         case 20:
                             Ui.confirm(this, "Clear watch history?",

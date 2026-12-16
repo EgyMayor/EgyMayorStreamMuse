@@ -1277,14 +1277,25 @@ public final class LogicTest {
                         .equals(StartLogic.decoderLabel(
                                 "OMX.allwinner.video.decoder.avc"))
                 && "—".equals(StartLogic.decoderLabel("")));
-        check("top bar fewer lines, decoders separate full",
+        check("top bar fewer lines, V and A same line full",
                 StartLogic.playerInfoLines("Media3",
                         "OMX.allwinner.video.decoder.avc (Hardware)",
                         "mp4a-latm / c2.android.aac.decoder (Software)",
                         "1280x720", "Live").equals(
                         "1280x720 · Media3 · Live\n"
-                        + "V: OMX.allwinner.video.decoder.avc (Hardware)\n"
-                        + "A: mp4a-latm / c2.android.aac.decoder (Software)")
+                        + "V: OMX.allwinner.video.decoder.avc (Hardware)"
+                        + " · A: mp4a-latm / c2.android.aac.decoder"
+                        + " (Software)")
+                && StartLogic.playerInfoLines("Built-in",
+                        "OMX.allwinner.video.decoder.avc (Hardware)",
+                        "", "1920x1080", "Live").equals(
+                        "1920x1080 · Built-in · Live\n"
+                        + "V: OMX.allwinner.video.decoder.avc (Hardware)")
+                && StartLogic.playerInfoLines("Media3", "",
+                        "mp3 / c2.android.mp3.decoder (Software)",
+                        "", "Quran").equals(
+                        "Media3 · Quran\n"
+                        + "A: mp3 / c2.android.mp3.decoder (Software)")
                 && StartLogic.playerInfoLines("Media3", "", "",
                         "", "Quran").equals("Media3 · Quran")
                 && StartLogic.playerInfoLines("", "", "",
@@ -1427,7 +1438,7 @@ public final class LogicTest {
                         new int[]{1080}, 1920, 1080) == -1
                 && StartLogic.pickRefreshModeIndex(25f, null,
                         null, null, 1920, 1080) == -1);
-        check("SD interlaced hints field rate, HD untouched",
+        check("SD field rate, operating headroom, late frames kept",
                 StartLogic.sdFieldRateHint(576, 25f)
                 && StartLogic.sdFieldRateHint(480, 29.97f)
                 && !StartLogic.sdFieldRateHint(1080, 25f)
@@ -1437,7 +1448,15 @@ public final class LogicTest {
                 && StartLogic.decoderOperatingRate(25f, 576, 25f)
                     == 50f
                 && StartLogic.decoderOperatingRate(25f, 1080, 25f)
-                    == 25f
+                    == 31.25f
+                && StartLogic.decoderOperatingRate(60f, 2160, 60f)
+                    == 60f
+                && StartLogic.decoderOperatingRate(-1f, 1080, -1f)
+                    == -1f
+                && !StartLogic.dropOutputBuffer(-30_000L, false)
+                && !StartLogic.dropOutputBuffer(-99_000L, false)
+                && StartLogic.dropOutputBuffer(-150_000L, false)
+                && !StartLogic.dropOutputBuffer(-150_000L, true)
                 && StartLogic.decoderOperatingRate(100f, 576, 25f)
                     == 100f
                 && StartLogic.decoderFrameRateHint(576, 25f) == 50

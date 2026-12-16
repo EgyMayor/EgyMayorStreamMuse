@@ -147,6 +147,7 @@ public class PlayerActivity extends Activity {
     private boolean videoDecoderSuspect; // HW decoder failed/black/hung
     private boolean audioDecoderSuspect; // audio decoder rejected stream
     private boolean runtimeSpeedReset; // recovery attempts at 1x
+    private boolean tunnelingOff; // this item: tunneling failed, off
     private boolean learnedDone, healthDone, adopted;
     private boolean handedBack; // player lives in Learn holder
     private int contentKind; // 0 live 1 movie 2 series 3 episode
@@ -300,6 +301,7 @@ public class PlayerActivity extends Activity {
             String carriedVDec = Learn.carryVideoDecoder();
             String carriedADec = Learn.carryAudioDecoder();
             String carriedAMime = Learn.carryAudioMime();
+            boolean carriedTunnelingOff = Learn.carryTunnelingOff();
             ExoPlayer carried = carryKey != null && carryKey.equals(keys.get(idx))
                     ? Learn.adopt(carryKey) : null;
             android.media.MediaPlayer carriedMp = carried == null
@@ -310,7 +312,8 @@ public class PlayerActivity extends Activity {
                 Learn.releaseCarry();
             if (carried != null) adoptCarried(carried, carriedUrl,
                     carriedVideoSw, carriedSwAudio,
-                    carriedVDec, carriedADec, carriedAMime);
+                    carriedVDec, carriedADec, carriedAMime,
+                    carriedTunnelingOff);
             else if (carriedMp != null)
                 adoptCarriedMp(carriedMp, carriedUrl);
             else startFresh(idx);
@@ -329,8 +332,9 @@ public class PlayerActivity extends Activity {
     private void adoptCarried(ExoPlayer carried, String carriedUrl,
             boolean carriedVideoSw, boolean carriedSwAudio,
             String carriedVDec, String carriedADec,
-            String carriedAMime) {
+            String carriedAMime, boolean carriedTunnelingOff) {
         resetOpenState(idx);
+        tunnelingOff = carriedTunnelingOff;
         // Preview already fell back for this file: keep its mode,
         // do not rebuild/retry hardware in fullscreen.
         videoSwFallback = carriedVideoSw
@@ -592,13 +596,14 @@ public class PlayerActivity extends Activity {
         title.setLineSpacing(0, 0.9f);
         title.setPadding(Ui.dp(this, 8), 0, Ui.dp(this, 4), Ui.dp(this, 1));
         // Fewer lines (Ahmed): resolution + player + type share
-        // one line, decoders separate full lines below. No
-        // ellipsize, so decoder names stay readable.
+        // one line; V and A decoders share one full line below,
+        // wrapping if needed. No ellipsize, so decoder names
+        // stay readable.
         infoTv = Ui.text(this, "", 10, 0xFFC8CCD4, false);
         infoTv.setSingleLine(false);
-        // 3 logical lines, but portrait wraps each: cap 3
-        // clipped the A decoder line there. 6 still fits
-        // above the seek label (92dp); landscape uses 3.
+        // 2 logical lines, but the combined V/A line wraps in
+        // portrait/narrow widths: cap 6 keeps full decoder
+        // details visible; landscape normally uses 2.
         infoTv.setMaxLines(6);
         infoTv.setEllipsize(null);
         infoTv.setIncludeFontPadding(false);
@@ -956,6 +961,7 @@ public class PlayerActivity extends Activity {
         audioDecoderSuspect = false;
         runtimeFlipDone = safePlayerDone = altUrlDone = false;
         runtimeSpeedReset = false;
+        tunnelingOff = false;
         // Plain/safe player is ONLY runtime-recovery step 2, never
         // the default: as default it meant DefaultLoadControl
         // buffering, no FFmpeg (Media3 silent on AC3/EAC3/DTS,
@@ -1020,6 +1026,7 @@ public class PlayerActivity extends Activity {
     private void resetRecovery() {
         runtimeFlipDone = safePlayerDone = altUrlDone = false;
         runtimeSpeedReset = false;
+        tunnelingOff = false;
         safePlayer = false;
         silentFlipDone = false;
         swAudio = StartLogic.swAudioFor(quran,
@@ -1636,9 +1643,11 @@ public class PlayerActivity extends Activity {
                 .setPreferredTextLanguage("off".equals(curTextLang) ? null : curTextLang)
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, "off".equals(curTextLang))
                 .setTunnelingEnabled(StartLogic.tunnelingAllowed(
-                        store.settingBool("tunneling", false),
+                        tunnelingSetting(),
                         StartLogic.effectiveSpeed(speed,
-                                runtimeSpeedReset), swAudio)));
+                                runtimeSpeedReset), swAudio))
+                .setAllowVideoNonSeamlessAdaptiveness(false)
+                .setAllowAudioNonSeamlessAdaptiveness(false));
         int capH = StartLogic.videoCapHeight(
                 getResources().getDisplayMetrics().widthPixels,
                 getResources().getDisplayMetrics().heightPixels);
@@ -1686,10 +1695,23 @@ public class PlayerActivity extends Activity {
         player.addAnalyticsListener(analytics);
     }
 
+
+    /** Tunneling default ON (official Media3 guidance: enable
+     *  the preference where renderer+tracks support it; it
+     *  smooths A/V sync on TV boxes). Gated to 1.00x +
+     *  platform audio in StartLogic, selector falls back
+     *  where no tunneling decoder exists, and the ladder
+     *  turns it off for this item if it black-screens /
+     *  runtime-checks / silences. Explicit user Off stored
+     *  in Settings is respected. */
+    private boolean tunnelingSetting() {
+        return store.settingBool("tunneling", true) && !tunnelingOff;
+    }
+
     private void applyTrackPrefs() {
         if (safePlayer) return; // plain player stays plain
         Ui.applyMedia3TrackPrefs(player, curAudioLang, curTextLang,
-                store.settingBool("tunneling", false),
+                tunnelingSetting(),
                 StartLogic.effectiveSpeed(speed, runtimeSpeedReset),
                 swAudio);
     }
@@ -1705,7 +1727,7 @@ public class PlayerActivity extends Activity {
                 (DefaultTrackSelector) player.getTrackSelector();
         ts.setParameters(ts.buildUponParameters()
                 .setTunnelingEnabled(StartLogic.tunnelingAllowed(
-                        store.settingBool("tunneling", false),
+                        tunnelingSetting(),
                         StartLogic.effectiveSpeed(speed,
                                 runtimeSpeedReset), swAudio)));
     }
@@ -2146,6 +2168,26 @@ public class PlayerActivity extends Activity {
             return;
         }
         audioDecoderSuspect = false;
+        // Tunneling black/runtime/silent on THIS item: turn it
+        // off once (counts in the 3) before blaming the video
+        // decoder. Default-on tunneling must never be able to
+        // kill a channel Built-in plays.
+        if (!tunnelingOff && !quran
+                && (kind == KIND_NOPICTURE || kind == KIND_RUNTIME
+                    || kind == KIND_SILENT)
+                && Learn.ENGINE_MEDIA3.equals(engine)
+                && StartLogic.tunnelingAllowed(tunnelingSetting(),
+                        StartLogic.effectiveSpeed(speed,
+                                runtimeSpeedReset), swAudio)) {
+            if (!claimRetry(cleanWhy)) return;
+            tunnelingOff = true;
+            if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
+            msg.setText("Tunneling failed — retry " + reconnects
+                    + "/" + StartLogic.MAX_RECONNECTS
+                    + " without tunneling…");
+            scheduleRetryStart(true);
+            return;
+        }
         // Hardware video decoder failed/black/hung on THIS file:
         // rebuild same engine on the software video decoder
         // (counts in the 3 retries). EnableDecoderFallback alone
@@ -2507,7 +2549,7 @@ public class PlayerActivity extends Activity {
         if (Learn.ENGINE_MEDIA3.equals(engine) && probeInstalled
                 && audioTrackSelected()
                 && StartLogic.silentProbeApplicable(
-                        store.settingBool("tunneling", false),
+                        tunnelingSetting(),
                         StartLogic.effectiveSpeed(speed,
                                 runtimeSpeedReset), swAudio,
                         audioDecoder)) {
@@ -2980,7 +3022,7 @@ public class PlayerActivity extends Activity {
     private void updateInfoLine() {
         if (infoTv == null) return;
         // Ahmed: start/response + clock first line; resolution
-        // + player + type one line; decoders separate full.
+        // + player + type one line; V and A same full line.
         String audio = "";
         if (audioDecoder.length() > 0 || audioMime.length() > 0) {
             StringBuilder a = new StringBuilder();
@@ -4204,7 +4246,12 @@ public class PlayerActivity extends Activity {
                 for (int i = 0; i < g.length; i++)
                     if (g.isTrackSelected(i)) fps = g.getTrackFormat(i).frameRate;
             }
-            if (fps <= 0) { clearAfrMode(); return; }
+            // Unknown fps yet (tracks/size arrive in any
+            // order): keep the current mode. Clearing here
+            // flipped HDMI back to default, then the real fps
+            // switched again — two resync blanks per zap.
+            // Known fps with no match below still clears.
+            if (fps <= 0) return;
             android.view.Display display = getWindowManager().getDefaultDisplay();
             android.view.Display.Mode cur = display.getMode();
             // Current mode already paces evenly: never switch
@@ -4844,7 +4891,8 @@ public class PlayerActivity extends Activity {
             } catch (Exception ignored) { }
             Learn.handOver(player, loadControl,
                     keys.get(idx), currentUrl(), videoSwFallback,
-                    swAudio, videoDecoder, audioDecoder, audioMime);
+                    swAudio, videoDecoder, audioDecoder, audioMime,
+                    tunnelingOff);
             handedBack = true;
             player = null;
             loadControl = null;

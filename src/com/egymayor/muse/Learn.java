@@ -273,6 +273,7 @@ final class Learn {
     private static String carryUrl = "";
     private static boolean carryVideoSw; // carried player decoder mode
     private static boolean carrySwAudio = true; // carried audio mode
+    private static boolean carryTunnelingOff; // tunneling failed this item
     // Decoder names of the carried player: analytics init events
     // fired on the OTHER side (preview/fullscreen) never refire
     // for the adopter, so without carrying the names the top
@@ -309,14 +310,14 @@ final class Learn {
             AdaptiveLoadControl load, String key, String url,
             boolean videoSw, boolean swAudio) {
         handOver(player, load, key, url, videoSw, swAudio,
-                "", "", "");
+                "", "", "", false);
     }
 
     static synchronized void handOver(ExoPlayer player,
             AdaptiveLoadControl load, String key, String url,
             boolean videoSw, boolean swAudio,
             String videoDecoder, String audioDecoder,
-            String audioMime) {
+            String audioMime, boolean tunnelingOff) {
         // Re-handing the SAME instance must not release it first
         // and then store a dead player in the holder.
         if (carryPlayer != player) releaseCarryLocked();
@@ -330,6 +331,7 @@ final class Learn {
         carryUrl = url == null ? "" : url;
         carryVideoSw = videoSw;
         carrySwAudio = swAudio;
+        carryTunnelingOff = tunnelingOff;
         carryVideoDecoder = videoDecoder == null ? "" : videoDecoder;
         carryAudioDecoder = audioDecoder == null ? "" : audioDecoder;
         carryAudioMime = audioMime == null ? "" : audioMime;
@@ -349,6 +351,9 @@ final class Learn {
     /** Decoder modes of the carried player (call before adopt). */
     static synchronized boolean carryVideoSw() { return carryVideoSw; }
     static synchronized boolean carrySwAudio() { return carrySwAudio; }
+    static synchronized boolean carryTunnelingOff() {
+        return carryTunnelingOff;
+    }
 
     /** Load control of the carried player (call before adopt), or null. */
     static synchronized AdaptiveLoadControl carryLoadControl() {
@@ -386,6 +391,7 @@ final class Learn {
         carryUrl = "";
         carryVideoSw = false;
         carrySwAudio = true;
+        carryTunnelingOff = false;
         carryVideoDecoder = "";
         carryAudioDecoder = "";
         carryAudioMime = "";
@@ -406,6 +412,7 @@ final class Learn {
         carryUrl = "";
         carryVideoSw = false;
         carrySwAudio = true;
+        carryTunnelingOff = false;
         carryVideoDecoder = "";
         carryAudioDecoder = "";
         carryAudioMime = "";
@@ -428,6 +435,7 @@ final class Learn {
         carryUrl = "";
         carryVideoSw = false;
         carrySwAudio = true;
+        carryTunnelingOff = false;
         carryVideoDecoder = "";
         carryAudioDecoder = "";
         carryAudioMime = "";

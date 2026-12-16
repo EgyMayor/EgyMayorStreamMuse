@@ -177,11 +177,35 @@ final class StartLogic {
     }
 
     /** Operating-rate hint: field rate for interlaced SD,
-     *  otherwise Media3's own value unchanged. */
+     *  otherwise 25% headroom over Media3's value (capped at
+     *  60). Media3 hands the decoder exactly the frame rate
+     *  (25fps stream = operating-rate 25), so the codec clock
+     *  has no headroom to absorb jitter: a frame that decodes
+     *  a few ms late stays late and Media3 drops it (>30ms
+     *  late = drop), which is the not-smooth Media3 motion
+     *  while Built-in (no operating-rate cap) presents it.
+     *  Headroom lets the decoder burst-catch-up; the cap
+     *  keeps 50/60fps hints inside every codec's range. */
     static float decoderOperatingRate(float base, int height,
             float fps) {
-        return sdFieldRateHint(height, fps)
-                ? Math.max(base, fps * 2f) : base;
+        if (sdFieldRateHint(height, fps))
+            return Math.max(base, fps * 2f);
+        if (base <= 0) return base;
+        return Math.min(60f, Math.max(base, base * 1.25f));
+    }
+
+    /** Drop a decoded frame only when it is hopelessly late.
+     *  Media3's default drops at >30ms late: at 25fps one
+     *  frame is 40ms, so ordinary decoder jitter on a weak
+     *  box drops single frames all through playback (judder,
+     *  "not smooth"), while Built-in presents the late frame
+     *  and motion stays even. Presenting up to 100ms late
+     *  keeps every frame; drop-to-keyframe (-500ms, Media3
+     *  default, unchanged) still rescues real stalls, and
+     *  force-render at -30ms (default) shows late frames
+     *  immediately instead of holding them. */
+    static boolean dropOutputBuffer(long earlyUs, boolean isLast) {
+        return earlyUs < -100_000L && !isLast;
     }
 
     /** KEY_FRAME_RATE hint for decoder configure: field rate
@@ -1283,25 +1307,29 @@ final class StartLogic {
 
     /** Top-bar details below the title (Ahmed: full details
      *  visible, fewer lines). Resolution + player + type share
-     *  one short line; each decoder keeps its own full line so
-     *  nothing is ellipsised. Empty parts are skipped. */
+     *  one short line; V and A decoders share the next logical
+     *  line, full, wrapping in the TextView if needed (never
+     *  ellipsised). Empty parts are skipped. */
     static String playerInfoLines(String engine, String videoLabel,
             String audioLabel, String resolution, String type) {
         StringBuilder sb = new StringBuilder();
         // Ahmed layout: line 1 title + start/response + clock,
-        // line 2 "1280x720 · Media3 · Live", then V and A
-        // decoders separate, full.
+        // line 2 "1280x720 · Media3 · Live", line 3
+        // "V: ... · A: ..." full, wrap if needed.
         StringBuilder head = new StringBuilder();
         for (String p : new String[]{resolution, engine, type}) {
             if (p == null || p.length() == 0) continue;
             if (head.length() > 0) head.append(" · ");
             head.append(p);
         }
-        String[] parts = {head.toString(),
-                videoLabel == null || videoLabel.length() == 0
-                        ? "" : "V: " + videoLabel,
-                audioLabel == null || audioLabel.length() == 0
-                        ? "" : "A: " + audioLabel};
+        StringBuilder decoders = new StringBuilder();
+        if (videoLabel != null && videoLabel.length() > 0)
+            decoders.append("V: ").append(videoLabel);
+        if (audioLabel != null && audioLabel.length() > 0) {
+            if (decoders.length() > 0) decoders.append(" · ");
+            decoders.append("A: ").append(audioLabel);
+        }
+        String[] parts = {head.toString(), decoders.toString()};
         for (String p : parts) {
             if (p == null || p.length() == 0) continue;
             if (sb.length() > 0) sb.append('\n');
