@@ -300,25 +300,67 @@ final class StartLogic {
                 ? Math.round(fps * 2f) : 0;
     }
 
-    /** Matroska cues off = faster start from 0 (no range trip to
-     *  file end), but a resume seek needs the cue index: seeking
-     *  cue-less over HTTP is the v0.9.89 full-player runtime-check
-     *  suspect (plain retry started at 0 and played). No-Range
-     *  hosts still cannot read cues, so they stay cue-less. */
+    /** Matroska cues OFF makes the extractor report
+     *  SeekMap.Unseekable (verified in shipped Media3 1.8.1
+     *  bytecode): there is NO binary-search seek map, so an
+     *  in-place seekTo on a cue-less VOD resets to 0 --
+     *  Ahmed video 2026-12-17, episode at 0:12, seek, back
+     *  at 0:02. VOD therefore always reads the cue index
+     *  (one range trip at start; seek then lands in place).
+     *  Live stays cue-less (no user seek), and no-Range
+     *  hosts cannot read cues at file end, so they stay
+     *  cue-less and seek falls back to the HLS form. */
     static boolean disableMatroskaCues(boolean live, boolean noRange,
             long pendingSeekMs) {
-        if (noRange) return true;
-        return !live && pendingSeekMs <= 0;
+        return live || noRange;
     }
 
-    /** First user seek in a cue-less Matroska VOD seeks IN
-     *  PLACE (binary-search seek map, sync-frame tolerance,
-     *  fast seek-resume): rebuilding the whole player for
-     *  the cue index meant decoder release + reconnect +
-     *  cue read at file end before the picture moved --
-     *  "movie cannot seek, buffering" (Ahmed 2026-12-17).
-     *  If in-place probing really stalls, the seek stall
-     *  ladder reconnects at the target with cues on. */
+    /** Unseekable VOD (no-Range Matroska): seekTo would reset
+     *  to 0, never do it. Restart on the HLS form at the
+     *  target instead (segment seek); -1 when already HLS
+     *  or the HLS variant is the same URL. */
+    static int seekFallbackHlsFmt(String url, String format,
+            int fmt) {
+        int hi = hlsFmtIndex(format, false);
+        if (hi < 0 || hi == fmt || url == null) return -1;
+        String cur = streamVariant(url, format, fmt, false);
+        String hls = streamVariant(url, format, hi, false);
+        return hls.equals(cur) ? -1 : hi;
+    }
+
+    /** Built-in (platform MediaPlayer) VOD forms: original
+     *  container and HLS only. Progressive .ts/.mpeg are not
+     *  platform formats (TS is HLS-segment only), so rescue
+     *  retries on them are guaranteed -38/0 -- Ahmed video
+     *  2026-12-17: episode Built-in retry 1 TS, 2 HLS,
+     *  3 MPEG, all dead. Live Built-in TS stays (vendor
+     *  players play it; it is the live default). */
+    static boolean builtInVodFormAllowed(String format, int fmt) {
+        String ext = formExt(format, fmt, false);
+        return ext.isEmpty() || ".m3u8".equals(ext);
+    }
+
+    /** Next Built-in VOD rescue form: untried original/HLS
+     *  only, TS/MPEG marked tried without spending a retry. */
+    static int nextBuiltInVodFmt(String url, String format,
+            int currentFmt, boolean[] tried) {
+        if (tried == null || tried.length < 4) return -1;
+        if (currentFmt >= 0 && currentFmt < 4)
+            tried[currentFmt] = true;
+        String cur = streamVariant(url, format, currentFmt, false);
+        for (int k = 0; k < 4; k++) {
+            if (!builtInVodFormAllowed(format, k)) {
+                tried[k] = true;
+                continue;
+            }
+            if (!tried[k]
+                    && !streamVariant(url, format, k, false)
+                            .equals(cur))
+                return k;
+            tried[k] = true;
+        }
+        return -1;
+    }
 
     /** VOD/Quran seek tolerance: exact seek makes the 4K hardware
      *  decoder decode-and-discard from the keyframe to the exact
@@ -571,11 +613,49 @@ final class StartLogic {
      *  (finished in all but name — replaying the credits /
      *  auto-nexting instantly is never the intent). Live
      *  never resumes. Duration 0 = unknown, point kept. */
+    /** Longest believable VOD/Quran/catch-up length. Vendor
+     *  MediaPlayer on an MKV it cannot parse reported
+     *  position = duration = 92:28:44 (Ahmed photo
+     *  2026-12-17, 4K movie dead on Built-in): storing that
+     *  marked the movie watched, wiped its Continue point,
+     *  and a one-tap switch to Media3 would initial-seek
+     *  92 hours in and end instantly. Anything past a day
+     *  is a broken timestamp, never a movie/episode/surah. */
+    static final long MAX_VOD_MS = 24L * 3600_000L;
+
+    /** Duration to trust/display/store: 0 = unknown/absurd. */
+    static long saneDurationMs(long durMs, boolean live) {
+        if (durMs <= 0) return 0;
+        return !live && durMs > MAX_VOD_MS ? 0 : durMs;
+    }
+
+    /** Position to trust/display/seek: absurd VOD positions
+     *  read as 0 (start), never as a seek target. */
+    static long sanePositionMs(long posMs, long durMs,
+            boolean live) {
+        if (posMs <= 0) return 0;
+        if (live) return posMs;
+        if (posMs > MAX_VOD_MS) return 0;
+        long dur = saneDurationMs(durMs, false);
+        return dur > 0 && posMs > dur ? dur : posMs;
+    }
+
+    /** Resume/seek point for a player switch or reopen:
+     *  absurd, or inside the last minute of a known
+     *  duration (finished), starts from 0 instead of
+     *  initial-seeking to the end and ending at once. */
+    static long resumeSeekMs(long posMs, long durMs) {
+        long pos = sanePositionMs(posMs, durMs, false);
+        long dur = saneDurationMs(durMs, false);
+        if (pos <= 0) return 0;
+        if (dur > 0 && pos >= dur - 60_000) return 0;
+        return pos;
+    }
+
     static long autoResumeMs(boolean live, long resumeMs,
             long durMs) {
         if (live || resumeMs <= 10_000) return 0;
-        if (durMs > 0 && resumeMs >= durMs - 60_000) return 0;
-        return resumeMs;
+        return resumeSeekMs(resumeMs, durMs);
     }
 
     /** Series press (Ahmed 2026-12-16): play the last episode
@@ -595,7 +675,8 @@ final class StartLogic {
     static long reconnectResumeMs(boolean live, long posMs,
             long pendingMs) {
         if (live) return 0;
-        return pendingMs > 0 ? pendingMs : Math.max(0, posMs);
+        long p = pendingMs > 0 ? pendingMs : posMs;
+        return sanePositionMs(p, 0, false);
     }
 
     // ---- automatic buffer policy (no manual setting) -----------------
@@ -1730,6 +1811,19 @@ final class StartLogic {
      *  Media3-only, never offered Built-in. */
     static String deadSwitchTarget(String engine, String why,
             boolean quran) {
+        return deadSwitchTarget(engine, why, quran, false);
+    }
+
+    /** vod = movie/series/episode/catch-up (not live, not
+     *  Quran): a VOD death by start timeout, stall or
+     *  stream-ended with no decoder ever up is still
+     *  engine-specific evidence (Built-in hanging on an
+     *  MKV it cannot parse never raises an error to match
+     *  above, so no switch line showed and the only way
+     *  out was hunting the Player menu). Live timeout/
+     *  stall stays server-side: no line. */
+    static String deadSwitchTarget(String engine, String why,
+            boolean quran, boolean vod) {
         if (quran || engine == null) return "";
         String w = why == null ? ""
                 : why.toLowerCase(java.util.Locale.US)
@@ -1737,7 +1831,7 @@ final class StartLogic {
         if (w.contains("http 4") || w.contains("http 5"))
             return "";
         boolean engineSpecific =
-                w.contains("built-in player error")
+                w.contains("built-in player")
                 || w.contains("audio track")
                 || w.contains("audio decoder")
                 || w.contains("audio codec unsupported")
@@ -1746,7 +1840,11 @@ final class StartLogic {
                 || w.contains("unsupported")
                 || w.contains("no picture")
                 || w.contains("no sound")
-                || w.contains("player internal error");
+                || w.contains("silent")
+                || w.contains("player internal error")
+                || (vod && (w.contains("timed out")
+                        || w.contains("stall")
+                        || w.contains("stream ended")));
         if (!engineSpecific) return "";
         return "Built-in".equals(engine) ? "Media3" : "Built-in";
     }

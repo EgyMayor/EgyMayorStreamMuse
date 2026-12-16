@@ -112,6 +112,7 @@ public class PlayerActivity extends Activity {
     private TextView audioLineText;
     private Button audioSwitchBtn;
     private String switchTarget = Learn.ENGINE_MEDIA3;
+    private boolean switchFromDead; // dead line vs silent-audio line
     private SeekBar seekBar;
     private TextView volumePct, brightnessPct, infoTv, startTv, clockTv, seekLabel;
     private TextView bigGlyph, speakerBtn;
@@ -557,6 +558,10 @@ public class PlayerActivity extends Activity {
         msg = Ui.text(this, "", 16, Ui.ERR, false);
         msg.setClickable(false); msg.setFocusable(false);
         msg.setGravity(Gravity.CENTER);
+        // Overscan-safe sides: dead/retry text ran edge to
+        // edge and TV overscan clipped its first words
+        // ("...retries on...", Ahmed photo 2026-12-17).
+        msg.setPadding(Ui.dp(this, 24), 0, Ui.dp(this, 24), 0);
         FrameLayout.LayoutParams msgLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
@@ -575,7 +580,11 @@ public class PlayerActivity extends Activity {
         audioLine.setPadding(Ui.dp(this, 14), Ui.dp(this, 4),
                 Ui.dp(this, 6), Ui.dp(this, 4));
         audioLineText = Ui.text(this, "", 14, Ui.TXT, true);
-        audioLineText.setSingleLine(true);
+        // Wrap, never ellipsise/clip: the dead switch line
+        // must read in full on narrow/portrait screens,
+        // with the Switch button always beside it.
+        audioLineText.setSingleLine(false);
+        audioLineText.setMaxLines(2);
         audioLineText.setEllipsize(android.text.TextUtils.TruncateAt.END);
         audioLine.addView(audioLineText, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -589,7 +598,7 @@ public class PlayerActivity extends Activity {
         // Built-in audio -> Media3; dead on a decoder/
         // container error -> the other player, one tap.
         audioSwitchBtn.setOnClickListener(v ->
-                manualSwitchEngine(switchTarget));
+                manualSwitchEngine(switchTarget, switchFromDead));
         LinearLayout.LayoutParams asLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 36));
         asLp.leftMargin = Ui.dp(this, 10);
@@ -600,7 +609,9 @@ public class PlayerActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         alLp.bottomMargin = Ui.dp(this, 96); // above transport bar
-        alLp.leftMargin = alLp.rightMargin = Ui.dp(this, 16);
+        // 24dp overscan-safe sides, same as the main screen:
+        // 16dp put the line's first words under TV overscan.
+        alLp.leftMargin = alLp.rightMargin = Ui.dp(this, 24);
         root.addView(audioLine, alLp);
 
         // Top bar (Ahmed's EgyMayor view): title + tech info line,
@@ -685,7 +696,7 @@ public class PlayerActivity extends Activity {
             ltLp.leftMargin = Ui.dp(this, 6);
             topBar.addView(listTypeBtn, ltLp);
         }
-        bufferBtn = Ui.button(this, "");
+        bufferBtn = Ui.button(this, "Buffer");
         bufferBtn.setContentDescription("Buffer size");
         bufferBtn.setOnClickListener(v -> pickBuffer());
         compactTopButton(bufferBtn);
@@ -1197,6 +1208,13 @@ public class PlayerActivity extends Activity {
             // green/corrupt frames, black, init failure).
             // Switching back rebuilds a clean player.
             releaseExo();
+            // Learned TS/MPEG form (Media3 played it) is not a
+            // platform format: Built-in VOD starts original.
+            if (!formLive() && !quran && !StartLogic
+                    .builtInVodFormAllowed(
+                            store.setting("live_format", "TS only"),
+                            fmtIdx))
+                fmtIdx = 0;
             startBuiltIn();
         } else {
             // Same rule the other way: release Built-in fully
@@ -1640,9 +1658,8 @@ public class PlayerActivity extends Activity {
         // load-control back buffer are baked in at build, so Quran
         // must not inherit a live IPTV player's tight timeouts
         // (and vice versa) just because UA/decoder match.
-        // Cue mode is baked into the extractors: a player built
-        // cue-less for a from-0 start must not serve a resume
-        // seek, and vice versa.
+        // Cue mode is baked into the extractors: cue-less
+        // Matroska is Unseekable, so VOD keeps cues on.
         boolean cuesOff = StartLogic.disableMatroskaCues(
                 live, noRange, pendingSeekMs);
         if (player != null && builtUa == uaIdx && builtSw == swAudio
@@ -1828,12 +1845,8 @@ public class PlayerActivity extends Activity {
         // No-Range safe mode: Matroska must not seek for cues (that needs
         // HTTP Range); Media3 1.4.1 exposes no chunkless-preparation
         // switch, so cue-seek-off + retry is the safe mode.
-        // VOD MKV from 0: cues usually sit at the END of the
-        // file, so reading them before the first frame costs
-        // extra range round-trips (2.8s starts). Start without
-        // cues. A resume seek keeps cues: cue-less seeking over
-        // HTTP runtime-checked the full player while the plain
-        // retry from 0 played (Ahmed video 2026-12-16).
+        // VOD MKV always reads cues: cue-less Matroska is
+        // Unseekable and seek reset to 0 (Ahmed 2026-12-17).
         // No-Range hosts cannot read cues regardless.
         DefaultExtractorsFactory extractors = Ui.media3Extractors(
                 StartLogic.disableMatroskaCues(live, noRange,
@@ -2163,15 +2176,17 @@ public class PlayerActivity extends Activity {
             hideAudioLine();
             return;
         }
-        showSwitchLine(line, Learn.ENGINE_MEDIA3);
+        showSwitchLine(line, Learn.ENGINE_MEDIA3, false);
     }
 
     /** One-tap player switch, never auto-switch, never
      *  steals focus (Left/Right cycles onto Switch, OK
      *  presses it; mouse/touch tap it). */
-    private void showSwitchLine(String line, String target) {
+    private void showSwitchLine(String line, String target,
+            boolean fromDead) {
         if (audioLine == null) return;
         switchTarget = target;
+        switchFromDead = fromDead;
         audioLineText.setText(line);
         if (audioSwitchBtn != null)
             audioSwitchBtn.setContentDescription(
@@ -2787,7 +2802,13 @@ public class PlayerActivity extends Activity {
 
     private boolean nextFmt(boolean rescue) {
         String lf = store.setting("live_format", "TS only");
-        int k = rescue
+        // Built-in VOD: TS/MPEG rescue forms are guaranteed
+        // -38/0 on the platform player; original/HLS only.
+        int k = Learn.ENGINE_BUILTIN.equals(engine)
+                && !formLive() && !quran
+                ? StartLogic.nextBuiltInVodFmt(urls.get(idx), lf,
+                        fmtIdx, fmtTried)
+                : rescue
                 ? StartLogic.nextRescueFmt(urls.get(idx), lf,
                         fmtIdx, fmtTried, formLive())
                 : StartLogic.nextStreamFmt(urls.get(idx), lf,
@@ -2843,10 +2864,10 @@ public class PlayerActivity extends Activity {
         // never an auto-switch. HTTP/network death: no line,
         // the other engine gets the same refusal.
         String target = StartLogic.deadSwitchTarget(engine,
-                why, quran);
+                why, quran, !live);
         if (target.length() > 0)
             showSwitchLine(engine + " cannot play this. "
-                    + "Switch to " + target + "?", target);
+                    + "Switch to " + target + "?", target, true);
         showBar();
     }
 
@@ -3043,7 +3064,10 @@ public class PlayerActivity extends Activity {
             long p = Learn.ENGINE_BUILTIN.equals(engine)
                     ? (mp == null ? 0 : mp.getCurrentPosition())
                     : (player == null ? 0 : player.getCurrentPosition());
-            return Math.max(0, p);
+            // Vendor MediaPlayer on an MKV it cannot parse
+            // reported 92:28:44: never display, save, or
+            // seek to an absurd VOD position.
+            return StartLogic.sanePositionMs(p, durMs(), live);
         } catch (Exception e) { return 0; }
     }
 
@@ -3059,7 +3083,8 @@ public class PlayerActivity extends Activity {
             long d = Learn.ENGINE_BUILTIN.equals(engine)
                     ? (mp == null ? 0 : mp.getDuration())
                     : (player == null ? 0 : player.getDuration());
-            return d == C.TIME_UNSET || d < 0 ? 0 : d;
+            if (d == C.TIME_UNSET || d < 0) return 0;
+            return StartLogic.saneDurationMs(d, live);
         } catch (Exception e) { return 0; }
     }
 
@@ -3075,8 +3100,8 @@ public class PlayerActivity extends Activity {
 
     /** Every seek input funnels here (seek bar, ± pills/buttons,
      *  remote Up/Down, media FF/REW), both engines. Seek
-     *  fixes: in-place seek (no cue-index player rebuild --
-     *  that was the movie seek buffering, Ahmed 2026-12-17),
+     *  fixes: in-place seek on the cue index (cue-less
+     *  Matroska is Unseekable and seek reset to 0),
      *  TS/MPEG-form VOD restarts on the original container,
      *  seek tolerance + fast resume (load control), watchdog
      *  patience while seekPending with a cue-indexed stall
@@ -3163,13 +3188,38 @@ public class PlayerActivity extends Activity {
                 mp.seekTo((int) target);
             } else if (player != null) {
                 // In place, same player/connection/decoder:
-                // cue-less Matroska binary-searches, MP4/HLS
-                // seek by index/segment, sync-frame tolerance
-                // + fast seek-resume land it. Rebuilding the
-                // player for the cue index was the buffering
-                // (decoder release + reconnect + cue read).
-                // A real stall ladders to a cue-indexed
-                // reconnect at this same target.
+                // Matroska cue index / MP4 index / HLS segment,
+                // sync-frame tolerance + fast seek-resume.
+                if (!player.isCurrentMediaItemSeekable()
+                        && target > 0) {
+                    // Unseekable (no-Range Matroska): seekTo
+                    // resets to 0. Restart on HLS at target,
+                    // or say so -- never silently reset.
+                    int hi = StartLogic.seekFallbackHlsFmt(
+                            urls.get(idx),
+                            store.setting("live_format",
+                                    "TS only"), fmtIdx);
+                    if (hi >= 0) {
+                        fmtIdx = hi;
+                        pendingSeekMs = target;
+                        startEngine();
+                        seekPending = true;
+                        seekTargetMs = target;
+                        if (msg != null)
+                            msg.setText("Seeking\u2026");
+                        lastAdvanceAt =
+                                System.currentTimeMillis();
+                        if (loadControl != null)
+                            loadControl.setSeekResume(true);
+                    } else {
+                        seekDone();
+                        pendingSeekMs = 0;
+                        Toast.makeText(this,
+                                "Seek not supported on this stream",
+                                Toast.LENGTH_SHORT).show();
+                    }
+                    return;
+                }
                 player.seekTo(target);
             }
         } catch (Exception e) {
@@ -3491,15 +3541,9 @@ public class PlayerActivity extends Activity {
             if (!t.equals(listTypeBtn.getText().toString()))
                 listTypeBtn.setText(t);
         }
-        if (bufferBtn != null) {
-            String t = "Buffer: " + (narrow
-                    ? (cushionMs / 1000) + "s"
-                    : StartLogic.bufferLabel(
-                            store.setting("buffer_cushion_ms", ""),
-                            cushionMs)) + " \u25be";
-            if (!t.equals(bufferBtn.getText().toString()))
-                bufferBtn.setText(t);
-        }
+        if (bufferBtn != null
+                && !"Buffer".equals(bufferBtn.getText().toString()))
+            bufferBtn.setText("Buffer");
     }
 
     /** Buffer size drop list (Ahmed, top bar): Auto learned,
@@ -3612,6 +3656,11 @@ public class PlayerActivity extends Activity {
      *  silent-audio Switch line). Remembered per type, retry
      *  budget reset, VOD position kept. */
     private void manualSwitchEngine(String picked) {
+        manualSwitchEngine(picked, false);
+    }
+
+    private void manualSwitchEngine(String picked,
+            boolean fromDead) {
         String type = quran ? "Quran" : contentKind == 0 ? "Live"
                 : contentKind == 1 ? "Movies" : "Series";
         store.setSetting(engineKey(), picked);
@@ -3623,10 +3672,27 @@ public class PlayerActivity extends Activity {
         gaveUp = false;
         resetRecovery();
         resetFormAndUa();
+        // Dead-line switch on a movie/series/episode starts
+        // the other player on the ORIGINAL container, not
+        // a learned/invented stream form: Built-in dead on
+        // an .mkv, one tap must land Media3 on that .mkv.
+        if (fromDead && !live && !quran && !formLive())
+            fmtIdx = 0;
         reconnects = stallCount = 0;
         engine = picked;
-        if (!live && pendingSeekMs == 0)
-            pendingSeekMs = curPosMs();
+        if (!live) {
+            // Never carry an absurd/end position into the
+            // new player (92:28:44 initial seek = instant
+            // end); stored duration is the fallback when
+            // the dead player reports none.
+            long dur = durMs();
+            if (dur <= 0 && keys != null && idx >= 0
+                    && idx < keys.size())
+                dur = store.duration(keys.get(idx));
+            long at = pendingSeekMs > 0 ? pendingSeekMs
+                    : curPosMs();
+            pendingSeekMs = StartLogic.resumeSeekMs(at, dur);
+        }
         updateEngineBtn();
         msg.setText("Switching to " + engine + " player\u2026");
         startEngine();

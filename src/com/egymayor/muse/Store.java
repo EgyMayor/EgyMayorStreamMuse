@@ -102,6 +102,16 @@ final class Store {
     long duration(String key) { return sp.getLong("dur_" + key, 0); }
 
     void setResume(String key, long pos, long dur) {
+        // Broken vendor timestamps (92:28:44 pos = dur on an
+        // unparseable MKV) must not mark watched, wipe the
+        // Continue point, or store an absurd duration the
+        // next open resumes against. Keep the stored point.
+        dur = StartLogic.saneDurationMs(dur, false);
+        if (pos > StartLogic.MAX_VOD_MS) {
+            if (dur > 0)
+                sp.edit().putLong("dur_" + key, dur).apply();
+            return;
+        }
         SharedPreferences.Editor e = sp.edit();
         // Resume from 10 s for everything (Ahmed: episodes showed
         // no continue mark — the old 120 s floor meant a short

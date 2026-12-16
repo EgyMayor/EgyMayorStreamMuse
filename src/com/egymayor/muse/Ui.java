@@ -1048,7 +1048,7 @@ final class Ui {
      *  AUD/non-IDR flags (direct .ts from IPTV panels) were
      *  fullscreen-only, so preview could fail/black on a TS
      *  channel fullscreen played. cuesOff = Matroska cue-seek
-     *  off (live/no-Range/from-0 VOD; see StartLogic). */
+     *  off (live/no-Range only; see StartLogic). */
     static androidx.media3.extractor.DefaultExtractorsFactory
             media3Extractors(boolean cuesOff) {
         androidx.media3.extractor.DefaultExtractorsFactory ex =

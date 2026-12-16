@@ -411,6 +411,24 @@ public final class LogicTest {
                 && StartLogic.reconnectResumeMs(false, 60000, 0) == 60000
                 && StartLogic.reconnectResumeMs(false, 0, 45000) == 45000
                 && StartLogic.reconnectResumeMs(false, -5, 0) == 0);
+        // Ahmed photo 2026-12-17: Built-in dead on a 4K .mkv
+        // movie, position = duration = 92:28:44.
+        long absurd = (92L * 3600 + 28 * 60 + 44) * 1000;
+        check("absurd VOD pos/dur never trusted, saved or sought",
+                StartLogic.saneDurationMs(absurd, false) == 0
+                && StartLogic.saneDurationMs(8924000, false) == 8924000
+                && StartLogic.sanePositionMs(absurd, absurd, false) == 0
+                && StartLogic.sanePositionMs(9000000, 8924000, false)
+                        == 8924000
+                && StartLogic.resumeSeekMs(absurd, absurd) == 0
+                && StartLogic.resumeSeekMs(8924000, 8924000) == 0
+                && StartLogic.resumeSeekMs(3600000, 8924000) == 3600000
+                && StartLogic.resumeSeekMs(3600000, absurd) == 3600000
+                && StartLogic.autoResumeMs(false, absurd, 0) == 0
+                && StartLogic.autoResumeMs(false, 3600000, absurd)
+                        == 3600000
+                && StartLogic.reconnectResumeMs(false, absurd, 0) == 0
+                && StartLogic.reconnectResumeMs(false, 0, absurd) == 0);
         int[] liveSmall = StartLogic.bufferDurationsMs("Small", true, false);
         int[] liveAuto = StartLogic.bufferDurationsMs("Auto", true, false);
         int[] liveLarge = StartLogic.bufferDurationsMs("Large", true, false);
@@ -1479,10 +1497,10 @@ public final class LogicTest {
                         "audio/mp4a-latm")
                 && !StartLogic.passthroughBypassPossible(false,
                         "audio/ac3")
-                && StartLogic.disableMatroskaCues(false, false, 0)
+                && !StartLogic.disableMatroskaCues(false, false, 0)
                 && !StartLogic.disableMatroskaCues(false, false, 60000)
                 && StartLogic.disableMatroskaCues(false, true, 60000)
-                && !StartLogic.disableMatroskaCues(true, false, 0));
+                && StartLogic.disableMatroskaCues(true, false, 0));
         check("movie seek: TS/MPEG form to original, in-place else",
                 // TS first VOD order: 0 original, 1 .ts, 2 .m3u8, 3 .mpeg
                 StartLogic.seekNeedsOriginalContainer(false, false,
@@ -1506,6 +1524,24 @@ public final class LogicTest {
                         500, 2500)
                 && !StartLogic.shouldStartPlaybackMs(500, true, false,
                         500, 2500));
+        check("seek reset + built-in vod forms",
+                // TS first VOD: 0 original, 1 .ts, 2 .m3u8, 3 .mpeg
+                StartLogic.seekFallbackHlsFmt(
+                        "http://h/movie/u/p/1.mkv", "TS first", 0) == 2
+                && StartLogic.seekFallbackHlsFmt(
+                        "http://h/movie/u/p/1.mkv", "TS first", 2) == -1
+                && StartLogic.seekFallbackHlsFmt(
+                        "http://h/files/1.mkv", "TS first", 0) == -1
+                && StartLogic.builtInVodFormAllowed("TS first", 0)
+                && !StartLogic.builtInVodFormAllowed("TS first", 1)
+                && StartLogic.builtInVodFormAllowed("TS first", 2)
+                && !StartLogic.builtInVodFormAllowed("TS first", 3)
+                && StartLogic.nextBuiltInVodFmt(
+                        "http://h/series/u/p/1.mkv", "TS first", 0,
+                        new boolean[4]) == 2
+                && StartLogic.nextBuiltInVodFmt(
+                        "http://h/series/u/p/1.mkv", "TS first", 2,
+                        new boolean[]{true, false, false, false}) == -1);
         check("info last error full, urls stripped only",
                 StartLogic.infoErrorText(
                         " AudioSink$InitializationException: "
@@ -1736,7 +1772,29 @@ public final class LogicTest {
                 && "".equals(StartLogic.deadSwitchTarget(
                         "Media3", "stall", false))
                 && "".equals(StartLogic.deadSwitchTarget(
-                        "Media3", "audio decoder failed", true)));
+                        "Media3", "audio decoder failed", true))
+                // Built-in hanging on an unparseable MKV raises
+                // no error: VOD timeout/stall/ended/could-not-
+                // open/silent deaths still offer the one tap;
+                // live timeout/stall and HTTP death do not.
+                && "Media3".equals(StartLogic.deadSwitchTarget(
+                        "Built-in", "timed out waiting for the stream",
+                        false, true))
+                && "Media3".equals(StartLogic.deadSwitchTarget(
+                        "Built-in",
+                        "Built-in player could not open the stream",
+                        false, true))
+                && "Built-in".equals(StartLogic.deadSwitchTarget(
+                        "Media3", "silent audio (no decoded sound)",
+                        false, true))
+                && "".equals(StartLogic.deadSwitchTarget(
+                        "Built-in", "timed out waiting for the stream",
+                        false, false))
+                && "".equals(StartLogic.deadSwitchTarget(
+                        "Built-in", "HTTP 404", false, true))
+                && "".equals(StartLogic.deadSwitchTarget(
+                        "Built-in", "timed out waiting for the stream",
+                        true, true)));
         check("AFR integer multiple, never up-switch resolution",
                 StartLogic.refreshRateMatches(25f, 50f)
                 && StartLogic.refreshRateMatches(30f, 60f)
