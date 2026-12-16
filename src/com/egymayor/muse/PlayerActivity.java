@@ -148,6 +148,9 @@ public class PlayerActivity extends Activity {
     // place via the mutable load control (no manual setting, no
     // player rebuild when it grows/shrinks).
     private int cushionMs = StartLogic.CUSHION_DEFAULT_MS;
+    private int cushionTierMs; // quality tier floor, 0 = unknown yet
+    private boolean cushionGrown; // rebuffer/stall grew it this open
+    private long pausedAtMs; // live old-scene: pause/background start
     private AdaptiveLoadControl loadControl;
     private DefaultBandwidthMeter bandwidthMeter;
     private long cleanSinceMs, lastAdaptAt, rebufferSinceMs;
@@ -339,6 +342,11 @@ public class PlayerActivity extends Activity {
             msg.setText("Loading…");
         }
         player.play();
+        applyQualityCushion();
+        // Preview left playing while browsing can be far behind
+        // live: opening fullscreen is a return, drop old scene.
+        // Continuous preview (behind <=12s) carries untouched.
+        jumpLiveEdge(0, false);
         updateEngineBtn();
         updateSeekRow();
     }
@@ -385,6 +393,12 @@ public class PlayerActivity extends Activity {
         try { mp.setVolume(1f, 1f); } catch (Exception ignored) { }
         setSpeedNow();
         if (playing) checkBuiltInAudio(); // silent in preview too
+        applyQualityCushion(); // tier record only: Built-in buffer
+        // Carried Built-in preview paused/stale: restart same
+        // engine at the live edge, never resume the old scene.
+        if (live && !quran && !playing && videoW > 0)
+            jumpLiveEdge(StartLogic.LIVE_PAUSE_EDGE_MS + 1, false);
+        // is platform-controlled, preview drift is caught in Main
         updateEngineBtn();
         updateSeekRow();
     }
@@ -820,6 +834,16 @@ public class PlayerActivity extends Activity {
         int learnedUa = Learn.learnedUa(store, host);
         uaIdx = learnedUa >= 0 && learnedUa < UAS.length ? learnedUa : defaultUaIdx;
         cushionMs = Learn.learnedCushionMs(store, keys.get(idx), acctKey);
+        // Quality tier seed from the name (SD/HD/FHD/4K) so the
+        // first open already buffers the right cushion ahead;
+        // real height/bitrate refines it in applyQualityCushion.
+        cushionTierMs = quran ? 0
+                : StartLogic.cushionForName(names.get(idx));
+        cushionGrown = false;
+        pausedAtMs = 0;
+        if (cushionTierMs > 0)
+            cushionMs = StartLogic.applyQualityCushion(cushionMs,
+                    cushionTierMs, false);
         cleanSinceMs = System.currentTimeMillis();
         lastAdaptAt = 0; rebufferSinceMs = 0; inRebuffer = false;
         rebufferCount = 0;
@@ -949,9 +973,71 @@ public class PlayerActivity extends Activity {
             loadControl.update(
                     StartLogic.adaptiveDurationsMs(cushionMs, live, quran),
                     StartLogic.targetBufferBytesFor(cushionMs,
-                            streamBitrateBps(), live));
+                            streamBitrateBps(), live, quran));
         if (remember && keys != null && idx >= 0 && idx < keys.size())
             Learn.rememberCushionMs(store, keys.get(idx), acctKey, cushionMs);
+    }
+
+    /** Quality tier from real height/bitrate once known (name
+     *  was only the seed): retune the cushion in place, same
+     *  player/connection. Built-in has no buffer control at all
+     *  (platform decides), so this only records the tier there;
+     *  its real levers are stall reconnect + live-edge restart. */
+    private void applyQualityCushion() {
+        if (quran || keys == null || idx < 0 || idx >= keys.size())
+            return;
+        long bps = Learn.ENGINE_MEDIA3.equals(engine)
+                ? streamBitrateBps() : 0;
+        int tier = StartLogic.qualityCushionMs(videoH, bps,
+                names.get(idx));
+        if (tier <= 0) return;
+        cushionTierMs = tier;
+        int nc = StartLogic.applyQualityCushion(cushionMs, tier,
+                cushionGrown);
+        if (nc != cushionMs) cushionMs = nc;
+        applyCushion(false); // byte cap follows tier + real bitrate
+    }
+
+    /**
+     * Return to a live channel (resume after pause/background,
+     * re-select same channel, stale carried preview): drop the
+     * old scene. HLS seeks to the live edge on the same
+     * player/connection; TS/Built-in restarts the same engine
+     * (reset/stop closes the old connection first, retry budget
+     * untouched, no engine switch). VOD/Quran: never.
+     * Returns true when it handled playback (caller must not
+     * also just play() the stale buffer).
+     */
+    private boolean jumpLiveEdge(long pausedMs, boolean explicit) {
+        boolean dynamic = false;
+        long behind = 0;
+        if (player != null
+                && Learn.ENGINE_MEDIA3.equals(engine)) {
+            try {
+                dynamic = player.isCurrentMediaItemLive()
+                        && player.isCurrentMediaItemDynamic();
+                behind = dynamic ? player.getCurrentLiveOffset()
+                        : bufferedAheadMs();
+            } catch (Exception ignored) { }
+        }
+        int act = StartLogic.liveEdgeAction(live, quran, pausedMs,
+                behind, dynamic, explicit);
+        if (act == StartLogic.EDGE_NONE) return false;
+        userPaused = false;
+        pausedAtMs = 0;
+        readyAt = startAt = lastAdvanceAt = System.currentTimeMillis();
+        lastPos = -1;
+        if (act == StartLogic.EDGE_SEEK && player != null) {
+            try {
+                player.seekToDefaultPosition(); // live edge
+                player.play();
+                msg.setText("");
+                return true;
+            } catch (Exception ignored) { /* restart below */ }
+        }
+        msg.setText("Live \u2014 catching up\u2026");
+        startEngine(); // same engine, fresh edge, fast startup
+        return true;
     }
 
     /** Selected video+audio bitrate, 0 when unknown. */
@@ -985,6 +1071,7 @@ public class PlayerActivity extends Activity {
         title.setText((idx + 1) + ". " + names.get(idx) + (live ? "   ● LIVE" : "")
                 + "   · " + engine + " · started in "
                 + StartLogic.formatSeconds(ms));
+        applyQualityCushion(); // bitrate known by ready
         // Form/UA are learned in onFirstFrame(), not here: ready with
         // a black screen must not be remembered as the winning combo.
         if (quran) learnFormUa();
@@ -1001,6 +1088,7 @@ public class PlayerActivity extends Activity {
             int adapted = StartLogic.cushionAfterStart(cushionMs, firstFrameMs);
             if (adapted != cushionMs) {
                 cushionMs = adapted;
+                cushionGrown = true;
                 applyCushion(true);
             }
         }
@@ -1028,15 +1116,15 @@ public class PlayerActivity extends Activity {
                 rebufferSinceMs = System.currentTimeMillis();
                 rebufferCount++;
                 cleanSinceMs = rebufferSinceMs;
-                cushionMs = StartLogic.growCushionOnRebuffer(cushionMs, 0);
-                applyCushion(true);
+                // No grow here AND on exit: that double-grew
+                // 12s -> ~30s in one rebuffer. Grow once, on
+                // exit, sized by how long it actually lasted.
             } else if (state == Player.STATE_READY && inRebuffer) {
                 inRebuffer = false;
                 long dur = System.currentTimeMillis() - rebufferSinceMs;
-                if (dur > 3000) {
-                    cushionMs = StartLogic.growCushionOnRebuffer(cushionMs, dur);
-                    applyCushion(true);
-                }
+                cushionMs = StartLogic.growCushionOnRebuffer(cushionMs, dur);
+                cushionGrown = true;
+                applyCushion(true);
                 cleanSinceMs = System.currentTimeMillis();
             }
             if (state == Player.STATE_READY && !readyOnce) {
@@ -1066,6 +1154,7 @@ public class PlayerActivity extends Activity {
         }
         @Override public void onVideoSizeChanged(VideoSize vs) {
             videoW = vs.width; videoH = vs.height;
+            applyQualityCushion();
             applyAspect();
             if (store.settingBool("afr", true)) matchRefreshRate();
         }
@@ -1161,6 +1250,7 @@ public class PlayerActivity extends Activity {
                         DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
                 .setEnableDecoderFallback(true);
         loadControl = null;
+        int[] safeD = StartLogic.adaptiveDurationsMs(cushionMs, live, quran);
         player = new ExoPlayer.Builder(this, renderers)
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(this)
                         .setDataSourceFactory(http)
@@ -1169,7 +1259,15 @@ public class PlayerActivity extends Activity {
                         .setLoadErrorHandlingPolicy(
                                 new DefaultLoadErrorHandlingPolicy(
                                         StartLogic.loadRetryCount(live))))
-                .setLoadControl(new DefaultLoadControl())
+                // Plain Media3 class, our numbers: the default
+                // 50s/50s/2.5s/5s made safe mode buffer forever.
+                .setLoadControl(new DefaultLoadControl.Builder()
+                        .setBufferDurationsMs(safeD[0], safeD[1],
+                                safeD[2], safeD[3])
+                        .setTargetBufferBytes(StartLogic
+                                .targetBufferBytesFor(cushionMs, 0,
+                                        live, quran))
+                        .build())
                 .setSeekBackIncrementMs(10000)
                 .setSeekForwardIncrementMs(30000)
                 .build();
@@ -1181,7 +1279,11 @@ public class PlayerActivity extends Activity {
     private void buildPlayer(boolean noRange) {
         if (safePlayer) { buildSafePlayer(); return; }
         if (bandwidthMeter == null)
-            bandwidthMeter = DefaultBandwidthMeter.getSingletonInstance(this);
+            // Default initial estimate (~1Mb/s) made ABR start on
+            // the lowest variant and climb; 5Mb/s is a sane IPTV
+            // starting point, real transfers correct it fast.
+            bandwidthMeter = new DefaultBandwidthMeter.Builder(this)
+                    .setInitialBitrateEstimate(5_000_000L).build();
         DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
                 .setUserAgent(UAS[uaIdx])
                 .setAllowCrossProtocolRedirects(true)
@@ -1253,16 +1355,22 @@ public class PlayerActivity extends Activity {
                 .setPreferredAudioLanguage(curAudioLang)
                 .setPreferredTextLanguage("off".equals(curTextLang) ? null : curTextLang)
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, "off".equals(curTextLang))
-                .setTunnelingEnabled(store.settingBool("tunneling", false))
-                .setMaxVideoSizeSd()); // cap decode cost on weak boxes; raised below if display is big
-        if (getResources().getDisplayMetrics().widthPixels > 1280)
-            tracks.setParameters(tracks.buildUponParameters().clearVideoSizeConstraints());
+                .setTunnelingEnabled(store.settingBool("tunneling", false)));
+        int capH = StartLogic.videoCapHeight(
+                getResources().getDisplayMetrics().widthPixels,
+                getResources().getDisplayMetrics().heightPixels);
+        if (capH > 0)
+            tracks.setParameters(tracks.buildUponParameters()
+                    .setMaxVideoSize(capH * 16 / 9, capH));
+        else
+            tracks.setParameters(tracks.buildUponParameters()
+                    .clearVideoSizeConstraints());
         // Automatic buffer: near-zero startup threshold (first frame
         // fast at any cushion), learned cushion behind the picture,
         // retuned live by stall/rebuffer/clean/network adaptation.
         loadControl = new AdaptiveLoadControl(
                 StartLogic.adaptiveDurationsMs(cushionMs, live, quran),
-                StartLogic.targetBufferBytesFor(cushionMs, 0, live), live);
+                StartLogic.targetBufferBytesFor(cushionMs, 0, live, quran), live);
         // TS: AUD / non-IDR keyframes for direct .ts from IPTV panels.
         // (Applies to progressive extraction; HLS uses its own extractor.)
         // No-Range safe mode: Matroska must not seek for cues (that needs
@@ -1375,6 +1483,7 @@ public class PlayerActivity extends Activity {
             if (!Learn.ENGINE_BUILTIN.equals(engine) || gaveUp) return;
             videoW = p.getVideoWidth();
             videoH = p.getVideoHeight();
+            applyQualityCushion();
             applyAspect();
             onReadyCommon();
             selectLearnedBuiltInTracks();
@@ -1388,6 +1497,7 @@ public class PlayerActivity extends Activity {
         });
         mp.setOnVideoSizeChangedListener((p, w, h) -> {
             videoW = w; videoH = h;
+            applyQualityCushion();
             applyAspect();
         });
         mp.setOnInfoListener((p, what, extra) -> {
@@ -1426,6 +1536,10 @@ public class PlayerActivity extends Activity {
             } else ladder("Built-in player error " + what + "/"
                     + extra, KIND_ERROR);
             return true;
+        });
+        mp.setOnBufferingUpdateListener((p, percent) -> {
+            if (readyOnce && mpBuffering && percent > 0 && percent < 100)
+                msg.setText("Buffering… " + percent + "%");
         });
         mp.setOnCompletionListener(p -> {
             if (!Learn.ENGINE_BUILTIN.equals(engine) || gaveUp) return;
@@ -1682,6 +1796,7 @@ public class PlayerActivity extends Activity {
             // Grow the cushion in place + remember it; reconnecting
             // reuses the same player (no rebuild for buffering).
             cushionMs = StartLogic.growCushionOnStall(cushionMs);
+            cushionGrown = true;
             applyCushion(true);
             cleanSinceMs = System.currentTimeMillis();
             // Repeated stalls: cushion grown, reconnect SAME player.
@@ -1843,26 +1958,31 @@ public class PlayerActivity extends Activity {
         // network headroom. In place, never a restart.
         if (readyOnce && playing && !inRebuffer
                 && Learn.ENGINE_MEDIA3.equals(engine)
-                && now - lastAdaptAt > 5000) {
+                && now - lastAdaptAt > 15000) {
             lastAdaptAt = now;
             int adapted = StartLogic.shrinkCushionOnClean(cushionMs,
-                    now - cleanSinceMs, bufferedAheadMs());
+                    now - cleanSinceMs, bufferedAheadMs(),
+                    cushionTierMs);
             if (bandwidthMeter != null)
                 adapted = StartLogic.adjustCushionForNetwork(adapted,
                         bandwidthMeter.getBitrateEstimate(),
-                        streamBitrateBps());
+                        streamBitrateBps(), cushionTierMs);
+            if (adapted > cushionMs) cushionGrown = true;
             if (adapted != cushionMs) {
                 cushionMs = adapted;
                 applyCushion(true);
                 cleanSinceMs = now; // next shrink needs another clean stretch
-            }
+            } else applyCushion(false); // byte cap follows real bitrate
         }
         // Stall: playing (or stuck buffering) but position frozen.
         boolean buffering = mpBuffering || (player != null
                 && Learn.ENGINE_MEDIA3.equals(engine)
                 && player.getPlayWhenReady()
                 && player.getPlaybackState() == Player.STATE_BUFFERING);
-        if (readyOnce && (playing || buffering) && now - lastAdvanceAt > 12000) {
+        if (readyOnce && (playing || buffering)
+                && now - lastAdvanceAt > StartLogic.stallLimitMs(live,
+                        buffering,
+                        Learn.ENGINE_BUILTIN.equals(engine))) {
             lastAdvanceAt = now;
             ladder("stall", KIND_STALL);
             return;
@@ -2041,11 +2161,22 @@ public class PlayerActivity extends Activity {
         try {
             if (isPlayingNow()) {
                 userPaused = true;
+                pausedAtMs = System.currentTimeMillis();
                 if (Learn.ENGINE_BUILTIN.equals(engine)) { if (mp != null) mp.pause(); }
                 else if (player != null) player.pause();
                 savePos();
             } else {
                 userPaused = false;
+                // Live resume after a real pause: jump to the
+                // current scene, never play the buffered old one.
+                // VOD/Quran resume at the paused position.
+                long pausedMs = pausedAtMs > 0
+                        ? System.currentTimeMillis() - pausedAtMs : 0;
+                pausedAtMs = 0;
+                if (jumpLiveEdge(pausedMs, false)) {
+                    showBar();
+                    return;
+                }
                 // Fresh watcher clocks: a long pause must not look like
                 // no-picture/silent/stall the moment playback resumes.
                 readyAt = startAt = lastAdvanceAt = System.currentTimeMillis();
@@ -2879,6 +3010,8 @@ public class PlayerActivity extends Activity {
             dialog.dismiss();
             if (dIsCurrent[0]) {
                 if (pos != idx) zapTo(pos);
+                else jumpLiveEdge(0, true); // re-picked open
+                // channel after browsing: current scene, not old
                 return;
             }
             // Another category: swap the playlist, then zap.
@@ -3695,13 +3828,20 @@ public class PlayerActivity extends Activity {
             return;
         }
         // onPause paused us (settings, Home):
-        // resume unless the user paused deliberately.
+        // resume unless the user paused deliberately. Live
+        // after >2s away jumps to the current scene instead of
+        // playing the stale buffered one; VOD resumes in place.
         if (!userPaused && !gaveUp && !isPlayingNow()) {
-            try {
-                if (Learn.ENGINE_BUILTIN.equals(engine)) {
-                    if (mp != null && readyOnce) mp.start();
-                } else if (player != null) player.play();
-            } catch (Exception ignored) { }
+            long pausedMs = pausedAtMs > 0
+                    ? System.currentTimeMillis() - pausedAtMs : 0;
+            pausedAtMs = 0;
+            if (!jumpLiveEdge(pausedMs, false)) {
+                try {
+                    if (Learn.ENGINE_BUILTIN.equals(engine)) {
+                        if (mp != null && readyOnce) mp.start();
+                    } else if (player != null) player.play();
+                } catch (Exception ignored) { }
+            }
         }
     }
 
@@ -3745,6 +3885,11 @@ public class PlayerActivity extends Activity {
             mp = null;
         }
         if (!isInPictureInPictureMode()) {
+            // Stamp backgrounding so onResume knows the scene
+            // went stale (keep the earlier user-pause stamp).
+            if (!isFinishing() && pausedAtMs == 0
+                    && (isPlayingNow() || readyOnce))
+                pausedAtMs = System.currentTimeMillis();
             try {
                 if (mp != null && mp.isPlaying()) mp.pause();
             } catch (Exception ignored) { }

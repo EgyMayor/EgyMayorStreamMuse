@@ -200,20 +200,100 @@ final class StartLogic {
      *  "start on the first decodable picture" instead of waiting for
      *  a cushion. Server/segment/keyframe time is outside our control,
      *  which is why preview pre-warming + carry-over matters too. */
-    static final int LIVE_STARTUP_MS = 80;
-    static final int PREVIEW_STARTUP_MS = 50;
-    static final int VOD_STARTUP_MS = 300;
-    static final int QURAN_STARTUP_MS = 200;
+    // 80/50ms started on <1 GOP/segment: first frame, then an
+    // instant rebuffer (the buffering Ahmed sees). 400/250ms is
+    // still inside the <1s zap budget (network/keyframe dominate)
+    // and holds enough media to keep playing while cushion fills.
+    static final int LIVE_STARTUP_MS = 400;
+    static final int PREVIEW_STARTUP_MS = 250;
+    static final int VOD_STARTUP_MS = 500;
+    static final int QURAN_STARTUP_MS = 300;
     /** Learned cushion bounds: enough to ride panel hiccups, capped so
      *  a weak box never holds minutes of 4K in RAM. */
     static final int CUSHION_MIN_MS = 6000;
     static final int CUSHION_DEFAULT_MS = 12000;
-    static final int CUSHION_MAX_MS = 45000;
+    static final int CUSHION_MAX_MS = 30000;
     static final int PREVIEW_CUSHION_MS = 8000;
 
     static int clampCushionMs(int ms) {
         return ms < CUSHION_MIN_MS ? CUSHION_MIN_MS
                 : ms > CUSHION_MAX_MS ? CUSHION_MAX_MS : ms;
+    }
+
+    // ---- quality tiers (Ahmed 2026-12-16: SD/HD/FHD/4K, fast
+    // start, no buffering) ---------------------------------------
+    // Cushion AHEAD by quality; startup stays ~0.4s live / 0.5s
+    // VOD at every tier (cushion fills behind the picture, it
+    // never delays the first frame). Higher quality = bigger
+    // segments/bitrate spikes, so more seconds ahead to ride a
+    // panel hiccup; SD needs less and a smaller cushion also
+    // means the scene is less far behind live on TS.
+    static final int CUSHION_SD_MS = 8000;
+    static final int CUSHION_HD_MS = 12000;
+    static final int CUSHION_FHD_MS = 15000;
+    static final int CUSHION_4K_MS = 20000;
+
+    /** Tier from real video height; 0 = unknown. */
+    static int cushionForHeight(int heightPx) {
+        if (heightPx <= 0) return 0;
+        if (heightPx <= 576) return CUSHION_SD_MS;
+        if (heightPx <= 720) return CUSHION_HD_MS;
+        if (heightPx <= 1080) return CUSHION_FHD_MS;
+        return CUSHION_4K_MS;
+    }
+
+    /** Tier from stream bitrate when height is unknown (some
+     *  panels report no size); 0 = unknown. */
+    static int cushionForBitrate(long bps) {
+        if (bps <= 0) return 0;
+        if (bps <= 2_500_000L) return CUSHION_SD_MS;
+        if (bps <= 6_000_000L) return CUSHION_HD_MS;
+        if (bps <= 12_000_000L) return CUSHION_FHD_MS;
+        return CUSHION_4K_MS;
+    }
+
+    /** Tier seed from the channel/movie name (IPTV names carry
+     *  SD/HD/FHD/4K); only a seed until real height/bitrate
+     *  arrives. Order matters: FHD contains HD. 0 = unknown. */
+    static int cushionForName(String name) {
+        if (name == null) return 0;
+        String n = name.toUpperCase(java.util.Locale.US);
+        if (n.contains("4K") || n.contains("UHD")
+                || n.contains("2160")) return CUSHION_4K_MS;
+        if (n.contains("FHD") || n.contains("1080"))
+            return CUSHION_FHD_MS;
+        if (n.contains("HD") || n.contains("720"))
+            return CUSHION_HD_MS;
+        if (n.contains("SD") || n.contains("576")
+                || n.contains("480")) return CUSHION_SD_MS;
+        return 0;
+    }
+
+    /** Best tier known: real height > real bitrate > name. */
+    static int qualityCushionMs(int heightPx, long bitrateBps,
+            String name) {
+        int t = cushionForHeight(heightPx);
+        if (t > 0) return t;
+        t = cushionForBitrate(bitrateBps);
+        return t > 0 ? t : cushionForName(name);
+    }
+
+    /**
+     * Apply a quality tier to the current cushion. Trouble this
+     * open (rebuffer/stall grow) wins: never shrink below what
+     * already proved necessary. A learned cushion far above the
+     * tier (past trouble on this channel) is also kept; anything
+     * near the old one-size default snaps to the tier, so SD
+     * drops 12s -> 8s and 4K rises 12s -> 20s.
+     */
+    static int applyQualityCushion(int cushionMs, int tierMs,
+            boolean grownThisOpen) {
+        int c = clampCushionMs(cushionMs);
+        if (tierMs <= 0) return c;
+        int t = clampCushionMs(tierMs);
+        if (grownThisOpen) return Math.max(c, t);
+        if (c > t + 6000) return c;
+        return t;
     }
 
     /** Legacy Small/Auto/Large (old manual setting / old learned level)
@@ -234,8 +314,11 @@ final class StartLogic {
     /** Resume fast even with a huge cushion: threshold grows only
      *  gently with cushion and is capped at 1.5s. */
     static int rebufferMs(int cushionMs) {
-        int v = clampCushionMs(cushionMs) / 20;
-        return v < 350 ? 350 : v > 1500 ? 1500 : v;
+        // Resume on 350-600ms and it drains straight back into
+        // buffering. ~1.0-2.5s breaks the rebuffer loop; the
+        // wait is one segment, not the whole cushion.
+        int v = clampCushionMs(cushionMs) / 10;
+        return v < 1000 ? 1000 : v > 2500 ? 2500 : v;
     }
 
     /**
@@ -245,13 +328,18 @@ final class StartLogic {
      * picture, no fill-stop-refill burst loop.
      */
     static int[] adaptiveDurationsMs(int cushionMs, boolean live, boolean quran) {
-        if (quran) return new int[]{4000, 30000, QURAN_STARTUP_MS, 600};
+        if (quran) return new int[]{6000, 30000, QURAN_STARTUP_MS, 1000};
         if (live) {
             int c = clampCushionMs(cushionMs);
             return new int[]{c, c, LIVE_STARTUP_MS, rebufferMs(c)};
         }
-        int c = Math.max(12000, clampCushionMs(cushionMs));
-        return new int[]{c, Math.min(90000, c * 3), VOD_STARTUP_MS, 900};
+        // VOD: min = quality tier ahead (SD 8 / HD 12 / FHD 15 /
+        // 4K 20), max = 2x tier so a fast network banks more
+        // ahead (SD 16 / HD 24 / FHD 30 / 4K 40), startup 0.5s,
+        // resume after rebuffer 1.5s. No 12s floor: SD VOD must
+        // be allowed its 8s tier.
+        int c = clampCushionMs(cushionMs);
+        return new int[]{c, Math.min(60000, c * 2), VOD_STARTUP_MS, 1500};
     }
 
     /** Back-compat wrapper: level only seeds the cushion (see above). */
@@ -262,8 +350,16 @@ final class StartLogic {
     /** Preview pane: fastest first frame, modest cushion (muted and
      *  replaced on the next focus move; carry-over keeps it playing). */
     static int[] previewBufferDurationsMs() {
-        return new int[]{PREVIEW_CUSHION_MS, PREVIEW_CUSHION_MS,
-                PREVIEW_STARTUP_MS, 500};
+        return previewBufferDurationsMs(PREVIEW_CUSHION_MS);
+    }
+
+    /** Preview on a known quality tier: same cushion ahead as
+     *  fullscreen (preview carries into fullscreen, so a 4K
+     *  preview on an 8s cushion only buffers on carry-over),
+     *  startup still 250ms, resume 800ms. */
+    static int[] previewBufferDurationsMs(int cushionMs) {
+        int c = clampCushionMs(cushionMs);
+        return new int[]{c, c, PREVIEW_STARTUP_MS, 800};
     }
 
     // ---- cushion adaptation (grow on trouble, shrink on clean) -------
@@ -271,14 +367,14 @@ final class StartLogic {
      *  channel/network right now: grow hard, applied in place (the
      *  mutable load control needs no player rebuild/restart). */
     static int growCushionOnStall(int cushionMs) {
-        return clampCushionMs((int) (clampCushionMs(cushionMs) * 1.7) + 3000);
+        return clampCushionMs((int) (clampCushionMs(cushionMs) * 1.5) + 2000);
     }
 
     /** An ordinary rebuffer episode grows gentler than a hard stall. */
     static int growCushionOnRebuffer(int cushionMs, long rebufferDurationMs) {
         int c = clampCushionMs(cushionMs);
-        double f = rebufferDurationMs > 3000 ? 1.6 : 1.35;
-        return clampCushionMs((int) (c * f) + 1500);
+        double f = rebufferDurationMs > 3000 ? 1.5 : 1.25;
+        return clampCushionMs((int) (c * f) + 1000);
     }
 
     /**
@@ -289,9 +385,21 @@ final class StartLogic {
      */
     static int shrinkCushionOnClean(int cushionMs, long cleanMs,
             long bufferedAheadMs) {
+        return shrinkCushionOnClean(cushionMs, cleanMs,
+                bufferedAheadMs, CUSHION_MIN_MS);
+    }
+
+    /** Clean shrink never goes below the quality tier floor:
+     *  a clean minute must not talk a 4K channel down to an SD
+     *  cushion and reintroduce buffering. */
+    static int shrinkCushionOnClean(int cushionMs, long cleanMs,
+            long bufferedAheadMs, int floorMs) {
         int c = clampCushionMs(cushionMs);
-        if (cleanMs < 90000 || bufferedAheadMs < c * 3L / 4) return c;
-        return clampCushionMs((int) (c * 0.85));
+        int floor = floorMs > 0 ? clampCushionMs(floorMs)
+                : CUSHION_MIN_MS;
+        if (c <= floor) return c;
+        if (cleanMs < 60000 || bufferedAheadMs < c * 3L / 4) return c;
+        return Math.max(floor, clampCushionMs((int) (c * 0.9)));
     }
 
     /**
@@ -302,11 +410,24 @@ final class StartLogic {
      */
     static int adjustCushionForNetwork(int cushionMs, long bandwidthBps,
             long streamBitrateBps) {
+        return adjustCushionForNetwork(cushionMs, bandwidthBps,
+                streamBitrateBps, CUSHION_MIN_MS);
+    }
+
+    static int adjustCushionForNetwork(int cushionMs, long bandwidthBps,
+            long streamBitrateBps, int floorMs) {
         int c = clampCushionMs(cushionMs);
+        int floor = floorMs > 0 ? clampCushionMs(floorMs)
+                : CUSHION_MIN_MS;
         if (bandwidthBps <= 0 || streamBitrateBps <= 0) return c;
         double ratio = (double) bandwidthBps / (double) streamBitrateBps;
-        if (ratio < 1.2) return clampCushionMs((int) (c * 1.4) + 2000);
-        if (ratio > 3.0) return clampCushionMs((int) (c * 0.9));
+        // Gentle: this runs repeatedly, 1.4x every tick pinned
+        // every channel at max cushion (latency + RAM) in ~30s.
+        // Headroom shrink stops at the quality tier floor.
+        if (ratio < 1.2) return clampCushionMs((int) Math.round(c * 1.15) + 1000);
+        if (ratio > 3.0)
+            return Math.max(floor,
+                    clampCushionMs((int) Math.round(c * 0.95)));
         return c;
     }
 
@@ -341,14 +462,47 @@ final class StartLogic {
      */
     static int targetBufferBytesFor(int cushionMs, long streamBitrateBps,
             boolean live) {
-        if (!live) return 32 * 1024 * 1024;
+        return targetBufferBytesFor(cushionMs, streamBitrateBps, live, false);
+    }
+
+    static int targetBufferBytesFor(int cushionMs, long streamBitrateBps,
+            boolean live, boolean quran) {
+        if (quran) return 8 * 1024 * 1024; // audio: 30s is <1MB
+        if (!live) return 48 * 1024 * 1024;
         long bps = streamBitrateBps > 0 ? streamBitrateBps : 8_000_000L;
-        long bytes = clampCushionMs(cushionMs) / 1000L * bps / 8 * 5 / 4;
+        // 1.5x headroom: at 1.25x the cap stopped loading well
+        // before the cushion on high-bitrate channels, so the
+        // cushion never actually filled (stop/start loading).
+        long bytes = clampCushionMs(cushionMs) / 1000L * bps / 8 * 3 / 2;
         long heap = Runtime.getRuntime().maxMemory();
-        long min = 8L * 1024 * 1024;
+        long min = 12L * 1024 * 1024;
         long max = heap <= 128L * 1024 * 1024
-                ? 24L * 1024 * 1024 : 48L * 1024 * 1024;
+                ? 32L * 1024 * 1024 : 64L * 1024 * 1024;
         return (int) (bytes < min ? min : bytes > max ? max : bytes);
+    }
+
+    /** ABR cap by the smaller display side: a 2467x1280 phone
+     *  is a 1080p screen in landscape, picking 4K variants only
+     *  buffers. 0 = no cap (real 4K TV). Single-rendition IPTV
+     *  is unaffected (nothing to select down to). */
+    static int videoCapHeight(int widthPx, int heightPx) {
+        int m = Math.min(widthPx, heightPx);
+        if (m <= 0) return 0;
+        if (m <= 720) return 720;
+        if (m <= 1440) return 1080; // incl. 1280-high phones
+        return 0;
+    }
+
+    /** Frozen-position stall limit: Built-in has NO buffer
+     *  control (platform decides), so a hung connection is the
+     *  only lever; 12s of buffering before reconnect was the
+     *  complaint. Media3 rebuffering gets more patience (its
+     *  resume threshold may still be filling). */
+    static long stallLimitMs(boolean live, boolean buffering,
+            boolean builtin) {
+        if (!live) return 12000;
+        if (builtin) return 8000;
+        return buffering ? 10000 : 12000;
     }
 
     /** Back-compat byte guard by legacy level. */
@@ -380,9 +534,67 @@ final class StartLogic {
     /** HLS live edge: stay close (fast zap, low latency) but let
      *  Media3 widen within min/max for long-segment panels; gentle
      *  catch-up speed instead of rebuffering. {target,min,max} ms. */
-    static int[] liveOffsetMs() { return new int[]{2500, 1000, 20000}; }
-    static float liveMinSpeed() { return 0.97f; }
-    static float liveMaxSpeed() { return 1.03f; }
+    // Target 4s: at 2.5s one slow 6-10s HLS segment emptied the
+    // buffer. Max 12s lets a struggling channel fall back behind
+    // the edge instead of rebuffering / behind-live-window, and
+    // 1.05x catch-up actually closes the gap (1.03x took minutes).
+    static int[] liveOffsetMs() { return new int[]{4000, 1500, 12000}; }
+    static float liveMinSpeed() { return 0.95f; }
+    static float liveMaxSpeed() { return 1.05f; }
+
+    // ---- old scene on return to a live channel (Ahmed
+    // 2026-12-16: "browsing channels and go back to channel i
+    // opened, it shows old scene not the current") ---------------
+    // Root mechanism: nothing dropped the stale buffer on a
+    // RETURN. Pause/background froze position and resume just
+    // played the buffered old scene (Built-in TS and Media3 TS
+    // have no live edge to seek to; Media3 HLS only catches up
+    // at 1.05x from up to 12s behind). Re-selecting the same
+    // channel in Channels did nothing. A preview left playing
+    // while browsing (scroll/grid, no selection change) was
+    // kept by the same-key guard however far behind it drifted.
+    // Fix: on a return event, jump to the live edge: HLS
+    // (dynamic window) seeks to the default live position on
+    // the same player/connection; TS / Built-in restarts the
+    // same engine (old connection closed first by reset/stop,
+    // so still one connection, retry budget untouched).
+    // Continuous watching is never jumped, and Movies/Series/
+    // Quran VOD resume is never touched.
+    static final int EDGE_NONE = 0, EDGE_SEEK = 1, EDGE_RESTART = 2;
+    /** Paused/backgrounded longer than this = old scene. */
+    static final long LIVE_PAUSE_EDGE_MS = 2000;
+    /** Behind live (HLS live offset / TS buffered ahead) more
+     *  than this on return = old scene. Above the HLS max
+     *  offset (12s) so normal HLS lag never restarts. */
+    static final long LIVE_STALE_BEHIND_MS = 12000;
+
+    /**
+     * Live-edge decision for a return event.
+     * pausedMs: how long playback was paused/backgrounded (0 =
+     * was playing). behindMs: ms behind live if known (HLS live
+     * offset, TS buffered-ahead), else 0. dynamicWindow: HLS
+     * live window that can seek to the edge. explicitReselect:
+     * user picked the already-open channel again.
+     */
+    static int liveEdgeAction(boolean live, boolean quran,
+            long pausedMs, long behindMs, boolean dynamicWindow,
+            boolean explicitReselect) {
+        if (!live || quran) return EDGE_NONE;
+        boolean stale = explicitReselect
+                || pausedMs > LIVE_PAUSE_EDGE_MS
+                || behindMs > LIVE_STALE_BEHIND_MS;
+        if (!stale) return EDGE_NONE;
+        return dynamicWindow ? EDGE_SEEK : EDGE_RESTART;
+    }
+
+    /** Behind-live estimate for engines with no live offset
+     *  (Built-in): wall time elapsed minus position advanced
+     *  since a known-good point. Pauses/rebuffers inflate it,
+     *  which is exactly the old-scene drift to detect. */
+    static long staleBehindMs(long elapsedMs, long posAdvanceMs) {
+        long d = elapsedMs - Math.max(0, posAdvanceMs);
+        return d > 0 ? d : 0;
+    }
 
     /** HTTP connect timeout: fail over to next form/engine sooner. */
     static int connectTimeoutMs(boolean live) { return live ? 3500 : 10000; }
@@ -395,7 +607,7 @@ final class StartLogic {
     }
 
     /** HTTP read timeout: a silent segment should not hang 30 s. */
-    static int readTimeoutMs(boolean live) { return live ? 6000 : 20000; }
+    static int readTimeoutMs(boolean live) { return live ? 8000 : 20000; }
     static int readTimeoutMs(boolean live, boolean quran) {
         return quran ? 15000 : readTimeoutMs(live);
     }

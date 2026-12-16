@@ -373,51 +373,56 @@ public final class LogicTest {
         int[] liveLarge = StartLogic.bufferDurationsMs("Large", true, false);
         int[] preview = StartLogic.previewBufferDurationsMs();
         int[] vodAuto = StartLogic.bufferDurationsMs("Auto", false, false);
-        check("live first frame near-zero at any cushion (automatic)",
-                liveSmall[2] == 80 && liveAuto[2] == 80
-                && liveLarge[2] == 80 && preview[2] == 50
-                && StartLogic.adaptiveDurationsMs(45000, true, false)[2] == 80);
+        check("live first frame fast at any cushion (automatic)",
+                liveSmall[2] == 400 && liveAuto[2] == 400
+                && liveLarge[2] == 400 && preview[2] == 250
+                && StartLogic.adaptiveDurationsMs(45000, true, false)[2] == 400);
         check("live cushion steady min==max behind picture",
                 liveSmall[0] == liveSmall[1] && liveSmall[0] == 8000
                 && liveAuto[0] == liveAuto[1] && liveAuto[0] == 12000
                 && liveLarge[0] == liveLarge[1] && liveLarge[0] == 30000
                 && preview[0] == preview[1]);
-        check("rebuffer resume fast, capped, grows gently with cushion",
-                liveSmall[3] == 400 && liveAuto[3] == 600
-                && liveLarge[3] == 1500
-                && StartLogic.rebufferMs(45000) == 1500
-                && StartLogic.rebufferMs(6000) == 350);
+        check("rebuffer resume breaks loop, capped, grows with cushion",
+                liveSmall[3] == 1000 && liveAuto[3] == 1200
+                && liveLarge[3] == 2500
+                && StartLogic.rebufferMs(45000) == 2500
+                && StartLogic.rebufferMs(6000) == 1000
+                && preview[3] == 800);
         check("byte ceiling guard grows with cushion/bitrate, capped",
                 StartLogic.targetBufferBytesFor(6000, 8000000, true)
                         < StartLogic.targetBufferBytesFor(30000, 8000000, true)
                 && StartLogic.targetBufferBytesFor(45000, 100000000, true)
-                        == 48 * 1024 * 1024
+                        == 64 * 1024 * 1024
                 && StartLogic.targetBufferBytesFor(6000, 1000000, true)
-                        == 8 * 1024 * 1024);
+                        == 12 * 1024 * 1024
+                && StartLogic.targetBufferBytesFor(12000, 0, false, true)
+                        == 8 * 1024 * 1024
+                && StartLogic.targetBufferBytesFor(12000, 0, false)
+                        == 48 * 1024 * 1024);
         check("vod startup fast, cushion behind picture",
-                vodAuto[2] == 300 && vodAuto[1] >= 36000);
+                vodAuto[2] == 500 && vodAuto[1] == 24000 && vodAuto[3] == 1500);
         check("cushion initial: channel > account > legacy seed, clamped",
                 StartLogic.initialCushionMs(20000, 9000, "Large") == 20000
                 && StartLogic.initialCushionMs(0, 9000, "Large") == 9000
                 && StartLogic.initialCushionMs(0, 0, "Large") == 30000
-                && StartLogic.initialCushionMs(999999, 0, "Auto") == 45000
+                && StartLogic.initialCushionMs(999999, 0, "Auto") == 30000
                 && StartLogic.initialCushionMs(10, 0, "Auto") == 6000
                 && StartLogic.parseCushionMs("18000") == 18000
                 && StartLogic.parseCushionMs("junk") == 0
                 && StartLogic.parseCushionMs(null) == 0);
         check("stall/rebuffer grow cushion, capped",
-                StartLogic.growCushionOnStall(12000) == 23400
-                && StartLogic.growCushionOnStall(45000) == 45000
-                && StartLogic.growCushionOnRebuffer(12000, 1000) == 17700
-                && StartLogic.growCushionOnRebuffer(12000, 5000) == 20700);
+                StartLogic.growCushionOnStall(12000) == 20000
+                && StartLogic.growCushionOnStall(45000) == 30000
+                && StartLogic.growCushionOnRebuffer(12000, 1000) == 16000
+                && StartLogic.growCushionOnRebuffer(12000, 5000) == 19000);
         check("clean shrink only after long clean + plenty ahead",
-                StartLogic.shrinkCushionOnClean(20000, 90000, 16000) == 17000
+                StartLogic.shrinkCushionOnClean(20000, 60000, 16000) == 18000
                 && StartLogic.shrinkCushionOnClean(20000, 30000, 16000) == 20000
-                && StartLogic.shrinkCushionOnClean(20000, 90000, 5000) == 20000
+                && StartLogic.shrinkCushionOnClean(20000, 60000, 5000) == 20000
                 && StartLogic.shrinkCushionOnClean(6000, 90000, 6000) == 6000);
         check("network headroom adjusts cushion, unknown = no change",
-                StartLogic.adjustCushionForNetwork(12000, 10000000, 10000000) == 18800
-                && StartLogic.adjustCushionForNetwork(12000, 50000000, 10000000) == 10800
+                StartLogic.adjustCushionForNetwork(12000, 10000000, 10000000) == 14800
+                && StartLogic.adjustCushionForNetwork(12000, 50000000, 10000000) == 11400
                 && StartLogic.adjustCushionForNetwork(12000, 20000000, 10000000) == 12000
                 && StartLogic.adjustCushionForNetwork(12000, 0, 10000000) == 12000
                 && StartLogic.adjustCushionForNetwork(12000, 50000000, 0) == 12000);
@@ -425,7 +430,7 @@ public final class LogicTest {
                 StartLogic.cushionAfterStart(12000, 1500) == 15400
                 && StartLogic.cushionAfterStart(12000, 500) == 12000
                 && StartLogic.adaptiveDurationsMs(
-                        StartLogic.cushionAfterStart(12000, 1500), true, false)[2] == 80);
+                        StartLogic.cushionAfterStart(12000, 1500), true, false)[2] == 400);
         check("account cushion EMA smooths one bad channel",
                 StartLogic.emaCushionMs(0, 20000) == 20000
                 && StartLogic.emaCushionMs(12000, 20000) == 14000);
@@ -438,12 +443,82 @@ public final class LogicTest {
                 && !StartLogic.shouldContinueLoadingMs(12000, 12000, 0, 1000, false, 80, 600)
                 && !StartLogic.shouldContinueLoadingMs(5000, 12000, 2000, 1000, false, 80, 600)
                 && StartLogic.shouldContinueLoadingMs(50, 12000, 999999, 1000, false, 80, 600));
+        check("quality cushion SD8 HD12 FHD15 4K20, grown kept",
+                StartLogic.cushionForHeight(480) == 8000
+                && StartLogic.cushionForHeight(720) == 12000
+                && StartLogic.cushionForHeight(1080) == 15000
+                && StartLogic.cushionForHeight(2160) == 20000
+                && StartLogic.applyQualityCushion(12000, 8000, false) == 8000
+                && StartLogic.applyQualityCushion(12000, 20000, false) == 20000
+                && StartLogic.applyQualityCushion(25000, 8000, false) == 25000
+                && StartLogic.applyQualityCushion(18000, 8000, true) == 18000);
+        check("old scene: stale/behind live jumps edge, VOD never",
+                StartLogic.liveEdgeAction(true, false, 4000, 0, false, false)
+                        == StartLogic.EDGE_RESTART
+                && StartLogic.liveEdgeAction(true, false, 0, 13000, true, false)
+                        == StartLogic.EDGE_SEEK
+                && StartLogic.liveEdgeAction(true, false, 0, 0, false, true)
+                        == StartLogic.EDGE_RESTART
+                && StartLogic.liveEdgeAction(true, false, 0, 4000, true, false)
+                        == StartLogic.EDGE_NONE
+                && StartLogic.liveEdgeAction(false, false, 99999, 99999, false, true)
+                        == StartLogic.EDGE_NONE
+                && StartLogic.liveEdgeAction(true, true, 99999, 99999, false, true)
+                        == StartLogic.EDGE_NONE
+                && StartLogic.staleBehindMs(20000, 5000) == 15000
+                && StartLogic.staleBehindMs(5000, 9000) == 0);
+        check("quality tier by bitrate/name, height wins",
+                StartLogic.cushionForBitrate(1500000) == 8000
+                && StartLogic.cushionForBitrate(5000000) == 12000
+                && StartLogic.cushionForBitrate(10000000) == 15000
+                && StartLogic.cushionForBitrate(25000000) == 20000
+                && StartLogic.cushionForName("beIN FHD") == 15000
+                && StartLogic.cushionForName("beIN HD") == 12000
+                && StartLogic.cushionForName("beIN SD") == 8000
+                && StartLogic.cushionForName("beIN 4K") == 20000
+                && StartLogic.cushionForName("beIN") == 0
+                && StartLogic.qualityCushionMs(720, 25000000, "x 4K")
+                        == 12000
+                && StartLogic.qualityCushionMs(0, 0, "x FHD") == 15000);
+        check("tier durations live/VOD/preview, fast start all",
+                StartLogic.adaptiveDurationsMs(8000, true, false)[0] == 8000
+                && StartLogic.adaptiveDurationsMs(20000, true, false)[0] == 20000
+                && StartLogic.adaptiveDurationsMs(20000, true, false)[2] == 400
+                && StartLogic.adaptiveDurationsMs(20000, true, false)[3] == 2000
+                && StartLogic.adaptiveDurationsMs(8000, false, false)[0] == 8000
+                && StartLogic.adaptiveDurationsMs(8000, false, false)[1] == 16000
+                && StartLogic.adaptiveDurationsMs(20000, false, false)[1] == 40000
+                && StartLogic.adaptiveDurationsMs(20000, false, false)[2] == 500
+                && StartLogic.previewBufferDurationsMs(20000)[0] == 20000
+                && StartLogic.previewBufferDurationsMs(20000)[2] == 250);
+        check("shrink/network never below quality tier floor",
+                StartLogic.shrinkCushionOnClean(20000, 60000, 16000,
+                        20000) == 20000
+                && StartLogic.shrinkCushionOnClean(30000, 60000, 25000,
+                        20000) == 27000
+                && StartLogic.adjustCushionForNetwork(20000, 50000000,
+                        10000000, 20000) == 20000);
+        check("live edge pause threshold, short pause keeps scene",
+                StartLogic.liveEdgeAction(true, false, 2000, 0, true,
+                        false) == StartLogic.EDGE_NONE
+                && StartLogic.liveEdgeAction(true, false, 2001, 0, true,
+                        false) == StartLogic.EDGE_SEEK);
         check("live edge close with gentle catch-up",
-                StartLogic.liveOffsetMs()[0] == 2500
+                StartLogic.liveOffsetMs()[0] == 4000
+                && StartLogic.liveOffsetMs()[2] == 12000
                 && StartLogic.liveOffsetMs()[1] < StartLogic.liveOffsetMs()[0]
                 && StartLogic.liveOffsetMs()[2] > StartLogic.liveOffsetMs()[0]
                 && StartLogic.liveMinSpeed() < 1f
                 && StartLogic.liveMaxSpeed() > 1f);
+        check("ABR cap by smaller display side, 4K TV uncapped",
+                StartLogic.videoCapHeight(2467, 1280) == 1080
+                && StartLogic.videoCapHeight(1280, 720) == 720
+                && StartLogic.videoCapHeight(3840, 2160) == 0
+                && StartLogic.videoCapHeight(0, 0) == 0);
+        check("stall limit: Built-in live reconnects sooner",
+                StartLogic.stallLimitMs(true, true, true) == 8000
+                && StartLogic.stallLimitMs(true, true, false) == 10000
+                && StartLogic.stallLimitMs(false, true, true) == 12000);
         check("live start timeout fast failover, later shorter",
                 StartLogic.startTimeoutMs(true, 1) == 12000
                 && StartLogic.startTimeoutMs(true, 2) == 8000
@@ -454,7 +529,7 @@ public final class LogicTest {
                 && StartLogic.LADDER_THROTTLE_MS == 300);
         check("http timeouts short for live failover",
                 StartLogic.connectTimeoutMs(true) == 3500
-                && StartLogic.readTimeoutMs(true) == 6000
+                && StartLogic.readTimeoutMs(true) == 8000
                 && StartLogic.loadRetryCount(true) == 0
                 && StartLogic.loadRetryCount(false) == 0);
 

@@ -880,6 +880,8 @@ public class MainActivity extends Activity {
     private String previewEngine = ""; // engine actually previewing
     private int previewMpGen; // invalidates stale Built-in callbacks
     private boolean previewSwAudio = true; // decoder setting baked in
+    private long previewStartedAtMs; // old-scene drift anchor
+    private long previewStartPosMs;
     private final Runnable previewStart = () -> {
         if (previewItem != null) startPreview(previewItem);
     };
@@ -903,7 +905,21 @@ public class MainActivity extends Activity {
     private void schedulePreview(Item it) {
         if (!previewEnabled() || screen != SCR_HOME || tab != 0
                 || it == null || it.kind != 0 || itemLocked(it)) return;
-        if (it.key().equals(previewKey) && previewPlaying()) return;
+        if (it.key().equals(previewKey) && previewPlaying()) {
+            // Back on the previewing channel: cancel any pending
+            // preview of another channel (browsed away and back
+            // inside the 80ms debounce used to switch preview to
+            // the other channel under this selection), and if
+            // the preview drifted far behind live while browsing
+            // (scroll/grid/category, no selection change), restart
+            // it at the current scene instead of keeping old.
+            ui.removeCallbacks(previewStart);
+            previewScheduledKey = "";
+            previewItem = it;
+            if (previewBehindMs() > StartLogic.LIVE_STALE_BEHIND_MS)
+                startPreview(it);
+            return;
+        }
         previewItem = it;
         previewScheduledKey = it.key();
         ui.removeCallbacks(previewStart);
@@ -942,6 +958,9 @@ public class MainActivity extends Activity {
             @Override public void onRenderedFirstFrame() {
                 if (gen == previewPlayerGen) {
                     previewRendered = true;
+                    if (previewPlayer != null)
+                        stampPreviewAnchor(
+                                previewPlayer.getCurrentPosition());
                     previewRetries = 0; // healthy preview resets budget
                     ui.removeCallbacks(previewTimeout);
                     // Picture proven in preview: learn it, so the
@@ -955,6 +974,14 @@ public class MainActivity extends Activity {
                     androidx.media3.common.VideoSize vs) {
                 if (gen != previewPlayerGen) return;
                 previewVideoW = vs.width; previewVideoH = vs.height;
+                // Real height known: preview cushion = quality
+                // tier (SD 8/HD 12/FHD 15/4K 20 ahead), in place.
+                int tier = StartLogic.cushionForHeight(vs.height);
+                if (tier > 0 && previewLoadControl != null)
+                    previewLoadControl.update(
+                            StartLogic.previewBufferDurationsMs(tier),
+                            StartLogic.targetBufferBytesFor(tier, 0,
+                                    true));
                 applyPreviewAspect();
             }
             @Override public void onPlayerError(
@@ -1010,6 +1037,8 @@ public class MainActivity extends Activity {
             try { playing = backMp.isPlaying(); }
             catch (Exception ignored) { }
             previewRendered = playing && previewVideoW > 0;
+            try { stampPreviewAnchor(backMp.getCurrentPosition()); }
+            catch (Exception ignored) { }
             attachPreviewMpListeners(backMp);
             updatePreviewColumn();
             if (previewTitle != null) previewTitle.setText(
@@ -1027,6 +1056,7 @@ public class MainActivity extends Activity {
             if (!playing) try { backMp.start(); }
             catch (Exception ignored) { }
             if (playing) checkPreviewBuiltInAudio();
+            previewJumpLiveEdge(false); // Back: current scene
             ui.removeCallbacks(previewTimeout);
             if (!previewRendered)
                 ui.postDelayed(previewTimeout,
@@ -1040,6 +1070,15 @@ public class MainActivity extends Activity {
         stopPreview(true); // any stale preview player goes first
         previewPlayer = back;
         previewLoadControl = load;
+        // Retune in place to the quality-tier preview cushion,
+        // same player/connection, no restart (continuous watch).
+        int tier = StartLogic.qualityCushionMs(
+                back.getVideoSize().height, 0, it.name);
+        int pc = tier > 0 ? tier : StartLogic.PREVIEW_CUSHION_MS;
+        if (load != null) load.update(
+                StartLogic.previewBufferDurationsMs(pc),
+                StartLogic.targetBufferBytesFor(pc, 0, true));
+        stampPreviewAnchor(back.getCurrentPosition());
         previewEngine = Learn.ENGINE_MEDIA3;
         previewFmt = StartLogic.fmtForLiveUrl(url0(it),
                 store.setting("live_format", "TS only"), url,
@@ -1072,6 +1111,8 @@ public class MainActivity extends Activity {
                 store.setting("speed", "1.0"))); }
         catch (Exception ignored) { }
         back.play();
+        applyPreviewQualityCushion(previewVideoH);
+        previewJumpLiveEdge(false); // Back: current scene
         ui.removeCallbacks(previewTimeout);
         if (!previewRendered)
             ui.postDelayed(previewTimeout,
@@ -1085,6 +1126,46 @@ public class MainActivity extends Activity {
                 : new Api(accountFor(it)).streamUrl(it);
     }
 
+    /** Ms the preview is behind live: HLS live offset, TS
+     *  buffered-ahead, or wall-vs-position drift (Built-in has
+     *  no live offset; drift catches pause/rebuffer lag). */
+    private long previewBehindMs() {
+        long behind = 0;
+        try {
+            if (previewPlayer != null) {
+                boolean dyn = previewPlayer.isCurrentMediaItemLive()
+                        && previewPlayer.isCurrentMediaItemDynamic();
+                behind = dyn ? previewPlayer.getCurrentLiveOffset()
+                        : Math.max(0, previewPlayer.getBufferedPosition()
+                                - previewPlayer.getCurrentPosition());
+            }
+        } catch (Exception ignored) { }
+        if (previewStartedAtMs > 0) {
+            try {
+                float sp = Float.parseFloat(
+                        store.setting("speed", "1.0"));
+                if (Math.abs(sp - 1f) < 0.01f) {
+                    long pos = previewPlayer != null
+                            ? previewPlayer.getCurrentPosition()
+                            : previewMp != null
+                            ? previewMp.getCurrentPosition() : -1;
+                    if (pos >= 0)
+                        behind = Math.max(behind,
+                                StartLogic.staleBehindMs(
+                                        System.currentTimeMillis()
+                                                - previewStartedAtMs,
+                                        pos - previewStartPosMs));
+                }
+            } catch (Exception ignored) { }
+        }
+        return behind;
+    }
+
+    private void stampPreviewAnchor(long posMs) {
+        previewStartedAtMs = System.currentTimeMillis();
+        previewStartPosMs = Math.max(0, posMs);
+    }
+
     private boolean previewPlaying() {
         try {
             if (previewPlayer != null && previewPlayer.isPlaying())
@@ -1093,6 +1174,57 @@ public class MainActivity extends Activity {
         try {
             return previewMp != null && previewMp.isPlaying();
         } catch (Exception e) { return false; }
+    }
+
+    /** Preview quality cushion SD8/HD12/FHD15/4K20 ahead,
+     *  startup stays 250ms. Built-in buffer is platform-owned. */
+    private void applyPreviewQualityCushion(int heightPx) {
+        int tier = StartLogic.cushionForHeight(heightPx);
+        if (tier <= 0 || previewLoadControl == null) return;
+        previewLoadControl.update(
+                new int[]{tier, tier, StartLogic.PREVIEW_STARTUP_MS,
+                        StartLogic.rebufferMs(tier)},
+                StartLogic.targetBufferBytesFor(tier, 0, true));
+    }
+
+    /** Return to previewed channel: drop old scene. HLS seeks
+     *  live edge same player; TS/Built-in restarts same engine
+     *  (reset/stop closes old connection first). Continuous
+     *  preview within 12s behind is untouched. */
+    private boolean previewJumpLiveEdge(boolean explicit) {
+        if (previewItem == null
+                || !previewItem.key().equals(previewKey)) return false;
+        if (previewPlayer != null) {
+            boolean dynamic = false; long behind = 0;
+            try {
+                dynamic = previewPlayer.isCurrentMediaItemLive()
+                        && previewPlayer.isCurrentMediaItemDynamic();
+                behind = dynamic
+                        ? previewPlayer.getCurrentLiveOffset()
+                        : Math.max(0, previewPlayer.getBufferedPosition()
+                                - previewPlayer.getCurrentPosition());
+            } catch (Exception ignored) { }
+            long pausedMs = previewPlaying() || !previewRendered
+                    ? 0 : StartLogic.LIVE_PAUSE_EDGE_MS + 1;
+            int act = StartLogic.liveEdgeAction(true, false,
+                    pausedMs, behind, dynamic, explicit);
+            if (act == StartLogic.EDGE_NONE) return false;
+            if (act == StartLogic.EDGE_SEEK) {
+                try {
+                    previewPlayer.seekToDefaultPosition();
+                    previewPlayer.play();
+                    return true;
+                } catch (Exception ignored) { }
+            }
+            startPreview(previewItem); // same player, fresh edge
+            return true;
+        }
+        if (previewMp != null
+                && (explicit || (!previewPlaying() && previewRendered))) {
+            startPreview(previewItem); // reset: fresh edge
+            return true;
+        }
+        return false;
     }
 
     /** Stop/release ONLY the Built-in preview player. */
@@ -1163,6 +1295,7 @@ public class MainActivity extends Activity {
                     .MEDIA_INFO_VIDEO_RENDERING_START) {
                 previewRendered = true;
                 previewRetries = 0; // healthy preview resets budget
+                stampPreviewAnchor(p.getCurrentPosition());
                 ui.removeCallbacks(previewTimeout);
                 if (previewItem != null)
                     Learn.rememberFmt(store, previewItem.key(),
@@ -1252,6 +1385,7 @@ public class MainActivity extends Activity {
                     Learn.learnedUa(store, host));
             previewVideoW = previewVideoH = 0;
             previewRendered = false;
+            previewStartedAtMs = 0; previewStartPosMs = 0;
             applyPreviewAspect();
             if (Learn.ENGINE_BUILTIN.equals(engine)) {
                 stopPreviewExo(true); // one player, one connection
@@ -1287,12 +1421,34 @@ public class MainActivity extends Activity {
                             : androidx.media3.exoplayer.DefaultRenderersFactory
                                     .EXTENSION_RENDERER_MODE_ON)
                             .setEnableDecoderFallback(true);
+                    int seedTier = StartLogic.cushionForName(it.name);
+                    int pc = seedTier > 0 ? seedTier
+                            : StartLogic.PREVIEW_CUSHION_MS;
                     previewLoadControl = new AdaptiveLoadControl(
-                            StartLogic.previewBufferDurationsMs(),
-                            8 * 1024 * 1024, true);
+                            StartLogic.previewBufferDurationsMs(pc),
+                            StartLogic.targetBufferBytesFor(pc,
+                                    0, true), true);
+                    // Same ABR cap fullscreen would use: preview
+                    // carries into fullscreen, so it must not
+                    // climb to a 4K variant on a 1080p phone.
+                    androidx.media3.exoplayer.trackselection.DefaultTrackSelector pts =
+                            new androidx.media3.exoplayer.trackselection
+                                    .DefaultTrackSelector(this);
+                    int capH = StartLogic.videoCapHeight(
+                            getResources().getDisplayMetrics().widthPixels,
+                            getResources().getDisplayMetrics().heightPixels);
+                    if (capH > 0) pts.setParameters(
+                            pts.buildUponParameters()
+                                    .setMaxVideoSize(capH * 16 / 9, capH));
                     previewPlayer = new androidx.media3.exoplayer.ExoPlayer.Builder(
                             this, renderers)
                             .setLoadControl(previewLoadControl)
+                            .setTrackSelector(pts)
+                            .setBandwidthMeter(new androidx.media3.exoplayer
+                                    .upstream.DefaultBandwidthMeter
+                                    .Builder(this)
+                                    .setInitialBitrateEstimate(5_000_000L)
+                                    .build())
                             .build();
                     addPreviewListener(previewPlayer);
                 }
@@ -1323,6 +1479,13 @@ public class MainActivity extends Activity {
                                                 .setLiveMinPlaybackSpeed(StartLogic.liveMinSpeed())
                                                 .setLiveMaxPlaybackSpeed(StartLogic.liveMaxSpeed())
                                                 .build());
+                int seedTier = StartLogic.cushionForName(it.name);
+                if (seedTier > 0 && previewLoadControl != null)
+                    previewLoadControl.update(
+                            StartLogic.previewBufferDurationsMs(
+                                    seedTier),
+                            StartLogic.targetBufferBytesFor(seedTier,
+                                    0, true));
                 if (previewSurface != null)
                     previewPlayer.setVideoSurfaceView(previewSurface);
                 previewPlayer.setVolume(previewMuted ? 0f : 1f);
@@ -1437,6 +1600,7 @@ public class MainActivity extends Activity {
         previewKey = "";
         previewUrl = "";
         previewRendered = false;
+        previewStartedAtMs = 0; previewStartPosMs = 0;
         stopPreviewMp(release);
         stopPreviewExo(release);
         if (previewTitle != null && screen == SCR_HOME && tab == 0)
@@ -2696,6 +2860,9 @@ public class MainActivity extends Activity {
                 if (st == SCROLL_STATE_IDLE) {
                     syncSelectionToVisible(itemGrid);
                     flushDeferredUi();
+                    int sel = itemGrid.getSelectedItemPosition();
+                    if (tab == 0 && sel >= 0 && sel < shown.size())
+                        schedulePreview(shown.get(sel));
                 }
             }
             @Override public void onScroll(android.widget.AbsListView v, int first, int visible, int total) {
@@ -2740,6 +2907,17 @@ public class MainActivity extends Activity {
         itemList.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(android.widget.AdapterView<?> p, View v, int pos, long id) {
                 if (tab == 0 && itemList.hasFocus()
+                        && pos >= 0 && pos < shown.size())
+                    schedulePreview(shown.get(pos));
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> p) { }
+        });
+        // Grid is the same surface: browsing it must preview /
+        // stale-check exactly like the list (it never did, so a
+        // grid browse left the old preview scene running).
+        itemGrid.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(android.widget.AdapterView<?> p, View v, int pos, long id) {
+                if (tab == 0 && itemGrid.hasFocus()
                         && pos >= 0 && pos < shown.size())
                     schedulePreview(shown.get(pos));
             }
@@ -5842,6 +6020,7 @@ public class MainActivity extends Activity {
             return;
         }
         Item it = previewItem;
+        previewJumpLiveEdge(false); // stale preview: fresh edge
         previewClickKey = "";
         int pos = 0;
         for (int i = 0; i < shown.size(); i++)
@@ -5903,7 +6082,9 @@ public class MainActivity extends Activity {
                 // Already previewing from hover/focus: keep it
                 // playing, do not restart the stream.
                 boolean already = it.key().equals(previewKey)
-                        && (previewPlayer != null || previewMp != null);
+                        && (previewPlayer != null || previewMp != null)
+                        && previewBehindMs()
+                                <= StartLogic.LIVE_STALE_BEHIND_MS;
                 if (!already) startPreview(it);
                 else if (previewTitle != null) previewTitle.setText(
                         it.name + "  \u00b7  preview"
@@ -6537,7 +6718,9 @@ public class MainActivity extends Activity {
             ui.removeCallbacks(previewStart);
             ui.removeCallbacks(previewTimeout);
         } else if (StartLogic.carryPreviewToFullscreen(
-                previewMp != null, previewKey, it.key())) {
+                previewMp != null, previewKey, it.key())
+                && previewBehindMs()
+                        <= StartLogic.LIVE_STALE_BEHIND_MS) {
             // Built-in preview carries too: same player, same
             // connection into fullscreen, never a second one.
             previewMpGen++; // preview callbacks go inert
