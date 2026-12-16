@@ -3514,11 +3514,24 @@ public class MainActivity extends Activity {
     }
 
     private boolean switcherProbing;
+    private AlertDialog switcherDialog;
+    private java.util.List<Account> switcherList;
+    private final java.util.List<Button> switcherMains =
+            new java.util.ArrayList<>();
+
     private void accountSwitcher() {
-        if (switcherProbing) return;
-        switcherProbing = true;
         java.util.List<Account> list = store.accounts();
         showAccountSwitcher(list, switcherLabels(list, true), false, null);
+        probeSwitcher(list);
+    }
+
+    /** Probe speeds after the switcher is already open (instant
+     *  open, main + Quran copies). Each result updates its row
+     *  text in place immediately: focus and scroll never move,
+     *  and speeds are never left stale in the open dialog. */
+    private void probeSwitcher(java.util.List<Account> list) {
+        if (switcherProbing) return;
+        switcherProbing = true;
         new Thread(() -> {
             // Parallel across servers; URLs of the same
             // server stay serial (Ahmed).
@@ -3533,6 +3546,7 @@ public class MainActivity extends Activity {
                     long ms = Servers.probe(a.base(), a.user, a.pass);
                     if (ms >= 0) store.setSetting(
                             "resp_" + a.id, String.valueOf(ms));
+                    ui.post(() -> updateSwitcherRow(a.id));
                 }));
             }
             for (java.util.concurrent.Future<?> f : fs) {
@@ -3541,6 +3555,19 @@ public class MainActivity extends Activity {
             pool.shutdown();
             switcherProbing = false;
         }, "acct-panel").start();
+    }
+
+    private void updateSwitcherRow(String id) {
+        if (switcherDialog == null || !switcherDialog.isShowing()
+                || switcherList == null) return;
+        for (int i = 0; i < switcherList.size()
+                && i < switcherMains.size(); i++) {
+            Account a = switcherList.get(i);
+            if (a.id.equals(id)) {
+                switcherMains.get(i).setText(accountRowLabel(a, i));
+                return;
+            }
+        }
     }
 
     /** One Switch-account row label: name, masked URL, speed,
@@ -3634,6 +3661,7 @@ public class MainActivity extends Activity {
         sv.addView(col);
         AlertDialog d = Ui.dialog(this)
                 .setTitle("Switch account").setView(sv).create();
+        switcherDialog = d;
         fillAccountSwitcher(col, d, list, labels, fromQuran,
                 quranBtn, null, 0);
         d.show();
@@ -3643,6 +3671,8 @@ public class MainActivity extends Activity {
             java.util.List<Account> list, String[] labels,
             boolean fromQuran, Button quranBtn,
             String focusId, int focusDir) {
+        switcherList = list;
+        switcherMains.clear();
         col.removeAllViews();
         java.util.List<Button[]> grid = new java.util.ArrayList<>();
         Button focus = null;
@@ -3667,6 +3697,7 @@ public class MainActivity extends Activity {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             Button main = switcherRowButton(labels[i + 1]);
+            switcherMains.add(main);
             main.setOnClickListener(v -> {
                 d.dismiss();
                 serverMenu(a.id, fromQuran, quranBtn);
@@ -8991,6 +9022,7 @@ public class MainActivity extends Activity {
         java.util.List<Account> list = store.accounts();
         showAccountSwitcher(list, switcherLabels(list, false),
                 true, btn);
+        probeSwitcher(list);
     }
 
     private boolean quranIsGrid() {

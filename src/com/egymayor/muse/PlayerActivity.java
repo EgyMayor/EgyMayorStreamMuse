@@ -3092,6 +3092,17 @@ public class PlayerActivity extends Activity {
             catAdapter.notifyDataSetChanged();
         };
         rebuildChans[0] = () -> {
+            // Keep the selected CHANNEL, not its old row number:
+            // filtering changes row numbers, and forcing the old
+            // number to the top jumped scroll while searching.
+            int oldPos = chanList.getSelectedItemPosition();
+            int keepItem = oldPos >= 0 && oldPos < shown.size()
+                    ? shown.get(oldPos) : -1;
+            int topOff = 0;
+            android.view.View selChild = chanList.getChildAt(
+                    oldPos - chanList.getFirstVisiblePosition());
+            if (selChild != null) topOff = selChild.getTop()
+                    - chanList.getPaddingTop();
             String q = SearchIndex.normalize(
                     search.getText().toString().trim());
             shown.clear();
@@ -3101,11 +3112,10 @@ public class PlayerActivity extends Activity {
                 shown.add(i);
             }
             if (shown.isEmpty()) shown.add(-1);
-            int keepPos = chanList.getSelectedItemPosition();
-            int keepFirst = chanList.getFirstVisiblePosition();
             chanAdapter.notifyDataSetChanged();
-            if (keepPos >= 0 && keepPos < shown.size()) {
-                chanList.setSelectionFromTop(keepPos, 0);
+            int keep = shown.indexOf(keepItem);
+            if (keep >= 0) {
+                chanList.setSelectionFromTop(keep, topOff);
                 return;
             }
             int cur = -1;
