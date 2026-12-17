@@ -5257,7 +5257,20 @@ public class PlayerActivity extends Activity {
                 catShown.add(i);
             }
             if (catShown.isEmpty()) catShown.add(-1);
+            // Notify must not sync-jump to a stale selection
+            // pinned at the top while searching categories.
+            int cFirst = catList.getFirstVisiblePosition();
+            int cLast = catList.getLastVisiblePosition();
+            int cSel = catList.getSelectedItemPosition();
+            View cChild = catList.getChildAt(0);
+            int cTop = cChild == null ? 0
+                    : cChild.getTop() - catList.getPaddingTop();
             catAdapter.notifyDataSetChanged();
+            if (ScrollLogic.needsRestore(cFirst, cLast, cSel,
+                    catShown.size()))
+                catList.setSelectionFromTop(
+                        ScrollLogic.restoreFirst(cFirst,
+                                catShown.size()), cTop);
         };
         rebuildChans[0] = () -> {
             // Keep the selected CHANNEL, not its old row number:
@@ -5296,7 +5309,7 @@ public class PlayerActivity extends Activity {
                 if (s >= 0 && s < dKeys.size()
                         && curKey.equals(dKeys.get(s))) cur = i;
             }
-            chanList.setSelectionFromTop(Math.max(0, cur), 0);
+            Ui.selectInPlace(chanList, Math.max(0, cur));
         };
         android.text.TextWatcher watcher =
                 new android.text.TextWatcher() {
@@ -5320,13 +5333,14 @@ public class PlayerActivity extends Activity {
         rebuildChans[0].run();
         dialog.show();
         chanList.post(() -> {
+            // Playing channel/category highlighted in place
+            // with context above, never pinned to the top.
             int cur = shown.indexOf(idx);
-            chanList.setSelectionFromTop(Math.max(0, cur), 0);
+            Ui.selectInPlace(chanList, Math.max(0, cur));
             chanList.requestFocus();
             int catAt = catShown.indexOf(
                     catIds.indexOf(selCatId[0]));
-            if (catAt > 0)
-                catList.setSelectionFromTop(catAt, 0);
+            if (catAt > 0) Ui.selectInPlace(catList, catAt);
         });
 
         // All categories from the catalogue (not just the current
@@ -5391,7 +5405,7 @@ public class PlayerActivity extends Activity {
                     rebuildCats[0].run();
                     int sel = catIds.indexOf(selCatId[0]);
                     int at = catShown.indexOf(sel);
-                    if (at > 0) catList.setSelectionFromTop(at, 0);
+                    if (at > 0) Ui.selectInPlace(catList, at);
                 });
             }).start();
         }

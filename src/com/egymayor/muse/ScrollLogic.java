@@ -101,6 +101,40 @@ public final class ScrollLogic {
         return selected < first || selected > last;
     }
 
+    // ---- Selected/highlighted item stays in place (Ahmed
+    // 2026-12-18: category, channel, movie, series, season,
+    // episode -- "Don't move selected item in top").
+    // Plain AbsListView.setSelection(pos) scrolls pos to the
+    // TOP of the list. Selecting a visible row must keep its
+    // exact on-screen offset; selecting an off-screen row
+    // (dialog opens on the playing channel / current season)
+    // must land it with context rows above, never pinned to
+    // the top. First row(s) have nothing above: offset 0. ----
+    /** Offset from list top for an off-screen selected row:
+     *  up to two context rows above it, capped so the row
+     *  itself stays fully visible in a short viewport. */
+    public static int contextOffset(int rowsAbove, int viewportH,
+            int rowH) {
+        if (rowsAbove <= 0 || rowH <= 0) return 0;
+        int want = Math.min(rowsAbove, 2) * rowH;
+        if (viewportH > rowH)
+            want = Math.min(want, viewportH - rowH);
+        return Math.max(0, want);
+    }
+    /** Offset of the selected row when restoring a saved
+     *  window (first row at topOffset): the selected row
+     *  keeps its place in that window, not the first row's
+     *  offset (which pinned it near the top). */
+    public static int restoreSelOffset(int first, int topOffset,
+            int sel, int rowH, int viewportH) {
+        if (sel < first || rowH <= 0)
+            return contextOffset(sel, viewportH, rowH);
+        int off = topOffset + (sel - first) * rowH;
+        if (viewportH > rowH)
+            off = Math.min(off, viewportH - rowH);
+        return Math.max(0, off);
+    }
+
     /** First-visible row to restore, clamped into the new data. */
     public static int restoreFirst(int first, int count) {
         if (count <= 0) return 0;

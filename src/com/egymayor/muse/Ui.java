@@ -182,6 +182,9 @@ final class Ui {
                 new android.graphics.Paint(
                         android.graphics.Paint.ANTI_ALIAS_FLAG);
         private boolean focused, checked, pressed, listSel;
+        private boolean activeClaim; // focus/press/list-sel now
+        private static java.lang.ref.WeakReference<HighlightDrawable>
+                ownerRef;
         private long claimSeq;
         private int alpha = 255;
 
@@ -203,6 +206,7 @@ final class Ui {
         }
 
         void setSelected(boolean sel) {
+            validateOwner(true);
             if (selected == sel) return;
             selected = sel;
             syncText();
@@ -225,7 +229,11 @@ final class Ui {
             v.post(() -> {
                 if (host() != v) return;
                 focused = v.isFocused();
-                if (focused || v.isPressed() || v.isSelected())
+                // Category applied row never claims: its fill
+                // paints anyway and must not steal the outline
+                // from the item list being browsed (both).
+                if (focused || v.isPressed()
+                        || (v.isSelected() && kind != CAT))
                     claim();
             });
         }
@@ -237,11 +245,55 @@ final class Ui {
 
         private void claim() {
             claimSeq = ++claimSeqCounter;
+            activeClaim = true;
             int prev = ARBITER.owner();
+            ownerRef = new java.lang.ref.WeakReference<>(this);
             if (prev != id) {
-                ARBITER.claim(id);
+                ARBITER.claim(id, kind);
                 invalidateChanged(prev, id);
             }
+        }
+
+        /** Owner must be a live, shown, still-active view.
+         *  A dialog row / hidden list / rebuilt screen kept
+         *  owning the arbiter after it vanished, suppressing
+         *  every highlight on the new screen (both lists).
+         *  Drop a stale owner to the still-focused fallback. */
+        private static void validateOwner(boolean repaint) {
+            if (ARBITER.owner() < 0) return;
+            HighlightDrawable o = ownerRef == null
+                    ? null : ownerRef.get();
+            View h = o == null ? null : o.host();
+            if (o != null && o.id == ARBITER.owner()
+                    && o.activeClaim && h != null
+                    && h.isAttachedToWindow() && h.isShown())
+                return;
+            int stale = ARBITER.owner();
+            HighlightDrawable fb = fallbackDrawable(o);
+            ARBITER.clearStale(fb == null ? -1 : fb.id,
+                    fb == null ? -1 : fb.kind);
+            ownerRef = fb == null ? null
+                    : new java.lang.ref.WeakReference<>(fb);
+            if (repaint)
+                invalidateChanged(stale,
+                        fb == null ? -1 : fb.id);
+        }
+
+        private static HighlightDrawable fallbackDrawable(
+                HighlightDrawable exclude) {
+            HighlightDrawable best = null;
+            long bestSeq = -1;
+            synchronized (LIVE) {
+                for (HighlightDrawable d : LIVE) {
+                    View h = d.host();
+                    if (d != exclude && d.focused && h != null
+                            && h.isAttachedToWindow() && h.isShown()
+                            && d.claimSeq > bestSeq) {
+                        bestSeq = d.claimSeq; best = d;
+                    }
+                }
+            }
+            return best;
         }
 
         /** Repaint only what can change: old/new owner + selected
@@ -258,21 +310,16 @@ final class Ui {
         }
 
         private void release() {
+            activeClaim = false;
             if (ARBITER.owner() != id) return;
-            // Fall back to a view still holding D-pad focus (mouse
-            // left, focus ring returns), else nobody = selected.
-            int fallback = -1;
-            long best = -1;
-            synchronized (LIVE) {
-                for (HighlightDrawable d : LIVE) {
-                    if (d != this && d.focused && d.host() != null
-                            && d.claimSeq > best) {
-                        best = d.claimSeq;
-                        fallback = d.id;
-                    }
-                }
-            }
-            ARBITER.release(id, fallback);
+            // Fall back to a view still holding D-pad focus and
+            // actually shown, else nobody = applied fills only.
+            HighlightDrawable fb = fallbackDrawable(this);
+            int fallback = fb == null ? -1 : fb.id;
+            ARBITER.release(id, fallback,
+                    fb == null ? -1 : fb.kind);
+            ownerRef = fb == null ? null
+                    : new java.lang.ref.WeakReference<>(fb);
             invalidateChanged(id, fallback);
         }
 
@@ -302,7 +349,11 @@ final class Ui {
                 }
             }
             focused = f;
-            if (active && host() != null) claim();
+            // CAT: list selection = applied category, fill
+            // only, never the navigation outline owner.
+            boolean claims = f || pressed
+                    || (listSel && kind != CAT);
+            if (claims && host() != null) claim();
             else release();
             syncText();
             invalidateSelf();
@@ -325,7 +376,7 @@ final class Ui {
                 // still under the one-highlight arbiter.
                 want = ARBITER.isHighlighted(id) ? ACCENT : TXT;
             } else if (kind == PILL && selected) {
-                want = ARBITER.selectionMayPaint(id)
+                want = ARBITER.selectionMayPaint(id, kind)
                         ? ON_ACCENT : DIM;
             } else return;
             TextView t = (TextView) v;
@@ -337,9 +388,11 @@ final class Ui {
             // Pure paint: no claim, no setTextColor, no invalidate
             // here. Mutating during draw repainted tabs with old +
             // new text/weight overlaid (ghost double text).
+            validateOwner(false); // stale owner never suppresses
             boolean mine = ARBITER.isHighlighted(id);
             boolean sel = isSelected();
-            boolean selPaints = sel && ARBITER.selectionMayPaint(id);
+            boolean selPaints = sel
+                    && ARBITER.selectionMayPaint(id, kind);
             int fill, stroke;
             if (mine && kind == PILL && sel) {
                 fill = ACCENT; stroke = ACCENT;
@@ -1594,6 +1647,32 @@ final class Ui {
         });
     }
 
+    /** Select/highlight a row WITHOUT moving it to the top
+     *  (Ahmed 2026-12-18, every list: category, channel,
+     *  movie, series, season, episode, Quran). Visible row:
+     *  keep its exact on-screen offset. Off-screen row:
+     *  land with up to two context rows above it. Plain
+     *  setSelection(pos) pinned the row to the top. */
+    static void selectInPlace(android.widget.AbsListView lv,
+            int pos) {
+        if (lv == null || pos < 0) return;
+        int first = lv.getFirstVisiblePosition();
+        View child = lv.getChildAt(pos - first);
+        if (child != null) {
+            lv.setSelectionFromTop(pos,
+                    child.getTop() - lv.getPaddingTop());
+            return;
+        }
+        View any = lv.getChildAt(0);
+        int rowH = any != null && any.getHeight() > 0
+                ? any.getHeight() : dp(lv.getContext(), 48);
+        int cols = lv instanceof android.widget.GridView
+                ? Math.max(1, ((android.widget.GridView) lv)
+                        .getNumColumns()) : 1;
+        lv.setSelectionFromTop(pos, ScrollLogic.contextOffset(
+                pos / cols, lv.getHeight(), rowH));
+    }
+
     static android.app.AlertDialog.Builder dialog(Context c) {
         return new ThemedBuilder(c);
     }
@@ -1806,7 +1885,7 @@ final class Ui {
                         || (key == android.view.KeyEvent.KEYCODE_DPAD_UP
                         && sel == 0);
                 if (!wraps) return false; // normal step: let ListView do it
-                lv.setSelection(next);
+                selectInPlace(lv, next);
                 return true;
             });
         }

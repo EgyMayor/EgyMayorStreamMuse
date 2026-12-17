@@ -846,6 +846,23 @@ public final class LogicTest {
                 !ScrollLogic.needsRestore(0, 11, 0, 245)
                 && !ScrollLogic.needsRestore(76, 87, 0, 0)
                 && ScrollLogic.restoreFirst(76, 0) == 0);
+        // Selected/highlighted stays in place, never top
+        // (Ahmed 2026-12-18): off-screen selection lands with
+        // up to two context rows above; first rows offset 0;
+        // short viewport still shows the selected row.
+        check("select context offset, never top-pinned",
+                ScrollLogic.contextOffset(0, 600, 48) == 0
+                && ScrollLogic.contextOffset(1, 600, 48) == 48
+                && ScrollLogic.contextOffset(9, 600, 48) == 96
+                && ScrollLogic.contextOffset(9, 120, 48) == 72
+                && ScrollLogic.contextOffset(9, 0, 48) == 96);
+        check("restore selected keeps place in saved window",
+                ScrollLogic.restoreSelOffset(10, -5, 13, 31, 600)
+                        == 88
+                && ScrollLogic.restoreSelOffset(10, 0, 10, 31, 600)
+                        == 0
+                && ScrollLogic.restoreSelOffset(10, 0, 4, 31, 600)
+                        == 62);
         check("restore clamps when list shrank",
                 ScrollLogic.restoreFirst(240, 114) == 113
                 && ScrollLogic.restoreFirst(-5, 114) == 0);
@@ -1088,16 +1105,16 @@ public final class LogicTest {
         HighlightLogic.Arbiter arb = new HighlightLogic.Arbiter();
         check("selected alone paints (one)",
                 HighlightLogic.visibleCount(arb, 0, -1, -1) == 1);
-        arb.claim(2); // D-pad focus Series
+        arb.claim(2, HighlightLogic.KIND_PILL); // focus Series pill
         check("focus suppresses selected fill (one)",
                 HighlightLogic.visibleCount(arb, 0, 2, -1) == 1
                 && arb.isHighlighted(2)
                 && !arb.selectionMayPaint(0));
-        arb.claim(3); // mouse hovers Quran (latest wins)
+        arb.claim(3, HighlightLogic.KIND_PILL); // Quran pill
         check("hover suppresses focus+selected (one, screenshot)",
                 HighlightLogic.visibleCount(arb, 0, 2, 3) == 1
                 && arb.isHighlighted(3));
-        arb.release(3, 2); // mouse leaves: focus ring returns
+        arb.release(3, 2, HighlightLogic.KIND_PILL); // mouse leaves
         check("hover release falls back to focus (one)",
                 HighlightLogic.visibleCount(arb, 0, 2, -1) == 1
                 && arb.isHighlighted(2));
@@ -1105,11 +1122,40 @@ public final class LogicTest {
         check("focus release falls back to selected (one)",
                 HighlightLogic.visibleCount(arb, 0, -1, -1) == 1
                 && arb.selectionMayPaint(0));
-        arb.claim(0); // focus on selected tab itself
+        arb.claim(0, HighlightLogic.KIND_PILL); // selected tab
         check("focused selected tab is one highlight",
                 HighlightLogic.visibleCount(arb, 0, 0, -1) == 1
                 && arb.selectionMayPaint(0));
-        arb.claim(5); arb.release(2, -1); // non-owner release: no-op
+        arb.claim(5, HighlightLogic.KIND_PILL); arb.release(2, -1); // non-owner release: no-op
+        // Both lists (Ahmed 2026-12-18): applied category /
+        // season fill stays while the other list owns the
+        // outline; selected tab fill stays while a list or
+        // search owns it; only another pill suppresses it.
+        HighlightLogic.Arbiter both =
+                new HighlightLogic.Arbiter();
+        both.claim(20, HighlightLogic.KIND_ROW); // browsing items
+        check("category+tab fill stay, item outline (both)",
+                both.selectionMayPaint(10, HighlightLogic.KIND_CAT)
+                && both.selectionMayPaint(0,
+                        HighlightLogic.KIND_PILL)
+                && both.isHighlighted(20)
+                && !both.selectionMayPaint(21,
+                        HighlightLogic.KIND_ROW));
+        both.claim(30, HighlightLogic.KIND_DIALOG); // episode nav
+        check("season+episode checked fill stay (both)",
+                both.selectionMayPaint(31,
+                        HighlightLogic.KIND_DIALOG)
+                && both.isHighlighted(30));
+        both.claim(2, HighlightLogic.KIND_PILL); // Series focus
+        check("pill focus suppresses selected tab fill only",
+                !both.selectionMayPaint(0, HighlightLogic.KIND_PILL)
+                && both.selectionMayPaint(10,
+                        HighlightLogic.KIND_CAT));
+        both.clearStale(-1, -1); // owner vanished (dialog/hidden)
+        check("stale owner cleared, fills return",
+                both.owner() < 0
+                && both.selectionMayPaint(0,
+                        HighlightLogic.KIND_PILL));
         check("non-owner release keeps owner (one)",
                 arb.isHighlighted(5)
                 && HighlightLogic.visibleCount(arb, 0, -1, 5) == 1);

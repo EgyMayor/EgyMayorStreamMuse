@@ -743,7 +743,7 @@ public class MainActivity extends Activity {
         suppressCatPos = pos;
         suppressCatAt = System.currentTimeMillis();
         if (fromTop) catList.setSelectionFromTop(pos, top);
-        else catList.setSelection(pos);
+        else Ui.selectInPlace(catList, pos);
     }
 
     private boolean isCatSelectionEcho(int pos) {
@@ -3046,7 +3046,7 @@ public class MainActivity extends Activity {
                     }
                     ad.notifyDataSetChanged();
                     if (lv != null) {
-                        if (sel >= 0) lv.setSelection(sel);
+                        if (sel >= 0) Ui.selectInPlace(lv, sel);
                         else lv.setSelectionFromTop(first, 0);
                     }
                 });
@@ -6336,8 +6336,15 @@ public class MainActivity extends Activity {
             if (count > 0 && sel >= 0) {
                 sel = Math.min(sel, count - 1);
                 if (restore) {
-                    // Back from Settings/dashboard: scroll + selection.
-                    programmaticCatSelection(sel, true, top);
+                    // Back from Settings/dashboard: scroll +
+                    // selection, selected row in its saved place
+                    // (was: first row's offset, pinned near top).
+                    programmaticCatSelection(sel, true,
+                            ScrollLogic.restoreSelOffset(first, top,
+                                    sel, scaledDp(
+                                            ScrollLogic.catRowDp())
+                                            + Ui.dp(this, 2),
+                                    catList.getHeight()));
                 } else if (first > 0
                         && (sel < first
                             || sel > catList.getLastVisiblePosition())) {
@@ -7002,6 +7009,11 @@ public class MainActivity extends Activity {
         boolean transferFocus = visibleList != active
                 && visibleList.hasFocus();
         int transferSel = visibleList.getSelectedItemPosition();
+        View transferChild = visibleList.getChildAt(
+                transferSel - visibleList.getFirstVisiblePosition());
+        int transferTop = transferChild == null ? -1
+                : transferChild.getTop()
+                        - visibleList.getPaddingTop();
         if (viewBtn != null) viewBtn.setText(viewLabel());
         if (gridBtn != null) gridBtn.setText(sizeColsLabel());
         int listVis = grid ? View.GONE : View.VISIBLE;
@@ -7061,9 +7073,15 @@ public class MainActivity extends Activity {
             // over; wheel-browsed deep with selection off
             // screen keeps the preserved scroll instead.
             if (!shown.isEmpty() && transferSel >= first
-                    && transferSel <= lastVisible)
-                active.setSelection(Math.max(0, Math.min(
-                        transferSel, shown.size() - 1)));
+                    && transferSel <= lastVisible) {
+                // Same place on screen, never pinned to top
+                // (plain setSelection did that on List/Grid).
+                int ts = Math.max(0, Math.min(
+                        transferSel, shown.size() - 1));
+                if (transferTop >= 0)
+                    active.setSelectionFromTop(ts, transferTop);
+                else Ui.selectInPlace(active, ts);
+            }
             active.requestFocus();
         }
     }
@@ -8372,6 +8390,11 @@ public class MainActivity extends Activity {
             shownEps.addAll(list);
             episodeAdapter.notifyDataSetChanged();
             seasonAdapter.notifyDataSetChanged();
+            // Clicked/highlighted season stays where it is:
+            // notify alone sync-layouts from the stale initial
+            // selection and jumped the clicked season to top.
+            Ui.selectInPlace(seasonList,
+                    Math.max(0, seasons.indexOf(currentSeason[0])));
             counts.setText(seasons.size() + " season(s)  ·  "
                     + all.size() + " episode(s)  ·  ✓ "
                     + watchedTotal + " watched     "
@@ -8423,8 +8446,8 @@ public class MainActivity extends Activity {
                         episodeList);
             return true;
         });
-        int seasonPos = Math.max(0, seasons.indexOf(initialSeason));
-        seasonList.setSelection(seasonPos);
+        // bindEpisodes selects the season in place (context
+        // rows above on open, never pinned to the top).
         bindEpisodes[0].run();
         dialog.show();
         // Focus episodes at the auto-selected row; Left returns
@@ -11407,7 +11430,7 @@ public class MainActivity extends Activity {
                         && quranCatList.getSelectedItemPosition() != i) {
                     quranSuppressPos = i;
                     quranSuppressAt = System.currentTimeMillis();
-                    quranCatList.setSelection(i);
+                    Ui.selectInPlace(quranCatList, i);
                 }
                 break;
             }
@@ -11854,6 +11877,10 @@ public class MainActivity extends Activity {
                 grid ? quranGrid : quranItemList;
         boolean qTransfer = qVisible != qActive && qVisible.hasFocus();
         int qTransferSel = qVisible.getSelectedItemPosition();
+        View qTransferChild = qVisible.getChildAt(
+                qTransferSel - qVisible.getFirstVisiblePosition());
+        int qTransferTop = qTransferChild == null ? -1
+                : qTransferChild.getTop() - qVisible.getPaddingTop();
         int targetId = grid ? quranGrid.getId() : quranItemList.getId();
         if (quranSearch != null) quranSearch.setNextFocusDownId(targetId);
         if (quranCatList != null) quranCatList.setNextFocusRightId(targetId);
@@ -11893,9 +11920,13 @@ public class MainActivity extends Activity {
                     && qTransferSel >= qVisible
                             .getFirstVisiblePosition()
                     && qTransferSel <= qVisible
-                            .getLastVisiblePosition())
-                qActive.setSelection(Math.max(0, Math.min(
-                        qTransferSel, quranRows.size() - 1)));
+                            .getLastVisiblePosition()) {
+                int ts = Math.max(0, Math.min(
+                        qTransferSel, quranRows.size() - 1));
+                if (qTransferTop >= 0)
+                    qActive.setSelectionFromTop(ts, qTransferTop);
+                else Ui.selectInPlace(qActive, ts);
+            }
             qActive.requestFocus();
         }
     }
@@ -12420,13 +12451,13 @@ public class MainActivity extends Activity {
                 quranLevel = QLV_RECITATIONS;
                 quranBindCats();
                 quranRebuildRows(false);
-                quranItemList.setSelection(
+                Ui.selectInPlace(quranItemList,
                         Math.min(quranRecSel, quranRows.size() - 1));
             } else {
                 quranLevel = QLV_LIST;
                 quranBindCats();
                 quranRebuildRows(false);
-                quranItemList.setSelection(
+                Ui.selectInPlace(quranItemList,
                         Math.min(quranListSel, quranRows.size() - 1));
             }
             quranItemList.requestFocus();
@@ -12436,7 +12467,7 @@ public class MainActivity extends Activity {
             quranLevel = QLV_LIST;
             quranBindCats();
             quranRebuildRows(false);
-            quranItemList.setSelection(
+            Ui.selectInPlace(quranItemList,
                     Math.min(quranListSel, quranRows.size() - 1));
             quranItemList.requestFocus();
             return;
