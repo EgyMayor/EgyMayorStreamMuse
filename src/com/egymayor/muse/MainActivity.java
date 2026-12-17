@@ -101,6 +101,17 @@ public class MainActivity extends Activity {
     private int lastPerServerTab = -1;
     private long lastUpdatedAt;
     private String cachedUiSize;
+    // Grid columns per tab + Quran, cached: gridCols() ran per
+    // grid-cell bind (prefs read + parseInt + key concat) and
+    // quranCols() 3x per Quran bind. Invalidated at every write
+    // site (size/columns pickers, settings, backup import) and
+    // on resume, so a stale column count can never stick.
+    private final int[] cachedGridCols = {-1, -1, -1};
+    private int cachedQuranCols = -1;
+    private void invalidateColsCache() {
+        cachedGridCols[0] = cachedGridCols[1] = cachedGridCols[2] = -1;
+        cachedQuranCols = -1;
+    }
     private int cachedFavCount, cachedContCount;
     // Categories cache per (accounts|tab|allMode): shown instantly on
     // tab/account switch, then refreshed in background.
@@ -2763,6 +2774,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        invalidateColsCache(); // settings may have changed away
         setItemsLoading(false, null); // Opening badge never stays
         BugReport.setListener(bugListener);
         Posters.setPaused(false);
@@ -4271,12 +4283,16 @@ public class MainActivity extends Activity {
 
     /** Effective grid columns 1-10: per-section choice, else legacy
      *  Auto mapped from the S/M/L UI size (S=5, M=4, L=3). */
-    private int gridCols() {
-        return StartLogic.effectiveCols(gridColsSetting(tab), uiSize());
-    }
+    private int gridCols() { return gridColsFor(tab); }
 
     private int gridColsFor(int t) {
-        return StartLogic.effectiveCols(gridColsSetting(t), uiSize());
+        if (t < 0 || t > 2)
+            return StartLogic.effectiveCols(gridColsSetting(t), uiSize());
+        int hit = cachedGridCols[t];
+        if (hit > 0) return hit;
+        int cols = StartLogic.effectiveCols(gridColsSetting(t), uiSize());
+        cachedGridCols[t] = cols;
+        return cols;
     }
 
     /** Merged button label, e.g. "Size: L \u00b7 Columns: 8". */
@@ -4321,6 +4337,7 @@ public class MainActivity extends Activity {
             b.setOnClickListener(v -> {
                 store.setSetting("ui_size", sizes[idx]);
                 cachedUiSize = null;
+                invalidateColsCache();
                 if (quran) {
                     if (quranColsBtn != null)
                         quranColsBtn.setText(quranSizeColsLabel());
@@ -4356,6 +4373,7 @@ public class MainActivity extends Activity {
             b.setOnClickListener(v -> {
                 if (quran) {
                     store.setSetting("quran_cols", String.valueOf(cols));
+                    invalidateColsCache();
                     if (!quranIsGrid()) {
                         store.setSetting("quran_view", "Grid");
                         if (quranViewBtn != null)
@@ -4367,6 +4385,7 @@ public class MainActivity extends Activity {
                 } else {
                     store.setSetting("grid_cols_" + tab,
                             String.valueOf(cols));
+                    invalidateColsCache();
                     if (!isGrid()) {
                         store.setSetting("view_" + tab, "Grid");
                         if (viewBtn != null)
@@ -6707,7 +6726,7 @@ public class MainActivity extends Activity {
             List<Item> out = new ArrayList<>();
             try {
             if (special == 1) {
-                for (String k : new ArrayList<>(store.favs)) {
+                for (String k : store.favsSnapshot()) {
                     if (!kindInSection(keyKind(k)) || !keyInScope(k))
                         continue;
                     Item it = itemForKey(k);
@@ -6767,7 +6786,7 @@ public class MainActivity extends Activity {
                 List<Item> out = new ArrayList<>();
                 String nq = SearchIndex.normalize(q);
                 if (special == 1) {
-                    for (String k : new ArrayList<>(store.favs)) {
+                    for (String k : store.favsSnapshot()) {
                         if (!kindInSection(keyKind(k))
                                 || !keyInScope(k)) continue;
                         Item it = itemForKey(k);
@@ -7450,12 +7469,13 @@ public class MainActivity extends Activity {
                         if (c != null && c.id != null
                                 && !c.id.startsWith("__")) catMenu(c);
                     });
+                    // Once at creation, not per bind.
+                    h.row.setDescendantFocusability(
+                            ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+                    h.name.setClickable(false); h.name.setFocusable(false);
+                    h.count.setClickable(false); h.count.setFocusable(false);
                 }
                 Cat c = getItem(pos);
-                h.row.setDescendantFocusability(
-                        ViewGroup.FOCUS_BLOCK_DESCENDANTS);
-                h.name.setClickable(false); h.name.setFocusable(false);
-                h.count.setClickable(false); h.count.setFocusable(false);
                 h.current = c;
                 h.pos = pos;
                 float sc = uiScale();
@@ -7603,14 +7623,15 @@ public class MainActivity extends Activity {
                     Ui.contextClick(h.row, () -> {
                         if (h.current != null) itemMenu(h.current);
                     });
+                    // Once at creation, not per bind.
+                    h.title.setClickable(false); h.title.setFocusable(false);
+                    h.meta.setClickable(false); h.meta.setFocusable(false);
+                    h.star.setClickable(false); h.star.setFocusable(false);
+                    h.badge.setClickable(false); h.badge.setFocusable(false);
                 }
                 Item it = getItem(pos);
                 h.current = it;
                 h.pos = pos;
-                h.title.setClickable(false); h.title.setFocusable(false);
-                h.meta.setClickable(false); h.meta.setFocusable(false);
-                h.star.setClickable(false); h.star.setFocusable(false);
-                h.badge.setClickable(false); h.badge.setFocusable(false);
                 float sc = uiScale();
                 if (h.appliedScale != sc) {
                     h.appliedScale = sc;
@@ -9113,7 +9134,7 @@ public class MainActivity extends Activity {
         JSONObject root = new JSONObject();
         root.put("format", "fingerprint-v1");
         JSONArray favs = new JSONArray();
-        for (String k : store.favs) {
+        for (String k : store.favsSnapshot()) {
             JSONObject o = new JSONObject();
             o.put("key", fingerprintKey(k)); o.put("name", nameForKey(k));
             o.put("kind", kindOf(k));
@@ -9339,6 +9360,8 @@ public class MainActivity extends Activity {
             java.util.Iterator<String> it = settings.keys();
             while (it.hasNext()) { String k = it.next(); in.put(k, settings.opt(k)); }
             store.importSettings(in);
+            cachedUiSize = null;
+            invalidateColsCache();
         }
         java.util.Collections.sort(merged,
                 (a, b) -> Long.compare(b.at, a.at));
@@ -9981,6 +10004,7 @@ public class MainActivity extends Activity {
                                     gridColsFor(w) - 1, (d2, w2) -> { d2.dismiss();
                                         store.setSetting("grid_cols_" + w,
                                                 String.valueOf(w2 + 1));
+                                        invalidateColsCache();
                                         if (gridBtn != null)
                                             gridBtn.setText(sizeColsLabel());
                                         gridColsDialog();
@@ -10104,7 +10128,10 @@ public class MainActivity extends Activity {
         Ui.showCyclic(Ui.dialog(this).setTitle(title)
                 .setItems(options, (d, w) -> {
                     store.setSetting(key, options[w]);
-                    if ("ui_size".equals(key)) cachedUiSize = null;
+                    if ("ui_size".equals(key)) {
+                        cachedUiSize = null;
+                        invalidateColsCache();
+                    }
                     settingsDialog();
                 }));
     }
@@ -10398,6 +10425,8 @@ public class MainActivity extends Activity {
 
     private static final class QHolder {
         LinearLayout texts; TextView title, sub; BarHolder bar;
+        int appliedGrid = -1, appliedCols = -1, appliedDim = -1;
+        float appliedScale = -1;
     }
     private final List<QRow> quranRows = new ArrayList<>();
     private final List<String[]> quranCats = new ArrayList<>();
@@ -10897,7 +10926,11 @@ public class MainActivity extends Activity {
     }
 
     private int quranCols() {
-        return StartLogic.effectiveCols(quranColsSetting(), uiSize());
+        int hit = cachedQuranCols;
+        if (hit > 0) return hit;
+        int cols = StartLogic.effectiveCols(quranColsSetting(), uiSize());
+        cachedQuranCols = cols;
+        return cols;
     }
 
     private String quranSizeColsLabel() {
@@ -11785,53 +11818,68 @@ public class MainActivity extends Activity {
                             Ui.dp(this, 4));
             barLp.topMargin = Ui.dp(this, 3);
             row.addView(h.bar.track, barLp);
+            titleV.setClickable(false); titleV.setFocusable(false);
+            subV.setClickable(false); subV.setFocusable(false);
             row.setTag(h);
         }
-        titleV.setClickable(false); titleV.setFocusable(false);
-        subV.setClickable(false); subV.setFocusable(false);
         float sc = uiScale(); // same S/M/L scale as other tabs
         String title = QuranLogic.dedupeNumberLabel(
                 r.title == null || r.title.isEmpty() ? r.sub : r.title);
         String sub = r.sub == null ? "" : r.sub;
         if (sub.equals(title)) sub = "";
-        h.texts.setOrientation(grid ? LinearLayout.VERTICAL
-                : LinearLayout.HORIZONTAL);
-        // Title: full desired width first; only ellipsizes if it
-        // alone is wider than the whole row.
-        titleV.setLayoutParams(grid
-                ? new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT)
-                : new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT));
-        titleV.setMaxLines(grid ? 2 : 1);
-        titleV.setTextColor(r.dim ? Ui.FAINT : Ui.TXT);
-        titleV.setTextSize(ScrollLogic.quranRowBaseSp(grid,
-                quranCols()) * ScrollLogic.quranTitleSpan() * sc);
+        // Geometry/text sizes only when grid/scale/cols actually
+        // changed: resetting layout params + text size per bind
+        // forced relayout of every recycled Quran row per frame
+        // (same lesson as the home grid cells).
+        int cols = quranCols();
+        if (h.appliedGrid != (grid ? 1 : 0)
+                || h.appliedScale != sc || h.appliedCols != cols) {
+            h.appliedGrid = grid ? 1 : 0;
+            h.appliedScale = sc; h.appliedCols = cols;
+            h.texts.setOrientation(grid ? LinearLayout.VERTICAL
+                    : LinearLayout.HORIZONTAL);
+            // Title: full desired width first; only ellipsizes
+            // if it alone is wider than the whole row.
+            titleV.setLayoutParams(grid
+                    ? new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT)
+                    : new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT));
+            titleV.setMaxLines(grid ? 2 : 1);
+            titleV.setTextSize(ScrollLogic.quranRowBaseSp(grid,
+                    cols) * ScrollLogic.quranTitleSpan() * sc);
+            // Sub: remaining width only, ellipsized before title.
+            LinearLayout.LayoutParams slp = grid
+                    ? new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT)
+                    : new LinearLayout.LayoutParams(0,
+                            ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (!grid) slp.leftMargin = Ui.dp(this, 12);
+            subV.setLayoutParams(slp);
+            subV.setTextSize(ScrollLogic.quranRowBaseSp(grid,
+                    cols) * ScrollLogic.quranSubSpan(grid,
+                    cols) * sc);
+            row.setMinimumHeight(
+                    scaledDp(ScrollLogic.quranRowMinDp(grid)));
+            row.setLayoutParams(
+                    new android.widget.AbsListView.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        if (h.appliedDim != (r.dim ? 1 : 0)) {
+            h.appliedDim = r.dim ? 1 : 0;
+            titleV.setTextColor(r.dim ? Ui.FAINT : Ui.TXT);
+        }
         setTextIfChanged(titleV, title);
-        // Sub: remaining width only, ellipsized before title.
-        LinearLayout.LayoutParams slp = grid
-                ? new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT)
-                : new LinearLayout.LayoutParams(0,
-                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        if (!grid) slp.leftMargin = Ui.dp(this, 12);
-        subV.setLayoutParams(slp);
         subV.setVisibility(sub.isEmpty() ? View.GONE : View.VISIBLE);
-        subV.setTextSize(ScrollLogic.quranRowBaseSp(grid,
-                quranCols()) * ScrollLogic.quranSubSpan(grid,
-                quranCols()) * sc);
         setTextIfChanged(subV,
                 grid || sub.isEmpty() ? sub : "\u00b7  " + sub);
         bindBarPct(h.bar, r.resume > 0
                 ? ScrollLogic.progressPct(r.resume, r.dur) : -2);
         if (r.resume <= 0) h.bar.track.setVisibility(View.GONE);
-        row.setMinimumHeight(scaledDp(ScrollLogic.quranRowMinDp(grid)));
-        row.setLayoutParams(new android.widget.AbsListView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
         // Stable identity for guaranteed press (captured at DOWN,
         // resolved in current rows at UP).
         final String identity = r.action + ":" + r.key + ":"

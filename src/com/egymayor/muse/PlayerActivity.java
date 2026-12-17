@@ -3351,8 +3351,13 @@ public class PlayerActivity extends Activity {
             lastSavePosAt = now;
             savePos();
         }
-        updateSeekBar(pos);
-        updateInfoLine();
+        // Controls hidden (the steady state): rebuilding the
+        // info/clock/seek strings every tick was pure waste.
+        // showBar() refreshes them the moment they reappear.
+        if (bar != null && bar.getVisibility() == View.VISIBLE) {
+            updateSeekBar(pos);
+            updateInfoLine();
+        }
         if (playBtn != null && bar.getVisibility() == View.VISIBLE)
             playBtn.setText(playing ? "Pause" : "Play");
         if (bigGlyph != null && bar.getVisibility() == View.VISIBLE)
@@ -5888,6 +5893,8 @@ public class PlayerActivity extends Activity {
     private void showBar() {
         refreshVolumeBrightness();
         updateSeekRow();
+        updateSeekBar(curPosMs());
+        updateInfoLine();
         if (topBar != null) topBar.setVisibility(View.VISIBLE);
         if (bar != null) bar.setVisibility(View.VISIBLE);
         if (volWrap != null) volWrap.setVisibility(View.VISIBLE);

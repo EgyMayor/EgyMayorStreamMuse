@@ -32,6 +32,32 @@ final class CacheLogic {
         return (lowRam ? 32 : 64) * 1024L * 1024;
     }
     static int posterPrefetchMax(boolean lowRam) { return lowRam ? 12 : 30; }
+    /** Poster URL already in final form: Posters.normalizeUrl
+     *  would return it byte-identical (no trim/unescape/scheme
+     *  fix, no percent-encoding, no TMDB downgrade), so the
+     *  per-row-bind call can skip the StringBuilder copy.
+     *  Conservative: anything doubtful returns false and the
+     *  full normaliser runs exactly as before. */
+    static boolean cleanPosterUrl(String s) {
+        if (s == null || !(s.startsWith("http://")
+                || s.startsWith("https://"))) return false;
+        if (s.contains("image.tmdb.org/t/p/original/")) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '%') {
+                if (i + 2 >= s.length()
+                        || !isHex(s.charAt(i + 1))
+                        || !isHex(s.charAt(i + 2))) return false;
+                i += 2;
+            } else if (c <= 0x20 || c >= 0x7F
+                    || "\"<>\\^`{|}".indexOf(c) >= 0) return false;
+        }
+        return true;
+    }
+    private static boolean isHex(char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+                || (c >= 'A' && c <= 'F');
+    }
     // Trim actions for onTrimMemory levels (Android 14+ delivers
     // only UI_HIDDEN and BACKGROUND; compare with >=).
     static final int TRIM_NONE = 0, TRIM_HALF = 1, TRIM_ALL = 2;

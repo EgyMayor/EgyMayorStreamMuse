@@ -49,24 +49,34 @@ final class Store {
     // Insertion-ordered: favourites "Provider order" = added order,
     // "Newest added" = reverse. Synchronized: UI toggles while
     // background threads iterate snapshots.
-    final Set<String> favs = java.util.Collections.synchronizedSet(
-            new java.util.LinkedHashSet<>());
-    final Set<String> watched = java.util.Collections.synchronizedSet(
-            new java.util.LinkedHashSet<>());
+    // STATIC + loaded once: Main and Player each build a Store,
+    // and re-parsing both JSON sets on every player open was
+    // zap cost. Shared also means a watched mark made in the
+    // player is what Main rebinds on return (per-instance sets
+    // went stale). Every mutation writes through (saveSet).
+    private static final Set<String> FAVS =
+            java.util.Collections.synchronizedSet(
+                    new java.util.LinkedHashSet<>());
+    private static final Set<String> WATCHED =
+            java.util.Collections.synchronizedSet(
+                    new java.util.LinkedHashSet<>());
+    private static boolean setsLoaded;
+    final Set<String> favs = FAVS;
+    final Set<String> watched = WATCHED;
 
     Store(Context ctx) {
         appCtx = ctx.getApplicationContext();
         sp = ctx.getSharedPreferences("muse", Context.MODE_PRIVATE);
         // Parental PIN/category lock removed: purge old data so
         // previously locked categories are visible again. Hidden
-        // categories (hidden_cats) are kept.
-        boolean stalePinData = sp.contains("pin_hash");
-        if (!stalePinData)
-            for (String k : sp.getAll().keySet())
-                if (k.startsWith("set_lock_")) { stalePinData = true; break; }
-        if (stalePinData) {
+        // categories (hidden_cats) are kept. Once only: the scan
+        // copies the whole prefs map (getAll), and Store is built
+        // on every Main/Player open. Nothing can re-create lock
+        // data (backup import excludes lock_*).
+        if (!sp.getBoolean("pin_purged_v84", false)) {
             android.content.SharedPreferences.Editor e = sp.edit()
-                    .remove("pin_hash");
+                    .remove("pin_hash")
+                    .putBoolean("pin_purged_v84", true);
             for (String k : sp.getAll().keySet())
                 if (k.startsWith("set_lock_")) e.remove(k);
             e.apply();
@@ -81,8 +91,13 @@ final class Store {
                     .putBoolean("set_aspect_fill_v33", true).apply();
         }
         resetBadSettingsOnUpdate(ctx);
-        loadSet("favs", favs);
-        loadSet("watched", watched);
+        synchronized (Store.class) {
+            if (!setsLoaded) {
+                loadSet("favs", favs);
+                loadSet("watched", watched);
+                setsLoaded = true;
+            }
+        }
     }
 
     /** Once per update (versionCode increase): drop only
@@ -91,15 +106,26 @@ final class Store {
      *  history, resume and explicit user settings are
      *  never touched. Marker is a plain prefs key, not
      *  set_*, so backup export/import cannot move it. */
+    private static volatile int cachedVersionCode = -1;
+
     private void resetBadSettingsOnUpdate(Context ctx) {
-        int current = 0;
-        try {
-            android.content.pm.PackageInfo pi = ctx
-                    .getPackageManager().getPackageInfo(
-                            ctx.getPackageName(), 0);
-            current = (int) (Build.VERSION.SDK_INT >= 28
-                    ? pi.getLongVersionCode() : pi.versionCode);
-        } catch (Throwable ignored) { }
+        // PackageManager IPC per Store build (Main + every
+        // player open); the version cannot change in-process.
+        int current = cachedVersionCode;
+        if (current < 0) {
+            current = 0;
+            try {
+                android.content.pm.PackageInfo pi = ctx
+                        .getPackageManager().getPackageInfo(
+                                ctx.getPackageName(), 0);
+                current = (int) (Build.VERSION.SDK_INT >= 28
+                        ? pi.getLongVersionCode() : pi.versionCode);
+            } catch (Throwable ignored) { }
+            // Only cache a real version: a transient failure
+            // must retry on the next Store, not skip the
+            // update reset for the whole process.
+            if (current > 0) cachedVersionCode = current;
+        }
         if (current <= 0) return;
         int stored = 0;
         try {
@@ -126,6 +152,13 @@ final class Store {
         JSONArray a = new JSONArray();
         synchronized (in) { for (String s : in) a.put(s); }
         sp.edit().putString(k, a.toString()).apply();
+    }
+
+    /** Snapshot under the set lock: iterating the synchronized
+     *  set (or copying it) unlocked can throw CME when the UI
+     *  toggles a favourite during a background search/export. */
+    java.util.List<String> favsSnapshot() {
+        synchronized (favs) { return new java.util.ArrayList<>(favs); }
     }
 
     boolean toggleFav(String key) {
@@ -246,8 +279,15 @@ final class Store {
     // Blob-keyed cache (other app lesson): accounts() was
     // decrypting AES-GCM + re-opening KeyStore + JSON-parsing on
     // EVERY call (~40 sites, incl. twice per status refresh).
-    private volatile String acctsCacheBlob;
-    private volatile java.util.List<Account> acctsCache;
+    // Static: blob-keyed, so cross-instance sharing can never
+    // serve stale accounts, and a fresh Store (player open)
+    // skips the AES-GCM decrypt + KeyStore open entirely.
+    private static volatile String acctsCacheBlob;
+    private static volatile java.util.List<Account> acctsCache;
+    // Static cache needs a static lock: instance synchronized
+    // let Main's and Player's Stores interleave blob/cache
+    // writes and pair a new blob with the old account list.
+    private static final Object ACCTS_LOCK = new Object();
 
     // Deep copies both ways: a shallow copy let callers mutate
     // cached Account objects (edit screen) without saving, and
@@ -269,7 +309,11 @@ final class Store {
         return out;
     }
 
-    synchronized java.util.List<Account> accounts() {
+    java.util.List<Account> accounts() {
+        synchronized (ACCTS_LOCK) { return accountsLocked(); }
+    }
+
+    private java.util.List<Account> accountsLocked() {
         java.util.List<Account> out = new java.util.ArrayList<>();
         String enc = sp.getString("accts", null);
         if (enc != null && enc.equals(acctsCacheBlob)
@@ -291,7 +335,11 @@ final class Store {
         return out;
     }
 
-    synchronized void saveAccounts(java.util.List<Account> list) {
+    void saveAccounts(java.util.List<Account> list) {
+        synchronized (ACCTS_LOCK) { saveAccountsLocked(list); }
+    }
+
+    private void saveAccountsLocked(java.util.List<Account> list) {
         try {
             // If the stored blob no longer decrypts (keystore reset),
             // keep a copy before overwriting it, never silently
@@ -452,12 +500,22 @@ final class Store {
         String key = "", name = ""; int kind; long at;
     }
 
-    private String histCacheBlob;
-    private java.util.List<Hist> histCache;
+    // Static like the accounts cache (blob-keyed): history()
+    // runs on Continue/favourites binds and player zap.
+    private static volatile String histCacheBlob;
+    private static volatile java.util.List<Hist> histCache;
+    // Guards blob/cache pairing only (parse stays outside):
+    // unsynchronised publishes could pair a new blob with the
+    // old list and serve it until the next save.
+    private static final Object HIST_LOCK = new Object();
     java.util.List<Hist> history() {
         String blob = sp.getString("hist", "[]");
-        if (blob.equals(histCacheBlob) && histCache != null)
-            return new java.util.ArrayList<>(histCache);
+        java.util.List<Hist> seen;
+        synchronized (HIST_LOCK) {
+            if (blob.equals(histCacheBlob) && histCache != null)
+                return new java.util.ArrayList<>(histCache);
+            seen = histCache;
+        }
         java.util.List<Hist> out = new java.util.ArrayList<>();
         try {
             JSONArray a = new JSONArray(blob);
@@ -470,8 +528,16 @@ final class Store {
                 out.add(h);
             }
         } catch (Exception ignored) { }
-        histCacheBlob = blob;
-        histCache = new java.util.ArrayList<>(out);
+        synchronized (HIST_LOCK) {
+            // A save that landed while parsing is newer: keep
+            // it, do not overwrite it with this older parse.
+            if (histCache == seen) {
+                histCacheBlob = blob;
+                histCache = new java.util.ArrayList<>(out);
+            } else if (histCache != null) {
+                return new java.util.ArrayList<>(histCache);
+            }
+        }
         return out;
     }
 
@@ -497,7 +563,7 @@ final class Store {
         // serialising 200 history rows (external report 2026-12-13).
         final java.util.List<Hist> copy = new java.util.ArrayList<>(
                 list.subList(0, Math.min(list.size(), 200)));
-        histCache = copy;
+        synchronized (HIST_LOCK) { histCache = copy; }
         HIST_IO.execute(() -> saveHistoryNow(copy));
     }
 
@@ -514,9 +580,15 @@ final class Store {
         }
         String blob = a.toString();
         sp.edit().putString("hist", blob).apply();
-        histCacheBlob = blob;
-        histCache = new java.util.ArrayList<>(
-                list.subList(0, Math.min(list.size(), 200)));
+        synchronized (HIST_LOCK) {
+            // Only publish if no newer save already replaced
+            // the cache while this write was queued/running.
+            if (histCache == list) {
+                histCacheBlob = blob;
+                histCache = new java.util.ArrayList<>(
+                        list.subList(0, Math.min(list.size(), 200)));
+            }
+        }
     }
 
     boolean inHistory(String key) {
@@ -549,13 +621,31 @@ final class Store {
         saveSet("favs", favs); saveSet("watched", watched);
     }
 
+    // Cached: hiddenCats() runs on every list query build.
+    // Copy out (callers iterate while unhiding), write through.
+    private static volatile java.util.Set<String> hiddenCache;
+    private static final Object HIDDEN_LOCK = new Object();
+
     java.util.Set<String> hiddenCats() {
-        return new java.util.HashSet<>(sp.getStringSet("hidden_cats", new java.util.HashSet<>()));
+        synchronized (HIDDEN_LOCK) {
+            java.util.Set<String> hit = hiddenCache;
+            if (hit == null) {
+                hit = new java.util.HashSet<>(sp.getStringSet(
+                        "hidden_cats", new java.util.HashSet<>()));
+                hiddenCache = hit;
+            }
+            return new java.util.HashSet<>(hit);
+        }
     }
     void setCatHidden(String catId, boolean hidden) {
-        java.util.Set<String> s = hiddenCats();
-        if (hidden) s.add(catId); else s.remove(catId);
-        sp.edit().putStringSet("hidden_cats", s).apply();
+        // Same lock as the loader: a background query-build
+        // load must not publish the old set over this write.
+        synchronized (HIDDEN_LOCK) {
+            java.util.Set<String> s = hiddenCats();
+            if (hidden) s.add(catId); else s.remove(catId);
+            hiddenCache = new java.util.HashSet<>(s);
+            sp.edit().putStringSet("hidden_cats", s).apply();
+        }
     }
 
     void clearHistory() {
@@ -566,6 +656,10 @@ final class Store {
             if (k.startsWith("pos_") || k.startsWith("dur_"))
                 e.remove(k);
         e.apply();
+        synchronized (HIST_LOCK) {
+            histCacheBlob = "[]";
+            histCache = new java.util.ArrayList<>();
+        }
         watched.clear();
         saveSet("watched", watched);
     }

@@ -640,11 +640,14 @@ final class Api {
                                     (line + "|" + name).hashCode());
                     it.name = name.length() > 0 ? name : line;
                     it.img = normalizeImg(logo); it.url = line;
-                    String low = line.toLowerCase(Locale.US);
-                    it.kind = low.contains("/movie/") ? 1
-                            : low.contains("/series/") ? 2
-                            : (low.contains(".mp4") || low.contains(".mkv")
-                                    || low.contains(".avi")) ? 1 : 0;
+                    // No toLowerCase copy of every stream URL in
+                    // a large playlist just to classify it.
+                    it.kind = containsIgnoreCase(line, "/movie/") ? 1
+                            : containsIgnoreCase(line, "/series/") ? 2
+                            : (containsIgnoreCase(line, ".mp4")
+                                    || containsIgnoreCase(line, ".mkv")
+                                    || containsIgnoreCase(line, ".avi"))
+                                    ? 1 : 0;
                     if (!cats.containsKey(it.kind + group)) {
                         Cat cat = new Cat(); cat.id = group; cat.name = group;
                         cats.put(it.kind + group, cat);
@@ -671,8 +674,25 @@ final class Api {
         return "";
     }
 
+    /** ASCII case-insensitive contains, no lowered copy. */
+    private static boolean containsIgnoreCase(String s, String needle) {
+        int n = needle.length(), max = s.length() - n;
+        for (int i = 0; i <= max; i++) {
+            int j = 0;
+            while (j < n) {
+                char a = s.charAt(i + j), b = needle.charAt(j);
+                if (a >= 'A' && a <= 'Z') a += 32;
+                if (a != b) break;
+                j++;
+            }
+            if (j == n) return true;
+        }
+        return false;
+    }
+
     private static String attr(String s, String key) {
-        for (char q : new char[]{'"', '\''}) {
+        for (int qi = 0; qi < 2; qi++) {
+            char q = qi == 0 ? '"' : '\'';
             String pat = key + "=" + q;
             int i = s.indexOf(pat);
             if (i < 0) continue;

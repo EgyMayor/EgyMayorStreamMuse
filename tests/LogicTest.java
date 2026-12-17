@@ -2615,6 +2615,21 @@ public final class LogicTest {
                 && CacheLogic.dbCacheKb(true) == -4000
                 && CacheLogic.dbMmapBytes(true) < CacheLogic.dbMmapBytes(false)
                 && CacheLogic.posterPrefetchMax(true) < CacheLogic.posterPrefetchMax(false));
+        check("clean poster url fast path exact",
+                CacheLogic.cleanPosterUrl("http://h/p.jpg")
+                && CacheLogic.cleanPosterUrl(
+                        "https://image.tmdb.org/t/p/w500/a%20b.jpg?x=1&y=2")
+                && !CacheLogic.cleanPosterUrl(null)
+                && !CacheLogic.cleanPosterUrl("http://h/a b.jpg")
+                && !CacheLogic.cleanPosterUrl(" http://h/p.jpg")
+                && !CacheLogic.cleanPosterUrl("http:\\/\\/h/p.jpg")
+                && !CacheLogic.cleanPosterUrl("//h/p.jpg")
+                && !CacheLogic.cleanPosterUrl("data:image/png;base64,AA")
+                && !CacheLogic.cleanPosterUrl(
+                        "https://image.tmdb.org/t/p/original/a.jpg")
+                && !CacheLogic.cleanPosterUrl("http://h/100%.jpg")
+                && !CacheLogic.cleanPosterUrl("http://h/%zz.jpg")
+                && !CacheLogic.cleanPosterUrl("http://h/\u0633.jpg"));
 
         System.out.println("NameLogic (U, U2, U3...)");
         check("first U, then U2, U3, gap filled, case/space",

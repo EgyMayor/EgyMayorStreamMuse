@@ -68,16 +68,45 @@ final class Learn {
     // "try:X" = other engine died engine-specifically, X not
     // yet proven. The mark never picks the engine: Ahmed's
     // per-type player pick still decides every start.
+    // Confirmed-mark cache: needsEngine() runs on EVERY row bind
+    // (metaFor), and san()+concat+prefs lookup per bind was
+    // scroll cost for a value that changes only on the three
+    // writers below, which keep this cache exact. Bounded:
+    // cleared whole past the cap, re-derived from prefs.
+    private static final java.util.Map<String, String>
+            needsCache = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static void cacheNeeds(String key, String confirmed) {
+        synchronized (needsCache) {
+            if (needsCache.size() > 4096) needsCache.clear();
+            needsCache.put(key, confirmed);
+        }
+    }
+
     static String needsEngine(Store st, String key) {
         if (key == null || key.isEmpty()) return "";
+        String hit = needsCache.get(key);
+        if (hit != null) return hit;
         String v = st.setting("learn_needs_" + san(key), "");
-        return isEngine(v) ? v : "";
+        String confirmed = isEngine(v) ? v : "";
+        // Derived value only: a writer that landed while prefs
+        // were read must win, never be overwritten by the stale
+        // read (and the cap-clear must not wipe its entry).
+        synchronized (needsCache) {
+            String now = needsCache.get(key);
+            if (now != null) return now;
+            if (needsCache.size() > 4096) needsCache.clear();
+            needsCache.put(key, confirmed);
+        }
+        return confirmed;
     }
 
     static void rememberNeedsEngine(Store st, String key,
             String engine) {
-        if (key != null && !key.isEmpty() && isEngine(engine))
+        if (key != null && !key.isEmpty() && isEngine(engine)) {
             st.setSetting("learn_needs_" + san(key), engine);
+            cacheNeeds(key, engine);
+        }
     }
 
     /** Dead on one engine: candidate only, never a row mark
@@ -100,6 +129,7 @@ final class Learn {
         String next = StartLogic.needsAfterHealthy(cur, engine);
         if (!next.equals(cur))
             st.setSetting("learn_needs_" + san(key), next);
+        cacheNeeds(key, isEngine(next) ? next : "");
     }
 
     // ---- URL form + User-Agent --------------------------------------
@@ -401,21 +431,34 @@ final class Learn {
         return key == null ? "" : key.replace(",", "_");
     }
 
-    // Parsed dead set, cached: isDead() runs on EVERY live row bind,
-    // and re-splitting the preference string per bind was scroll jank.
-    private static String deadRawCache;
-    private static java.util.Set<String> deadSetCache;
+    // Parsed dead set, cached: isDead() runs on EVERY live row
+    // bind. The only writers are markDead/clearDead/resetDead
+    // below (backup import excludes learn_*; the update reset
+    // runs in the first Store constructor, before any bind, in
+    // a fresh process), and they invalidate this cache, so the
+    // bind path needs no prefs read and no lock at all.
+    private static volatile java.util.Set<String> deadSetCache;
 
-    private static synchronized java.util.Set<String> deadSet(Store st) {
-        String raw = st.setting("learn_dead", "");
-        if (deadSetCache == null || !raw.equals(deadRawCache)) {
-            deadRawCache = raw;
-            deadSetCache = new java.util.HashSet<>();
+    private static java.util.Set<String> deadSet(Store st) {
+        java.util.Set<String> hit = deadSetCache;
+        if (hit != null) return hit;
+        synchronized (Learn.class) {
+            if (deadSetCache != null) return deadSetCache;
+            String raw = st.setting("learn_dead", "");
+            java.util.Set<String> set = new java.util.HashSet<>();
             if (raw.length() > 0)
                 for (String k : raw.split(","))
-                    if (k.length() > 0) deadSetCache.add(k);
+                    if (k.length() > 0) set.add(k);
+            deadSetCache = set;
+            return set;
         }
-        return deadSetCache;
+    }
+
+    private static void invalidateDead() {
+        // Same lock as the loader's publish: a loader that read
+        // the old pref must not publish it after the writer's
+        // invalidation and stick stale for the process.
+        synchronized (Learn.class) { deadSetCache = null; }
     }
 
     static List<String> deadKeys(Store st) {
@@ -440,6 +483,7 @@ final class Learn {
         list.add(k);
         while (list.size() > DEAD_CAP) list.remove(0);
         st.setSetting("learn_dead", join(list));
+        invalidateDead();
     }
 
     static void clearDead(Store st, String key) {
@@ -448,10 +492,16 @@ final class Learn {
         String raw = st.setting("learn_dead", "");
         if (raw.length() > 0)
             for (String x : raw.split(",")) if (x.length() > 0) list.add(x);
-        if (list.remove(deadKey(key))) st.setSetting("learn_dead", join(list));
+        if (list.remove(deadKey(key))) {
+            st.setSetting("learn_dead", join(list));
+            invalidateDead();
+        }
     }
 
-    static void resetDead(Store st) { st.setSetting("learn_dead", ""); }
+    static void resetDead(Store st) {
+        st.setSetting("learn_dead", "");
+        invalidateDead();
+    }
 
     private static String join(List<String> list) {
         StringBuilder sb = new StringBuilder();

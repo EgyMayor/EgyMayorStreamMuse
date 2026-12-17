@@ -1226,7 +1226,7 @@ final class Db extends SQLiteOpenHelper {
     }
 
     List<Item> page(Query q, int offset, int limit) {
-        List<Item> out = new ArrayList<>();
+        List<Item> out = new ArrayList<>(Math.max(0, limit));
         List<String> args = translateArgs(q.args);
         String order = q.order;
         if (order.contains("@ACCT@")) {
@@ -1262,7 +1262,7 @@ final class Db extends SQLiteOpenHelper {
     List<Item> pageAfter(Query q, Item last, int limit) {
         if (last == null || last.seq < 0
                 || !"@ACCT@,seq".equals(q.order)) return null;
-        List<Item> out = new ArrayList<>();
+        List<Item> out = new ArrayList<>(Math.max(0, limit));
         List<String> args = translateArgs(q.args);
         int n = q.acctOrder == null ? 0 : q.acctOrder.size();
         String acctCase = ScrollLogic.acctOrderCase(n);

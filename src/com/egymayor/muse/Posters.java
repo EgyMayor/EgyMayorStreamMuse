@@ -401,6 +401,9 @@ final class Posters {
      */
     static String normalizeUrl(String raw) {
         if (raw == null) return null;
+        // Hot path (every row bind): most panel URLs are already
+        // final; return as-is instead of rebuilding the string.
+        if (CacheLogic.cleanPosterUrl(raw)) return raw;
         String s = raw.trim().replace("\\/", "/");
         if (s.length() == 0 || s.equalsIgnoreCase("null")
                 || s.equals("0") || s.equalsIgnoreCase("n/a"))
@@ -431,11 +434,17 @@ final class Posters {
             } else {
                 for (byte b : String.valueOf(c)
                         .getBytes(StandardCharsets.UTF_8))
-                    sb.append(String.format("%%%02X", b));
+                    sb.append('%').append(HEX_UP[(b >> 4) & 0xF])
+                            .append(HEX_UP[b & 0xF]);
             }
         }
         return sb.toString();
     }
+
+    private static final char[] HEX_UP =
+            "0123456789ABCDEF".toCharArray();
+    private static final char[] HEX_LO =
+            "0123456789abcdef".toCharArray();
 
     private static boolean isHex(char c) {
         return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
@@ -451,7 +460,8 @@ final class Posters {
             byte[] d = MessageDigest.getInstance("SHA-256")
                     .digest(url.getBytes(StandardCharsets.UTF_8));
             StringBuilder sb = new StringBuilder(68);
-            for (byte b : d) sb.append(String.format("%02x", b));
+            for (byte b : d) sb.append(HEX_LO[(b >> 4) & 0xF])
+                    .append(HEX_LO[b & 0xF]);
             return new File(dir, sb.append(".jpg").toString());
         } catch (Exception e) { return null; }
     }
@@ -571,8 +581,10 @@ final class Posters {
         String current = url;
         for (int hop = 0; hop <= 5; hop++) {
             HttpURLConnection c = null;
+            boolean keepAlive = false;
             try {
-                c = (HttpURLConnection) new URL(current).openConnection();
+                URL u = new URL(current);
+                c = (HttpURLConnection) u.openConnection();
                 c.setConnectTimeout(6000);
                 c.setReadTimeout(8000);
                 c.setInstanceFollowRedirects(false); // manual: see class doc
@@ -587,7 +599,6 @@ final class Posters {
                 c.setRequestProperty("Accept-Encoding", "gzip");
                 // Same-origin referer satisfies hotlink checks that
                 // reject an empty Referer.
-                URL u = new URL(current);
                 c.setRequestProperty("Referer",
                         u.getProtocol() + "://" + u.getHost() + "/");
                 int code = c.getResponseCode();
@@ -597,7 +608,7 @@ final class Posters {
                     if (loc == null || loc.trim().length() == 0) return out;
                     // Relative or cross-protocol (http->https) alike.
                     current = normalizeUrl(
-                            new URL(new URL(current), loc.trim()).toString());
+                            new URL(u, loc.trim()).toString());
                     if (current == null) return out;
                     continue;
                 }
@@ -617,6 +628,12 @@ final class Posters {
                     in = new GZIPInputStream(in);
                 try (InputStream body = in) {
                     byte[] data = readCapped(body, MAX_DOWNLOAD_BYTES);
+                    // Body read to EOF: closing the stream returns
+                    // the socket to the keep-alive pool, so the
+                    // next poster from this host skips TCP+TLS.
+                    // disconnect() here defeated pooling entirely.
+                    // Cap-exceeded (data == null) is not EOF.
+                    keepAlive = data != null;
                     if (data == null || data.length == 0) return out;
                     out.bmp = decode(data);
                     return out;
@@ -633,7 +650,7 @@ final class Posters {
                 }
                 return out;
             } finally {
-                if (c != null) c.disconnect();
+                if (c != null && !keepAlive) c.disconnect();
             }
         }
         return out;
