@@ -1193,7 +1193,30 @@ public class PlayerActivity extends Activity {
     }
 
     /** (Re)start the current item on the current engine/form/UA. */
+    /** Start must never kill the app: an Error building
+     *  the player (FFmpeg link, Media3/platform API
+     *  mismatch) escaped every catch (Exception) and a
+     *  channel click crashed to the launcher (Ahmed video
+     *  2026-12-17). Release both engines (native state
+     *  unknown) and enter the existing ladder: Media3
+     *  runtime recovery removes our renderers step by
+     *  step (plain player), exactly 3 retries, then dead
+     *  with the one-tap switch. Same engine, no auto-switch. */
     private void startEngine() {
+        try {
+            startEngineInner();
+        } catch (Throwable t) {
+            try { releaseExo(); } catch (Throwable ignored) { }
+            try { releaseBuiltIn(); } catch (Throwable ignored) { }
+            lastErrorHint = " " + StartLogic.startErrorLabel(t);
+            ladder("Player could not start: "
+                    + StartLogic.startErrorLabel(t),
+                    Learn.ENGINE_MEDIA3.equals(engine)
+                            ? KIND_RUNTIME : KIND_ERROR);
+        }
+    }
+
+    private void startEngineInner() {
         reconnectPending = false;
         hideAudioLine(); // stale line never survives an attempt
         if (quran && StartLogic.media3Supported(
@@ -2109,7 +2132,10 @@ public class PlayerActivity extends Activity {
     // ------------------------------------------------------------------
     private void ensureMp() {
         if (mp != null) return;
-        mp = new MediaPlayer();
+        // Pooled instance, warmed off the main thread:
+        // new MediaPlayer() here hung >=8s (screenshot
+        // 2026-12-17) waiting on mediaserver cleanup.
+        mp = Ui.acquireBuiltIn();
         Ui.configureBuiltIn(this, mp); // same setup as preview
         attachMpListeners();
     }
@@ -2306,13 +2332,12 @@ public class PlayerActivity extends Activity {
             headers.put("User-Agent", ua);
             mp.setDataSource(this, Uri.parse(url), headers);
             mp.prepareAsync();
-        } catch (Exception e) {
+        } catch (Throwable t) {
             containerBad = !quran && StartLogic.formEscapeWorth(
                     urls.get(idx),
                     store.setting("live_format", "TS only"),
                     fmtIdx, formLive());
-            lastErrorHint = " " + e.getClass().getSimpleName()
-                    + ": " + e.getMessage();
+            lastErrorHint = " " + StartLogic.startErrorLabel(t);
             Ui.clearResolved(variant(urls.get(idx), fmtIdx), ua);
             builtinResolveNext = !builtinResolveDone;
             ladder("Built-in player could not open the stream", KIND_ERROR);
@@ -2326,13 +2351,13 @@ public class PlayerActivity extends Activity {
         try { mp.reset(); } catch (Exception ignored) { }
     }
 
-    /** Full release of the Built-in player (decoder freed,
-     *  instance dropped; ensureMp rebuilds on next use). */
+    /** Park the Built-in player (decoder freed by reset,
+     *  instance pooled for preview/next open; recreating
+     *  it hung the main thread in ensureMp). */
     private void releaseBuiltIn() {
         pendingBuiltIn = false;
         if (mp == null) return;
-        try { mp.setSurface(null); } catch (Exception ignored) { }
-        try { mp.release(); } catch (Exception ignored) { }
+        Ui.parkBuiltIn(mp);
         mp = null;
     }
 
@@ -5990,7 +6015,7 @@ public class PlayerActivity extends Activity {
         // must not leak its decoder in the static holder.
         // A hand-back is NOT ours to release: preview owns it.
         if (!handedBack) Learn.releaseCarry();
-        if (mp != null) { try { mp.release(); } catch (Exception ignored) { } mp = null; }
+        if (mp != null) { Ui.parkBuiltIn(mp); mp = null; }
         if (player != null) { player.release(); player = null; }
         super.onDestroy();
     }

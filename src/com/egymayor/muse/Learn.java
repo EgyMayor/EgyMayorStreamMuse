@@ -425,7 +425,7 @@ final class Learn {
         // and then store a dead player in the holder.
         if (carryPlayer != player) releaseCarryLocked();
         else if (carryMp != null) {
-            try { carryMp.release(); } catch (Exception ignored) { }
+            Ui.parkBuiltIn(carryMp);
             carryMp = null;
         }
         carryPlayer = player;
@@ -541,7 +541,7 @@ final class Learn {
             try { carryPlayer.release(); } catch (Exception ignored) { }
         }
         if (carryMp != null) {
-            try { carryMp.release(); } catch (Exception ignored) { }
+            Ui.parkBuiltIn(carryMp);
         }
         carryPlayer = null;
         carryMp = null;

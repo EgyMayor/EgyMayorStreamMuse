@@ -2110,6 +2110,30 @@ public final class LogicTest {
         check("capture cooldown stops wedge spam, then re-arms",
                 !HangLogic.shouldCapture(9000, 100000, 90000)
                 && HangLogic.shouldCapture(9000, 150000, 90000));
+        check("error log auto-shows once per incident/process",
+                HangLogic.autoShowErrorLog("hang:H-1", "", false)
+                && !HangLogic.autoShowErrorLog("hang:H-1", "hang:H-1", false)
+                && HangLogic.autoShowErrorLog("hang:H-2", "hang:H-1", false)
+                && !HangLogic.autoShowErrorLog("hang:H-2", "hang:H-1", true)
+                && !HangLogic.autoShowErrorLog("", "", false)
+                && !HangLogic.autoShowErrorLog(null, "", false));
+        check("same crash signature across launches, different differs",
+                HangLogic.crashSignature("time: x\njava.lang.NoSuchMethodError\n  at a.B.c(B.java:1)\n")
+                        .equals(HangLogic.crashSignature(
+                                "time: y\njava.lang.NoSuchMethodError\n  at a.B.c(B.java:1)\n"))
+                && !HangLogic.crashSignature(
+                        "java.lang.NoSuchMethodError\n  at a.B.c(B.java:1)\n")
+                        .equals(HangLogic.crashSignature(
+                                "java.lang.NoSuchMethodError\n  at a.B.d(B.java:2)\n"))
+                && HangLogic.crashSignature("").equals(""));
+        check("player-start Error is fatal, Exception is not",
+                StartLogic.fatalStartError(new UnsatisfiedLinkError())
+                && StartLogic.fatalStartError(new NoSuchMethodError())
+                && !StartLogic.fatalStartError(new Exception())
+                && !StartLogic.fatalStartError(null)
+                && StartLogic.startErrorLabel(
+                        new UnsatisfiedLinkError("secret"))
+                        .equals("UnsatisfiedLinkError"));
         check("idle main / frozen watchdog are not hangs",
                 HangLogic.isIdleMain("nativePollOnce")
                 && !HangLogic.isIdleMain("applyFilter")

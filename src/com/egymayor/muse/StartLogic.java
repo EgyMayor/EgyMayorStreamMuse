@@ -568,6 +568,27 @@ final class StartLogic {
                 ? PRESS_FULLSCREEN : PRESS_PREVIEW;
     }
 
+    /** A player-start failure that is an Error, not an
+     *  Exception (UnsatisfiedLinkError loading FFmpeg,
+     *  NoSuchMethodError/NoClassDefFoundError from a Media3
+     *  or platform API mismatch, VerifyError): catch
+     *  (Exception) never sees these, so a channel click
+     *  killed the whole app to the launcher (Ahmed video
+     *  2026-12-17). Start paths catch Throwable; an Error
+     *  must not retry the identical build in preview
+     *  (dead preview, OK still opens fullscreen where the
+     *  plain-player ladder can remove our renderers). */
+    static boolean fatalStartError(Throwable t) {
+        return t instanceof Error;
+    }
+
+    /** Sanitized start-failure label for the error log:
+     *  class name only, messages can embed stream URLs. */
+    static String startErrorLabel(Throwable t) {
+        return t == null ? "unknown"
+                : t.getClass().getSimpleName();
+    }
+
     // ---- single player, one connection (Ahmed 2026-12-14) ------
     // Preview -> fullscreen -> back must be ONE player on ONE
     // connection: accounts are usually 1 connection, so a second

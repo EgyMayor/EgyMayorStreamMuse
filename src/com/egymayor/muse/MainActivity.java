@@ -256,6 +256,7 @@ public class MainActivity extends Activity {
         Ui.immersive(getWindow());
         Crash.install(this);
         BugReport.install(this); // hang watchdog + breadcrumbs
+        Ui.warmBuiltIn(); // pooled MediaPlayer off main thread
         Crash.noteStart(this);
         boolean recover = Crash.shouldRecover(this);
         store = new Store(this);
@@ -284,7 +285,10 @@ public class MainActivity extends Activity {
         else if (BugReport.hasUnseenHang(this)
                 || BugReport.hasUnseenCrash(this))
             ui.postDelayed(() -> {
-                if (!isFinishing() && screen != SCR_BUG)
+                // Once per incident/process only: claim
+                // before showing, repeats stay quiet.
+                if (!isFinishing() && screen != SCR_BUG
+                        && BugReport.claimAutoShow(this))
                     showBugReport();
             }, 700);
         // Re-arm the daily alarm (lost on app update / OEM cleanup).
@@ -933,7 +937,14 @@ public class MainActivity extends Activity {
         }
     };
     private final Runnable previewStart = () -> {
-        if (previewItem != null) startPreview(previewItem);
+        // Delayed hover/focus preview: an Error here escaped
+        // every catch (Exception) and killed the app on a
+        // channel click (Ahmed video 2026-12-17).
+        try {
+            if (previewItem != null) startPreview(previewItem);
+        } catch (Throwable t) {
+            previewStartFailed(t);
+        }
     };
     private final Runnable previewTimeout = () -> {
         // Hung preview form (no error, no ready): same fallback as
@@ -1500,7 +1511,10 @@ public class MainActivity extends Activity {
         try { previewMp.stop(); } catch (Exception ignored) { }
         try { previewMp.reset(); } catch (Exception ignored) { }
         if (release) {
-            try { previewMp.release(); } catch (Exception ignored) { }
+            // Park, never release+recreate: new MediaPlayer()
+            // blocked the main thread in ensureMp (hang
+            // 2026-12-17). Reset above freed the decoder.
+            Ui.parkBuiltIn(previewMp);
             previewMp = null;
         }
     }
@@ -1823,7 +1837,7 @@ public class MainActivity extends Activity {
                 previewResolvedUrl = "";
                 previewUrl = openUrl;
                 if (previewMp == null)
-                    previewMp = new android.media.MediaPlayer();
+                    previewMp = Ui.acquireBuiltIn();
                 attachPreviewMpListeners(previewMp);
                 previewMp.reset();
                 Ui.configureBuiltIn(this, previewMp);
@@ -1971,11 +1985,11 @@ public class MainActivity extends Activity {
             ui.postDelayed(previewTimeout, StartLogic.PREVIEW_TIMEOUT_MS);
             ui.removeCallbacks(previewStallCheck);
             ui.postDelayed(previewStallCheck, 2000);
-        } catch (Exception e) {
-            previewLastError = "preview could not start: "
-                    + e.getClass().getSimpleName() + ": "
-                    + e.getMessage();
-            previewFailed(); // counts in the 3-retry budget
+        } catch (Throwable t) {
+            // Throwable, not Exception: FFmpeg link / Media3
+            // API Errors escaped this catch and the click
+            // crashed the whole app to the launcher.
+            previewStartFailed(t);
         }
     }
 
@@ -2028,7 +2042,43 @@ public class MainActivity extends Activity {
                 : "direct";
     }
 
+    /** Preview could not even start. Exception: counted
+     *  retry as before. Error (link/API/verify): release
+     *  both preview players (native state unknown), dead
+     *  preview with the cause in the error log, NO retry
+     *  of the identical build, app stays alive and OK
+     *  still opens fullscreen (plain-player ladder). */
+    private void previewStartFailed(Throwable t) {
+        previewLastError = "preview could not start: "
+                + StartLogic.startErrorLabel(t);
+        if (StartLogic.fatalStartError(t)) {
+            try { stopPreviewMp(true); } catch (Throwable ignored) { }
+            try { stopPreviewExo(true); } catch (Throwable ignored) { }
+            previewRetries = StartLogic.MAX_RECONNECTS;
+        }
+        previewFailed();
+    }
+
     private void previewFailed() {
+        try {
+            previewFailedInner();
+        } catch (Throwable t) {
+            // The failure path itself must never kill the
+            // app: log the class, show dead preview.
+            BugReport.error("Preview error",
+                    "preview failure path: "
+                    + StartLogic.startErrorLabel(t));
+            try { stopPreviewMp(true); } catch (Throwable ignored) { }
+            try { stopPreviewExo(true); } catch (Throwable ignored) { }
+            Learn.setPreviewActive(false);
+            if (previewTitle != null && previewItem != null)
+                previewTitle.setText(previewItem.name
+                        + "  \u00b7  preview unavailable"
+                        + "  \u00b7  OK for fullscreen");
+        }
+    }
+
+    private void previewFailedInner() {
         hidePreviewAudioLine();
         // Duplicate error/timeout for the same failure must not
         // burn another of the 3 retries while one is in backoff.
@@ -2407,8 +2457,13 @@ public class MainActivity extends Activity {
     }
 
     private final BugReport.Listener bugListener = summary -> {
-        // Hang recovered: report appears automatically on screen.
-        if (!isFinishing() && screen != SCR_BUG) showBugReport();
+        // Hang recovered: report appears automatically ONCE.
+        // Every later capture this process / same hang code
+        // stays in Settings > Error log, never pops again
+        // (it appeared many times, Ahmed 2026-12-17).
+        if (!isFinishing() && screen != SCR_BUG
+                && BugReport.claimAutoShow(this))
+            showBugReport();
     };
 
     @Override protected void onResume() {
@@ -7156,8 +7211,10 @@ public class MainActivity extends Activity {
         setItemsLoading(true, "Opening " + it.name + "…");
         if (!it.key().equals(previewKey)) stopPreview(true);
         open(it, baseOffset + pos);
-      } catch (Exception e) {
-        playError("Could not open this item", e);
+      } catch (Throwable t) {
+        // A press must never kill the app (Error escapes
+        // catch Exception; Ahmed video 2026-12-17).
+        playError("Could not open this item", t);
       }
     }
 
@@ -7188,7 +7245,7 @@ public class MainActivity extends Activity {
         play(it, sib);
     }
 
-    private void playError(String what, Exception e) {
+    private void playError(String what, Throwable e) {
         BugReport.error("Open failed", what
                 + (e == null ? "" : "\ncause: "
                         + e.getClass().getSimpleName() + ": "
@@ -7774,8 +7831,8 @@ public class MainActivity extends Activity {
         // here: catalogue, search, favourites, Continue,
         // seasons Continue button, episode rows.
         playInternal(it, siblings);
-      } catch (Exception e) {
-        playError("Could not play " + it.name, e);
+      } catch (Throwable t) {
+        playError("Could not play " + it.name, t);
       }
     }
 

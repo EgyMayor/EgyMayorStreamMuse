@@ -58,6 +58,42 @@ final class HangLogic {
         return tickGapMs > TICK_MS * 5;
     }
 
+    /** Auto-show the error log ONCE per incident, never
+     *  many times (Ahmed 2026-12-17): the hang listener
+     *  popped it on every capture (60s cooldown, main
+     *  thread busy under catalogue/preview load, each
+     *  show stopping preview and re-triggering the load),
+     *  and the same crash re-showed it on every launch.
+     *  key = incident signature (hang code / crash stack
+     *  hash); same key again = already shown, stay quiet.
+     *  At most one auto-show per process whatever the key.
+     *  Settings > Error log always opens it manually. */
+    static boolean autoShowErrorLog(String key,
+            String lastShownKey, boolean shownThisProcess) {
+        if (shownThisProcess) return false;
+        if (key == null || key.isEmpty()) return false;
+        return !key.equals(lastShownKey);
+    }
+
+    /** Stable signature of a crash report: exception class
+     *  + stack frames only (time/device lines excluded, so
+     *  the same crash tomorrow hashes the same). */
+    static String crashSignature(String report) {
+        if (report == null || report.isEmpty()) return "";
+        int h = 0;
+        for (String line : report.split("\n")) {
+            String s = line.trim();
+            if (s.startsWith("at ")
+                    || s.startsWith("caused by:")
+                    || (s.contains("Exception")
+                        || s.contains("Error"))
+                        && !s.contains(":")) {
+                h = h * 31 + s.hashCode();
+            }
+        }
+        return "crash:" + Integer.toString(h & 0x7fffffff, 36);
+    }
+
     /** Strip anything credential-shaped from a line of text:
      *  whole URLs, user:pass@, and key=value secrets. */
     static String sanitize(String s) {

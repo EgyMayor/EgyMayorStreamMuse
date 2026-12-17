@@ -1193,6 +1193,59 @@ final class Ui {
      *  (Smarters holds WAKE_LOCK). MediaPlayer holds the
      *  lock only while playing, releases on pause/stop.
      *  WAKE_LOCK is in the manifest. */
+    // ---- Built-in MediaPlayer pool (one instance, reused) ----
+    // new MediaPlayer() on the main thread blocked >=8s in
+    // ensureMp (hang screenshot 2026-12-17, U2 catalogue
+    // HTTP 404): preview release -> fullscreen recreate
+    // waits on a wedged mediaserver/decoder cleanup, main
+    // thread frozen, error log popped. Reuse ONE instance:
+    // park = clear listeners/surface + reset() (decoder
+    // freed, native client kept), acquire = take parked.
+    // Warmed on a worker thread at launch so even the
+    // first click never constructs on the main thread
+    // (MediaPlayer with no looper delivers events on the
+    // main looper). Preview/fullscreen already enforce
+    // one player / one connection, so one pooled instance
+    // is the whole pool; a second parked extra is released.
+    private static android.media.MediaPlayer pooledMp;
+
+    static synchronized android.media.MediaPlayer acquireBuiltIn() {
+        android.media.MediaPlayer mp = pooledMp;
+        pooledMp = null;
+        return mp != null ? mp : new android.media.MediaPlayer();
+    }
+
+    static void parkBuiltIn(android.media.MediaPlayer mp) {
+        if (mp == null) return;
+        try { mp.setOnPreparedListener(null); } catch (Throwable ignored) { }
+        try { mp.setOnErrorListener(null); } catch (Throwable ignored) { }
+        try { mp.setOnInfoListener(null); } catch (Throwable ignored) { }
+        try { mp.setOnVideoSizeChangedListener(null); } catch (Throwable ignored) { }
+        try { mp.setOnSeekCompleteListener(null); } catch (Throwable ignored) { }
+        try { mp.setOnCompletionListener(null); } catch (Throwable ignored) { }
+        try { mp.setOnBufferingUpdateListener(null); } catch (Throwable ignored) { }
+        try { mp.setSurface(null); } catch (Throwable ignored) { }
+        try { mp.reset(); } catch (Throwable ignored) { }
+        synchronized (Ui.class) {
+            if (pooledMp == null) { pooledMp = mp; return; }
+        }
+        try { mp.release(); } catch (Throwable ignored) { }
+    }
+
+    /** Create the pooled instance off the main thread. */
+    static void warmBuiltIn() {
+        synchronized (Ui.class) {
+            if (pooledMp != null) return;
+        }
+        new Thread(() -> {
+            try {
+                android.media.MediaPlayer mp =
+                        new android.media.MediaPlayer();
+                parkBuiltIn(mp);
+            } catch (Throwable ignored) { }
+        }, "builtin-warm").start();
+    }
+
     static void configureBuiltIn(Context ctx,
             android.media.MediaPlayer mp) {
         if (mp == null) return;

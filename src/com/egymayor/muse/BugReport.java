@@ -192,6 +192,7 @@ final class BugReport {
                     HangLogic.sanitize(sb.toString()));
             prefs().edit()
                     .putBoolean("hang_unseen", true)
+                    .putString("hang_code", code)
                     .putString("hang_summary", lastSummary)
                     .putInt("hang_count",
                             prefs().getInt("hang_count", 0) + 1)
@@ -394,9 +395,31 @@ final class BugReport {
 
     // ---- Unseen hang/crash (auto-show on next launch) ----
 
+    // One auto-show per process, once per incident signature
+    // (HangLogic.autoShowErrorLog): repeated hangs / the
+    // same crash on every launch must not pop the error
+    // log many times. Manual Settings open always works.
+    private static volatile boolean autoShownThisProcess;
+
+    private static String hangKey(Context ctx) {
+        String code = ctx.getSharedPreferences("bugreport",
+                Context.MODE_PRIVATE).getString("hang_code", "");
+        return code == null || code.isEmpty() ? "hang:unknown"
+                : "hang:" + code;
+    }
+
+    private static String crashKey(Context ctx) {
+        return HangLogic.crashSignature(
+                Crash.lastCrashReport(ctx));
+    }
+
     static boolean hasUnseenHang(Context ctx) {
-        return ctx.getSharedPreferences("bugreport",
-                Context.MODE_PRIVATE).getBoolean("hang_unseen", false);
+        SharedPreferences sp = ctx.getSharedPreferences("bugreport",
+                Context.MODE_PRIVATE);
+        return sp.getBoolean("hang_unseen", false)
+                && HangLogic.autoShowErrorLog(hangKey(ctx),
+                        sp.getString("last_hang_key", ""),
+                        autoShownThisProcess);
     }
 
     static boolean hasUnseenCrash(Context ctx) {
@@ -404,14 +427,35 @@ final class BugReport {
                 Context.MODE_PRIVATE);
         File f = new File(ctx.getFilesDir(), "crash.txt");
         return f.isFile()
-                && f.lastModified() > sp.getLong("crash_seen_at", 0);
+                && f.lastModified() > sp.getLong("crash_seen_at", 0)
+                && HangLogic.autoShowErrorLog(crashKey(ctx),
+                        sp.getString("last_crash_key", ""),
+                        autoShownThisProcess);
+    }
+
+    /** Claim the one auto-show for an unseen hang/crash.
+     *  False = already shown (this process or same
+     *  incident before): caller must not pop the log. */
+    static boolean claimAutoShow(Context ctx) {
+        if (!hasUnseenHang(ctx) && !hasUnseenCrash(ctx))
+            return false;
+        autoShownThisProcess = true;
+        markSeen(ctx);
+        return true;
     }
 
     static void markSeen(Context ctx) {
-        ctx.getSharedPreferences("bugreport", Context.MODE_PRIVATE)
-                .edit().putBoolean("hang_unseen", false)
-                .putLong("crash_seen_at", System.currentTimeMillis())
-                .commit();
+        autoShownThisProcess = true;
+        SharedPreferences sp = ctx.getSharedPreferences("bugreport",
+                Context.MODE_PRIVATE);
+        SharedPreferences.Editor e = sp.edit()
+                .putBoolean("hang_unseen", false)
+                .putLong("crash_seen_at", System.currentTimeMillis());
+        if (sp.getBoolean("hang_unseen", false))
+            e.putString("last_hang_key", hangKey(ctx));
+        String ck = crashKey(ctx);
+        if (!ck.isEmpty()) e.putString("last_crash_key", ck);
+        e.commit();
     }
 
     static String hangSummary(Context ctx) {
