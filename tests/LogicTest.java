@@ -1821,24 +1821,26 @@ public final class LogicTest {
                         .equals("detected HLS (memory)")
                 && StartLogic.listTypeLabel("Auto").equals("Auto")
                 && StartLogic.listTypeLabel("junk").equals("Auto"));
-        check("built-in redirect resolve: direct first, retry only",
-                !StartLogic.builtInResolveFirst(false, false,
-                        "http://h/movie/u/p/1.mkv", false)
-                && StartLogic.builtInResolveFirst(false, false,
-                        "http://h/movie/u/p/1.mkv", true)
-                && !StartLogic.builtInResolveFirst(true, false,
-                        "http://h/live/u/p/1.ts", false)
-                && StartLogic.builtInResolveFirst(true, false,
-                        "http://h/live/u/p/1.ts", true)
-                && !StartLogic.builtInResolveFirst(false, true,
-                        "http://h/quran/1.mp3", true)
-                && !StartLogic.builtInResolveFirst(false, false,
-                        "/storage/movie.mkv", true)
-                && StartLogic.isRedirectCode(301)
-                && StartLogic.isRedirectCode(302)
-                && StartLogic.isRedirectCode(308)
-                && !StartLogic.isRedirectCode(200)
-                && !StartLogic.isRedirectCode(404));
+        // Built-in live TS-first on a ts/m3u8 panel: TS
+        // fails, escape is HLS direct (no probe), then
+        // name retries stay on HLS, never back to dead TS.
+        boolean[] biTried = new boolean[4];
+        int biNext = StartLogic.nextBuiltInLiveFmt(
+                "http://h/live/u/p/1.m3u8", "TS first", 0,
+                biTried, "ts,m3u8");
+        check("built-in TS escape HLS, name retry keeps HLS",
+                biNext == 1 && biTried[0]
+                && StartLogic.liveVariant(
+                        "http://h/live/u/p/1.m3u8", "TS first",
+                        biNext, "ts,m3u8")
+                        .endsWith("/1.m3u8")
+                && StartLogic.nextBuiltInLiveFmt(
+                        "http://h/live/u/p/1.m3u8", "TS first",
+                        biNext, biTried, "ts,m3u8") == -1
+                && StartLogic.keepAltFormForUa(true, 1, true)
+                && !StartLogic.keepAltFormForUa(true, 1, false)
+                && !StartLogic.keepAltFormForUa(true, 0, true)
+                && !StartLogic.keepAltFormForUa(false, 1, true));
         check("info last error full, urls stripped only",
                 StartLogic.infoErrorText(
                         " AudioSink$InitializationException: "
@@ -2127,6 +2129,26 @@ public final class LogicTest {
                 && "".equals(StartLogic.deadSwitchTarget(
                         "Built-in", "timed out waiting for the stream",
                         true, true)));
+        check("needs-engine mark proven only, never pre-pick",
+                "Media3 only".equals(
+                        StartLogic.needsEngineLabel("Media3"))
+                && "Built-in only".equals(
+                        StartLogic.needsEngineLabel("Built-in"))
+                && "".equals(StartLogic.needsEngineLabel("try:Media3"))
+                && "".equals(StartLogic.needsEngineLabel(""))
+                && "Media3".equals(StartLogic.needsAfterHealthy(
+                        "try:Media3", "Media3"))
+                && "".equals(StartLogic.needsAfterHealthy(
+                        "try:Media3", "Built-in"))
+                && "Media3".equals(StartLogic.needsAfterHealthy(
+                        "Media3", "Built-in"))
+                && StartLogic.previewDeadLine("Built-in",
+                        "Built-in player error -38/0", 34)
+                        .contains("switch to Media3")
+                && "".equals(StartLogic.previewDeadLine("Built-in",
+                        "HTTP 403", 34))
+                && "".equals(StartLogic.previewDeadLine("Built-in",
+                        "Built-in player error -38/0", 25)));
         check("AFR integer multiple, never up-switch resolution",
                 StartLogic.refreshRateMatches(25f, 50f)
                 && StartLogic.refreshRateMatches(30f, 60f)

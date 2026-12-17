@@ -63,6 +63,45 @@ final class Learn {
         return ENGINE_MEDIA3.equals(e) || ENGINE_BUILTIN.equals(e);
     }
 
+    // ---- proven engine need per item (row mark only) -------
+    // "Media3"/"Built-in" = confirmed (see StartLogic);
+    // "try:X" = other engine died engine-specifically, X not
+    // yet proven. The mark never picks the engine: Ahmed's
+    // per-type player pick still decides every start.
+    static String needsEngine(Store st, String key) {
+        if (key == null || key.isEmpty()) return "";
+        String v = st.setting("learn_needs_" + san(key), "");
+        return isEngine(v) ? v : "";
+    }
+
+    static void rememberNeedsEngine(Store st, String key,
+            String engine) {
+        if (key != null && !key.isEmpty() && isEngine(engine))
+            st.setSetting("learn_needs_" + san(key), engine);
+    }
+
+    /** Dead on one engine: candidate only, never a row mark
+     *  until the other engine plays this item healthy. A
+     *  confirmed mark is never downgraded to a candidate. */
+    static void rememberNeedsCandidate(Store st, String key,
+            String engine) {
+        if (key == null || key.isEmpty() || !isEngine(engine))
+            return;
+        if (isEngine(st.setting("learn_needs_" + san(key), "")))
+            return;
+        st.setSetting("learn_needs_" + san(key), "try:" + engine);
+    }
+
+    static void confirmNeedsOnHealthy(Store st, String key,
+            String engine) {
+        if (key == null || key.isEmpty() || !isEngine(engine))
+            return;
+        String cur = st.setting("learn_needs_" + san(key), "");
+        String next = StartLogic.needsAfterHealthy(cur, engine);
+        if (!next.equals(cur))
+            st.setSetting("learn_needs_" + san(key), next);
+    }
+
     // ---- URL form + User-Agent --------------------------------------
     /** Winning form for an item as an index into the CURRENT
      *  list type's order; -1 when unknown. Stored as the

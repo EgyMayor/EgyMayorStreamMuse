@@ -106,8 +106,6 @@ public class PlayerActivity extends Activity {
     private MediaPlayer mp;
     private SurfaceView surface;
     private boolean surfaceReady, pendingBuiltIn;
-    private boolean builtinResolveNext; // retry: resolve first
-    private boolean builtinResolveDone; // resolved once this open
     private TextView title, msg, timeCur, timeDur;
     private LinearLayout bar, seekRow, topBar, volWrap, brightWrap, chevCol;
     private LinearLayout audioLine; // one-tap player-switch line
@@ -1086,8 +1084,6 @@ public class PlayerActivity extends Activity {
         stereoDone = false;
         manifestMalformed = false;
         containerBad = false;
-        builtinResolveNext = false;
-        builtinResolveDone = false;
         // Plain/safe player is ONLY runtime-recovery step 2, never
         // the default: as default it meant DefaultLoadControl
         // buffering, no FFmpeg (Media3 silent on AC3/EAC3/DTS,
@@ -1174,11 +1170,6 @@ public class PlayerActivity extends Activity {
         stereoDone = false;
         manifestMalformed = false;
         containerBad = false;
-        // Manual restart = new incident: direct first again,
-        // resolve allowed once again. Stale flags either
-        // resolved first (dead while armed) or never again.
-        builtinResolveNext = false;
-        builtinResolveDone = false;
         builtinSeekRetried = false;
         safePlayer = false;
         silentFlipDone = false;
@@ -2335,19 +2326,6 @@ public class PlayerActivity extends Activity {
                         + reconnects + "/" + StartLogic.MAX_RECONNECTS + "…");
                 scheduleRetryStart(true); // counted: backoff too
             } else {
-                // Pre-ready failure: cached redirect token may
-                // be stale -- clear it and resolve the retry
-                // form fresh (live too, not only VOD).
-                if (!readyOnce) {
-                    Ui.clearResolved(
-                            variant(urls.get(idx), fmtIdx),
-                            UAS[uaIdx]);
-                    // Resolve once per open only: resolved
-                    // attempt failed too -> remaining retries
-                    // direct (new UA/form), never repeat the
-                    // dead resolved URL (-38 trap).
-                    builtinResolveNext = !builtinResolveDone;
-                }
                 // Error before ready on a form worth escaping
                 // (forced stream form, or the VOD original
                 // container Built-in cannot parse): form
@@ -2382,30 +2360,18 @@ public class PlayerActivity extends Activity {
     private void startBuiltIn() {
         builtinHealthy = false; // until openBuiltIn prepares
         if (!surfaceReady) { pendingBuiltIn = true; return; }
-        final String url = variant(urls.get(idx), fmtIdx);
-        final String ua = UAS[uaIdx];
-        if (StartLogic.builtInResolveFirst(formLive(), quran,
-                url, builtinResolveNext)) {
-            // Panel redirect resolved with our UA on every
-            // hop before the platform player opens it (see
-            // StartLogic.builtInResolveFirst). Generation +
-            // item guarded: a zap/switch during the resolve
-            // must never open the stale stream.
-            builtinResolveNext = false;
-            builtinResolveDone = true;
-            final int gen = attemptGen, at = idx;
-            Ui.resolveBuiltInUrl(url, ua, ui, resolved -> {
-                if (gen != attemptGen || at != idx || gaveUp
-                        || !Learn.ENGINE_BUILTIN.equals(engine))
-                    return;
-                openBuiltIn(resolved, ua);
-            });
-            return;
-        }
-        // Direct panel URL first, always: a cached resolved
-        // CDN token may be single-use/expired and killed
-        // Built-in on fresh opens/manual switch.
-        openBuiltIn(url, ua);
+        // Direct panel URL on EVERY attempt, no redirect
+        // probe: the Range probe armed on a pre-ready
+        // error landed on the form-escape retry, so the
+        // HLS form that played in the first version was
+        // only ever opened through a probe that can
+        // consume the 1-connection slot / single-use
+        // token, and Built-in played nothing (Ahmed
+        // 2026-12-17, still after v0.9.108). Stagefright
+        // follows the panel redirect itself on the HLS
+        // form; TS direct failing escapes to HLS direct
+        // within the same 3 retries.
+        openBuiltIn(variant(urls.get(idx), fmtIdx), UAS[uaIdx]);
     }
 
     private void openBuiltIn(String url, String ua) {
@@ -2427,8 +2393,6 @@ public class PlayerActivity extends Activity {
                     store.setting("live_format", "Auto"),
                     fmtIdx, formLive(), allowedFormats());
             lastErrorHint = " " + StartLogic.startErrorLabel(t);
-            Ui.clearResolved(variant(urls.get(idx), fmtIdx), ua);
-            builtinResolveNext = !builtinResolveDone;
             ladder("Built-in player could not open the stream", KIND_ERROR);
         }
     }
@@ -2477,6 +2441,11 @@ public class PlayerActivity extends Activity {
             return;
         }
         showSwitchLine(line, Learn.ENGINE_MEDIA3, false);
+        // Proven codec need: mark the row "Media3 only".
+        if (!quran && keys != null && idx >= 0
+                && idx < keys.size())
+            Learn.rememberNeedsEngine(store, keys.get(idx),
+                    Learn.ENGINE_MEDIA3);
     }
 
     /** One-tap player switch, never auto-switch, never
@@ -3133,6 +3102,12 @@ public class PlayerActivity extends Activity {
         if (!StartLogic.liveAltAllowed(
                 store.setting("live_format", "Auto"))
                 && formLive()) return;
+        // Live preferred form already tried and failed
+        // (TS -38): reverting spent the UA retry on the
+        // proven-dead form and the HLS escape never got
+        // a new-name attempt. Keep the alternate form.
+        if (StartLogic.keepAltFormForUa(formLive(), fmtIdx,
+                fmtTried[0])) return;
         if (fmtIdx != 0
                 && Learn.learnedFmt(store, keys.get(idx),
                         store.setting("live_format", "Auto"),
@@ -3204,8 +3179,10 @@ public class PlayerActivity extends Activity {
         // malformed manifest. New name, current (reverted)
         // form is the material change.
         if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
+        // No UA string in the message: "trying another
+        // player name VLC..." read as switching player.
         msg.setText("Retry " + reconnects + "/" + StartLogic.MAX_RECONNECTS
-                + ": trying another player name " + UAS[uaIdx]
+                + ": trying another name"
                 + " (" + shortWhy(cleanWhy) + ")…");
         scheduleRetryStart(true);
         return true;
@@ -3309,9 +3286,14 @@ public class PlayerActivity extends Activity {
         String target = StartLogic.deadSwitchTarget(engine,
                 why, quran, !live,
                 android.os.Build.VERSION.SDK_INT);
-        if (target.length() > 0)
+        if (target.length() > 0) {
             showSwitchLine(engine + " cannot play this. "
                     + "Switch to " + target + "?", target, true);
+            // Candidate only: row mark waits until target
+            // actually plays this item healthy.
+            Learn.rememberNeedsCandidate(store, keys.get(idx),
+                    target);
+        }
         showBar();
     }
 
@@ -3370,6 +3352,14 @@ public class PlayerActivity extends Activity {
                     && StartLogic.pictureProven(renderedFrame, quran)) {
                 healthDone = true;
                 Learn.clearDead(store, keys.get(idx)); // healthy again
+                // Confirm/clear needs-engine candidate; never
+                // while the silent-audio switch line is up
+                // (picture healthy, sound proven absent).
+                if (!quran && (audioLine == null
+                        || audioLine.getVisibility()
+                                != View.VISIBLE))
+                    Learn.confirmNeedsOnHealthy(store,
+                            keys.get(idx), engine);
             }
         } else if (userPaused) {
             lastAdvanceAt = now;
@@ -5163,10 +5153,16 @@ public class PlayerActivity extends Activity {
                 boolean cur = i >= 0 && i < dKeys.size()
                         && curKey.equals(dKeys.get(i))
                         && !curKey.isEmpty();
+                String needs = i < 0 || i >= dKeys.size() ? ""
+                        : StartLogic.needsEngineLabel(
+                                Learn.needsEngine(store,
+                                        dKeys.get(i)));
                 row.setText(i < 0 ? "Nothing matches — clear search"
                         : (cur ? "▶ " : "")
                         + QuranLogic.numberedLabel(i + 1,
-                                dNames.get(i)));
+                                dNames.get(i))
+                        + (needs.isEmpty() ? ""
+                                : "  ·  " + needs));
                 row.setChecked(cur);
                 row.setOnClickListener(v -> zapDialog.run(i));
                 row.setContentDescription(String.valueOf(i));

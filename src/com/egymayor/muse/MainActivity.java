@@ -1002,10 +1002,6 @@ public class MainActivity extends Activity {
     private boolean previewContainerBad; // form bytes unparseable
     private String previewDetectedExt = "";
     private String previewDetectedSource = "";
-    private boolean previewResolveNext; // Built-in retry: resolve first
-    private boolean previewResolveDone; // resolved once this channel
-    private String previewResolvedUrl = ""; // one-shot resolved open
-    private int previewResolveGen; // stale resolve callback guard
     // UA rotation like fullscreen (preview never rotated: a
     // UA-blocked host burned all 3 retries on form flips with
     // the same rejected player name).
@@ -1063,10 +1059,15 @@ public class MainActivity extends Activity {
                         || now - previewLastAdvanceAt > 4000)
                     previewHealthySince = now;
                 else if (previewRendered
-                        && now - previewHealthySince >= 10_000
-                        && previewRetries > 0) {
+                        && now - previewHealthySince >= 10_000) {
                     previewRetries = 0;
                     previewUaRotations = 0;
+                    // Healthy on this engine: confirm/clear a
+                    // needs-engine candidate from a dead other
+                    // engine (row mark only, never pre-pick).
+                    if (previewItem != null)
+                        Learn.confirmNeedsOnHealthy(store,
+                                previewItem.key(), previewEngine);
                 }
                 previewLastAdvanceAt = now;
             }
@@ -1168,9 +1169,6 @@ public class MainActivity extends Activity {
             previewContainerBad = false;
             previewFormBad = false;
             previewReady = false;
-            previewResolveNext = false;
-            previewResolveDone = false;
-            previewResolvedUrl = "";
         }
         previewItem = it;
         previewKey = it.key();
@@ -1406,9 +1404,6 @@ public class MainActivity extends Activity {
             previewAudioSuspect = false;
             previewAudioTrackSuspect = false;
             previewHttpCode = 0;
-            previewResolveNext = false;
-            previewResolveDone = false;
-            previewResolvedUrl = "";
             previewVideoW = backMp.getVideoWidth();
             previewVideoH = backMp.getVideoHeight();
             boolean playing = false;
@@ -1507,9 +1502,6 @@ public class MainActivity extends Activity {
         previewContainerBad = false;
         previewFormBad = false;
         previewHttpCode = 0;
-        previewResolveNext = false;
-        previewResolveDone = false;
-        previewResolvedUrl = "";
         previewPassthrough = store.settingBool("passthrough", false)
                 && !previewPassthroughOff;
         previewVideoSw = StartLogic.videoSwFor(
@@ -1830,31 +1822,6 @@ public class MainActivity extends Activity {
                                     previewFmt, true,
                                     allowedFormats(
                                             previewItem.acctId)));
-            // Same as fullscreen: stale redirect token
-            // cleared, retry form resolved before opening.
-            if (!previewRendered && previewItem != null) {
-                // Cache key is the panel variant URL + UA, not
-                // previewUrl (the resolved CDN URL): clearing
-                // previewUrl left the stale token cached and
-                // every retry reopened it.
-                String raw = url0(previewItem);
-                String ua = previewUaIdx >= 0
-                        && previewUaIdx < StartLogic.UAS.length
-                        ? StartLogic.UAS[previewUaIdx]
-                        : StartLogic.userAgent(
-                                store.setting("ua",
-                                        "EgyMayorStreamMuse"),
-                                Learn.learnedUa(store,
-                                        Learn.hostOf(raw)));
-                Ui.clearResolved(StartLogic.liveVariant(raw,
-                        store.setting("live_format", "Auto"),
-                        previewFmt,
-                        allowedFormats(previewItem.acctId)), ua);
-                if (previewUrl != null)
-                    Ui.clearResolved(previewUrl, ua);
-                // Resolve once per channel only (see fullscreen).
-                previewResolveNext = !previewResolveDone;
-            }
             previewLastError = "Built-in player error "
                     + what + "/" + extra;
             previewFailed();
@@ -1877,6 +1844,12 @@ public class MainActivity extends Activity {
         }
         previewAudioText.setText(line);
         previewAudioLine.setVisibility(View.VISIBLE);
+        // Proven: Built-in has no decoder for this audio,
+        // Media3/FFmpeg does. Mark the row "Media3 only";
+        // the engine itself is never pre-picked.
+        if (previewItem != null)
+            Learn.rememberNeedsEngine(store, previewItem.key(),
+                    Learn.ENGINE_MEDIA3);
         if (previewBox != null && previewSwitchBtn != null) {
             previewBox.setNextFocusDownId(previewSwitchBtn.getId());
             previewBox.setNextFocusRightId(previewSwitchBtn.getId());
@@ -2012,39 +1985,13 @@ public class MainActivity extends Activity {
                             previewFmt, allowed);
                     previewUrl = url;
                 }
-                if (previewResolveNext
-                        && StartLogic.builtInResolveFirst(true,
-                                false, url, true)) {
-                    // Retry after a pre-frame failure: resolve
-                    // the panel redirect first, same as
-                    // fullscreen. Item-guarded re-entry.
-                    previewResolveNext = false;
-                    previewResolveDone = true;
-                    final Item itF = it;
-                    final int resolveGen = ++previewResolveGen;
-                    Ui.resolveBuiltInUrl(url, ua, ui, resolved -> {
-                        // Generation + screen guard: leaving Live
-                        // (or stopping preview) while resolving
-                        // must not restart it over another screen
-                        // on the same channel key.
-                        if (resolveGen != previewResolveGen
-                                || screen != SCR_HOME || tab != 0
-                                || previewItem == null
-                                || !previewItem.key()
-                                        .equals(itF.key())
-                                || !itF.key().equals(previewKey))
-                            return;
-                        previewResolvedUrl = resolved;
-                        playPreviewUrl(itF);
-                    });
-                    return;
-                }
-                // Direct panel URL first; resolved URL is a
-                // one-shot retry override, never a cached
-                // token reused on fresh preview opens.
-                String openUrl = previewResolvedUrl.length() > 0
-                        ? previewResolvedUrl : url;
-                previewResolvedUrl = "";
+                // Direct panel URL every attempt, no
+                // redirect probe (see fullscreen
+                // startBuiltIn): the probe landed on the
+                // HLS form-escape retry and could consume
+                // the slot/token, so Built-in preview
+                // played nothing either.
+                String openUrl = url;
                 previewUrl = openUrl;
                 if (previewMp == null)
                     previewMp = Ui.acquireBuiltIn();
@@ -2369,12 +2316,20 @@ public class MainActivity extends Activity {
         String raw = url0(previewItem);
         if (previewRetries >= StartLogic.MAX_RECONNECTS) {
             Learn.setPreviewActive(false); // dead: stream idle
+            // Engine-specific death: name both engines at
+            // once (fullscreen already does), no spinner
+            // pretending. Server-side death keeps plain text.
+            String deadLine = StartLogic.previewDeadLine(
+                    previewEngine, previewLastError,
+                    android.os.Build.VERSION.SDK_INT);
             if (previewTitle != null) previewTitle.setText(
-                    previewItem.name + "  \u00b7  preview dead after "
+                    previewItem.name + "  \u00b7  "
+                    + (!deadLine.isEmpty() ? deadLine
+                    : "preview dead after "
                     + StartLogic.MAX_RECONNECTS + " retries"
                     + (previewHttpCode > 0
                         ? " (HTTP " + previewHttpCode + ")" : "")
-                    + "  \u00b7  OK for fullscreen");
+                    + "  \u00b7  OK for fullscreen"));
             return;
         }
         // Manifest malformed: this form is proven bad. Alt
@@ -2511,7 +2466,12 @@ public class MainActivity extends Activity {
                             previewFmt, previewFmtTried, allowed);
             if (nf >= 0) previewFmt = nf;
             else if (StartLogic.liveAltAllowed(lf)) {
-                previewFmt = 0;
+                // Keep the alternate (HLS) form when the
+                // preferred form already failed: reverting
+                // spent UA retries on proven-dead TS.
+                if (!StartLogic.keepAltFormForUa(true,
+                        previewFmt, previewFmtTried[0]))
+                    previewFmt = 0;
                 previewFormBad = true;
                 // Forms exhausted: remaining retries rotate UA
                 // on the preferred form instead of reconnecting
@@ -2524,7 +2484,9 @@ public class MainActivity extends Activity {
                 && !tunnelingFallback && previewFmt != 0
                 && previewFormBad
                 && StartLogic.liveAltAllowed(lf)) {
-            previewFmt = 0;
+            if (!StartLogic.keepAltFormForUa(true,
+                    previewFmt, previewFmtTried[0]))
+                previewFmt = 0;
             if (previewUaRotations < 2) uaRotation = true;
         } else if (!decoderFallback && !audioFallback && !uaRotation
                 && !tunnelingFallback && previewFormBad
@@ -2549,7 +2511,7 @@ public class MainActivity extends Activity {
                     : audioFallback
                         ? " (other audio decoder)"
                         : uaRotation
-                        ? " (another player name)"
+                        ? " (another name)"
                         : previewHttpCode > 0
                         ? " (HTTP " + previewHttpCode + ")" : "")
                 + "\u2026");
@@ -2597,7 +2559,6 @@ public class MainActivity extends Activity {
         previewMpBuffering = false;
         previewRetryPending = false;
         previewRetryGen++; // pending retry runnable goes inert
-        previewResolveGen++; // pending resolve goes inert too
         previewHealthySince = 0;
         previewScheduledKey = "";
         previewKey = "";
@@ -7198,6 +7159,14 @@ public class MainActivity extends Activity {
         StringBuilder m = new StringBuilder();
         if (it.kind == 0 && Learn.isDead(store, key))
             m.append("✕ dead");
+        // Proven engine need only (candidate never shown):
+        // he sees "Media3 only" before pressing into silence.
+        String needs = StartLogic.needsEngineLabel(
+                Learn.needsEngine(store, key));
+        if (!needs.isEmpty()) {
+            if (m.length() > 0) m.append("   ");
+            m.append(needs);
+        }
         if (it.rating > 0) {
             if (m.length() > 0) m.append("   ");
             m.append("★ ").append(ScrollLogic.formatRating(it.rating));

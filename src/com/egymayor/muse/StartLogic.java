@@ -419,6 +419,17 @@ final class StartLogic {
         return -1;
     }
 
+    /** UA/name retry form: live alternate form (HLS
+     *  escape) is KEPT when the preferred form already
+     *  tried and failed. Reverting spent the name retry
+     *  on proven-dead TS and HLS never got a new-name
+     *  attempt (Built-in played nothing, 2026-12-17).
+     *  VOD still reverts to the original container. */
+    static boolean keepAltFormForUa(boolean live, int fmt,
+            boolean preferredTried) {
+        return live && fmt != 0 && preferredTried;
+    }
+
     /** Built-in live START form: MPEG label hangs loading
      *  (same TS bytes), start on the TS form instead.
      *  Media3 keeps the picked MPEG form. */
@@ -443,41 +454,6 @@ final class StartLogic {
         for (int i = 0; i < exts.length; i++)
             if (!".mpeg".equals(exts[i])) return i;
         return fmt;
-    }
-
-    /** Resolve panel redirects ourselves before Built-in
-     *  opens the stream. Media3 follows cross-protocol
-     *  redirects (allowCrossProtocolRedirects) with our
-     *  User-Agent on every hop; the platform player does
-     *  neither reliably -- stagefright substitutes its own
-     *  UA and vendor builds die -38/0 on the http->https
-     *  CDN redirect Xtream panels answer VOD with, on
-     *  EVERY form (Ahmed 2026-12-17: Built-in cannot play
-     *  anything, Media3 plays the same movie). But resolving
-     *  FIRST broke Built-in whole-app (Ahmed 2026-12-17,
-     *  -38 TS on N): the Range probe can consume the
-     *  1-connection slot / single-use CDN token, so the
-     *  platform player then opens a dead resolved URL.
-     *  Direct panel URL first everywhere (first-version
-     *  fast path, zap <1s); resolve ONLY on the retry after
-     *  a pre-ready failure, and only once per open: if the
-     *  resolved attempt also fails, remaining retries go
-     *  direct again (new UA/form), never repeat the dead
-     *  resolved URL. Quran never (Media3 only). */
-    static boolean builtInResolveFirst(boolean formLive,
-            boolean quran, String url, boolean resolveNext) {
-        if (quran || url == null) return false;
-        String u = url.toLowerCase(java.util.Locale.US);
-        if (!u.startsWith("http://") && !u.startsWith("https://"))
-            return false;
-        return resolveNext;
-    }
-
-    /** HTTP redirect status the resolver follows manually
-     *  (cross-protocol included, UA kept on every hop). */
-    static boolean isRedirectCode(int code) {
-        return code == 301 || code == 302 || code == 303
-                || code == 307 || code == 308;
     }
 
     /** VOD/Quran seek tolerance: exact seek makes the 4K hardware
@@ -2513,6 +2489,53 @@ final class StartLogic {
                         || w.contains("stream ended")));
         if (!engineSpecific) return "";
         return "Built-in".equals(engine) ? "Media3" : "Built-in";
+    }
+
+    // ---- proven engine need: mark, never pre-pick ----------
+    // Learned from the other agent's three ideas, adapted to
+    // Ahmed's settled rules: no Auto player, no learned
+    // engine, no auto-switch (2026-12-16). So the engine is
+    // NEVER picked before start from a remembered codec --
+    // that is auto-switch by another name and would override
+    // his per-type pick. What is good: say it at once when
+    // proven, and mark the row so he sees it before pressing.
+    // A mark is written only on proof: Built-in reporting an
+    // audio codec it has no decoder for (Media3/FFmpeg can),
+    // or one engine dead engine-specifically AND the other
+    // then playing healthy (candidate -> confirmed below).
+    // Dead alone proves nothing about the other engine.
+    /** Row label for a CONFIRMED engine need; "" otherwise. */
+    static String needsEngineLabel(String confirmed) {
+        if ("Media3".equals(confirmed)) return "Media3 only";
+        if ("Built-in".equals(confirmed)) return "Built-in only";
+        return "";
+    }
+
+    /** Stored needs value after a healthy play on engine:
+     *  "try:X" + healthy X confirms "X"; "try:X" + healthy
+     *  other clears (that engine plays it, no need); a
+     *  confirmed value is untouched here (picture alone on
+     *  Built-in must not clear a Media3-audio mark). */
+    static String needsAfterHealthy(String stored, String engine) {
+        if (stored == null) return "";
+        if (stored.startsWith("try:")) {
+            String cand = stored.substring(4);
+            return cand.equals(engine) ? cand : "";
+        }
+        return stored;
+    }
+
+    /** Preview dead title naming both engines when the death
+     *  is engine-specific (fullscreen already does); ""
+     *  keeps the plain dead title for server-side death. */
+    static String previewDeadLine(String engine, String why,
+            int sdk) {
+        String target = deadSwitchTarget(engine, why, false,
+                false, sdk);
+        if (target.isEmpty()) return "";
+        return engine + " cannot play this preview"
+                + " · OK for fullscreen, switch to "
+                + target + " there";
     }
 
     /** Channel cap to claim in our AudioCapabilities.
