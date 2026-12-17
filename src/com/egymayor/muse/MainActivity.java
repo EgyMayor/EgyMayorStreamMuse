@@ -1321,10 +1321,20 @@ public class MainActivity extends Activity {
                           previewDecoderKey = previewKey; }
                 }
             }
+            @Override public void onAudioSessionIdChanged(
+                    int sessionId) {
+                if (gen == previewPlayerGen)
+                    Normalize.apply(sessionId,
+                            store.settingBool("normalize", false));
+            }
             @Override public void onPlaybackStateChanged(int state) {
                 if (gen != previewPlayerGen) return;
                 previewReady = state
                         == androidx.media3.common.Player.STATE_READY;
+                if (previewReady && previewPlayer != null)
+                    Normalize.apply(
+                            previewPlayer.getAudioSessionId(),
+                            store.settingBool("normalize", false));
                 // Preview rebuffer: grow cushion in place +
                 // remember it (preview had no adaptation: same
                 // too-small cushion buffered on every hiccup,
@@ -1817,6 +1827,12 @@ public class MainActivity extends Activity {
             try { p.setVolume(v, v); } catch (Exception ignored) { }
             applyPreviewMpSpeed(p);
             selectPreviewBuiltInTracks(p);
+            // Same normalize as fullscreen (one player/session
+            // carries over); no-op while setting off.
+            try {
+                Normalize.apply(p.getAudioSessionId(),
+                        store.settingBool("normalize", false));
+            } catch (Exception ignored) { }
             try { p.start(); } catch (Exception ignored) { }
             checkPreviewBuiltInAudio();
         });
@@ -9540,6 +9556,9 @@ public class MainActivity extends Activity {
             "Grid columns: " + gridColsSummary(),
             "Quran quality: " + ("64k".equals(store.setting("quran_quality", "Original")) ? "64k (less data)" : "Original"),
             "Theme colour: " + Ui.themeName,
+            "Volume normalize: "
+                    + (store.settingBool("normalize", false)
+                            ? "On" : "Off"),
         };
         // Full-screen scrollable settings (dialog lists don't scroll
         // reliably with a TV remote).
@@ -9794,6 +9813,20 @@ public class MainActivity extends Activity {
                         case 30: pickSetting("Quran quality", "quran_quality",
                                 new String[]{"Original", "64k"}); break;
                         case 31: pickThemeColour(); break;
+                        case 32:
+                            store.setSettingBool("normalize",
+                                    !store.settingBool(
+                                            "normalize", false));
+                            if (store.settingBool("normalize", false)
+                                    && !StartLogic
+                                            .normalizeSupported(
+                                            android.os.Build.VERSION
+                                                    .SDK_INT))
+                                Toast.makeText(this,
+                                        "Volume normalize needs "
+                                        + "Android 9+",
+                                        Toast.LENGTH_SHORT).show();
+                            settingsDialog(); break;
                         case 28:
                             Learn.resetDead(store);
                             Toast.makeText(this, "Dead channel marks cleared",

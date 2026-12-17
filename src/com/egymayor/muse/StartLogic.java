@@ -103,6 +103,37 @@ final class StartLogic {
      *  learned device-wide (below). */
     static final boolean TUNNELING_DEFAULT = false;
 
+    /** Volume normalize (Normalize.java): gentle compressor,
+     *  not a loudness maximiser. Above -18 dBFS, 3:1, then
+     *  +4 dB makeup lifts quiet items; limiter at -1 dBFS
+     *  guards attack overshoot. A 0 dB-peak loud channel lands near
+     *  -8, a -20 peak quiet one near -16: a 20 dB gap across
+     *  items becomes about 8, without pumping dialogue.
+     *  DynamicsProcessing arrived in API 28; older Android
+     *  gets no normalize and unchanged playback. */
+    static final float NORM_THRESHOLD_DB = -18f;
+    static final float NORM_RATIO = 3f;
+    static final float NORM_MAKEUP_DB = 4f;
+    static final float NORM_KNEE_DB = 6f;
+    static final float NORM_ATTACK_MS = 10f;
+    static final float NORM_RELEASE_MS = 200f;
+    static final float NORM_LIMIT_DB = -1f;
+
+    static boolean normalizeSupported(int sdkInt) {
+        return sdkInt >= 28;
+    }
+
+    /** Peak after normalize (compressor + makeup, then
+     *  limiter), for the logic proof of the gap narrowing. */
+    static float normalizedPeakDb(float peakDb) {
+        float out = peakDb <= NORM_THRESHOLD_DB
+                ? peakDb + NORM_MAKEUP_DB
+                : NORM_THRESHOLD_DB
+                        + (peakDb - NORM_THRESHOLD_DB) / NORM_RATIO
+                        + NORM_MAKEUP_DB;
+        return Math.min(out, NORM_LIMIT_DB);
+    }
+
     /** Learn tunneling broken on THIS box: an AudioTrack
      *  init/write failure while tunneling was actually
      *  enabled on the attempt. Passthrough being on must

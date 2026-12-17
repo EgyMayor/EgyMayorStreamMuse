@@ -2710,6 +2710,15 @@ public final class LogicTest {
                 && ScrollLogic.progressPct(0, 3_600_000) == -1
                 && ScrollLogic.progressPct(900_000, 0) == -1
                 && ScrollLogic.progressPct(7_200_000, 3_600_000) == 100);
+        // Normalize: 20 dB peak gap across items (0 vs -20)
+        // narrows to about 8, quiet lifted, limiter caps hot.
+        check("normalize narrows level gap, api28 gate",
+                Math.abs(StartLogic.normalizedPeakDb(0f) - -8f) < 0.01f
+                && Math.abs(StartLogic.normalizedPeakDb(-20f) - -16f) < 0.01f
+                && Math.abs(StartLogic.normalizedPeakDb(12f)
+                        - -4f) < 0.01f
+                && !StartLogic.normalizeSupported(27)
+                && StartLogic.normalizeSupported(28));
 
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");

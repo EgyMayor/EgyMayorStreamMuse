@@ -726,6 +726,7 @@ final class Store {
                     "dedupe_titles",
                     "ext_player_label", "ext_player_pkg",
                     "layout", "live_format", "live_preview",
+                    "normalize",
                     "passthrough", "player_live", "player_movie",
                     "player_series", "poster_mode", "quran_cols",
                     "quran_quality", "quran_sort", "quran_view",

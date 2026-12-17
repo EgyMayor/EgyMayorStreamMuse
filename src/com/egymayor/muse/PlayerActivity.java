@@ -4561,7 +4561,14 @@ public class PlayerActivity extends Activity {
     }
 
     // Volume boost past system max (LoudnessEnhancer on the audio session).
+    // Normalize rides the same call sites (Media3 READY +
+    // session change, Built-in prepared, adopted player), so
+    // both engines and every zap/switch keep it on the live
+    // session; Normalize itself is a no-op while the setting
+    // is off (default) or on Android below 9.
     private void applyBoost(int sessionId) {
+        Normalize.apply(sessionId,
+                store.settingBool("normalize", false));
         if (sessionId <= 0 || sessionId == loudnessSession) {
             if (loudness != null) try {
                 loudness.setTargetGain(boostDb * 100);
@@ -4600,6 +4607,35 @@ public class PlayerActivity extends Activity {
         if (session > 0) applyBoost(session);
         Toast.makeText(this, boostDb > 0
                 ? "Volume boost +" + boostDb + " dB" : "Volume boost off",
+                Toast.LENGTH_SHORT).show();
+    }
+
+    private int currentSessionId() {
+        try {
+            return Learn.ENGINE_BUILTIN.equals(engine)
+                    ? (mp == null ? -1 : mp.getAudioSessionId())
+                    : (player == null ? -1
+                            : player.getAudioSessionId());
+        } catch (Exception ignored) {
+            return -1;
+        }
+    }
+
+    /** Normalize on/off, applied in place on the live
+     *  session (no restart, no engine switch). Stored, so
+     *  preview and every later item keep it; Settings has
+     *  the same toggle. */
+    private void toggleNormalize() {
+        boolean on = !store.settingBool("normalize", false);
+        store.setSettingBool("normalize", on);
+        int session = currentSessionId();
+        boolean live = session > 0 && Normalize.apply(session, on);
+        Toast.makeText(this, !on ? "Volume normalize off"
+                : live ? "Volume normalize on"
+                : StartLogic.normalizeSupported(
+                        android.os.Build.VERSION.SDK_INT)
+                        ? "Volume normalize on (from next play)"
+                        : "Volume normalize needs Android 9+",
                 Toast.LENGTH_SHORT).show();
     }
 
@@ -5446,6 +5482,9 @@ public class PlayerActivity extends Activity {
                 + StartLogic.videoDecoderLabel(
                         store.setting("video_decoder", "Auto"))
                 + " \u25be");
+        menu.add("Volume normalize: "
+                + (store.settingBool("normalize", false)
+                        ? "On" : "Off"));
         menu.add("Back to list");
         String[] opts = menu.toArray(new String[0]);
         Ui.showCyclic(Ui.dialog(this).setTitle("MENU")
@@ -5453,6 +5492,11 @@ public class PlayerActivity extends Activity {
                     String picked = opts[w];
                     if (picked.startsWith("Video decoder")) {
                         pickVideoDecoder();
+                        return;
+                    }
+                    if (picked.startsWith("Volume normalize")) {
+                        toggleNormalize();
+                        showBar();
                         return;
                     }
                     if (picked.equals("Back to list")) {
@@ -5801,6 +5845,11 @@ public class PlayerActivity extends Activity {
                         : "")
                 .append(" \u00b7 Passthrough ")
                 .append(passthroughSetting() ? "On" : "Off")
+                .append(" \u00b7 Normalize ")
+                .append(!store.settingBool("normalize", false)
+                        ? "Off"
+                        : Normalize.activeOn(currentSessionId())
+                                ? "On" : "On (not applied)")
                 .append("\n");
         if (subLine.length() > 0)
             sb.append("Subtitles: ").append(subLine).append("\n");
