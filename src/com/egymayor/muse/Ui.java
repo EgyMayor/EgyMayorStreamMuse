@@ -131,6 +131,24 @@ final class Ui {
             v.setDefaultFocusHighlightEnabled(false);
     }
 
+    /** Right-click / context-click (mouse Back, row menu),
+     *  API 23+ only: setOnContextClickListener does not
+     *  exist on API 21-22 (minSdk 21) and calling it there
+     *  throws NoSuchMethodError while building the screen.
+     *  Every context-click site goes through here; on
+     *  Android 5.0/5.1 the gesture is simply absent and
+     *  Back key / long-press still work. */
+    static void contextClick(View v, Runnable r) {
+        if (v == null || r == null
+                || !StartLogic.contextClickSupported(
+                        android.os.Build.VERSION.SDK_INT))
+            return;
+        v.setOnContextClickListener(view -> {
+            r.run();
+            return true;
+        });
+    }
+
     static GradientDrawable round(Context c, int fill, int stroke) {
         return round(c, fill, stroke, 12);
     }
@@ -492,33 +510,32 @@ final class Ui {
             decoderSelector(boolean softwareFirst) {
         return (mimeType, requiresSecureDecoder,
                 requiresTunnelingDecoder) -> {
+            // Query plan (StartLogic.decoderQueryAttempts):
+            // exact, exact non-tunneling, remapped (MP2 ->
+            // audio/mpeg), FINAL remapped non-tunneling.
+            // Empty at any step = keep asking, never return
+            // empty while a later query can answer (empty =
+            // track unsupported = black screen / no audio).
+            // MP2 + tunneling used to stop at the remapped
+            // tunneling query, which platform MP3 decoders
+            // never satisfy. The renderer then plays
+            // untunneled; smooth where supported, never
+            // unplayable where not.
             java.util.List<androidx.media3.exoplayer.mediacodec
                     .MediaCodecInfo> infos =
-                    androidx.media3.exoplayer.mediacodec
-                            .MediaCodecSelector.DEFAULT
-                            .getDecoderInfos(mimeType,
-                                    requiresSecureDecoder,
-                                    requiresTunnelingDecoder);
-            if (infos.isEmpty() && requiresTunnelingDecoder) {
-                // No tunneling decoder for this mime: fall back
-                // to the normal list instead of returning empty
-                // (empty = track unsupported = black screen with
-                // tunneling on). The renderer then plays
-                // untunneled; smooth path where supported,
-                // never unplayable where not.
+                    java.util.Collections.emptyList();
+            for (String attempt : StartLogic
+                    .decoderQueryAttempts(mimeType,
+                            requiresTunnelingDecoder)) {
+                int bar = attempt.lastIndexOf('|');
                 infos = androidx.media3.exoplayer.mediacodec
                         .MediaCodecSelector.DEFAULT
-                        .getDecoderInfos(mimeType,
-                                requiresSecureDecoder, false);
-            }
-            if (infos.isEmpty()) {
-                String query = StartLogic.decoderQueryMime(mimeType);
-                if (query != null && !query.equals(mimeType))
-                    infos = androidx.media3.exoplayer.mediacodec
-                            .MediaCodecSelector.DEFAULT
-                            .getDecoderInfos(query,
-                                    requiresSecureDecoder,
-                                    requiresTunnelingDecoder);
+                        .getDecoderInfos(
+                                attempt.substring(0, bar),
+                                requiresSecureDecoder,
+                                "1".equals(attempt
+                                        .substring(bar + 1)));
+                if (!infos.isEmpty()) break;
             }
             if (mimeType == null || infos.size() < 2)
                 return infos;
@@ -933,51 +950,61 @@ final class Ui {
                         if (e == android.media.AudioFormat
                                 .ENCODING_PCM_16BIT) {
                             enc.add(e);
-                        } else if (e == android.media.AudioFormat
-                                .ENCODING_E_AC3) {
-                            // HDMI EAC3 claim lied: encoded
-                            // track opened, 4K EAC3 silent,
-                            // PCM tap cannot see encoded
-                            // silence (Ahmed 2026-12-17).
-                            // Claim EAC3 only with verified
-                            // direct playback (API 29+);
-                            // otherwise FFmpeg decodes it to
-                            // PCM stereo, which sounds.
-                            int direct = 0;
-                            if (android.os.Build.VERSION.SDK_INT
-                                    >= 29) {
-                                try {
-                                    direct = android.media
-                                            .AudioManager
-                                            .getDirectPlaybackSupport(
-                                            new android.media
-                                                    .AudioFormat.Builder()
-                                                    .setEncoding(e)
-                                                    .setChannelMask(
-                                                            android.media.AudioFormat
-                                                                    .CHANNEL_OUT_5POINT1)
-                                                    .setSampleRate(48000)
-                                                    .build(),
-                                            new android.media
-                                                    .AudioAttributes.Builder()
-                                                    .setUsage(android.media
-                                                            .AudioAttributes
-                                                            .USAGE_MEDIA)
-                                                    .setContentType(
-                                                            android.media
-                                                                    .AudioAttributes
-                                                                    .CONTENT_TYPE_MOVIE)
-                                                    .build());
-                                } catch (Exception ignored) { }
-                            }
-                            if (StartLogic.eac3PassthroughClaimed(
-                                    device.supportsEncoding(e),
-                                    android.os.Build.VERSION.SDK_INT,
-                                    direct))
-                                enc.add(e);
-                        } else if (device.supportsEncoding(e)) {
-                            enc.add(e);
+                            continue;
                         }
+                        // AC3/EAC3/DTS/DTS-HD alike: HDMI
+                        // claim alone lied (EAC3 track
+                        // opened, 4K EAC3 silent, PCM tap
+                        // cannot see encoded silence, Ahmed
+                        // 2026-12-17). Claim an encoding
+                        // only with verified direct playback
+                        // (API 33+: getDirectPlaybackSupport
+                        // arrived in 33; the old 29 guard
+                        // threw NoSuchMethodError on API
+                        // 29-32 and killed this sink build);
+                        // otherwise FFmpeg decodes it to PCM
+                        // stereo, which sounds.
+                        int direct = 0;
+                        if (android.os.Build.VERSION.SDK_INT
+                                >= 33
+                                && device.supportsEncoding(e)) {
+                            try {
+                                direct = android.media
+                                        .AudioManager
+                                        .getDirectPlaybackSupport(
+                                        new android.media
+                                                .AudioFormat.Builder()
+                                                .setEncoding(e)
+                                                .setChannelMask(
+                                                        android.media.AudioFormat
+                                                                .CHANNEL_OUT_5POINT1)
+                                                .setSampleRate(48000)
+                                                .build(),
+                                        new android.media
+                                                .AudioAttributes.Builder()
+                                                .setUsage(android.media
+                                                        .AudioAttributes
+                                                        .USAGE_MEDIA)
+                                                .setContentType(
+                                                        android.media
+                                                                .AudioAttributes
+                                                                .CONTENT_TYPE_MOVIE)
+                                                .build());
+                            } catch (Throwable ignored) {
+                                // NoSuchMethodError is an
+                                // Error, not an Exception:
+                                // a vendor ROM without the
+                                // method must fall back to
+                                // FFmpeg PCM, never kill
+                                // the sink build.
+                                direct = 0;
+                            }
+                        }
+                        if (StartLogic.passthroughClaimed(
+                                device.supportsEncoding(e),
+                                android.os.Build.VERSION.SDK_INT,
+                                direct))
+                            enc.add(e);
                     }
                     int[] encodings = new int[enc.size()];
                     for (int i = 0; i < enc.size(); i++)
@@ -1100,6 +1127,85 @@ final class Ui {
                 .setVideoChangeFrameRateStrategy(
                         androidx.media3.common.C
                                 .VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF);
+    }
+
+    /** Byte-sniff callback: requested URI + detected
+     *  extension token. Fired on a loader thread. */
+    interface SniffListener { void onSniff(String uri, String ext); }
+
+    /** Wrap a data-source factory with a first-bytes tap:
+     *  classify the PLAYING response (HLS playlist / TS /
+     *  MPEG / MKV / MP4) from its first <=1KB, no extra
+     *  request, no second connection, no zap delay. The
+     *  activity accepts only its current stream URI, so
+     *  HLS segment bytes (TS inside HLS) never overwrite
+     *  the playlist detection. Range/seek opens past
+     *  position 0 are not sniffed. */
+    static androidx.media3.datasource.DataSource.Factory
+            sniffFactory(
+                    androidx.media3.datasource.DataSource.Factory
+                            inner,
+                    SniffListener listener) {
+        return () -> new androidx.media3.datasource.DataSource() {
+            private final androidx.media3.datasource.DataSource
+                    ds = inner.createDataSource();
+            private final byte[] head = new byte[1024];
+            private int headLen;
+            private boolean done;
+            private String uri = "";
+            @Override public void addTransferListener(
+                    androidx.media3.datasource.TransferListener l) {
+                ds.addTransferListener(l);
+            }
+            @Override public long open(
+                    androidx.media3.datasource.DataSpec spec)
+                    throws java.io.IOException {
+                uri = spec.uri == null ? ""
+                        : spec.uri.toString();
+                headLen = 0;
+                done = spec.position != 0;
+                return ds.open(spec);
+            }
+            @Override public int read(byte[] buffer, int offset,
+                    int length) throws java.io.IOException {
+                int n = ds.read(buffer, offset, length);
+                if (!done && n > 0) {
+                    int take = Math.min(n,
+                            head.length - headLen);
+                    if (take > 0) {
+                        System.arraycopy(buffer, offset, head,
+                                headLen, take);
+                        headLen += take;
+                    }
+                    String ext = StartLogic.sniffFormat(head,
+                            headLen);
+                    if (!ext.isEmpty()
+                            || headLen >= head.length) {
+                        done = true;
+                        if (!ext.isEmpty() && listener != null)
+                            listener.onSniff(uri, ext);
+                    }
+                } else if (!done && n < 0) {
+                    done = true;
+                    String ext = StartLogic.sniffFormat(head,
+                            headLen);
+                    if (!ext.isEmpty() && listener != null)
+                        listener.onSniff(uri, ext);
+                }
+                return n;
+            }
+            @Override public android.net.Uri getUri() {
+                return ds.getUri();
+            }
+            @Override public java.util.Map<String,
+                    java.util.List<String>> getResponseHeaders() {
+                return ds.getResponseHeaders();
+            }
+            @Override public void close()
+                    throws java.io.IOException {
+                ds.close();
+            }
+        };
     }
 
     /** ONE extractors setup for preview AND fullscreen: TS

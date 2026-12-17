@@ -46,6 +46,12 @@ public class MainActivity extends Activity {
             new java.util.ArrayList<>();
     private long catTotal;
     private Db db;
+    // Server-reported output formats per account (Xtream
+    // allowed_output_formats, cached in Db meta at auth).
+    // Both players + preview filter invented list-type
+    // forms by this; "" = server said nothing, old order.
+    private final java.util.Map<String, String> serverFormats =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private Db.Query query;
     private long totalShown;
     private int totalShownTab = -1;
@@ -206,6 +212,71 @@ public class MainActivity extends Activity {
     // at once; a superseded loadCatalogue must not abort other servers).
     private static final java.util.Set<String> refreshing =
             java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+    // Forced refresh (manual Refresh / edit / import / retry)
+    // for an account already refreshing used to be swallowed:
+    // the running load kept the OLD credentials and nothing
+    // re-ran after it. Queue it here; the finishing load drains
+    // the queue. Bumping the account's generation makes the
+    // running load drop its stale commit instead of writing
+    // the old server's catalogue over the edit.
+    private static final java.util.Map<String, Account>
+            pendingForceRefresh =
+            java.util.Collections.synchronizedMap(
+                    new java.util.LinkedHashMap<>());
+    private static final java.util.Map<String, Integer>
+            refreshGenById =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static int refreshGenOf(String id) {
+        Integer g = refreshGenById.get(id);
+        return g == null ? 0 : g;
+    }
+
+    private static void bumpRefreshGen(String id) {
+        refreshGenById.put(id, refreshGenOf(id) + 1);
+    }
+
+    /** Stale = superseded by a forced re-refresh, removed, or
+     *  edited (server/user/pass/m3u changed) since this load
+     *  claimed the account. Its commit must be dropped. */
+    private boolean refreshStale(Account a, int gen) {
+        if (refreshGenOf(a.id) != gen) return true;
+        for (Account cur : store.accounts()) {
+            if (!cur.id.equals(a.id)) continue;
+            return !eq(cur.server, a.server) || !eq(cur.user, a.user)
+                    || !eq(cur.pass, a.pass) || !eq(cur.m3u, a.m3u);
+        }
+        return true; // removed
+    }
+
+    private static boolean eq(String x, String y) {
+        return x == null ? y == null : x.equals(y);
+    }
+
+    /** Run queued forced refreshes whose accounts are free. */
+    private void drainPendingForceRefresh() {
+        // loadCatalogue touches UI (status): always drain there.
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            ui.post(this::drainPendingForceRefresh);
+            return;
+        }
+        java.util.List<Account> run = new ArrayList<>();
+        synchronized (pendingForceRefresh) {
+            java.util.Iterator<java.util.Map.Entry<String, Account>>
+                    it = pendingForceRefresh.entrySet().iterator();
+            while (it.hasNext()) {
+                java.util.Map.Entry<String, Account> e = it.next();
+                if (!refreshing.contains(e.getKey())) {
+                    // Fresh snapshot: queued copy may predate
+                    // a later edit of the same account.
+                    for (Account cur : store.accounts())
+                        if (cur.id.equals(e.getKey())) run.add(cur);
+                    it.remove();
+                }
+            }
+        }
+        if (!run.isEmpty()) loadCatalogue(false, run);
+    }
     // Per-server refresh progress for the status line.
     private final java.util.Map<String, String> serverProgress =
             new java.util.LinkedHashMap<>();
@@ -465,6 +536,8 @@ public class MainActivity extends Activity {
 
     @Override public void onBackPressed() { handleBack(); }
 
+    private long lastWheelAt; // mouse-wheel scroll stamp
+
     /** Mouse back button (generic motion) acts as Back everywhere. */
     @Override public boolean dispatchGenericMotionEvent(MotionEvent e) {
         if (e.getAction() == MotionEvent.ACTION_BUTTON_PRESS
@@ -472,14 +545,28 @@ public class MainActivity extends Activity {
             handleBack();
             return true;
         }
+        // Wheel scroll must not select/preview (see scroll-idle
+        // handlers): stamp it here, before the list consumes it.
+        if (e.getAction() == MotionEvent.ACTION_SCROLL
+                && e.getAxisValue(MotionEvent.AXIS_VSCROLL) != 0)
+            lastWheelAt = System.currentTimeMillis();
         return super.dispatchGenericMotionEvent(e);
+    }
+
+    /** True while a wheel scroll is settling: its scroll-idle
+     *  must not sync selection to the first visible row nor
+     *  start a preview (wheel = look, never select/play). */
+    private boolean wheelSettling() {
+        return System.currentTimeMillis() - lastWheelAt < 900;
     }
 
     private long lastOkKeyAt;
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
         if (e.getKeyCode() == KeyEvent.KEYCODE_ESCAPE
                 && e.getAction() == KeyEvent.ACTION_DOWN) {
-            handleBack();
+            // Held Escape auto-repeats DOWN: one press = one
+            // Back, never Back-Back-exit from a single hold.
+            if (e.getRepeatCount() == 0) handleBack();
             return true;
         }
         // Stamp on BOTH down and up: ListView click fires on key-UP,
@@ -489,8 +576,18 @@ public class MainActivity extends Activity {
                 || e.getKeyCode() == KeyEvent.KEYCODE_ENTER
                 || e.getKeyCode() == KeyEvent.KEYCODE_NUMPAD_ENTER)
                 && (e.getAction() == KeyEvent.ACTION_DOWN
-                        || e.getAction() == KeyEvent.ACTION_UP))
+                        || e.getAction() == KeyEvent.ACTION_UP)) {
             lastOkKeyAt = System.currentTimeMillis();
+            // Stale-row guard for remote OK: remember the list
+            // generation at DOWN; the click fires on UP by
+            // position, which is a different row if tab/account/
+            // category/search changed in between.
+            if (e.getAction() == KeyEvent.ACTION_DOWN
+                    && e.getRepeatCount() == 0) {
+                okDownGen = pressGen;
+                okDownAt = lastOkKeyAt;
+            }
+        }
         return super.dispatchKeyEvent(e);
     }
 
@@ -509,6 +606,7 @@ public class MainActivity extends Activity {
                 showHome(false);
                 if (pt != tab && pt >= 0 && pt <= 2) {
                     tab = pt; selCat = null; selSpecial = 0;
+                    pressGen++;
                     paintTabs(); focusSelectedTabIfTabFocused();
                     updateSearchHints();
                     refreshCats(); refreshItems();
@@ -574,6 +672,7 @@ public class MainActivity extends Activity {
                     // Movies/Series.
                     lastBackAt = 0;
                     tab = 0; selCat = null; selSpecial = 0;
+                    pressGen++;
                     paintTabs(); focusSelectedTabIfTabFocused();
                     updateSearchHints();
                     refreshCats(); refreshItems();
@@ -595,6 +694,21 @@ public class MainActivity extends Activity {
     private long catFocusGainAt;
     private int catFocusGainPos = -1;
     private long catStateSeq; // bumped on every applied selection
+    // Bumped whenever the rows' meaning changes under a press:
+    // tab / account / category / search (home + Quran). A press
+    // captured at DOWN in an older generation must not open on
+    // UP: its identity/position may now name a different row
+    // (category ids repeat across tabs, positions everywhere).
+    private long pressGen;
+    private long okDownGen = -1;
+    private long okDownAt;
+
+    /** Remote-OK click whose list changed between DOWN and UP. */
+    private boolean staleOkPress() {
+        return okDownAt > 0
+                && System.currentTimeMillis() - okDownAt < 1500
+                && okDownGen != pressGen;
+    }
 
     private void programmaticCatSelection(int pos, boolean fromTop, int top) {
         if (catList == null || pos < 0) return;
@@ -767,6 +881,7 @@ public class MainActivity extends Activity {
     private void applyCategory(String newSel, String label, int pos,
             int special) {
         catStateSeq++;
+        pressGen++; // rows change meaning under any live press
         searchAllAccounts = false;
         selCat = newSel;
         selSpecial = special;
@@ -885,9 +1000,26 @@ public class MainActivity extends Activity {
     private boolean previewForceStereo; // stereo-track rescue won
     private boolean previewManifestMalformed; // current form proven bad
     private boolean previewContainerBad; // form bytes unparseable
+    private String previewDetectedExt = "";
+    private String previewDetectedSource = "";
     private boolean previewResolveNext; // Built-in retry: resolve first
     private boolean previewResolveDone; // resolved once this channel
     private String previewResolvedUrl = ""; // one-shot resolved open
+    private int previewResolveGen; // stale resolve callback guard
+    // UA rotation like fullscreen (preview never rotated: a
+    // UA-blocked host burned all 3 retries on form flips with
+    // the same rejected player name).
+    private int previewUaIdx = -1;
+    private int previewUaRotations;
+    private long previewHealthySince; // advancing-since stamp
+
+    private int initialPreviewUa(Item it) {
+        int learned = Learn.learnedUa(store,
+                Learn.hostOf(url0(it)));
+        return learned >= 0 && learned < StartLogic.UAS.length
+                ? learned : StartLogic.defaultUaIndex(
+                        store.setting("ua", "EgyMayorStreamMuse"));
+    }
     private boolean previewFormBad; // alt form malformed, never again
     private boolean previewReady; // READY but no frame = black suspect
     private long previewStartedAtMs; // old-scene drift anchor
@@ -921,8 +1053,23 @@ public class MainActivity extends Activity {
                     active = previewMp.isPlaying() || previewMpBuffering;
                 }
             } catch (Exception ignored) { }
-            if (pos > previewLastPosMs && previewLastPosMs >= 0)
+            if (pos > previewLastPosMs && previewLastPosMs >= 0) {
+                // Healthy = position advancing sustained, not
+                // one rendered frame: a channel that shows a
+                // frame then dies every time used to reset its
+                // 3-retry budget forever. 10 s of advancing
+                // earns a fresh budget (and UA rotations).
+                if (previewHealthySince == 0
+                        || now - previewLastAdvanceAt > 4000)
+                    previewHealthySince = now;
+                else if (previewRendered
+                        && now - previewHealthySince >= 10_000
+                        && previewRetries > 0) {
+                    previewRetries = 0;
+                    previewUaRotations = 0;
+                }
                 previewLastAdvanceAt = now;
+            }
             if (pos >= 0) previewLastPosMs = pos;
             if (!previewRetryPending && previewLastAdvanceAt > 0
                     && StartLogic.previewStalled(previewRendered, active,
@@ -1000,6 +1147,9 @@ public class MainActivity extends Activity {
                 || previewBox == null) return;
         if (!it.key().equals(previewKey)) {
             previewRetries = 0;
+            previewUaIdx = initialPreviewUa(it);
+            previewUaRotations = 0;
+            previewHealthySince = 0;
             previewAttempt = 0;
             previewHttpCode = 0;
             previewEngine = "";
@@ -1027,9 +1177,17 @@ public class MainActivity extends Activity {
         previewScheduledKey = "";
         // Same learned form fullscreen would start with (0/1/2);
         // the list-type setting itself is applied in playPreviewUrl.
-        int lf = Learn.learnedFmt(store, it.key(),
-                store.setting("live_format", "TS only"), true);
-        previewFmt = lf >= 0 && lf <= 3 ? lf : 0;
+        previewFmt = Learn.initialFmt(store, it.key(),
+                it.acctId, url0(it),
+                store.setting("live_format", "Auto"), true,
+                allowedFormats(it.acctId));
+        previewDetectedExt = StartLogic.formExt(
+                store.setting("live_format", "Auto"), previewFmt,
+                true, allowedFormats(it.acctId));
+        previewDetectedSource = Learn.initialFmtSource(store,
+                it.key(), it.acctId, url0(it),
+                store.setting("live_format", "Auto"), true,
+                allowedFormats(it.acctId));
         updatePreviewColumn();
         if (previewTitle != null)
             previewTitle.setText(it.name + "  ·  preview"
@@ -1069,16 +1227,26 @@ public class MainActivity extends Activity {
                     if (previewPlayer != null)
                         stampPreviewAnchor(
                                 previewPlayer.getCurrentPosition());
-                    previewRetries = 0; // healthy preview resets budget
+                    // No retry-budget reset on first frame:
+                    // sustained advancing resets it (watchdog).
+                    if (previewItem != null && previewUaIdx >= 0)
+                        Learn.rememberUa(store, Learn.hostOf(
+                                url0(previewItem)), previewUaIdx);
                 previewAttempt = 1;
                     ui.removeCallbacks(previewTimeout);
                     // Picture proven in preview: learn it, so the
                     // next preview/fullscreen starts on the winner.
                     if (previewItem != null)
-                        Learn.rememberFmt(store, previewItem.key(),
+                        Learn.rememberSuccessFmt(store,
+                                previewItem.key(),
+                                previewItem.acctId,
+                                url0(previewItem),
                                 store.setting("live_format",
-                                        "TS only"),
-                                previewFmt, true);
+                                        "Auto"),
+                                previewFmt, true,
+                                allowedFormats(
+                                        previewItem.acctId),
+                                "Media3");
                 }
             }
             @Override public void onVideoSizeChanged(
@@ -1213,14 +1381,18 @@ public class MainActivity extends Activity {
             // Fullscreen may have changed player/list type/speed:
             // preview state must describe the returned player.
             previewFmt = StartLogic.fmtForLiveUrl(url0(it),
-                    store.setting("live_format", "TS only"),
-                    carriedUrl, previewFmt);
+                    store.setting("live_format", "Auto"),
+                    carriedUrl, previewFmt,
+                    allowedFormats(it.acctId));
             previewItem = it;
             previewKey = key;
             previewUrl = carriedUrl;
             previewClickKey = key;
             previewScheduledKey = "";
             previewRetries = 0;
+            previewUaIdx = initialPreviewUa(it);
+            previewUaRotations = 0;
+            previewHealthySince = 0;
             previewAttempt = 1;
             // Same reset as the Media3 hand-back: stale form
             // flags from before fullscreen (tried forms,
@@ -1246,6 +1418,7 @@ public class MainActivity extends Activity {
             previewCushionMs = Learn.learnedCushionMs(store, key,
                     it.acctId);
             previewLastPosMs = -1;
+            previewHealthySince = 0;
             previewLastAdvanceAt = System.currentTimeMillis();
             Posters.setPlaybackPaused(true);
             Learn.setPreviewActive(true);
@@ -1319,8 +1492,8 @@ public class MainActivity extends Activity {
         previewAudioMime = backAMime;
         previewDecoderKey = key;
         previewFmt = StartLogic.fmtForLiveUrl(url0(it),
-                store.setting("live_format", "TS only"), url,
-                previewFmt);
+                store.setting("live_format", "Auto"), url,
+                previewFmt, allowedFormats(it.acctId));
         // Actual mode baked into the returned player: fullscreen
         // ladder may have flipped it away from the setting.
         previewSwAudio = backSwAudio;
@@ -1353,6 +1526,9 @@ public class MainActivity extends Activity {
         previewScheduledKey = "";
         previewAttempt = 1;
         previewRetries = 0;
+        previewUaIdx = initialPreviewUa(it);
+        previewUaRotations = 0;
+        previewHealthySince = 0;
         androidx.media3.common.VideoSize vs = back.getVideoSize();
         previewVideoW = vs.width; previewVideoH = vs.height;
         previewRendered = back.getPlaybackState()
@@ -1593,14 +1769,23 @@ public class MainActivity extends Activity {
             if (what == android.media.MediaPlayer
                     .MEDIA_INFO_VIDEO_RENDERING_START) {
                 previewRendered = true;
-                previewRetries = 0; // healthy preview resets budget
+                // No retry-budget reset on first frame:
+                // sustained advancing resets it (watchdog).
+                if (previewItem != null && previewUaIdx >= 0)
+                    Learn.rememberUa(store, Learn.hostOf(
+                            url0(previewItem)), previewUaIdx);
                 previewAttempt = 1;
                 stampPreviewAnchor(p.getCurrentPosition());
                 ui.removeCallbacks(previewTimeout);
                 if (previewItem != null)
-                    Learn.rememberFmt(store, previewItem.key(),
-                            store.setting("live_format", "TS only"),
-                            previewFmt, true);
+                    Learn.rememberSuccessFmt(store,
+                            previewItem.key(),
+                            previewItem.acctId,
+                            url0(previewItem),
+                            store.setting("live_format", "Auto"),
+                            previewFmt, true,
+                            allowedFormats(previewItem.acctId),
+                            "Built-in");
                 checkPreviewBuiltInAudio();
             } else if (what == android.media.MediaPlayer
                     .MEDIA_INFO_BUFFERING_START) {
@@ -1641,8 +1826,10 @@ public class MainActivity extends Activity {
                             StartLogic.forcedFormDiffers(
                                     url0(previewItem),
                                     store.setting("live_format",
-                                            "TS only"),
-                                    previewFmt, true));
+                                            "Auto"),
+                                    previewFmt, true,
+                                    allowedFormats(
+                                            previewItem.acctId)));
             // Same as fullscreen: stale redirect token
             // cleared, retry form resolved before opening.
             if (!previewRendered && previewItem != null) {
@@ -1651,12 +1838,18 @@ public class MainActivity extends Activity {
                 // previewUrl left the stale token cached and
                 // every retry reopened it.
                 String raw = url0(previewItem);
-                String ua = StartLogic.userAgent(
-                        store.setting("ua", "EgyMayorStreamMuse"),
-                        Learn.learnedUa(store, Learn.hostOf(raw)));
+                String ua = previewUaIdx >= 0
+                        && previewUaIdx < StartLogic.UAS.length
+                        ? StartLogic.UAS[previewUaIdx]
+                        : StartLogic.userAgent(
+                                store.setting("ua",
+                                        "EgyMayorStreamMuse"),
+                                Learn.learnedUa(store,
+                                        Learn.hostOf(raw)));
                 Ui.clearResolved(StartLogic.liveVariant(raw,
-                        store.setting("live_format", "TS only"),
-                        previewFmt), ua);
+                        store.setting("live_format", "Auto"),
+                        previewFmt,
+                        allowedFormats(previewItem.acctId)), ua);
                 if (previewUrl != null)
                     Ui.clearResolved(previewUrl, ua);
                 // Resolve once per channel only (see fullscreen).
@@ -1753,22 +1946,31 @@ public class MainActivity extends Activity {
     }
 
     private void playPreviewUrl(Item it) {
+        // Screen guard at the one entry every retry/resolve/
+        // switch funnels through: a late callback must never
+        // start a preview (a connection) over Quran/Settings/
+        // Movies after the user left Live.
+        if (screen != SCR_HOME || tab != 0 || !previewEnabled())
+            return;
         hidePreviewAudioLine(); // stale line never survives
         try {
             String raw = url0(it);
-            String host = Learn.hostOf(raw);
             String engine = engineForKind(0, false);
             previewEngine = engine;
+            String allowed = allowedFormats(it.acctId);
             String url = StartLogic.liveVariant(raw,
-                    store.setting("live_format", "TS only"), previewFmt);
+                    store.setting("live_format", "Auto"), previewFmt,
+                    allowed);
             previewUrl = url;
-            String ua = StartLogic.userAgent(
-                    store.setting("ua", "EgyMayorStreamMuse"),
-                    Learn.learnedUa(store, host));
+            if (previewUaIdx < 0
+                    || previewUaIdx >= StartLogic.UAS.length)
+                previewUaIdx = initialPreviewUa(it);
+            String ua = StartLogic.UAS[previewUaIdx];
             previewVideoW = previewVideoH = 0;
             previewInRebuffer = false;
             previewMpBuffering = false;
             previewLastPosMs = -1;
+            previewHealthySince = 0;
             previewLastAdvanceAt = System.currentTimeMillis();
             // Learned cushion for this channel/account, tier
             // as floor: preview used a bare tier/default and
@@ -1801,13 +2003,13 @@ public class MainActivity extends Activity {
                 stopPreviewExo(true); // one player, one connection
                 // MPEG label hangs Built-in loading: TS form.
                 int bf = StartLogic.builtInLiveFmt(raw,
-                        store.setting("live_format", "TS only"),
-                        previewFmt);
+                        store.setting("live_format", "Auto"),
+                        previewFmt, allowed);
                 if (bf != previewFmt) {
                     previewFmt = bf;
                     url = StartLogic.liveVariant(raw,
-                            store.setting("live_format", "TS only"),
-                            previewFmt);
+                            store.setting("live_format", "Auto"),
+                            previewFmt, allowed);
                     previewUrl = url;
                 }
                 if (previewResolveNext
@@ -1819,10 +2021,18 @@ public class MainActivity extends Activity {
                     previewResolveNext = false;
                     previewResolveDone = true;
                     final Item itF = it;
+                    final int resolveGen = ++previewResolveGen;
                     Ui.resolveBuiltInUrl(url, ua, ui, resolved -> {
-                        if (previewItem == null
+                        // Generation + screen guard: leaving Live
+                        // (or stopping preview) while resolving
+                        // must not restart it over another screen
+                        // on the same channel key.
+                        if (resolveGen != previewResolveGen
+                                || screen != SCR_HOME || tab != 0
+                                || previewItem == null
                                 || !previewItem.key()
-                                        .equals(itF.key()))
+                                        .equals(itF.key())
+                                || !itF.key().equals(previewKey))
                             return;
                         previewResolvedUrl = resolved;
                         playPreviewUrl(itF);
@@ -1937,7 +2147,8 @@ public class MainActivity extends Activity {
                         new androidx.media3.exoplayer.source
                                 .DefaultMediaSourceFactory(this,
                                         Ui.media3Extractors(true))
-                                .setDataSourceFactory(http)
+                                .setDataSourceFactory(Ui.sniffFactory(
+                                        http, this::onPreviewSniff))
                                 .setLoadErrorHandlingPolicy(
                                         new androidx.media3.exoplayer.upstream
                                                 .DefaultLoadErrorHandlingPolicy(
@@ -2027,6 +2238,41 @@ public class MainActivity extends Activity {
                         s[0], s[1], Gravity.CENTER));
     }
 
+    /** Bytes of the playing preview response (Ui tap):
+     *  same rule as fullscreen, only current URI counts. */
+    private void onPreviewSniff(String uri, String ext) {
+        if (uri == null || ext == null || ext.isEmpty()) return;
+        runOnUiThread(() -> {
+            if (previewItem == null
+                    || !uri.equals(previewUrl)) return;
+            previewDetectedExt = ext;
+            previewDetectedSource = "bytes";
+            Learn.rememberServerByteFmt(store, previewItem.acctId,
+                    url0(previewItem), ext);
+        });
+    }
+
+    private boolean applyPreviewDetectedFmt() {
+        if (previewItem == null || previewDetectedExt.isEmpty()
+                || !"bytes".equals(previewDetectedSource))
+            return false;
+        String lf = store.setting("live_format", "Auto");
+        String allowed = allowedFormats(previewItem.acctId);
+        if (previewDetectedExt.equals(StartLogic.formExt(lf,
+                previewFmt, true, allowed))) return false;
+        int k = StartLogic.fmtForExt(lf, previewDetectedExt,
+                true, allowed);
+        if (k < 0 || k == previewFmt || previewFmtTried[k])
+            return false;
+        String raw = url0(previewItem);
+        if (StartLogic.liveVariant(raw, lf, k, allowed).equals(
+                StartLogic.liveVariant(raw, lf, previewFmt,
+                        allowed))) return false;
+        previewFmtTried[previewFmt] = true;
+        previewFmt = k;
+        return true;
+    }
+
     /** Actual preview form from the URL extension only. */
     private String previewFormLabel() {
         String u = previewUrl == null ? "" : previewUrl;
@@ -2093,8 +2339,18 @@ public class MainActivity extends Activity {
                 previewItem.name
                 + "\nLive preview · player " + previewEngine
                 + " · list type " + StartLogic.listTypeLabel(
-                        store.setting("live_format", "TS only"))
+                        store.setting("live_format", "Auto"))
+                + (StartLogic.serverFormatsLabel(
+                        allowedFormats(previewItem.acctId)).isEmpty()
+                        ? "" : " · server formats "
+                        + StartLogic.serverFormatsLabel(
+                                allowedFormats(previewItem.acctId)))
                 + " · stream " + previewFormLabel()
+                + (StartLogic.detectedLabel(previewDetectedExt,
+                        previewDetectedSource).isEmpty() ? ""
+                        : " · " + StartLogic.detectedLabel(
+                                previewDetectedExt,
+                                previewDetectedSource))
                 + "\nattempt " + previewAttempt
                 + " · retries used " + previewRetries + "/"
                 + StartLogic.MAX_RECONNECTS
@@ -2108,7 +2364,8 @@ public class MainActivity extends Activity {
                         ? "\nA decoder " + previewAudioDecoder
                                 + " · " + previewAudioMime : "")
                 + "\n" + previewLastError);
-        String lf = store.setting("live_format", "TS only");
+        String lf = store.setting("live_format", "Auto");
+        String allowed = allowedFormats(previewItem.acctId);
         String raw = url0(previewItem);
         if (previewRetries >= StartLogic.MAX_RECONNECTS) {
             Learn.setPreviewActive(false); // dead: stream idle
@@ -2131,32 +2388,34 @@ public class MainActivity extends Activity {
         if (previewManifestMalformed) {
             previewManifestMalformed = false;
             String cur = StartLogic.liveVariant(raw, lf,
-                    previewFmt);
+                    previewFmt, allowed);
             String base = cur;
             int q = base.indexOf('?');
             if (q >= 0) base = base.substring(0, q);
             boolean hls = base.toLowerCase(java.util.Locale.US)
                     .endsWith(".m3u8");
             previewFmtTried[previewFmt] = true;
-            if (hls) {
+            if (applyPreviewDetectedFmt()) {
+                skipForm = true;
+            } else if (hls) {
                 // HLS form proven bad: next UNTRIED non-HLS
                 // form (same rule as fullscreen; reverting to
                 // fmt 0 retested the form that just failed).
                 // None untried: preferred form, UA/reconnect.
                 int k = StartLogic.nextNonHlsFmt(raw, lf,
-                        previewFmt, previewFmtTried, true);
+                        previewFmt, previewFmtTried, true, allowed);
                 previewFmt = k >= 0 ? k : 0;
                 skipForm = true;
             } else {
                 // Non-HLS malformed manifest: HLS is the same
                 // manifest, mark it tried, keep this form.
-                int hi = StartLogic.hlsFmtIndex(lf, true);
+                int hi = StartLogic.hlsFmtIndex(lf, true, allowed);
                 if (hi >= 0) previewFmtTried[hi] = true;
                 // "Only": forced form served a manifest, escape
                 // to the rescue form on this retry.
                 if (!StartLogic.liveAltAllowed(lf)) {
                     int k = StartLogic.nextRescueFmt(raw, lf,
-                            previewFmt, previewFmtTried, true);
+                            previewFmt, previewFmtTried, true, allowed);
                     if (k >= 0) previewFmt = k;
                 }
                 skipForm = true;
@@ -2169,7 +2428,7 @@ public class MainActivity extends Activity {
         boolean rescueForm = previewContainerBad
                 || (previewHttpCode == 404
                     && StartLogic.forcedFormDiffers(raw, lf,
-                            previewFmt, true));
+                            previewFmt, true, allowed));
         previewContainerBad = false;
         // Hardware video decoder failed/black on this channel:
         // first retry rebuilds preview on software video decoder
@@ -2224,35 +2483,59 @@ public class MainActivity extends Activity {
         previewAudioSuspect = false;
         previewAudioTrackSuspect = false;
         if (audioFallback) previewAudioFlip = true;
+        // UA rotation, same rule as fullscreen: HTTP auth/limit
+        // (401/403/429/511) rotates the player name FIRST --
+        // form flips with a rejected UA are wasted retries.
+        boolean uaRotation = previewUaRotations < 2
+                && StartLogic.httpAuthOrLimit(previewHttpCode)
+                && !decoderFallback && !audioFallback
+                && !tunnelingFallback && !skipForm;
         // TS/HLS/MPEG first: retries try the other forms in
         // order (TS -> HLS -> MPEG -> bare), same engine,
         // only means only. All forms tried: revert to the
         // preferred form for remaining retries instead of
         // reconnecting an alternate that just failed (same
         // trap as fullscreen UA retries, Ahmed 2026-12-16).
-        if (!decoderFallback && !audioFallback
+        if (!decoderFallback && !audioFallback && !uaRotation
                 && !tunnelingFallback && !skipForm && !previewFormBad
                 && (StartLogic.liveAltAllowed(lf) || rescueForm)) {
-            int nf = Learn.ENGINE_BUILTIN.equals(previewEngine)
+            int nf = rescueForm && applyPreviewDetectedFmt()
+                    ? previewFmt
+                    : Learn.ENGINE_BUILTIN.equals(previewEngine)
                     ? StartLogic.nextBuiltInLiveFmt(raw, lf,
-                            previewFmt, previewFmtTried)
+                            previewFmt, previewFmtTried, allowed)
                     : rescueForm
                     ? StartLogic.nextRescueFmt(raw, lf,
-                            previewFmt, previewFmtTried, true)
+                            previewFmt, previewFmtTried, true, allowed)
                     : StartLogic.nextLiveFmt(raw, lf,
-                            previewFmt, previewFmtTried);
+                            previewFmt, previewFmtTried, allowed);
             if (nf >= 0) previewFmt = nf;
             else if (StartLogic.liveAltAllowed(lf)) {
                 previewFmt = 0;
                 previewFormBad = true;
+                // Forms exhausted: remaining retries rotate UA
+                // on the preferred form instead of reconnecting
+                // with the same rejected player name.
+                if (previewUaRotations < 2) uaRotation = true;
             }
             // Rescue exhausted under "only": stay on the last
             // rescue form, never revert to the proven-bad one.
-        } else if (!decoderFallback && !audioFallback
+        } else if (!decoderFallback && !audioFallback && !uaRotation
                 && !tunnelingFallback && previewFmt != 0
                 && previewFormBad
                 && StartLogic.liveAltAllowed(lf)) {
             previewFmt = 0;
+            if (previewUaRotations < 2) uaRotation = true;
+        } else if (!decoderFallback && !audioFallback && !uaRotation
+                && !tunnelingFallback && previewFormBad
+                && previewUaRotations < 2) {
+            uaRotation = true;
+        }
+        if (uaRotation) {
+            previewUaRotations++;
+            if (previewUaIdx < 0) previewUaIdx = 0;
+            previewUaIdx = (previewUaIdx + 1)
+                    % StartLogic.UAS.length;
         }
         previewRetries++;
         Item it = previewItem;
@@ -2265,6 +2548,8 @@ public class MainActivity extends Activity {
                     ? " (software video decoder)"
                     : audioFallback
                         ? " (other audio decoder)"
+                        : uaRotation
+                        ? " (another player name)"
                         : previewHttpCode > 0
                         ? " (HTTP " + previewHttpCode + ")" : "")
                 + "\u2026");
@@ -2312,6 +2597,8 @@ public class MainActivity extends Activity {
         previewMpBuffering = false;
         previewRetryPending = false;
         previewRetryGen++; // pending retry runnable goes inert
+        previewResolveGen++; // pending resolve goes inert too
+        previewHealthySince = 0;
         previewScheduledKey = "";
         previewKey = "";
         previewUrl = "";
@@ -2354,6 +2641,7 @@ public class MainActivity extends Activity {
         stopPreview(true);
     }
 
+    private static long lastServersCheckAt;
     private boolean uiStateRestored;
     private String pendingQuranReciter = "", pendingQuranRecitation = "";
     private int pendingQuranLevel;
@@ -2486,7 +2774,15 @@ public class MainActivity extends Activity {
         }
         Updater.onResume(this); // restore blocking update box if needed
         new Updater(this).resumeCheck(); // re-check if last check >15 min old
-        Servers.checkRemote(this); // silent encrypted server-list check
+        // Servers.checkRemote has no throttle of its own: a
+        // network fetch on EVERY resume (each return from the
+        // player) competed with preview. 15 min is plenty for
+        // a server-list update; first resume still checks.
+        long nowMs = System.currentTimeMillis();
+        if (nowMs - lastServersCheckAt > 15 * 60_000L) {
+            lastServersCheckAt = nowMs;
+            Servers.checkRemote(this);
+        }
         boolean returned = adoptReturnedPlayer();
         if (!returned && screen == SCR_HOME && tab == 0
                 && previewItem != null && previewEnabled()) {
@@ -2531,7 +2827,7 @@ public class MainActivity extends Activity {
         if (screen != SCR_LOGIN) loginReturn = screen;
         screen = SCR_LOGIN;
         LinearLayout root = col();
-        root.setOnContextClickListener(v -> { handleBack(); return true; });
+        Ui.contextClick(root, this::handleBack);
         root.setGravity(Gravity.CENTER);
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -2575,9 +2871,15 @@ public class MainActivity extends Activity {
         };
 
         if (edit != null) {
-            nameF.setText(edit.name); server.setText(edit.server);
+            nameF.setText(edit.name);
+            // Built-in account: never put its full URL in the
+            // (hidden) server field -- switching to Custom in
+            // the picker would reveal it in full.
+            if (Servers.groupFor(this, edit) == null) {
+                server.setText(edit.server);
+                m3u.setText(edit.m3u);
+            }
             user.setText(edit.user); pass.setText(edit.pass);
-            m3u.setText(edit.m3u);
             sub.setText("Edit account — order and lists stay.");
             // Existing account integration: detect its built-in
             // group (URL match first, then name) and show it as
@@ -2714,6 +3016,12 @@ public class MainActivity extends Activity {
             manualUrl[0] = null;
             if (srvSel[0] < 0) {
                 srvBtn.setText("Server: Custom account");
+                // A built-in URL must never surface in the
+                // now-visible custom field.
+                for (Servers.Group gg : srvGroups)
+                    if (gg.urls.contains(
+                            server.getText().toString().trim()))
+                        server.setText("");
                 server.setVisibility(View.VISIBLE);
                 m3u.setVisibility(View.VISIBLE);
                 urlBtn.setVisibility(View.GONE);
@@ -2789,6 +3097,7 @@ public class MainActivity extends Activity {
                         a.m3u = "";
                         acct = edit != null ? store.updateAccount(a)
                                 : store.upsertAccount(a);
+                        serverFormats.remove(acct.id); // edited server
                         acctNames.remove(acct.id);
                         allMode = false;
                         store.setActiveId(acct.id);
@@ -2817,6 +3126,7 @@ public class MainActivity extends Activity {
                         Toast.LENGTH_LONG).show();
             acct = edit == null ? store.upsertAccount(a)
                     : store.updateAccount(a);
+            serverFormats.remove(acct.id); // edited server
             acctNames.remove(acct.id);
             allMode = false;
             store.setActiveId(acct.id);
@@ -2984,7 +3294,7 @@ public class MainActivity extends Activity {
         restoreOffset = restore ? savedBaseOffset : 0;
         if (!restore) clearSavedHomeState();
         LinearLayout root = col();
-        root.setOnContextClickListener(v -> { handleBack(); return true; });
+        Ui.contextClick(root, this::handleBack);
         // Focus-order ids: tabs -> category search -> list search ->
         // categories -> items (remote, mouse and touch all agree).
         final int idCatSearch = View.generateViewId();
@@ -3289,7 +3599,9 @@ public class MainActivity extends Activity {
         body.addView(catList, new LinearLayout.LayoutParams(Ui.dp(this, 280),
                 ViewGroup.LayoutParams.MATCH_PARENT));
         catSearch.addTextChangedListener(new TextWatcher() {
-            @Override public void afterTextChanged(Editable e) { applyCatFilter(); }
+            @Override public void afterTextChanged(Editable e) {
+                pressGen++; applyCatFilter();
+            }
             @Override public void beforeTextChanged(CharSequence a, int b, int c, int d) { }
             @Override public void onTextChanged(CharSequence a, int b, int c, int d) { }
         });
@@ -3423,6 +3735,8 @@ public class MainActivity extends Activity {
             previewAttempt = 0;
             store.setSetting("engine_live", Learn.ENGINE_MEDIA3);
             previewRetries = 0;
+            previewUaRotations = 0;
+            previewHealthySince = 0;
             hidePreviewAudioLine();
             playPreviewUrl(previewItem);
         });
@@ -3552,6 +3866,7 @@ public class MainActivity extends Activity {
             Ui.smoothList(lv);
         }
         catList.setOnItemClickListener((p, v, pos, id) -> {
+            if (staleOkPress()) return; // list changed mid-press
             catUserInputAt = System.currentTimeMillis();
             selectCategory(pos, false);
         });
@@ -3617,11 +3932,15 @@ public class MainActivity extends Activity {
                     // No invalidateViews(): parked poster resolves wake
                     // on their own; a full visible-row rebind here was
                     // a visible flicker at every scroll stop.
-                    syncSelectionToVisible(itemList);
+                    // Wheel scroll only looks: no selection sync,
+                    // no preview (a connection!) from scrolling.
+                    if (!wheelSettling()) {
+                        syncSelectionToVisible(itemList);
+                        int sel = itemList.getSelectedItemPosition();
+                        if (tab == 0 && sel >= 0 && sel < shown.size())
+                            schedulePreview(shown.get(sel));
+                    }
                     flushDeferredUi();
-                    int sel = itemList.getSelectedItemPosition();
-                    if (tab == 0 && sel >= 0 && sel < shown.size())
-                        schedulePreview(shown.get(sel));
                 }
             }
             @Override public void onScroll(android.widget.AbsListView v, int first, int visible, int total) {
@@ -3642,11 +3961,13 @@ public class MainActivity extends Activity {
                         && st != SCROLL_STATE_IDLE);
                 itemFlinging = st == SCROLL_STATE_FLING;
                 if (st == SCROLL_STATE_IDLE) {
-                    syncSelectionToVisible(itemGrid);
+                    if (!wheelSettling()) {
+                        syncSelectionToVisible(itemGrid);
+                        int sel = itemGrid.getSelectedItemPosition();
+                        if (tab == 0 && sel >= 0 && sel < shown.size())
+                            schedulePreview(shown.get(sel));
+                    }
                     flushDeferredUi();
-                    int sel = itemGrid.getSelectedItemPosition();
-                    if (tab == 0 && sel >= 0 && sel < shown.size())
-                        schedulePreview(shown.get(sel));
                 }
             }
             @Override public void onScroll(android.widget.AbsListView v, int first, int visible, int total) {
@@ -3690,7 +4011,7 @@ public class MainActivity extends Activity {
         });
         itemList.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(android.widget.AdapterView<?> p, View v, int pos, long id) {
-                if (tab == 0 && itemList.hasFocus()
+                if (tab == 0 && itemList.hasFocus() && !wheelSettling()
                         && pos >= 0 && pos < shown.size())
                     schedulePreview(shown.get(pos));
             }
@@ -3701,7 +4022,7 @@ public class MainActivity extends Activity {
         // grid browse left the old preview scene running).
         itemGrid.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(android.widget.AdapterView<?> p, View v, int pos, long id) {
-                if (tab == 0 && itemGrid.hasFocus()
+                if (tab == 0 && itemGrid.hasFocus() && !wheelSettling()
                         && pos >= 0 && pos < shown.size())
                     schedulePreview(shown.get(pos));
             }
@@ -3732,6 +4053,8 @@ public class MainActivity extends Activity {
         });
         search.addTextChangedListener(new TextWatcher() {
             @Override public void afterTextChanged(Editable s) {
+                pressGen++; // search change: old rows are stale
+                preserveNextBind = false; // user search, not publish
                 searchActive = s.toString().trim().length() > 0;
                 stopPreview(false);
                 if (s.toString().trim().isEmpty())
@@ -3810,6 +4133,7 @@ public class MainActivity extends Activity {
         String q = search.getText().toString().trim();
         if (q.isEmpty()) return;
         searchGen++; // drop the watcher's delayed doSearch
+        preserveNextBind = false;
         if (!allMode && store.accounts().size() > 1) {
             searchAllAccounts = true;
             if (status != null) status.setText(
@@ -4139,7 +4463,7 @@ public class MainActivity extends Activity {
         screen = SCR_DASH;
         stopPreview(true);
         LinearLayout root = col();
-        root.setOnContextClickListener(v -> { handleBack(); return true; });
+        Ui.contextClick(root, this::handleBack);
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
@@ -4501,6 +4825,7 @@ public class MainActivity extends Activity {
         all.setOnClickListener(v -> {
             d.dismiss();
             allMode = true; store.setActiveId("all");
+            if (fromQuran) resetAccountScope();
             if (fromQuran) {
                 if (quranBtn != null)
                     quranBtn.setText(acctLabel());
@@ -4722,6 +5047,7 @@ public class MainActivity extends Activity {
                     if (w == 0) { // Open
                         allMode = false; acct = a;
                         store.setActiveId(a.id);
+                        if (fromQuran) resetAccountScope();
                         if (fromQuran) {
                             if (quranBtn != null)
                                 quranBtn.setText(acctLabel());
@@ -4772,15 +5098,34 @@ public class MainActivity extends Activity {
     }
 
     private void removeAccount(Account victim) {
-        // Deleting a 100k-row catalogue must not run on the UI thread.
-        new Thread(() -> db.deleteAccount(victim.id), "remove-acct").start();
+        // Stale any running refresh of this account and drop a
+        // queued forced re-run: its commit must not resurrect
+        // the catalogue after deletion.
+        bumpRefreshGen(victim.id);
+        pendingForceRefresh.remove(victim.id);
         store.removeAccount(victim.id);
+        // Deleting a 100k-row catalogue must not run on the UI
+        // thread -- and must wait out a running refresh claim,
+        // else a stage commit landing after the delete brings
+        // the removed account's rows back.
+        new Thread(() -> {
+            while (refreshing.contains(victim.id)) {
+                try { Thread.sleep(250); }
+                catch (InterruptedException e) {
+                    Thread.currentThread().interrupt(); break;
+                }
+            }
+            db.deleteAccount(victim.id);
+        }, "remove-acct").start();
+        serverFormats.remove(victim.id);
+        synchronized (failedAccts) { failedAccts.remove(victim.id); }
         acctNames.remove(victim.id);
         synchronized (serverProgress) { serverProgress.remove(victim.id); }
         acct = store.account();
         allMode = "all".equals(store.activeId())
                 && store.accounts().size() > 1;
-        selCat = null; selSpecial = 0; catStateSeq++;
+        selCat = null; catStateSeq++;
+        resetAccountScope();
         clearSavedHomeState();
         if (acct == null) showQuran();
         else if (screen == SCR_QURAN) {
@@ -4802,6 +5147,18 @@ public class MainActivity extends Activity {
     private boolean preserveNextBind; // background publish: keep scroll
     private static final long REFRESH_TTL_MS = CacheLogic.ttlForKind(0);
 
+    /** Old account scope must not label the new one:
+     *  Favourites/Continue selection, totals, expiry. */
+    private void resetAccountScope() {
+        pressGen++;
+        selSpecial = 0;
+        totalShown = 0; totalShownExact = false; totalShownTab = -1;
+        lastTotals = new long[3];
+        lastPerServer = new java.util.HashMap<>();
+        lastPerServerTab = -1; lastUpdatedAt = 0;
+        expiry = ""; connections = "";
+    }
+
     /** Account changed: clear filters, show DB lists NOW, refresh if stale. */
     private void onAccountSwitched() {
         stopPreview(false);
@@ -4809,6 +5166,7 @@ public class MainActivity extends Activity {
         searchAllAccounts = false;
         updatePreviewColumn();
         selCat = null;
+        resetAccountScope();
         catStateSeq++;
         restoreOffset = 0; preserveNextBind = false;
         restoreItemsPending = false;
@@ -4829,6 +5187,7 @@ public class MainActivity extends Activity {
 
     /** Clear category rows synchronously (tab/account switch). */
     private void invalidateCats() {
+        pressGen++; // tab/account switch: old rows are stale
         allCats = new ArrayList<>();
         shownCats = new ArrayList<>();
         catTotal = 0;
@@ -4914,11 +5273,20 @@ public class MainActivity extends Activity {
             long now = System.currentTimeMillis();
             List<Account> claimed = new ArrayList<>();
             java.util.Set<String> forced = new java.util.HashSet<>();
+            java.util.Map<String, Integer> claimedGen =
+                    new java.util.HashMap<>();
             long oldestFresh = Long.MAX_VALUE;
             synchronized (refreshing) {
                 for (Account a : all) {
                     boolean wantForce = force || forceIds.contains(a.id);
                     if (refreshing.contains(a.id)) {
+                        if (wantForce) {
+                            // Never swallow a forced refresh:
+                            // queue it and stale the running
+                            // load's commit (edit/force wins).
+                            pendingForceRefresh.put(a.id, a);
+                            bumpRefreshGen(a.id);
+                        }
                         setProgress(a, "updating…");
                         continue;
                     }
@@ -4933,6 +5301,7 @@ public class MainActivity extends Activity {
                                 + ageText(updated));
                     } else if (refreshing.add(a.id)) {
                         claimed.add(a);
+                        claimedGen.put(a.id, refreshGenOf(a.id));
                         if (wantForce) forced.add(a.id);
                         setProgress(a, "queued…");
                     }
@@ -4943,6 +5312,7 @@ public class MainActivity extends Activity {
                         ? "Updating in background…"
                         : "Lists ready · updated " + ageText(oldestFresh)
                                 + " · press Refresh", true);
+                drainPendingForceRefresh();
                 return;
             }
             // First-version fast path: saved server first.
@@ -5019,7 +5389,10 @@ public class MainActivity extends Activity {
                         pool.submit(() -> {
                             try {
                                 refreshStage(gen, a, kind, t0, errors,
-                                        okById, skipRest);
+                                        okById, skipRest,
+                                        claimedGen.containsKey(a.id)
+                                                ? claimedGen.get(a.id)
+                                                : 0);
                             } finally {
                                 done.countDown();
                             }
@@ -5108,6 +5481,9 @@ public class MainActivity extends Activity {
                     fullScanRunning.set(false);
                 }
             }
+            // Forced refreshes queued while these accounts were
+            // busy (edit/manual Refresh mid-load) run now.
+            drainPendingForceRefresh();
         }, "catalogue").start();
     }
 
@@ -5115,11 +5491,16 @@ public class MainActivity extends Activity {
             fullScanRunning =
             new java.util.concurrent.atomic.AtomicBoolean();
 
+    // java.util.function.Consumer is API 24+; minSdk 21 needs
+    // this own interface (a Consumer parameter crashes the
+    // class verifier on Android 5-6 before any code runs).
+    private interface AccountTask { void accept(Account a); }
+
     /** Run one task per account, parallel across accounts
      *  (cap 8), waiting for all. Probing only: catalogue
      *  stages keep their own cap-4 pool. */
     private void runParallelAccounts(List<Account> list,
-            java.util.function.Consumer<Account> task) {
+            AccountTask task) {
         if (list.isEmpty()) return;
         java.util.concurrent.ExecutorService pool =
                 java.util.concurrent.Executors.newFixedThreadPool(
@@ -5218,8 +5599,13 @@ public class MainActivity extends Activity {
     private void refreshStage(int gen, Account a, int kind, long t0,
             java.util.List<String> errors,
             java.util.Map<String, Boolean> okById,
-            java.util.Set<String> skipRest) {
+            java.util.Set<String> skipRest, int acctGen) {
         if (!accountExists(a.id)) { okById.put(a.id, false); return; }
+        if (refreshStale(a, acctGen)) {
+            // Superseded (edit/force/remove): queued re-run
+            // owns this account now, not a failure.
+            okById.put(a.id, false); skipRest.add(a.id); return;
+        }
         setProgress(a, "loading " + STAGE_NAMES[kind] + "…");
         publishCurrent(t0, a.name + ": loading "
                 + STAGE_NAMES[kind] + "…");
@@ -5237,18 +5623,27 @@ public class MainActivity extends Activity {
         try {
             if (a.isM3u()) {
                 String err = loadM3uStaged(a, t0,
-                        new java.util.concurrent.atomic.AtomicLong());
+                        new java.util.concurrent.atomic.AtomicLong(),
+                        acctGen);
+                if ("superseded".equals(err)) {
+                    okById.put(a.id, false); skipRest.add(a.id);
+                    return;
+                }
                 if (err != null) throw new Exception(err);
             } else {
                 Db.Writer w = db.new Writer(a.id, kind);
                 try {
                     new Api(a).loadStage(kind, w);
-                    if (!accountExists(a.id)) {
+                    if (refreshStale(a, acctGen)) {
+                        // Edited/removed/force-queued mid-stage:
+                        // drop the stale commit, re-run queued.
                         w.rollback();
                         okById.put(a.id, false);
+                        skipRest.add(a.id);
                         return;
                     }
                     w.commit();
+                    serverFormats.remove(a.id); // fresh auth formats
                 } catch (Exception e) {
                     w.rollback();
                     throw e;
@@ -5292,7 +5687,8 @@ public class MainActivity extends Activity {
     /** M3U: one interleaved file, chunk-committed so rows show early.
      *  Returns null on success, else the failure message. */
     private String loadM3uStaged(Account a, long t0,
-            java.util.concurrent.atomic.AtomicLong lastPublish) {
+            java.util.concurrent.atomic.AtomicLong lastPublish,
+            int acctGen) {
         Db.Writer w = null;
         try {
             w = db.new Writer(a.id, -1);
@@ -5311,9 +5707,11 @@ public class MainActivity extends Activity {
                         }
                     }
                 }
-                @Override public void meta(String e, String c) { writer.meta(e, c); }
+                @Override public void meta(String e, String c, String f) { writer.meta(e, c, f); }
             });
-            if (!accountExists(a.id)) { w.rollback(); return "account removed"; }
+            if (refreshStale(a, acctGen)) {
+                w.rollback(); return "superseded";
+            }
             w.commit();
             publishCurrent(t0, a.name + ": ready");
             return null;
@@ -5391,7 +5789,8 @@ public class MainActivity extends Activity {
     // in the CURRENT data, open it, and toast "Opening ..." so a
     // press can never be silent. D-pad OK still uses onItemClick.
     private static final class PressState {
-        String key; float x, y; long at;
+        String key; float x, y; long at; long gen;
+        boolean secondary; // right-click: menu only, never open
     }
     private final java.util.Map<View, PressState> pressStates =
             new java.util.WeakHashMap<>();
@@ -5408,6 +5807,9 @@ public class MainActivity extends Activity {
                 try { st.key = identity.get(); }
                 catch (Exception ex) { st.key = null; }
                 st.x = e.getX(); st.y = e.getY(); st.at = now;
+                st.gen = pressGen;
+                st.secondary = (e.getButtonState()
+                        & MotionEvent.BUTTON_SECONDARY) != 0;
                 pressStates.put(v, st);
                 if (kind == 0) { itemTouchDown = true; itemTouchDownAt = now; }
                 else if (kind == 1) { catTouchDown = true; catTouchDownAt = now; }
@@ -5423,15 +5825,34 @@ public class MainActivity extends Activity {
                 if (kind == 0) itemTouchDown = false;
                 else if (kind == 1) catTouchDown = false;
                 else if (kind == 2) quranTouchDown = false;
+                // Right-click release must not open the row: the
+                // context menu (context-click listener) is the
+                // whole action. Same for a press whose list
+                // changed meaning mid-press (tab/account/
+                // category/search): say so, open nothing.
+                boolean secondaryUp = (e.getButtonState()
+                        & MotionEvent.BUTTON_SECONDARY) != 0;
                 if (a == MotionEvent.ACTION_UP && st != null
-                        && st.key != null) {
-                    int d = ScrollLogic.pressDecision(st.at, now,
-                            e.getX() - st.x, e.getY() - st.y,
-                            Ui.dp(this, 28));
-                    if (d == ScrollLogic.PRESS_CLICK) open.run(st.key);
-                    else if (d == ScrollLogic.PRESS_LONG
-                            && longPress != null) longPress.run(st.key);
-                    else if (d == ScrollLogic.PRESS_LONG) open.run(st.key);
+                        && st.key != null && !st.secondary
+                        && !secondaryUp) {
+                    if (st.gen != pressGen) {
+                        if (kind != 3) Toast.makeText(this,
+                                "List changed \u2014 try again",
+                                Toast.LENGTH_SHORT).show();
+                    } else {
+                        okDownAt = 0; // this press, not remote OK
+                        int d = ScrollLogic.pressDecision(st.at, now,
+                                e.getX() - st.x, e.getY() - st.y,
+                                Ui.dp(this, 28));
+                        if (d == ScrollLogic.PRESS_CLICK)
+                            open.run(st.key);
+                        else if (d == ScrollLogic.PRESS_LONG
+                                && longPress != null)
+                            longPress.run(st.key);
+                        // Long-press with no menu (season, Quran
+                        // category): no-op. It used to OPEN the
+                        // row on release, same as a click.
+                    }
                 }
                 ui.postDelayed(kind == 2 ? this::quranFlushDeferred
                         : this::flushDeferredUi, 80);
@@ -6266,10 +6687,10 @@ public class MainActivity extends Activity {
         if (screen != SCR_HOME) return;
         query = null;
         final long token = ++itemsToken;
-        pendingUserItemsToken = token;
         loadingPage = false;
         final int special = selSpecial;
         final boolean preserve = preserveNextBind;
+        if (!preserve) pendingUserItemsToken = token;
         preserveNextBind = false;
         final boolean restore = restoreItemsPending;
         restoreItemsPending = false;
@@ -6327,7 +6748,9 @@ public class MainActivity extends Activity {
         if (q.isEmpty()) { refreshItems(); return; }
         if (selSpecial != 0) { // search within favourites / continue
             final long token = ++itemsToken;
-            pendingUserItemsToken = token;
+            final boolean preserve = preserveNextBind;
+            preserveNextBind = false;
+            if (!preserve) pendingUserItemsToken = token;
             loadingPage = false;
             query = null;
             final int special = selSpecial;
@@ -6356,7 +6779,7 @@ public class MainActivity extends Activity {
                     shown.clear(); shown.addAll(result);
                     totalShown = result.size(); totalShownExact = true;
                 totalShownTab = tab; baseOffset = 0;
-                    bindItems(false, false);
+                    bindItems(preserve, false);
                     status.setText(result.size()
                             + " result(s) for “" + q + "”");
                 });
@@ -6370,8 +6793,12 @@ public class MainActivity extends Activity {
                 + (searchAllAccounts && !allMode
                         ? " · all accounts (clear search to restore)"
                         : "");
-        restoreOffset = 0;
-        preserveNextBind = false;
+        // Background publish (preserveNextBind) re-running the
+        // same search must keep the window/scroll the user is
+        // looking at; only a user search starts at the top.
+        // (User typing clears preserveNextBind in the watcher.)
+        if (preserveNextBind) restoreOffset = baseOffset;
+        else restoreOffset = 0;
         loadFirstPage("Searching…");
     }
 
@@ -6420,6 +6847,13 @@ public class MainActivity extends Activity {
                 : firstChild == null ? 0
                 : firstChild.getTop() - visibleList.getPaddingTop();
         boolean grid = isGrid();
+        // Focus transfer: hiding the focused list/grid drops
+        // focus to the first header button (Live tab), which
+        // then auto-selects itself. Remember and move focus
+        // to the newly visible surface at the same row.
+        boolean transferFocus = visibleList != active
+                && visibleList.hasFocus();
+        int transferSel = visibleList.getSelectedItemPosition();
         if (viewBtn != null) viewBtn.setText(viewLabel());
         if (gridBtn != null) gridBtn.setText(sizeColsLabel());
         int listVis = grid ? View.GONE : View.VISIBLE;
@@ -6474,6 +6908,16 @@ public class MainActivity extends Activity {
         }
         // Same-view background publish: notify keeps scroll/focus;
         // list<->grid switch restores the same first item.
+        if (transferFocus) {
+            // Selection on screen (D-pad position) carries
+            // over; wheel-browsed deep with selection off
+            // screen keeps the preserved scroll instead.
+            if (!shown.isEmpty() && transferSel >= first
+                    && transferSel <= lastVisible)
+                active.setSelection(Math.max(0, Math.min(
+                        transferSel, shown.size() - 1)));
+            active.requestFocus();
+        }
     }
 
     /** Poster grid for movies/series: poster + title, same paging data. */
@@ -6559,9 +7003,8 @@ public class MainActivity extends Activity {
                     guaranteedPress(h.cell, 0,
                             () -> h.current == null ? null : h.current.key(),
                             MainActivity.this::openItemByKey, MainActivity.this::itemMenuByKey);
-                    h.cell.setOnContextClickListener(v -> {
+                    Ui.contextClick(h.cell, () -> {
                         if (h.current != null) itemMenu(h.current);
-                        return true;
                     });
                 }
                 Item it = getItem(pos);
@@ -6901,11 +7344,10 @@ public class MainActivity extends Activity {
                                             && !c.id.startsWith("__"))
                                         catMenu(c);
                             });
-                    h.row.setOnContextClickListener(v -> {
+                    Ui.contextClick(h.row, () -> {
                         Cat c = h.current;
                         if (c != null && c.id != null
                                 && !c.id.startsWith("__")) catMenu(c);
-                        return true;
                     });
                 }
                 Cat c = getItem(pos);
@@ -7057,9 +7499,8 @@ public class MainActivity extends Activity {
                     guaranteedPress(h.row, 0,
                             () -> h.current == null ? null : h.current.key(),
                             MainActivity.this::openItemByKey, MainActivity.this::itemMenuByKey);
-                    h.row.setOnContextClickListener(v -> {
+                    Ui.contextClick(h.row, () -> {
                         if (h.current != null) itemMenu(h.current);
-                        return true;
                     });
                 }
                 Item it = getItem(pos);
@@ -7154,6 +7595,11 @@ public class MainActivity extends Activity {
 
     private void onItemClicked(int pos) {
       try {
+        if (staleOkPress()) {
+            Toast.makeText(this, "List changed \u2014 try again",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
         clearPressFlags();
         if (pos < 0 || pos >= shown.size()) {
             // Never a silent no-op press.
@@ -7648,11 +8094,10 @@ public class MainActivity extends Activity {
                                     return;
                                 }
                         });
-                row.setOnContextClickListener(v -> {
+                Ui.contextClick(row, () -> {
                     if (epos >= 0 && epos < shownEps.size())
                         episodeMenu(shownEps.get(epos), all,
                                 dialogRef[0], episodeList);
-                    return true;
                 });
                 return row;
             }
@@ -7675,6 +8120,7 @@ public class MainActivity extends Activity {
         Runnable[] bindEpisodes = bindEpisodesRef;
         final boolean[] firstBind = {true};
         bindEpisodes[0] = () -> {
+            pressGen++; // episode rows change meaning
             int sn = currentSeason[0];
             List<Item> list = dedupePage(bySeason.get(sn) == null
                     ? new ArrayList<>() : bySeason.get(sn));
@@ -7722,8 +8168,10 @@ public class MainActivity extends Activity {
             @Override public void onNothingSelected(
                     android.widget.AdapterView<?> p) { }
         });
-        episodeList.setOnItemClickListener((p, v, pos, id) ->
-                openEpisode(dialog, shownEps, all, pos));
+        episodeList.setOnItemClickListener((p, v, pos, id) -> {
+            if (!staleOkPress())
+                openEpisode(dialog, shownEps, all, pos);
+        });
         // Remote long-OK: same menu as long-press/right-click.
         episodeList.setOnItemLongClickListener((p, v, pos, id) -> {
             if (pos >= 0 && pos < shownEps.size())
@@ -7844,6 +8292,20 @@ public class MainActivity extends Activity {
                         ""), android.os.Build.VERSION.SDK_INT);
     }
 
+    /** Formats THIS item's server allows ("ts,m3u8"), from
+     *  the auth reply cached at catalogue refresh. */
+    private String allowedFormats(String acctId) {
+        if (acctId == null || acctId.isEmpty() || db == null)
+            return "";
+        String f = serverFormats.get(acctId);
+        if (f == null) {
+            String[] m = db.meta(acctId);
+            f = m.length > 2 && m[2] != null ? m[2] : "";
+            serverFormats.put(acctId, f);
+        }
+        return f;
+    }
+
     private String enginesSummary() {
         return "Live " + engineForKind(0, false)
                 + " \u00b7 Movies " + engineForKind(1, false)
@@ -7864,12 +8326,13 @@ public class MainActivity extends Activity {
     private String externalUrl(Item it) {
         String url = it.url != null && it.url.length() > 0 ? it.url
                 : new Api(accountFor(it)).streamUrl(it);
-        int lf = Learn.learnedFmt(store, it.key(),
-                store.setting("live_format", "TS only"),
-                it.kind == 0);
+        String allowed = allowedFormats(it.acctId);
+        int lf = Learn.initialFmt(store, it.key(), it.acctId,
+                url, store.setting("live_format", "Auto"),
+                it.kind == 0, allowed);
         return StartLogic.streamVariant(url,
-                store.setting("live_format", "TS only"),
-                lf >= 0 && lf <= 3 ? lf : 0, it.kind == 0);
+                store.setting("live_format", "Auto"),
+                lf, it.kind == 0, allowed);
     }
 
     /** Launch user-chosen / generic external player. Returns success. */
@@ -8382,6 +8845,7 @@ public class MainActivity extends Activity {
                     // Api reads file:// M3U accounts from local storage.
                     a.m3u = "file://" + dst.getAbsolutePath();
                     Account saved = store.upsertAccount(a);
+                    serverFormats.remove(saved.id);
                     ui.post(() -> useImported(saved));
                 } catch (Exception e) {
                     ui.post(() -> Toast.makeText(this,
@@ -8461,14 +8925,17 @@ public class MainActivity extends Activity {
                 for (Account o : store.accounts()) taken.add(o.name);
                 a.name = NameLogic.unique(g.id, taken);
             }
-            saved.add(store.upsertAccount(a));
+            Account sv = store.upsertAccount(a);
+            serverFormats.remove(sv.id); // imported server
+            saved.add(sv);
         }
         if (saved.size() == 1) { useImported(saved.get(0)); return; }
         String[] labels = new String[saved.size() + 1];
         labels[0] = "All accounts combined (" + saved.size() + " imported)";
         for (int i = 0; i < saved.size(); i++)
             labels[i + 1] = saved.get(i).name + "  ·  "
-                    + (saved.get(i).isM3u() ? "M3U" : saved.get(i).server);
+                    + (saved.get(i).isM3u() ? "M3U"
+                            : Servers.mask(saved.get(i).server));
         Ui.dialog(this)
                 .setTitle("Imported " + saved.size() + " accounts — open which?")
                 .setItems(labels, (d, w) -> {
@@ -8772,6 +9239,7 @@ public class MainActivity extends Activity {
             java.util.List<Account> list = parseAccounts(json);
             if (!list.isEmpty() && acct == null) {
                 acct = list.get(0); store.saveAccount(acct);
+                serverFormats.remove(acct.id);
             }
             extra = " Accounts in file: " + list.size() + ".";
         }
@@ -8797,7 +9265,7 @@ public class MainActivity extends Activity {
             "Buffer: " + StartLogic.bufferLabel(
                     store.setting("buffer_cushion_ms", ""),
                     Learn.learnedCushionMs(store, "", "")),
-            "Stream format (Live/Movies/Series): " + StartLogic.listTypeLabel(store.setting("live_format", "TS only")),
+            "Stream format (Live/Movies/Series): " + StartLogic.listTypeLabel(store.setting("live_format", "Auto")),
             "Preferred audio language: " + store.setting("audio_lang", "ar"),
             "Preferred subtitle language: " + store.setting("text_lang", "ar"),
             "Playback speed: starts 1.00x",
@@ -8933,7 +9401,7 @@ public class MainActivity extends Activity {
         });
         root.addView(list, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        root.setOnContextClickListener(v -> { handleBack(); return true; });
+        Ui.contextClick(root, this::handleBack);
         setContentView(root);
         // Cyclic D-pad in the settings menu grid: Down past the last
         // row wraps to the first row (same column), Up past the
@@ -9136,7 +9604,7 @@ public class MainActivity extends Activity {
         BugReport.note("error log shown");
         BugReport.markSeen(this);
         LinearLayout root = col();
-        root.setOnContextClickListener(v -> { handleBack(); return true; });
+        Ui.contextClick(root, this::handleBack);
         TextView title = Ui.text(this, "Error log", 28, Ui.TXT, true);
         root.addView(title);
         // Buttons row on top; full report shown directly below,
@@ -9493,9 +9961,18 @@ public class MainActivity extends Activity {
         final Account a = chosen;
         new Thread(() -> {
             String result = new Api(a).speedTest();
+            // Api result/error embeds the raw server address:
+            // mask it here, the only place it is shown.
+            for (String raw : new String[]{a.base(), a.server, a.m3u})
+                if (raw != null && raw.length() > 3)
+                    result = result.replace(raw, Servers.mask(raw));
+            for (String raw : new String[]{a.user, a.pass})
+                if (raw != null && raw.length() > 2)
+                    result = result.replace(raw, "***");
+            final String shownResult = result;
             ui.post(() -> Ui.dialog(this)
                     .setTitle("Speed test — " + a.name)
-                    .setMessage(result)
+                    .setMessage(shownResult)
                     .setPositiveButton("OK", (d, w) -> settingsDialog()).show());
         }, "speed-test").start();
     }
@@ -9522,7 +9999,7 @@ public class MainActivity extends Activity {
 
     /** Settings List type: same labels as the player menu
      *  (TS / HLS (M3U) / MPEG / ... first); raw stored values
-     *  ("TS only") were shown here, a different name for the
+     *  ("Auto") were shown here, a different name for the
      *  same setting on the duplicate surface. */
     /** Same buffer size as the player top bar (duplicate
      *  surface, same setting): Auto learned or fixed ahead. */
@@ -9886,7 +10363,7 @@ public class MainActivity extends Activity {
         if (previewBox != null) previewBox.setVisibility(View.GONE);
         if (previewMute != null) previewMute.setVisibility(View.GONE);
         LinearLayout root = col();
-        root.setOnContextClickListener(v -> { handleBack(); return true; });
+        Ui.contextClick(root, this::handleBack);
         final int idCatSearch = View.generateViewId();
         final int idSearch = View.generateViewId();
         final int idCatList = View.generateViewId();
@@ -10155,7 +10632,9 @@ public class MainActivity extends Activity {
                     android.widget.AbsListView v, int st) {
                 quranScrollState = st;
                 if (st == SCROLL_STATE_IDLE) {
-                    if (v != quranCatList) syncSelectionToVisible(v);
+                    // Wheel only looks: never sync selection.
+                    if (v != quranCatList && !wheelSettling())
+                        syncSelectionToVisible(v);
                     quranFlushDeferred();
                 }
             }
@@ -10168,7 +10647,7 @@ public class MainActivity extends Activity {
         quranGrid.setOnScrollListener(quranScroll);
         quranCatSearch.addTextChangedListener(new TextWatcher() {
             @Override public void afterTextChanged(Editable e) {
-                quranBindCats();
+                pressGen++; quranBindCats();
             }
             @Override public void beforeTextChanged(CharSequence a,
                     int b, int c, int d) { }
@@ -10178,6 +10657,7 @@ public class MainActivity extends Activity {
         quranSearch.addTextChangedListener(new TextWatcher() {
             @Override public void afterTextChanged(Editable e) {
                 if (quranSuppressSearch) return;
+                pressGen++;
                 final long g = ++quranSearchGen;
                 ui.postDelayed(() -> {
                     if (g == quranSearchGen && screen == SCR_QURAN) {
@@ -10192,6 +10672,7 @@ public class MainActivity extends Activity {
                     int c, int d) { }
         });
         quranCatList.setOnItemClickListener((p, v, pos, id) -> {
+            if (staleOkPress()) return;
             quranCatInputAt = System.currentTimeMillis();
             quranSelectCat(pos);
         });
@@ -10691,6 +11172,7 @@ public class MainActivity extends Activity {
         int kind = Integer.parseInt(c[1]);
         if (quranLevel == QLV_LIST && kind == quranCatKind
                 && c[2].equals(quranCatValue)) return;
+        pressGen++;
         quranCatKind = kind;
         quranCatValue = c[2];
         quranCatLabel = c[0];
@@ -11108,6 +11590,13 @@ public class MainActivity extends Activity {
             return;
         }
         boolean grid = quranIsGrid() && quranLevel == QLV_LIST;
+        android.widget.AbsListView qVisible =
+                quranGrid.getVisibility() == View.VISIBLE
+                        ? quranGrid : quranItemList;
+        android.widget.AbsListView qActive =
+                grid ? quranGrid : quranItemList;
+        boolean qTransfer = qVisible != qActive && qVisible.hasFocus();
+        int qTransferSel = qVisible.getSelectedItemPosition();
         int targetId = grid ? quranGrid.getId() : quranItemList.getId();
         if (quranSearch != null) quranSearch.setNextFocusDownId(targetId);
         if (quranCatList != null) quranCatList.setNextFocusRightId(targetId);
@@ -11141,6 +11630,16 @@ public class MainActivity extends Activity {
         if (resetScroll && !quranRows.isEmpty()) {
             quranItemList.setSelectionFromTop(0, 0);
             quranGrid.setSelection(0);
+        }
+        if (qTransfer) {
+            if (!quranRows.isEmpty() && !resetScroll
+                    && qTransferSel >= qVisible
+                            .getFirstVisiblePosition()
+                    && qTransferSel <= qVisible
+                            .getLastVisiblePosition())
+                qActive.setSelection(Math.max(0, Math.min(
+                        qTransferSel, quranRows.size() - 1)));
+            qActive.requestFocus();
         }
     }
 
@@ -11259,16 +11758,16 @@ public class MainActivity extends Activity {
                         }
                     }
                 });
-        row.setOnContextClickListener(v -> {
+        Ui.contextClick(row, () -> {
             if (rowPos >= 0 && rowPos < quranRows.size())
                 quranRowMenu(quranRows.get(rowPos));
-            return true;
         });
         return row;
     }
 
     // ---- actions ----
     private void quranRowClicked(int pos) {
+        if (staleOkPress()) return;
         clearPressFlags();
         quranSearchGen++; // pending search/API rebuild must not land after open
         if (pos < 0 || pos >= quranRows.size()) {

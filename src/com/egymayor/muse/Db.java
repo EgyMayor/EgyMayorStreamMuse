@@ -33,22 +33,57 @@ final class Db extends SQLiteOpenHelper {
     // Rows store a 1-2 char code instead; the mapping lives in kv
     // (acct_code_<realId>=code) and translation happens only inside
     // this class, so Item.key()/history/favourites keep the real id.
-    private final java.util.Map<String, String> codeByAcct = new java.util.concurrent.ConcurrentHashMap<>();
-    private final java.util.Map<String, String> acctByCode = new java.util.concurrent.ConcurrentHashMap<>();
-    private volatile boolean codesLoaded;
+    // STATIC maps + lock: several Db instances live at
+    // once (Main catalogue, Player formats, Receivers).
+    // Per-instance maps let two instances assign the same
+    // code to different accounts (or overwrite each
+    // other's kv row), merging two catalogues under one
+    // code. One process, one mapping.
+    private static final Object CODE_LOCK = new Object();
+    private static final java.util.Map<String, String>
+            codeByAcct = new java.util.concurrent
+                    .ConcurrentHashMap<>();
+    private static final java.util.Map<String, String>
+            acctByCode = new java.util.concurrent
+                    .ConcurrentHashMap<>();
+    private static volatile boolean codesLoaded;
 
-    private synchronized void loadCodes(SQLiteDatabase db) {
+    private void loadCodes(SQLiteDatabase db) {
         if (codesLoaded) return;
-        codesLoaded = true;
-        try (Cursor c = db.rawQuery(
-                "SELECT k,v FROM kv WHERE k LIKE 'acct_code_%'", null)) {
-            while (c.moveToNext()) {
-                String real = c.getString(0).substring("acct_code_".length());
-                String code = c.getString(1);
-                codeByAcct.put(real, code);
-                acctByCode.put(code, real);
+        synchronized (CODE_LOCK) {
+            if (codesLoaded) return;
+            java.util.Map<String, String> byAcct =
+                    new java.util.HashMap<>();
+            java.util.Map<String, String> byCode =
+                    new java.util.HashMap<>();
+            try {
+                // Read-only (acctFor path; kv is created in
+                // ensureSchema/onOpen): a write here would
+                // block/fail behind a Writer transaction.
+                try (Cursor c = db.rawQuery(
+                        "SELECT k,v FROM kv"
+                        + " WHERE k LIKE 'acct_code_%'", null)) {
+                    while (c.moveToNext()) {
+                        String real = c.getString(0).substring(
+                                "acct_code_".length());
+                        String code = c.getString(1);
+                        if (code == null || code.isEmpty())
+                            continue;
+                        byAcct.put(real, code);
+                        byCode.put(code, real);
+                    }
+                }
+            } catch (Exception e) {
+                // Loaded flag stays DOWN: the old code set it
+                // before the query, so one transient failure
+                // left empty maps "loaded" for the process
+                // and assignCode reissued live codes.
+                return;
             }
-        } catch (Exception ignored) { }
+            codeByAcct.putAll(byAcct);
+            acctByCode.putAll(byCode);
+            codesLoaded = true; // only after success
+        }
     }
 
     /** Code for a real account id, assigning+persisting one if new. */
@@ -63,21 +98,28 @@ final class Db extends SQLiteOpenHelper {
         return assignCode(getWritableDatabase(), acctId);
     }
 
-    private synchronized String assignCode(SQLiteDatabase db, String acctId) {
-        loadCodes(db);
-        String code = codeByAcct.get(acctId);
-        if (code != null) return code;
-        int n = codeByAcct.size() + 1;
-        do { code = Integer.toString(n++, 36); }
-        while (acctByCode.containsKey(code));
-        codeByAcct.put(acctId, code);
-        acctByCode.put(code, acctId);
-        try {
-            db.execSQL("CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY,v TEXT)");
-            db.execSQL("INSERT OR REPLACE INTO kv(k,v) VALUES(?,?)",
-                    new String[]{"acct_code_" + acctId, code});
-        } catch (Exception ignored) { }
-        return code;
+    private String assignCode(SQLiteDatabase db, String acctId) {
+        synchronized (CODE_LOCK) {
+            loadCodes(db); // reentrant on CODE_LOCK
+            String code = codeByAcct.get(acctId);
+            if (code != null) return code;
+            int n = codeByAcct.size() + 1;
+            do { code = Integer.toString(n++, 36); }
+            while (acctByCode.containsKey(code));
+            try {
+                db.execSQL("CREATE TABLE IF NOT EXISTS kv"
+                        + "(k TEXT PRIMARY KEY,v TEXT)");
+                db.execSQL("INSERT OR REPLACE INTO kv(k,v)"
+                        + " VALUES(?,?)",
+                        new String[]{"acct_code_" + acctId, code});
+            } catch (Exception ignored) {
+                // Session maps below still keep this process
+                // consistent; next launch reassigns.
+            }
+            codeByAcct.put(acctId, code);
+            acctByCode.put(code, acctId);
+            return code;
+        }
     }
 
     /** Real id for a stored code (unknown code passes through: a row
@@ -101,11 +143,9 @@ final class Db extends SQLiteOpenHelper {
     private java.util.List<String> translateArgs(java.util.List<String> args) {
         if (!codesLoaded) loadCodes(getReadableDatabase());
         java.util.List<String> out = new ArrayList<>(args.size());
-        synchronized (this) {
-            for (String a : args) {
-                String code = codeByAcct.get(a);
-                out.add(code == null ? a : code);
-            }
+        for (String a : args) {
+            String code = codeByAcct.get(a);
+            out.add(code == null ? a : code);
         }
         return out;
     }
@@ -185,7 +225,8 @@ final class Db extends SQLiteOpenHelper {
                 + "PRIMARY KEY(acctId,kind,seq,id)) WITHOUT ROWID");
         db.execSQL("CREATE TABLE cats(acctId TEXT,kind INT,id TEXT,name TEXT,count INT,seq INT,parent TEXT)");
         db.execSQL("CREATE TABLE meta(acctId TEXT PRIMARY KEY,expiry TEXT,"
-                + "connections TEXT,updatedAt INT DEFAULT 0)");
+                + "connections TEXT,updatedAt INT DEFAULT 0,"
+                + "formats TEXT DEFAULT '')");
         createIndexes(db);
         createStaging(db);
     }
@@ -268,7 +309,13 @@ final class Db extends SQLiteOpenHelper {
                     + "parent TEXT)");
             db.execSQL("CREATE TABLE IF NOT EXISTS meta"
                     + "(acctId TEXT PRIMARY KEY,expiry TEXT,"
-                    + "connections TEXT,updatedAt INT DEFAULT 0)");
+                    + "connections TEXT,updatedAt INT DEFAULT 0,"
+                    + "formats TEXT DEFAULT '')");
+            // Existing installs: server formats column.
+            if (!hasCols(db, "meta", "formats"))
+                try { db.execSQL("ALTER TABLE meta ADD COLUMN"
+                        + " formats TEXT DEFAULT ''"); }
+                catch (Exception ignored) { }
             boolean items = tableExists(db, "items");
             boolean itemsNew = tableExists(db, "items_new");
             boolean itemsOk = items && hasCols(db, "items",
@@ -380,6 +427,38 @@ final class Db extends SQLiteOpenHelper {
             db.execSQL("INSERT OR REPLACE INTO kv(k,v)"
                     + " VALUES('poster_fix_097','1')");
         }
+        // One-time formats fix: stored server formats were
+        // never cleared on successful-but-empty auth, and
+        // the 6h freshness TTL would keep the live stage
+        // (the only auth) skipped, so stale formats would
+        // survive the fix for hours. Invalidate account
+        // freshness + LIVE stage stamps only: auth re-runs
+        // once in background, movies/series stamps keep
+        // their TTL. Transactional so two Db instances
+        // opening together cannot re-invalidate a stamp
+        // written after the first invalidation.
+        try {
+            db.beginTransaction();
+            try {
+                boolean formatsFixed = false;
+                try (Cursor c = db.rawQuery(
+                        "SELECT v FROM kv"
+                        + " WHERE k='formats_auth_clear_1'",
+                        null)) {
+                    formatsFixed = c.moveToFirst();
+                }
+                if (!formatsFixed) {
+                    try { db.execSQL(
+                            "UPDATE meta SET updatedAt=0"); }
+                    catch (Exception ignored) { }
+                    db.execSQL("DELETE FROM kv"
+                            + " WHERE k LIKE 'stage_%_0'");
+                    db.execSQL("INSERT OR REPLACE INTO kv(k,v)"
+                            + " VALUES('formats_auth_clear_1','1')");
+                }
+                db.setTransactionSuccessful();
+            } finally { db.endTransaction(); }
+        } catch (Exception ignored) { }
         // Sub-categories migration: parent column on cats + staging.
         for (String tbl : new String[]{"cats", "cats_stage"}) {
             boolean hasParent = false;
@@ -655,6 +734,26 @@ final class Db extends SQLiteOpenHelper {
         private int seq;
         private boolean closed;
         String expiry = "", connections = "";
+        // null = no successful auth this stage (movies/
+        // series/M3U stage, or auth failed while streams
+        // loaded): commit must NOT touch stored formats.
+        // Non-null, empty included = successful auth said
+        // so: commit overwrites, clearing stale formats.
+        String formats = null;
+        // Compiled once, reused every flush (was: two
+        // compiles per 1000 rows, never closed).
+        private SQLiteStatement insCat, insItem;
+
+        private void closeStatements() {
+            if (insCat != null) {
+                try { insCat.close(); } catch (Exception ignored) { }
+                insCat = null;
+            }
+            if (insItem != null) {
+                try { insItem.close(); } catch (Exception ignored) { }
+                insItem = null;
+            }
+        }
 
         Writer(String acctId, int kind) {
             this.acctId = codeFor(acctId); // stored short, see codes
@@ -693,8 +792,14 @@ final class Db extends SQLiteOpenHelper {
             if (catBatch.size() + itemBatch.size() >= 1000) flush();
         }
 
-        @Override public void meta(String expiry, String connections) {
-            this.expiry = expiry; this.connections = connections;
+        @Override public synchronized void meta(String expiry,
+                String connections, String formats) {
+            this.expiry = expiry == null ? "" : expiry;
+            this.connections = connections == null ? "" : connections;
+            // Successful auth (Api contract): authoritative
+            // even when empty/null.
+            this.formats = StartLogic.formatsAfterAuth(
+                    "", formats, true);
         }
 
         /** Flush buffered rows to staging in one short transaction. */
@@ -705,7 +810,7 @@ final class Db extends SQLiteOpenHelper {
             synchronized (WRITE_LOCK) {
                 db.beginTransaction();
                 try {
-                    SQLiteStatement insCat = db.compileStatement(
+                    if (insCat == null) insCat = db.compileStatement(
                             "INSERT INTO cats_stage(acctId,kind,id,name,count,seq,parent)"
                             + " VALUES(?,?,?,?,?,?,?)");
                     for (Object[] r : catBatch) {
@@ -720,7 +825,7 @@ final class Db extends SQLiteOpenHelper {
                         insCat.bindString(7, c.parent == null ? "" : c.parent);
                         insCat.executeInsert();
                     }
-                    SQLiteStatement insItem = db.compileStatement(
+                    if (insItem == null) insItem = db.compileStatement(
                             "INSERT INTO items_stage(acctId,kind,id,name,img,cat,ext,url,"
                             + "archive,rating,nameNorm,seq)"
                             + " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
@@ -746,6 +851,7 @@ final class Db extends SQLiteOpenHelper {
                     db.setTransactionSuccessful();
                 } catch (RuntimeException e) {
                     closed = true;
+                    closeStatements();
                     catBatch.clear(); itemBatch.clear();
                     throw e;
                 } finally {
@@ -789,6 +895,7 @@ final class Db extends SQLiteOpenHelper {
                     SQLiteStatement upd = db.compileStatement(
                             "UPDATE cats SET count=? WHERE acctId=?"
                             + " AND kind=? AND id=?");
+                    try {
                     for (java.util.Map.Entry<String, Integer> e
                             : catCounts.entrySet()) {
                         int bar = e.getKey().indexOf('|');
@@ -799,6 +906,10 @@ final class Db extends SQLiteOpenHelper {
                                 e.getKey().substring(0, bar)));
                         upd.bindString(4, e.getKey().substring(bar + 1));
                         upd.executeUpdateDelete();
+                    }
+                    } finally {
+                        try { upd.close(); }
+                        catch (Exception ignored) { }
                     }
                     // Never wipe known expiry/connections with an
                     // empty auth result (auth may fail while streams
@@ -814,9 +925,19 @@ final class Db extends SQLiteOpenHelper {
                         db.execSQL("UPDATE meta SET connections=?"
                                 + " WHERE acctId=?",
                                 new String[]{connections, acctId});
+                    // Successful auth overwrites formats even
+                    // when empty (stale ts/m3u8 must clear);
+                    // formats==null (no/failed auth) leaves
+                    // stored formats untouched.
+                    if (formats != null)
+                        try { db.execSQL("UPDATE meta SET formats=?"
+                                + " WHERE acctId=?",
+                                new String[]{formats, acctId}); }
+                        catch (Exception ignored) { }
                     db.setTransactionSuccessful();
                 } finally {
                     db.endTransaction();
+                    closeStatements();
                 }
             }
             invalidateTotals();
@@ -825,6 +946,7 @@ final class Db extends SQLiteOpenHelper {
 
         synchronized void rollback() {
             closed = true;
+            closeStatements();
             catBatch.clear(); itemBatch.clear();
             try {
                 synchronized (WRITE_LOCK) { deleteStagingLocked(); }
@@ -834,22 +956,35 @@ final class Db extends SQLiteOpenHelper {
     }
 
     void deleteAccount(String realAcctId) {
-        invalidateTotals();
         String acctId = codeFor(realAcctId);
         synchronized (WRITE_LOCK) {
             SQLiteDatabase db = getWritableDatabase();
-            db.delete("items", "acctId=?", new String[]{acctId});
-            db.delete("cats", "acctId=?", new String[]{acctId});
-            db.delete("items_stage", "acctId=?", new String[]{acctId});
-            db.delete("cats_stage", "acctId=?", new String[]{acctId});
-            db.delete("meta", "acctId=?", new String[]{acctId});
+            // One transaction: a crash/error mid-delete used
+            // to leave items gone but cats/meta/stage stamps
+            // behind (ghost categories, fresh-but-empty
+            // account). All or nothing.
+            db.beginTransaction();
             try {
+                db.delete("items", "acctId=?", new String[]{acctId});
+                db.delete("cats", "acctId=?", new String[]{acctId});
+                db.delete("items_stage", "acctId=?",
+                        new String[]{acctId});
+                db.delete("cats_stage", "acctId=?",
+                        new String[]{acctId});
+                db.delete("meta", "acctId=?", new String[]{acctId});
                 db.execSQL("CREATE TABLE IF NOT EXISTS kv"
                         + "(k TEXT PRIMARY KEY,v TEXT)");
                 db.delete("kv", "k LIKE ?",
                         new String[]{"stage_" + realAcctId + "_%"});
-            } catch (Exception ignored) { }
+                db.setTransactionSuccessful();
+            } finally {
+                db.endTransaction();
+            }
         }
+        // Invalidate AFTER the delete commits: invalidating
+        // before let a concurrent totals() re-cache the
+        // pre-delete counts and keep serving them.
+        invalidateTotals();
         reclaim(getWritableDatabase()); // outside WRITE_LOCK
     }
 
@@ -885,8 +1020,9 @@ final class Db extends SQLiteOpenHelper {
         synchronized (WRITE_LOCK) {
             SQLiteDatabase db = getWritableDatabase();
             db.beginTransaction();
+            SQLiteStatement ins = null;
             try {
-                SQLiteStatement ins = db.compileStatement(
+                ins = db.compileStatement(
                         "INSERT INTO items(" + ITEM_COLS + ")"
                         + " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
                 int seq = 0;
@@ -910,6 +1046,9 @@ final class Db extends SQLiteOpenHelper {
                 }
                 db.setTransactionSuccessful();
             } finally {
+                if (ins != null)
+                    try { ins.close(); }
+                    catch (Exception ignored) { }
                 db.endTransaction();
             }
         }
@@ -1015,13 +1154,26 @@ final class Db extends SQLiteOpenHelper {
         return out;
     }
 
+    /** {expiry, connections, serverFormatsCsv}. */
     String[] meta(String acctId) {
         try (Cursor c = getReadableDatabase().rawQuery(
-                "SELECT expiry,connections FROM meta WHERE acctId=?",
+                "SELECT expiry,connections,formats FROM meta"
+                + " WHERE acctId=?",
                 new String[]{codeFor(acctId)})) {
-            if (c.moveToFirst()) return new String[]{c.getString(0), c.getString(1)};
+            if (c.moveToFirst()) return new String[]{
+                    c.getString(0) == null ? "" : c.getString(0),
+                    c.getString(1) == null ? "" : c.getString(1),
+                    c.getString(2) == null ? "" : c.getString(2)};
+        } catch (Exception ignored) {
+            // Pre-formats DB shape: expiry/connections only.
+            try (Cursor c = getReadableDatabase().rawQuery(
+                    "SELECT expiry,connections FROM meta WHERE acctId=?",
+                    new String[]{codeFor(acctId)})) {
+                if (c.moveToFirst()) return new String[]{
+                        c.getString(0), c.getString(1), ""};
+            } catch (Exception ignored2) { }
         }
-        return new String[]{"", ""};
+        return new String[]{"", "", ""};
     }
 
     List<Cat> cats(List<String> acctIds, int kind, boolean prefixNames,

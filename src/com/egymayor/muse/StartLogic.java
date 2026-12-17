@@ -339,25 +339,45 @@ final class StartLogic {
      *  (Media3 played it) must not start Built-in VOD --
      *  original first, stream forms are rescue retries. */
     static boolean builtInVodFormAllowed(String format, int fmt) {
-        String ext = formExt(format, fmt, false);
+        return builtInVodFormAllowed(format, fmt, "");
+    }
+
+    static boolean builtInVodFormAllowed(String format, int fmt,
+            String allowed) {
+        String ext = formExt(format, fmt, false, allowed);
         return ext.isEmpty() || ".m3u8".equals(ext);
     }
 
-    /** Next Built-in VOD rescue form, list-type order, ALL
-     *  forms: progressive TS is the platform player's home
-     *  container (live TS plays on Ahmed's box, and TS is
-     *  where AAC-LATM audio belongs), so skipping TS/MPEG
-     *  (v0.9.102) removed rescue forms Built-in can parse
-     *  when the panel serves them. Identical URLs skipped. */
+    /** Next Built-in VOD rescue form: original container
+     *  and HLS only, same set builtInVodFormAllowed lets
+     *  start. Invented .ts/.mpeg movie forms are not
+     *  served as TS by panels (Built-in movie TS -38,
+     *  Ahmed video 2026-12-17), and the start guard reset
+     *  a TS rescue pick back to the original, so the
+     *  ladder looped the dead original and never reached
+     *  HLS. Live TS is different: panels serve it. An
+     *  original .ts container still starts as given;
+     *  its rescue is HLS. Media3 keeps TS/MPEG rescue. */
     static int nextBuiltInVodFmt(String url, String format,
             int currentFmt, boolean[] tried) {
+        return nextBuiltInVodFmt(url, format, currentFmt, tried, "");
+    }
+
+    static int nextBuiltInVodFmt(String url, String format,
+            int currentFmt, boolean[] tried, String allowed) {
         if (tried == null || tried.length < 4) return -1;
         if (currentFmt >= 0 && currentFmt < 4)
             tried[currentFmt] = true;
-        String cur = streamVariant(url, format, currentFmt, false);
+        String cur = streamVariant(url, format, currentFmt, false,
+                allowed);
         for (int k = 0; k < 4; k++) {
+            String ext = formExt(format, k, false, allowed);
+            if (!ext.isEmpty() && !".m3u8".equals(ext)) {
+                tried[k] = true; // TS/MPEG: never Built-in VOD
+                continue;
+            }
             if (!tried[k]
-                    && !streamVariant(url, format, k, false)
+                    && !streamVariant(url, format, k, false, allowed)
                             .equals(cur))
                 return k;
             tried[k] = true;
@@ -373,12 +393,18 @@ final class StartLogic {
      *  stuck). TS/HLS/bare are the forms Built-in parses. */
     static int nextBuiltInLiveFmt(String url, String format,
             int currentFmt, boolean[] tried) {
+        return nextBuiltInLiveFmt(url, format, currentFmt, tried, "");
+    }
+
+    static int nextBuiltInLiveFmt(String url, String format,
+            int currentFmt, boolean[] tried, String allowed) {
         if (tried == null || tried.length < 4) return -1;
         if (currentFmt >= 0 && currentFmt < 4)
             tried[currentFmt] = true;
-        String cur = streamVariant(url, format, currentFmt, true);
+        String cur = streamVariant(url, format, currentFmt, true,
+                allowed);
         for (int k = 0; k < 4; k++) {
-            String v = streamVariant(url, format, k, true);
+            String v = streamVariant(url, format, k, true, allowed);
             String base = v;
             int q = base.indexOf('?');
             if (q >= 0) base = base.substring(0, q);
@@ -397,16 +423,25 @@ final class StartLogic {
      *  (same TS bytes), start on the TS form instead.
      *  Media3 keeps the picked MPEG form. */
     static int builtInLiveFmt(String url, String format, int fmt) {
-        String v = streamVariant(url, format, fmt, true);
+        return builtInLiveFmt(url, format, fmt, "");
+    }
+
+    static int builtInLiveFmt(String url, String format, int fmt,
+            String allowed) {
+        String v = streamVariant(url, format, fmt, true, allowed);
         String base = v;
         int q = base.indexOf('?');
         if (q >= 0) base = base.substring(0, q);
         String low = base.toLowerCase(java.util.Locale.US);
         if (!low.endsWith(".mpeg") && !low.endsWith(".mpg"))
             return fmt;
-        String[] exts = liveFormExts(format, true);
+        String[] exts = liveFormExts(format, true, allowed);
         for (int i = 0; i < exts.length; i++)
             if (".ts".equals(exts[i])) return i;
+        // Server does not allow TS either: first allowed form
+        // that is not the MPEG label, else stay.
+        for (int i = 0; i < exts.length; i++)
+            if (!".mpeg".equals(exts[i])) return i;
         return fmt;
     }
 
@@ -475,10 +510,17 @@ final class StartLogic {
      *  by segment in place, live/catch-up/Quran never. */
     static boolean seekNeedsOriginalContainer(boolean formLive,
             boolean quran, String url, String format, int fmt) {
+        return seekNeedsOriginalContainer(formLive, quran, url,
+                format, fmt, "");
+    }
+
+    static boolean seekNeedsOriginalContainer(boolean formLive,
+            boolean quran, String url, String format, int fmt,
+            String allowed) {
         if (formLive || quran || url == null || fmt == 0)
             return false;
-        String cur = streamVariant(url, format, fmt, false);
-        String orig = streamVariant(url, format, 0, false);
+        String cur = streamVariant(url, format, fmt, false, allowed);
+        String orig = streamVariant(url, format, 0, false, allowed);
         if (cur.equals(orig)) return false;
         return isStreamFormUrl(cur) && !isStreamFormUrl(orig);
     }
@@ -800,17 +842,73 @@ final class StartLogic {
         return Math.max(0, storedAutoMs);
     }
 
-    /** EAC3 passthrough claimed only when direct playback is
-     *  verified. HDMI advertisement alone lied: TV reported
-     *  EAC3, sink opened the encoded track, 4K EAC3 played
-     *  silent (Ahmed 2026-12-17) and the PCM tap cannot see
-     *  encoded silence. API 29+ AudioManager direct-playback
-     *  support is the proof; below that EAC3 decodes to PCM
-     *  stereo (FFmpeg), which always sounds. AC3/DTS keep
-     *  the HDMI claim (proven on his box). */
+    /** Encoded passthrough (AC3/EAC3/DTS/DTS-HD) claimed
+     *  only when direct playback is verified. HDMI
+     *  advertisement alone lied: TV reported EAC3, sink
+     *  opened the encoded track, 4K EAC3 played silent
+     *  (Ahmed 2026-12-17) and the PCM tap cannot see
+     *  encoded silence. The same lie is possible for
+     *  AC3/DTS, so they get the same gate, not the bare
+     *  HDMI claim. API 33+ AudioManager
+     *  getDirectPlaybackSupport is the proof (the method
+     *  arrived in API 33, not 29: guarding at 29 threw
+     *  NoSuchMethodError on API 29-32 boxes, killed the
+     *  audio sink build, and the movie fell to the plain
+     *  player with "audio codec unsupported", Ahmed
+     *  2026-12-17); below that, or unverified, the codec
+     *  decodes to PCM stereo (FFmpeg), which sounds. */
+    static boolean passthroughClaimed(boolean deviceReports,
+            int sdkInt, int directSupport) {
+        return deviceReports && sdkInt >= 33 && directSupport != 0;
+    }
+
     static boolean eac3PassthroughClaimed(boolean deviceReports,
             int sdkInt, int directSupport) {
-        return deviceReports && sdkInt >= 29 && directSupport != 0;
+        return passthroughClaimed(deviceReports, sdkInt,
+                directSupport);
+    }
+
+    /** View.setOnContextClickListener arrived in API 23;
+     *  minSdk is 21, so Ui.contextClick must not touch it
+     *  on Android 5.0/5.1 (NoSuchMethodError on screen
+     *  build). Right-click-as-Back simply does not exist
+     *  there; Back key / long-press paths still work. */
+    static boolean contextClickSupported(int sdkInt) {
+        return sdkInt >= 23;
+    }
+
+    /** Server formats to store after an auth attempt.
+     *  Successful auth is authoritative even when empty
+     *  (panel dropped ts / now rtmp-only: stale formats
+     *  must clear, not keep inventing forms). A failed
+     *  auth proves nothing: stored formats stay. Db
+     *  encodes "no successful auth" as a null Writer
+     *  field and only overwrites on meta(); Api only
+     *  calls meta() after a parsed user_info. */
+    static String formatsAfterAuth(String stored,
+            String authFormats, boolean authSucceeded) {
+        if (!authSucceeded)
+            return stored == null ? "" : stored;
+        return normalizeServerFormats(authFormats);
+    }
+
+    /** May a successful play teach the SERVER-address
+     *  format memory? That memory is byte-format truth
+     *  (sniffed response), shared by every channel on the
+     *  address. Built-in cannot sniff: its winning form
+     *  is only an address the panel answered, and panels
+     *  serve TS bytes on a .m3u8 address -- generalising
+     *  it poisoned Auto for the whole server. Built-in
+     *  success learns the ITEM only. Media3 success may
+     *  fill an empty server memory, but never overwrite
+     *  a different sniffed byte format. */
+    static boolean learnServerFmtOnSuccess(String engine,
+            String existingExt, String winningExt) {
+        if (!"Media3".equals(engine)) return false;
+        if (winningExt == null || winningExt.isEmpty())
+            return false;
+        return existingExt == null || existingExt.isEmpty()
+                || existingExt.equals(winningExt);
     }
 
     /** Series press (Ahmed 2026-12-16): play the last episode
@@ -1364,18 +1462,18 @@ final class StartLogic {
     /** All list types Ahmed can pick, in drop-list order.
      *  Labels are what he reads; values are stored. */
     static final String[] LIVE_FORMAT_LABELS = {
-            "TS", "HLS (M3U)", "MPEG",
+            "Auto", "TS", "HLS (M3U)", "MPEG",
             "TS first", "HLS first", "MPEG first"};
     static final String[] LIVE_FORMAT_VALUES = {
-            "TS only", "HLS only", "MPEG only",
+            "Auto", "TS only", "HLS only", "MPEG only",
             "TS first", "HLS first", "MPEG first"};
 
-    /** Stored value -> label he reads. Unknown = TS. */
+    /** Stored value -> label he reads. Unknown = Auto. */
     static String listTypeLabel(String liveFormat) {
         for (int i = 0; i < LIVE_FORMAT_VALUES.length; i++)
             if (LIVE_FORMAT_VALUES[i].equals(liveFormat))
                 return LIVE_FORMAT_LABELS[i];
-        return "TS";
+        return "Auto";
     }
 
     /** Form order for a list type. Live: preferred form
@@ -1395,7 +1493,76 @@ final class StartLogic {
      *  are the proven-bad-form rescue order (nextRescueFmt).
      *  A learned form that actually played still starts
      *  first for that item (Learn.learnedFmt). */
+    /** Server-reported output formats (Xtream auth
+     *  user_info.allowed_output_formats, e.g. ["m3u8","ts"]),
+     *  normalised to a canonical csv ("ts,m3u8"). This is
+     *  the ONLY list-type info the server gives: there is
+     *  no per-channel form field (live rows carry no
+     *  container_extension; movies/series do). Unknown /
+     *  unusable (rtmp only, M3U, auth never ran) = "",
+     *  which keeps the old invented-form order exactly. */
+    static String normalizeServerFormats(String raw) {
+        if (raw == null) return "";
+        String low = raw.toLowerCase(java.util.Locale.US);
+        boolean ts = false, hls = false, mpeg = false;
+        for (String t : low.split("[^a-z0-9]+")) {
+            if (t.equals("ts")) ts = true;
+            else if (t.equals("m3u8") || t.equals("hls")) hls = true;
+            else if (t.equals("mpeg") || t.equals("mpg")) mpeg = true;
+        }
+        StringBuilder sb = new StringBuilder();
+        if (ts) sb.append("ts");
+        if (hls) { if (sb.length() > 0) sb.append(','); sb.append("m3u8"); }
+        if (mpeg) { if (sb.length() > 0) sb.append(','); sb.append("mpeg"); }
+        return sb.toString();
+    }
+
+    /** "TS, HLS" for Stream info; "" when server said nothing. */
+    static String serverFormatsLabel(String allowed) {
+        String n = normalizeServerFormats(allowed);
+        if (n.isEmpty()) return "";
+        return n.replace("m3u8", "HLS").replace("mpeg", "MPEG")
+                .replace("ts", "TS").replace(",", ", ");
+    }
+
+    private static boolean serverAllows(String allowed, String ext) {
+        String n = normalizeServerFormats(allowed);
+        if (n.isEmpty()) return true; // unknown: old order
+        if (ext.isEmpty()) return false; // live bare: not a format
+        return ("," + n + ",").contains("," + ext.substring(1) + ",");
+    }
+
     private static String[] liveFormExts(String liveFormat,
+            boolean live) {
+        return liveFormExts(liveFormat, live, "");
+    }
+
+    /** Form order filtered by what THIS server says it
+     *  serves. Picked list type still orders the forms, but
+     *  a form the panel does not allow is never invented:
+     *  MPEG on a ts/m3u8 panel burned a retry on bytes the
+     *  panel answers -38/malformed to (and hangs Built-in),
+     *  TS on an HLS-only panel likewise. Live bare (no ext)
+     *  is dropped when formats are known: it is the same
+     *  default stream again, not a new attempt. Movies/
+     *  series keep "" (original container_extension the
+     *  server gave per item) always; only rescue forms
+     *  are filtered. Both players + preview share this. */
+    private static String[] liveFormExts(String liveFormat,
+            boolean live, String allowed) {
+        String[] base = liveFormExtsBase(liveFormat, live);
+        if (normalizeServerFormats(allowed).isEmpty()) return base;
+        java.util.ArrayList<String> out =
+                new java.util.ArrayList<>(base.length);
+        for (String ext : base)
+            if ((!live && ext.isEmpty())
+                    || serverAllows(allowed, ext))
+                out.add(ext);
+        return out.isEmpty() ? base
+                : out.toArray(new String[0]);
+    }
+
+    private static String[] liveFormExtsBase(String liveFormat,
             boolean live) {
         if ("HLS only".equals(liveFormat)
                 || "HLS first".equals(liveFormat))
@@ -1405,7 +1572,10 @@ final class StartLogic {
                 || "MPEG first".equals(liveFormat))
             return live ? new String[]{".mpeg", ".ts", ".m3u8", ""}
                     : new String[]{"", ".mpeg", ".ts", ".m3u8"};
-        // TS only / TS first, and unknown/null.
+        // Auto / TS only / TS first, and unknown/null.
+        // Auto order is only the fallback: initialFmt puts
+        // item memory, server-address memory, then the
+        // address extension ahead of it (see below).
         return live ? new String[]{".ts", ".m3u8", ".mpeg", ""}
                 : new String[]{"", ".ts", ".m3u8", ".mpeg"};
     }
@@ -1418,18 +1588,46 @@ final class StartLogic {
      *  read back after Ahmed changed List type started the
      *  opposite form. */
     static String formExt(String format, int fmt, boolean live) {
-        String[] exts = liveFormExts(format, live);
+        return formExt(format, fmt, live, "");
+    }
+
+    static String formExt(String format, int fmt, boolean live,
+            String allowed) {
+        String[] exts = liveFormExts(format, live, allowed);
         int i = fmt < 0 ? 0 : fmt >= exts.length ? exts.length - 1 : fmt;
         return exts[i];
     }
 
-    /** Index of a learned extension token in the CURRENT
-     *  list type's order, or -1. */
+    /** Sniffed byte format -> form token that can rescue
+     *  to it. MKV/MP4 bytes have no invented stream form:
+     *  for movies/series they ARE the original container
+     *  ("" token, fmt 0), so a .ts/.m3u8 rescue attempt
+     *  whose bytes prove MKV/MP4 maps back to the
+     *  original instead of fmtForExt returning -1 and
+     *  the ladder walking on. Live has no original-
+     *  container form to invent, so .mkv/.mp4 stay
+     *  unmapped there (-1). .mpg is the .mpeg form. */
+    static String rescueExtForSniff(String ext, boolean live) {
+        if (ext == null) return "";
+        if (".mpg".equals(ext)) return ".mpeg";
+        if (!live && (".mkv".equals(ext) || ".mp4".equals(ext)))
+            return "";
+        return ext;
+    }
+
+    /** Index of a learned/sniffed extension token in the
+     *  CURRENT list type's order, or -1. */
     static int fmtForExt(String format, String ext, boolean live) {
+        return fmtForExt(format, ext, live, "");
+    }
+
+    static int fmtForExt(String format, String ext, boolean live,
+            String allowed) {
         if (ext == null) return -1;
-        String[] exts = liveFormExts(format, live);
+        String want = rescueExtForSniff(ext, live);
+        String[] exts = liveFormExts(format, live, allowed);
         for (int i = 0; i < exts.length; i++)
-            if (exts[i].equals(ext)) return i;
+            if (exts[i].equals(want)) return i;
         return -1;
     }
 
@@ -1451,7 +1649,12 @@ final class StartLogic {
 
     /** Live URL in the form the list-type setting asks for. */
     static String liveVariant(String url, String liveFormat, int fmt) {
-        return streamVariant(url, liveFormat, fmt, true);
+        return streamVariant(url, liveFormat, fmt, true, "");
+    }
+
+    static String liveVariant(String url, String liveFormat, int fmt,
+            String allowed) {
+        return streamVariant(url, liveFormat, fmt, true, allowed);
     }
 
     /** URL in the form the one List type setting asks for,
@@ -1468,6 +1671,11 @@ final class StartLogic {
      *  form -- inventing .ts there would 404 a working file. */
     static String streamVariant(String url, String format,
             int fmt, boolean live) {
+        return streamVariant(url, format, fmt, live, "");
+    }
+
+    static String streamVariant(String url, String format,
+            int fmt, boolean live, String allowed) {
         if (url == null) return "";
         String base = url, query = "";
         int q = url.indexOf('?');
@@ -1492,7 +1700,7 @@ final class StartLogic {
                 origExt = base.substring(dot);
             } else stem = base;
         }
-        String[] exts = liveFormExts(format, live);
+        String[] exts = liveFormExts(format, live, allowed);
         int i = fmt < 0 ? 0 : fmt >= exts.length ? exts.length - 1 : fmt;
         String ext = exts[i];
         if (!live && ext.isEmpty()) ext = origExt;
@@ -1514,6 +1722,12 @@ final class StartLogic {
      *  orders those rescue forms. Live flips as before. */
     static int nextStreamFmt(String url, String format,
             int currentFmt, boolean[] tried, boolean live) {
+        return nextStreamFmt(url, format, currentFmt, tried, live, "");
+    }
+
+    static int nextStreamFmt(String url, String format,
+            int currentFmt, boolean[] tried, boolean live,
+            String allowed) {
         if (!live) {
             if (tried != null && currentFmt >= 0
                     && currentFmt < tried.length)
@@ -1526,7 +1740,8 @@ final class StartLogic {
                 tried[currentFmt] = true;
             return -1;
         }
-        return nextRescueFmt(url, format, currentFmt, tried, live);
+        return nextRescueFmt(url, format, currentFmt, tried, live,
+                allowed);
     }
 
     /** Next untried form when the current form is PROVEN bad
@@ -1539,13 +1754,21 @@ final class StartLogic {
      *  can. Same engine, never an auto-switch. */
     static int nextRescueFmt(String url, String format,
             int currentFmt, boolean[] tried, boolean live) {
+        return nextRescueFmt(url, format, currentFmt, tried, live, "");
+    }
+
+    static int nextRescueFmt(String url, String format,
+            int currentFmt, boolean[] tried, boolean live,
+            String allowed) {
         if (tried == null || tried.length < 4) return -1;
         if (currentFmt >= 0 && currentFmt < 4)
             tried[currentFmt] = true;
-        String cur = streamVariant(url, format, currentFmt, live);
+        String cur = streamVariant(url, format, currentFmt, live,
+                allowed);
         for (int k = 0; k < 4; k++) {
             if (!tried[k]
-                    && !streamVariant(url, format, k, live).equals(cur))
+                    && !streamVariant(url, format, k, live, allowed)
+                            .equals(cur))
                 return k;
             tried[k] = true; // identical URL: not a new attempt
         }
@@ -1563,12 +1786,19 @@ final class StartLogic {
      *  on the preferred form) only when this returns -1. */
     static int nextNonHlsFmt(String url, String format,
             int currentFmt, boolean[] tried, boolean live) {
+        return nextNonHlsFmt(url, format, currentFmt, tried, live, "");
+    }
+
+    static int nextNonHlsFmt(String url, String format,
+            int currentFmt, boolean[] tried, boolean live,
+            String allowed) {
         if (tried == null || tried.length < 4) return -1;
         if (currentFmt >= 0 && currentFmt < 4)
             tried[currentFmt] = true;
-        String cur = streamVariant(url, format, currentFmt, live);
+        String cur = streamVariant(url, format, currentFmt, live,
+                allowed);
         for (int k = 0; k < 4; k++) {
-            String v = streamVariant(url, format, k, live);
+            String v = streamVariant(url, format, k, live, allowed);
             String base = v;
             int q = base.indexOf('?');
             if (q >= 0) base = base.substring(0, q);
@@ -1588,17 +1818,190 @@ final class StartLogic {
      *  of the stale learned fmt. Fallback when unrecognised. */
     static int fmtForLiveUrl(String url, String liveFormat,
             String actual, int fallback) {
+        return fmtForLiveUrl(url, liveFormat, actual, fallback, "");
+    }
+
+    static int fmtForLiveUrl(String url, String liveFormat,
+            String actual, int fallback, String allowed) {
         if (url == null || actual == null || actual.isEmpty())
             return fallback;
         for (int f = 0; f < 4; f++)
-            if (liveVariant(url, liveFormat, f).equals(actual))
+            if (liveVariant(url, liveFormat, f, allowed).equals(actual))
                 return f;
         return fallback;
     }
 
     /** True when the list type allows trying other forms. */
     static boolean liveAltAllowed(String liveFormat) {
-        return liveFormat != null && liveFormat.endsWith("first");
+        return "Auto".equals(liveFormat)
+                || (liveFormat != null
+                        && liveFormat.endsWith("first"));
+    }
+
+    // ---- byte sniffing (in-stream, no probe request) ----------
+    /** Actual format from the first bytes OF THE PLAYING
+     *  response (Media3 data-source tap in Ui). Never a
+     *  separate probe: accounts allow one connection, and
+     *  a probe can consume the slot / single-use token and
+     *  kick the real stream (Built-in redirect lesson,
+     *  v0.9.105). Returns an extension token or "".
+     *  HLS playlist, MPEG-TS sync bytes at 188 intervals,
+     *  MPEG-PS pack / video start, Matroska EBML, MP4 ftyp. */
+    static String sniffFormat(byte[] b, int len) {
+        if (b == null || len <= 0) return "";
+        int n = Math.min(len, b.length);
+        int i = 0;
+        if (n >= 3 && (b[0] & 0xff) == 0xef
+                && (b[1] & 0xff) == 0xbb
+                && (b[2] & 0xff) == 0xbf) i = 3;
+        while (i < n && (b[i] == ' ' || b[i] == '\t'
+                || b[i] == '\r' || b[i] == '\n')) i++;
+        String head = "#EXTM3U";
+        if (n - i >= head.length()) {
+            boolean hls = true;
+            for (int k = 0; k < head.length(); k++)
+                if (b[i + k] != (byte) head.charAt(k)) {
+                    hls = false; break;
+                }
+            if (hls) return ".m3u8";
+        }
+        if (n > 188 && b[0] == 0x47 && b[188] == 0x47
+                && (n <= 376 || b[376] == 0x47))
+            return ".ts";
+        if (n >= 4 && b[0] == 0 && b[1] == 0 && b[2] == 1
+                && ((b[3] & 0xff) == 0xba
+                        || (b[3] & 0xff) == 0xb3))
+            return ".mpeg";
+        if (n >= 4 && (b[0] & 0xff) == 0x1a
+                && (b[1] & 0xff) == 0x45
+                && (b[2] & 0xff) == 0xdf
+                && (b[3] & 0xff) == 0xa3)
+            return ".mkv";
+        if (n >= 8 && b[4] == 'f' && b[5] == 't'
+                && b[6] == 'y' && b[7] == 'p')
+            return ".mp4";
+        return "";
+    }
+
+    /** Extension the ADDRESS claims (.ts/.m3u8/.mpeg/.mpg),
+     *  or "" -- one evidence source, never proof: panels
+     *  serve TS on an .m3u8 address and vice versa. */
+    static String addressExt(String url) {
+        if (url == null) return "";
+        String base = url;
+        int q = base.indexOf('?');
+        if (q >= 0) base = base.substring(0, q);
+        String low = base.toLowerCase(java.util.Locale.US);
+        if (low.endsWith(".m3u8")) return ".m3u8";
+        if (low.endsWith(".mpeg") || low.endsWith(".mpg"))
+            return ".mpeg";
+        if (low.endsWith(".ts")) return ".ts";
+        return "";
+    }
+
+    /** Server-address memory key: account + scheme/host/port
+     *  of the stream address (never path, user or password:
+     *  Xtream paths carry credentials). Same host on two
+     *  accounts, or a built-in group switched to another
+     *  URL, is a different memory. */
+    static String serverAddressKey(String acctId, String url) {
+        if (url == null) return "";
+        String low = url.toLowerCase(java.util.Locale.US);
+        int p = low.indexOf("://");
+        if (p < 0) return "";
+        int end = url.length();
+        for (int k = p + 3; k < url.length(); k++) {
+            char c = url.charAt(k);
+            if (c == '/' || c == '?' || c == '#') { end = k; break; }
+        }
+        String authority = low.substring(p + 3, end);
+        int at = authority.lastIndexOf('@');
+        if (at >= 0) authority = authority.substring(at + 1);
+        if (authority.isEmpty()) return "";
+        return (acctId == null ? "" : acctId) + "|"
+                + low.substring(0, p) + "://" + authority;
+    }
+
+    /** True for an explicit Ahmed pick (only/first), as
+     *  opposed to Auto (and unknown/null, read as Auto). */
+    static boolean manualListType(String format) {
+        return "TS only".equals(format)
+                || "HLS only".equals(format)
+                || "MPEG only".equals(format)
+                || "TS first".equals(format)
+                || "HLS first".equals(format)
+                || "MPEG first".equals(format);
+    }
+
+    /** Start form index. A manual list type is an
+     *  OVERRIDE: its preferred form starts, item memory
+     *  does NOT pre-empt it (picking TS only after an
+     *  item learned HLS still started HLS). Auto
+     *  (fresh-install default; an existing stored pick
+     *  is never migrated): item memory, then
+     *  server-address byte memory, then the server's
+     *  allowed formats (first allowed in Auto order),
+     *  then the address extension. Server formats beat
+     *  the address because the live address is synthetic
+     *  (Api.streamUrl always builds .m3u8): trusting it
+     *  started HLS on ts-first panels that merely allow
+     *  both. VOD always starts original container. */
+    static int initialFmt(String format, String url,
+            boolean live, String allowed, int itemLearned,
+            String serverExt) {
+        if (!live) return 0;
+        if (manualListType(format)) return 0;
+        if (itemLearned >= 0 && itemLearned <= 3)
+            return itemLearned;
+        int k = serverExt == null || serverExt.isEmpty() ? -1
+                : fmtForExt(format, serverExt, true, allowed);
+        if (k >= 0) return k;
+        if (!normalizeServerFormats(allowed).isEmpty())
+            return 0; // first server-allowed form
+        String addr = addressExt(url);
+        k = addr.isEmpty() ? -1
+                : fmtForExt(format, addr, true, allowed);
+        return k >= 0 ? k : 0;
+    }
+
+    /** Where the start form came from, for Stream info:
+     *  memory / address / server / setting. Bytes replaces
+     *  it once the playing response is sniffed. */
+    static String initialFmtSource(String format, String url,
+            boolean live, String allowed, int itemLearned,
+            String serverExt) {
+        if (!live) return "address";
+        if (manualListType(format)) return "setting";
+        if (itemLearned >= 0 && itemLearned <= 3)
+            return "memory";
+        if (serverExt != null && !serverExt.isEmpty()
+                && fmtForExt(format, serverExt, true, allowed)
+                        >= 0)
+            return "memory";
+        if (!normalizeServerFormats(allowed).isEmpty())
+            return "server";
+        String addr = addressExt(url);
+        if (!addr.isEmpty()
+                && fmtForExt(format, addr, true, allowed) >= 0)
+            return "address";
+        return "setting";
+    }
+
+    /** "detected TS (bytes)" for Stream info / Error log;
+     *  "" when nothing detected yet. Source says which
+     *  evidence was trusted: bytes, memory, address,
+     *  server or setting. */
+    static String detectedLabel(String ext, String source) {
+        if (ext == null || ext.isEmpty()) return "";
+        String name = ".m3u8".equals(ext) ? "HLS"
+                : ".ts".equals(ext) ? "TS"
+                : ".mpeg".equals(ext) ? "MPEG"
+                : ext.startsWith(".") ? ext.substring(1)
+                        .toUpperCase(java.util.Locale.US)
+                : ext;
+        return "detected " + name + " ("
+                + (source == null || source.isEmpty()
+                        ? "address" : source) + ")";
     }
 
     /** Next untried form index whose URL really differs, or
@@ -1607,7 +2010,14 @@ final class StartLogic {
      *  same order within the same 3-retry budget. */
     static int nextLiveFmt(String url, String liveFormat,
             int currentFmt, boolean[] tried) {
-        return nextStreamFmt(url, liveFormat, currentFmt, tried, true);
+        return nextStreamFmt(url, liveFormat, currentFmt, tried, true,
+                "");
+    }
+
+    static int nextLiveFmt(String url, String liveFormat,
+            int currentFmt, boolean[] tried, String allowed) {
+        return nextStreamFmt(url, liveFormat, currentFmt, tried, true,
+                allowed);
     }
 
     /** True when the picked form rewrites the URL as given:
@@ -1616,8 +2026,14 @@ final class StartLogic {
      *  form IS the URL as given (nothing to escape to). */
     static boolean forcedFormDiffers(String url, String format,
             int fmt, boolean live) {
+        return forcedFormDiffers(url, format, fmt, live, "");
+    }
+
+    static boolean forcedFormDiffers(String url, String format,
+            int fmt, boolean live, String allowed) {
         return url != null
-                && !streamVariant(url, format, fmt, live).equals(url);
+                && !streamVariant(url, format, fmt, live, allowed)
+                        .equals(url);
     }
 
     /** True when a proven-bad failure on this form should
@@ -1630,7 +2046,12 @@ final class StartLogic {
      *  direct files gain no invented attempt. */
     static boolean formEscapeWorth(String url, String format,
             int fmt, boolean live) {
-        return forcedFormDiffers(url, format, fmt, live)
+        return formEscapeWorth(url, format, fmt, live, "");
+    }
+
+    static boolean formEscapeWorth(String url, String format,
+            int fmt, boolean live, String allowed) {
+        return forcedFormDiffers(url, format, fmt, live, allowed)
                 || (!live && fmt == 0 && url != null);
     }
 
@@ -1640,7 +2061,12 @@ final class StartLogic {
     }
 
     static int hlsFmtIndex(String liveFormat, boolean live) {
-        String[] exts = liveFormExts(liveFormat, live);
+        return hlsFmtIndex(liveFormat, live, "");
+    }
+
+    static int hlsFmtIndex(String liveFormat, boolean live,
+            String allowed) {
+        String[] exts = liveFormExts(liveFormat, live, allowed);
         for (int i = 0; i < exts.length; i++)
             if (".m3u8".equals(exts[i])) return i;
         return -1;
@@ -2144,6 +2570,38 @@ final class StartLogic {
                 || m.equals("audio/x-mpeg-l2"))
             return "audio/mpeg";
         return mime;
+    }
+
+    /** Decoder-info queries in order, "mime|1" = tunneling
+     *  required, "mime|0" = any. Exact mime first, then
+     *  exact non-tunneling, then the remapped query mime
+     *  (MP2 -> audio/mpeg), and FINAL the remapped
+     *  non-tunneling query: MP2 + tunneling asked
+     *  L2/tunneling, L2/any, mpeg/tunneling and stopped
+     *  -- platform MP3 decoders are not tunneling
+     *  decoders, so the list came back empty and the
+     *  track was unsupported instead of playing
+     *  untunneled like Built-in. Deduped, order kept. */
+    static String[] decoderQueryAttempts(String mime,
+            boolean tunneling) {
+        java.util.ArrayList<String> out =
+                new java.util.ArrayList<>(4);
+        if (mime == null) return new String[0];
+        addAttempt(out, mime, tunneling);
+        if (tunneling) addAttempt(out, mime, false);
+        String query = decoderQueryMime(mime);
+        if (query != null && !query.equals(mime)) {
+            addAttempt(out, query, tunneling);
+            if (tunneling) addAttempt(out, query, false);
+        }
+        return out.toArray(new String[0]);
+    }
+
+    private static void addAttempt(
+            java.util.ArrayList<String> out, String mime,
+            boolean tunneling) {
+        String a = mime + "|" + (tunneling ? "1" : "0");
+        if (!out.contains(a)) out.add(a);
     }
 
     /** Software (Google/Android or softwareOnly) video decoder. */

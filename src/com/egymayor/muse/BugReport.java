@@ -401,16 +401,31 @@ final class BugReport {
     // log many times. Manual Settings open always works.
     private static volatile boolean autoShownThisProcess;
 
+    private static int versionCode(Context ctx) {
+        try {
+            return ctx.getPackageManager()
+                    .getPackageInfo(ctx.getPackageName(), 0)
+                    .versionCode;
+        } catch (Throwable ignored) { return 0; }
+    }
+
+    // Keys include versionCode (HangLogic.autoShowKey): the
+    // same hang/crash on a newer build auto-shows once more,
+    // repeats on the same build stay quiet. Old stored keys
+    // without "@code" cannot spuriously re-show: hang needs
+    // hang_unseen, crash needs a file newer than seen-at.
     private static String hangKey(Context ctx) {
         String code = ctx.getSharedPreferences("bugreport",
                 Context.MODE_PRIVATE).getString("hang_code", "");
-        return code == null || code.isEmpty() ? "hang:unknown"
-                : "hang:" + code;
+        return HangLogic.autoShowKey(
+                code == null || code.isEmpty() ? "hang:unknown"
+                        : "hang:" + code,
+                versionCode(ctx));
     }
 
     private static String crashKey(Context ctx) {
-        return HangLogic.crashSignature(
-                Crash.lastCrashReport(ctx));
+        return HangLogic.autoShowKey(HangLogic.crashSignature(
+                Crash.lastCrashReport(ctx)), versionCode(ctx));
     }
 
     static boolean hasUnseenHang(Context ctx) {

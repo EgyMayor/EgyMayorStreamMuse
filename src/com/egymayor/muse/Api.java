@@ -39,7 +39,7 @@ import java.util.zip.GZIPInputStream;
 final class Api {
     private static final String UA = "EgyMayorStreamMuse/0.1 (Android)";
     private final Account acct;
-    private String status = "", expiry = "", connections = "";
+    private String status = "", expiry = "", connections = "", formats = "";
 
     Api(Account acct) { this.acct = acct; }
 
@@ -65,11 +65,17 @@ final class Api {
         } catch (Exception e) { return ""; }
     }
 
-    /** Streaming sink: rows go straight to SQLite, never a list. */
+    /** Streaming sink: rows go straight to SQLite, never a list.
+     *  meta() fires ONLY on successful auth (parsed
+     *  user_info): formats is then authoritative, empty
+     *  included (server now allows no ts/m3u8/mpeg --
+     *  Db must clear stale formats). Failed auth never
+     *  calls meta(), so stored formats survive it.
+     *  Expiry/connections empty still means unknown. */
     interface Sink {
         void cat(int kind, Cat c);
         void item(Item it);
-        void meta(String expiry, String connections);
+        void meta(String expiry, String connections, String formats);
     }
 
     private static final String[] CAT_ACTIONS =
@@ -84,13 +90,17 @@ final class Api {
         CountingSink(Sink inner) { this.inner = inner; }
         @Override public void cat(int kind, Cat c) { rows++; inner.cat(kind, c); }
         @Override public void item(Item it) { rows++; inner.item(it); }
-        @Override public void meta(String e, String c) { inner.meta(e, c); }
+        @Override public void meta(String e, String c, String f) { inner.meta(e, c, f); }
     }
 
     private static boolean permanent(Exception e) {
         String m = String.valueOf(e.getMessage());
         return m.contains("HTTP 401") || m.contains("HTTP 403")
-                || m.contains("HTTP 404") || m.contains("Account status");
+                || m.contains("HTTP 404") || m.contains("Account status")
+                // Junk auth body will be junk again on retry;
+                // streams may still load (loadStage ignores
+                // non-status auth failures).
+                || m.contains("Auth response missing user_info");
     }
 
     private static void backoff(int attempt) throws Exception {
@@ -235,15 +245,33 @@ final class Api {
     }
 
     private void auth(Sink sink) throws Exception {
+        // Reset per attempt: a partial first parse must not
+        // leak status/expiry/formats into a retry that
+        // omits them (stale "Active"/formats decided the
+        // retry), nor into a later loadStage on this Api.
+        status = ""; expiry = ""; connections = ""; formats = "";
         String activeCons = "", maxCons = "";
+        boolean sawUserInfo = false;
         try (JsonReader r = reader(apiUrl(null), 8000, 20000)) {
             r.beginObject();
             while (r.hasNext()) {
                 String name = r.nextName();
                 if (name.equals("user_info")) {
+                    sawUserInfo = true;
                     r.beginObject();
                     while (r.hasNext()) {
                         String k = r.nextName();
+                        if (k.equals("allowed_output_formats")) {
+                            // The server's own list-type info:
+                            // ["m3u8","ts"] etc. Was discarded
+                            // (str() skips arrays), so both
+                            // players invented .mpeg/.ts forms
+                            // the panel never serves.
+                            formats = StartLogic
+                                    .normalizeServerFormats(
+                                            readFormats(r));
+                            continue;
+                        }
                         String v = str(r);
                         if (k.equals("status")) status = v;
                         else if (k.equals("exp_date") && v.length() > 0 && !v.equals("null")) {
@@ -260,10 +288,18 @@ final class Api {
             }
             r.endObject();
         }
+        // HTTP 200 junk with no user_info is a FAILED auth,
+        // not a successful one with empty formats: no
+        // meta() call, stored formats/expiry survive.
+        // (Message must not contain "Account status":
+        // loadStage would fail the whole stage on it.)
+        if (!sawUserInfo)
+            throw new IOException(
+                    "Auth response missing user_info");
         connections = !activeCons.isEmpty() && !maxCons.isEmpty()
                 ? activeCons + " / " + maxCons
                 : !maxCons.isEmpty() ? maxCons : activeCons;
-        sink.meta(expiry, connections);
+        sink.meta(expiry, connections, formats);
         // Inactive-account check lives in authWithRetry (never retried).
     }
 
@@ -849,6 +885,26 @@ final class Api {
                 throw new IOException(
                         "Server is too slow (trickle) — try again");
         }
+    }
+
+    /** allowed_output_formats as array, string, or junk. */
+    private static String readFormats(JsonReader r) throws Exception {
+        StringBuilder sb = new StringBuilder();
+        JsonToken t = r.peek();
+        if (t == JsonToken.BEGIN_ARRAY) {
+            r.beginArray();
+            while (r.hasNext()) {
+                String v = str(r);
+                if (v.length() > 0) {
+                    if (sb.length() > 0) sb.append(',');
+                    sb.append(v);
+                }
+            }
+            r.endArray();
+        } else {
+            sb.append(str(r));
+        }
+        return sb.toString();
     }
 
     private static String str(JsonReader r) throws Exception {

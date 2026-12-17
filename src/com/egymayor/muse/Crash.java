@@ -41,18 +41,23 @@ final class Crash {
 
     private Crash() { }
 
-    /** Install the uncaught-exception handler. Idempotent. */
+    /** Install the uncaught-exception handler. Idempotent.
+     *  Throwable, not Exception: an Error here (missing class
+     *  on an old API) must not crash onCreate before the
+     *  handler even exists. Same for every catch below. */
     static synchronized void install(Context ctx) {
         if (installed || ctx == null) return;
         installed = true;
-        final Context app = ctx.getApplicationContext();
+        final Context app;
+        try { app = ctx.getApplicationContext(); }
+        catch (Throwable ignored) { installed = false; return; }
         final Thread.UncaughtExceptionHandler previous =
                 Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
-            try { writeReport(app, thread, error); } catch (Exception ignored) { }
+            try { writeReport(app, thread, error); } catch (Throwable ignored) { }
             // Next launch auto-shows the bug report screen.
             try { BugReport.note("crash " + error.getClass().getSimpleName()); }
-            catch (Exception ignored) { }
+            catch (Throwable ignored) { }
             if (previous != null) {
                 previous.uncaughtException(thread, error);
             } else {
@@ -93,7 +98,7 @@ final class Crash {
         File out = new File(ctx.getFilesDir(), "crash.txt");
         try (FileOutputStream fos = new FileOutputStream(out)) {
             fos.write(sb.toString().getBytes(StandardCharsets.UTF_8));
-        } catch (Exception ignored) { }
+        } catch (Throwable ignored) { }
     }
 
     /** Last crash report text, or "" if none. For copy-to-clipboard UI. */
@@ -108,14 +113,14 @@ final class Crash {
                         && (n = in.read(data, off, data.length - off)) > 0) off += n;
                 return new String(data, 0, off, StandardCharsets.UTF_8);
             }
-        } catch (Exception e) {
+        } catch (Throwable e) {
             return "";
         }
     }
 
     static void clearCrashReport(Context ctx) {
         try { new File(ctx.getFilesDir(), "crash.txt").delete(); }
-        catch (Exception ignored) { }
+        catch (Throwable ignored) { }
     }
 
     // ---- Two-failed-starts recovery counter ----
@@ -126,21 +131,29 @@ final class Crash {
     // commit() not apply(): the value must survive an immediate crash.
 
     static void noteStart(Context ctx) {
-        SharedPreferences sp = prefs(ctx);
-        sp.edit().putInt(KEY_FAILED_STARTS,
-                sp.getInt(KEY_FAILED_STARTS, 0) + 1).commit();
+        try {
+            SharedPreferences sp = prefs(ctx);
+            sp.edit().putInt(KEY_FAILED_STARTS,
+                    sp.getInt(KEY_FAILED_STARTS, 0) + 1).commit();
+        } catch (Throwable ignored) { }
     }
 
     static void noteCleanExit(Context ctx) {
-        prefs(ctx).edit().putInt(KEY_FAILED_STARTS, 0).commit();
+        try {
+            prefs(ctx).edit().putInt(KEY_FAILED_STARTS, 0).commit();
+        } catch (Throwable ignored) { }
     }
 
     static boolean shouldRecover(Context ctx) {
-        return prefs(ctx).getInt(KEY_FAILED_STARTS, 0) >= 2;
+        try {
+            return prefs(ctx).getInt(KEY_FAILED_STARTS, 0) >= 2;
+        } catch (Throwable ignored) { return false; }
     }
 
     static int failedStarts(Context ctx) {
-        return prefs(ctx).getInt(KEY_FAILED_STARTS, 0);
+        try {
+            return prefs(ctx).getInt(KEY_FAILED_STARTS, 0);
+        } catch (Throwable ignored) { return 0; }
     }
 
     private static SharedPreferences prefs(Context ctx) {
@@ -195,7 +208,7 @@ final class Crash {
                     String v = store.setting(k, "");
                     if (!v.isEmpty()) sb.append(k).append(": ").append(v).append('\n');
                 }
-            } catch (Exception ignored) {
+            } catch (Throwable ignored) {
                 sb.append("(store details unavailable)\n");
             }
         }
@@ -207,7 +220,7 @@ final class Crash {
             PackageInfo pi = ctx.getPackageManager()
                     .getPackageInfo(ctx.getPackageName(), 0);
             return pi.versionName + " (" + pi.versionCode + ")";
-        } catch (Exception e) {
+        } catch (Throwable e) {
             return "unknown";
         }
     }

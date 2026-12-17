@@ -419,8 +419,51 @@ public final class LogicTest {
                 "EAC3".equals(StartLogic.media3AudioCodec("audio/eac3-joc"))
                 && StartLogic.passthroughBypassPossible(true, "audio/eac3-joc")
                 && !StartLogic.passthroughBypassPossible(false, "audio/eac3-joc"));
+        check("AC3/DTS passthrough: direct-verified API33+ only, else PCM",
+                !StartLogic.passthroughClaimed(true, 32, 1)
+                && StartLogic.passthroughClaimed(true, 33, 1)
+                && !StartLogic.passthroughClaimed(true, 34, 0)
+                && !StartLogic.passthroughClaimed(false, 34, 1)
+                && !StartLogic.passthroughClaimed(true, 28, 1));
+        check("context click: API23+ only (minSdk 21)",
+                !StartLogic.contextClickSupported(21)
+                && !StartLogic.contextClickSupported(22)
+                && StartLogic.contextClickSupported(23)
+                && StartLogic.contextClickSupported(34));
+        check("formats: successful empty auth clears, failed keeps",
+                StartLogic.formatsAfterAuth("ts,m3u8", "", true)
+                        .isEmpty()
+                && StartLogic.formatsAfterAuth("ts,m3u8", "rtmp",
+                        true).isEmpty()
+                && StartLogic.formatsAfterAuth("ts,m3u8", null,
+                        true).isEmpty()
+                && StartLogic.formatsAfterAuth("ts,m3u8", "",
+                        false).equals("ts,m3u8")
+                && StartLogic.formatsAfterAuth("", "m3u8,ts",
+                        true).equals("ts,m3u8"));
+        check("server byte-format: Built-in success item-only",
+                !StartLogic.learnServerFmtOnSuccess(
+                        "Built-in", "", ".m3u8")
+                && !StartLogic.learnServerFmtOnSuccess(
+                        "Built-in", ".ts", ".m3u8")
+                && !StartLogic.learnServerFmtOnSuccess(
+                        "External", "", ".ts")
+                && StartLogic.learnServerFmtOnSuccess(
+                        "Media3", "", ".ts")
+                && StartLogic.learnServerFmtOnSuccess(
+                        "Media3", ".ts", ".ts")
+                // Sniffed bytes win over Media3 winning form.
+                && !StartLogic.learnServerFmtOnSuccess(
+                        "Media3", ".ts", ".m3u8")
+                && !StartLogic.learnServerFmtOnSuccess(
+                        "Media3", "", ""));
         check("EAC3 passthrough: HDMI claim alone never enough",
                 !StartLogic.eac3PassthroughClaimed(true, 28, 1)
+                // getDirectPlaybackSupport is API 33+: API
+                // 29-32 must never claim (NoSuchMethodError
+                // killed the sink build, Ahmed 2026-12-17)
+                && !StartLogic.eac3PassthroughClaimed(true, 32, 1)
+                && StartLogic.eac3PassthroughClaimed(true, 33, 1)
                 && !StartLogic.eac3PassthroughClaimed(true, 34, 0)
                 && StartLogic.eac3PassthroughClaimed(true, 34, 1)
                 && !StartLogic.eac3PassthroughClaimed(false, 34, 1));
@@ -1251,7 +1294,7 @@ public final class LogicTest {
                 && !StartLogic.liveAltAllowed("TS only")
                 && !StartLogic.liveAltAllowed("HLS only"));
         check("list type all: TS HLS MPEG, only + first order",
-                StartLogic.LIVE_FORMAT_VALUES.length == 6
+                StartLogic.LIVE_FORMAT_VALUES.length == 7
                 && StartLogic.liveVariant("http://h/1.m3u8?t=x",
                         "MPEG only", 0).equals("http://h/1.mpeg?t=x")
                 && StartLogic.liveVariant("http://h/1.mpeg",
@@ -1614,17 +1657,20 @@ public final class LogicTest {
                 && !StartLogic.builtInVodFormAllowed("TS first", 1)
                 && StartLogic.builtInVodFormAllowed("TS first", 2)
                 && !StartLogic.builtInVodFormAllowed("TS first", 3)
-                // Rescue allows ALL forms in list-type order:
-                // TS is the platform player's home container.
+                // Built-in VOD rescue: original/HLS only.
+                // Invented TS movie form -38 (Ahmed video);
+                // start guard reset TS rescue to original
+                // and looped. Original -> HLS, HLS -> none,
+                // original .ts container -> HLS.
                 && StartLogic.nextBuiltInVodFmt(
                         "http://h/series/u/p/1.mkv", "TS first", 0,
-                        new boolean[4]) == 1
+                        new boolean[4]) == 2
                 && StartLogic.nextBuiltInVodFmt(
-                        "http://h/series/u/p/1.mkv", "TS first", 1,
-                        new boolean[]{true, false, false, false}) == 2
+                        "http://h/series/u/p/1.mkv", "TS first", 2,
+                        new boolean[]{true, false, false, false}) == -1
                 && StartLogic.nextBuiltInVodFmt(
-                        "http://h/series/u/p/1.mkv", "TS first", 3,
-                        new boolean[]{true, true, true, false}) == -1);
+                        "http://h/movie/u/p/1.ts", "Auto", 0,
+                        new boolean[4]) == 2);
         check("built-in live rescue skips MPEG loading form",
                 StartLogic.nextBuiltInLiveFmt(
                         "http://h/live/u/p/1.m3u8", "TS first", 0,
@@ -1637,6 +1683,144 @@ public final class LogicTest {
                         "http://h/live/u/p/1.m3u8", "MPEG first", 0) == 1
                 && StartLogic.builtInLiveFmt(
                         "http://h/live/u/p/1.m3u8", "TS first", 0) == 0);
+        check("server formats normalize + label",
+                StartLogic.normalizeServerFormats("m3u8,ts,rtmp")
+                        .equals("ts,m3u8")
+                && StartLogic.normalizeServerFormats("HLS")
+                        .equals("m3u8")
+                && StartLogic.normalizeServerFormats("rtmp").isEmpty()
+                && StartLogic.normalizeServerFormats(null).isEmpty()
+                && StartLogic.serverFormatsLabel("ts,m3u8")
+                        .equals("TS, HLS")
+                && StartLogic.serverFormatsLabel("").isEmpty());
+        check("server formats filter invented forms, both players",
+                // TS first pick, HLS-only panel: start HLS.
+                StartLogic.liveVariant("http://h/live/u/p/1.m3u8",
+                        "TS first", 0, "m3u8")
+                        .equals("http://h/live/u/p/1.m3u8")
+                // ts+m3u8 panel: MPEG/bare never invented.
+                && StartLogic.liveVariant("http://h/live/u/p/1.ts",
+                        "MPEG first", 0, "ts,m3u8")
+                        .equals("http://h/live/u/p/1.ts")
+                && StartLogic.nextLiveFmt("http://h/live/u/p/1.ts",
+                        "TS first", 1,
+                        new boolean[]{true, true, false, false},
+                        "ts,m3u8") == -1
+                && StartLogic.hlsFmtIndex("TS first", true, "ts") == -1
+                // Unknown server info: old order untouched.
+                && StartLogic.liveVariant("http://h/live/u/p/1.ts",
+                        "MPEG first", 0, "")
+                        .equals("http://h/live/u/p/1.mpeg"));
+        check("server formats VOD original kept, rescue filtered",
+                StartLogic.streamVariant(
+                        "http://h/movie/u/p/1.mkv", "TS first", 0,
+                        false, "m3u8")
+                        .equals("http://h/movie/u/p/1.mkv")
+                && StartLogic.streamVariant(
+                        "http://h/movie/u/p/1.mkv", "TS first", 1,
+                        false, "m3u8")
+                        .equals("http://h/movie/u/p/1.m3u8")
+                && StartLogic.fmtForExt("TS first", ".mpeg", true,
+                        "ts,m3u8") == -1
+                && StartLogic.formExt("TS first", 0, true, "m3u8")
+                        .equals(".m3u8")
+                && StartLogic.builtInLiveFmt(
+                        "http://h/live/u/p/1.ts", "MPEG first", 0,
+                        "m3u8") == 0);
+        byte[] tsBytes = new byte[564];
+        tsBytes[0] = 0x47; tsBytes[188] = 0x47; tsBytes[376] = 0x47;
+        check("byte sniff: HLS TS MPEG MKV MP4, no probe",
+                StartLogic.sniffFormat(
+                        "#EXTM3U\n#EXT-X-VERSION:3"
+                                .getBytes(java.nio.charset
+                                        .StandardCharsets.UTF_8),
+                        18).equals(".m3u8")
+                && StartLogic.sniffFormat(tsBytes, tsBytes.length)
+                        .equals(".ts")
+                && StartLogic.sniffFormat(new byte[]{
+                        0, 0, 1, (byte) 0xba, 0}, 5)
+                        .equals(".mpeg")
+                && StartLogic.sniffFormat(new byte[]{
+                        0x1a, 0x45, (byte) 0xdf, (byte) 0xa3}, 4)
+                        .equals(".mkv")
+                && StartLogic.sniffFormat(new byte[]{
+                        0, 0, 0, 24, 'f', 't', 'y', 'p'}, 8)
+                        .equals(".mp4")
+                && StartLogic.sniffFormat(new byte[]{0x47, 1, 2}, 3)
+                        .isEmpty());
+        check("Auto initial: memory > address > server, manual wins",
+                // Server memory HLS beats .ts address.
+                StartLogic.initialFmt("Auto",
+                        "http://h/live/u/p/1.ts", true, "ts,m3u8",
+                        -1, ".m3u8") == 1
+                && StartLogic.initialFmtSource("Auto",
+                        "http://h/live/u/p/1.ts", true, "ts,m3u8",
+                        -1, ".m3u8").equals("memory")
+                // No memory: .m3u8 address starts HLS.
+                && StartLogic.initialFmt("Auto",
+                        "http://h/live/u/p/1.m3u8", true, "",
+                        -1, "") == 1
+                && StartLogic.initialFmtSource("Auto",
+                        "http://h/live/u/p/1.m3u8", true, "",
+                        -1, "").equals("address")
+                // Bare address, HLS-only server: server formats.
+                && StartLogic.liveVariant("http://h/live/u/p/1",
+                        "Auto", StartLogic.initialFmt("Auto",
+                                "http://h/live/u/p/1", true,
+                                "m3u8", -1, ""), "m3u8")
+                        .equals("http://h/live/u/p/1")
+                // Manual override ignores server memory.
+                && StartLogic.initialFmt("TS only",
+                        "http://h/live/u/p/1.m3u8", true, "",
+                        -1, ".m3u8") == 0
+                // Manual override also beats ITEM memory.
+                && StartLogic.initialFmt("TS only",
+                        "http://h/live/u/p/1.m3u8", true, "",
+                        1, "") == 0
+                && StartLogic.initialFmt("HLS first",
+                        "http://h/live/u/p/1.ts", true, "",
+                        2, ".ts") == 0
+                && StartLogic.initialFmtSource("TS only",
+                        "http://h/live/u/p/1.m3u8", true, "",
+                        1, "").equals("setting")
+                && StartLogic.manualListType("MPEG first")
+                && !StartLogic.manualListType("Auto")
+                && !StartLogic.manualListType(null)
+                // Auto: server formats beat the synthetic
+                // .m3u8 live address (ts-first panel).
+                && StartLogic.initialFmt("Auto",
+                        "http://h/live/u/p/1.m3u8", true,
+                        "ts,m3u8", -1, "") == 0
+                && StartLogic.initialFmtSource("Auto",
+                        "http://h/live/u/p/1.m3u8", true,
+                        "ts,m3u8", -1, "").equals("server")
+                && StartLogic.initialFmt("Auto",
+                        "http://h/live/u/p/1.ts", true,
+                        "m3u8", -1, "") == 0
+                // Item/server byte memory still beat formats.
+                && StartLogic.initialFmt("Auto",
+                        "http://h/live/u/p/1.m3u8", true,
+                        "ts,m3u8", 1, "") == 1
+                // Item memory still first; VOD original always.
+                && StartLogic.initialFmt("Auto",
+                        "http://h/live/u/p/1.ts", true, "",
+                        2, ".m3u8") == 2
+                && StartLogic.initialFmt("Auto",
+                        "http://h/movie/u/p/1.mkv", false, "",
+                        2, ".ts") == 0
+                && StartLogic.liveAltAllowed("Auto"));
+        check("server address key + detected label",
+                StartLogic.serverAddressKey("a1",
+                        "http://user:pass@H.Example:8080/live/u/p/1.ts")
+                        .equals("a1|http://h.example:8080")
+                && StartLogic.serverAddressKey("a1", "/local.ts")
+                        .isEmpty()
+                && StartLogic.detectedLabel(".ts", "bytes")
+                        .equals("detected TS (bytes)")
+                && StartLogic.detectedLabel(".m3u8", "memory")
+                        .equals("detected HLS (memory)")
+                && StartLogic.listTypeLabel("Auto").equals("Auto")
+                && StartLogic.listTypeLabel("junk").equals("Auto"));
         check("built-in redirect resolve: direct first, retry only",
                 !StartLogic.builtInResolveFirst(false, false,
                         "http://h/movie/u/p/1.mkv", false)
@@ -1799,6 +1983,41 @@ public final class LogicTest {
                 && StartLogic.decoderSettingLabel(
                         StartLogic.DECODER_FFMPEG_FIRST)
                         .equals(StartLogic.DECODER_FFMPEG_FIRST));
+        check("sniff MKV/MP4 rescue maps to VOD original, not live",
+                StartLogic.rescueExtForSniff(".mkv", false)
+                        .isEmpty()
+                && StartLogic.rescueExtForSniff(".mp4", false)
+                        .isEmpty()
+                && StartLogic.fmtForExt("TS first", ".mkv",
+                        false, "") == 0
+                && StartLogic.fmtForExt("HLS only", ".mp4",
+                        false, "ts,m3u8") == 0
+                && StartLogic.fmtForExt("Auto", ".mkv",
+                        true, "") == -1
+                && StartLogic.fmtForExt("Auto", ".mpg",
+                        true, "") == 2
+                && StartLogic.fmtForExt("Auto", ".ts",
+                        false, "") == 1);
+        check("MP2+tunneling selector ends remapped non-tunneling",
+                java.util.Arrays.equals(
+                        StartLogic.decoderQueryAttempts(
+                                "audio/mpeg-L2", true),
+                        new String[]{"audio/mpeg-L2|1",
+                                "audio/mpeg-L2|0",
+                                "audio/mpeg|1",
+                                "audio/mpeg|0"})
+                && java.util.Arrays.equals(
+                        StartLogic.decoderQueryAttempts(
+                                "audio/mpeg-L2", false),
+                        new String[]{"audio/mpeg-L2|0",
+                                "audio/mpeg|0"})
+                && java.util.Arrays.equals(
+                        StartLogic.decoderQueryAttempts(
+                                "audio/mp4a-latm", true),
+                        new String[]{"audio/mp4a-latm|1",
+                                "audio/mp4a-latm|0"})
+                && StartLogic.decoderQueryAttempts(null, true)
+                        .length == 0);
         check("MP2 queries platform MP3 decoder, others as-is",
                 "audio/mpeg".equals(
                         StartLogic.decoderQueryMime("audio/mpeg-L2"))
@@ -2149,6 +2368,35 @@ public final class LogicTest {
                 && !HangLogic.sanitize("password=secret user=bob")
                         .contains("bob")
                 && HangLogic.sanitize(null).equals(""));
+        check("sanitize strips bare host/IP/resolve-host, keeps frames",
+                !HangLogic.sanitize("Unable to resolve host "
+                        + "\"xyz.example.com\": No address")
+                        .contains("example")
+                && !HangLogic.sanitize("connect xyz.example.com:8080 failed")
+                        .contains("example")
+                && !HangLogic.sanitize("open xyz.example.xyz/live/u/p/1.ts")
+                        .contains("xyz")
+                && !HangLogic.sanitize("open myserver/live/u/p/1.ts")
+                        .contains("myserver")
+                && !HangLogic.sanitize("host 1.2.3.4:8080 down")
+                        .contains("1.2.3.4")
+                && !HangLogic.sanitize("server=xyz.example.com")
+                        .contains("example")
+                && HangLogic.sanitize("at com.egymayor.muse.MainActivity"
+                        + ".onCreate(MainActivity.java:123) v0.9.107 "
+                        + "java.net.UnknownHostException")
+                        .contains("com.egymayor.muse.MainActivity")
+                && HangLogic.sanitize("at com.egymayor.muse.MainActivity"
+                        + ".onCreate(MainActivity.java:123) v0.9.107 "
+                        + "java.net.UnknownHostException")
+                        .contains("java.net.UnknownHostException"));
+        check("auto-show key is version-scoped",
+                HangLogic.autoShowKey("hang:H-1", 127)
+                        .equals("hang:H-1@127")
+                && !HangLogic.autoShowKey("hang:H-1", 128)
+                        .equals(HangLogic.autoShowKey("hang:H-1", 127))
+                && HangLogic.autoShowKey("", 127).equals("")
+                && HangLogic.autoShowKey(null, 127).equals(""));
         check("crumb single line capped",
                 HangLogic.crumb("a\nb").equals("a b")
                 && HangLogic.crumb("x".repeat(500)).length()

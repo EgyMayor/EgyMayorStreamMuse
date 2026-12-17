@@ -2,6 +2,8 @@ package com.egymayor.muse;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Build;
+import android.security.KeyPairGeneratorSpec;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
@@ -9,8 +11,14 @@ import android.util.Base64;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyPairGenerator;
 import java.security.KeyStore;
+import java.security.PrivateKey;
+import java.security.PublicKey;
+import java.security.SecureRandom;
+import java.util.Date;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -18,15 +26,26 @@ import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+import javax.security.auth.x500.X500Principal;
 
 /**
- * Local state. Account credentials are encrypted with an AndroidKeyStore
- * AES-GCM key (non-exportable). Favourites/history/resume are plain sets
- * loaded once into memory and written through on change.
+ * Local state. Account credentials are encrypted AES-GCM.
+ * API 23+: key is a non-exportable AndroidKeyStore AES key.
+ * API 21/22: KeyGenParameterSpec/KeyProperties do not exist
+ * (referencing them crashed accounts with an Error), so a
+ * random AES key is wrapped by an AndroidKeyStore RSA key
+ * (KeyPairGeneratorSpec) and only the wrapped key is stored
+ * — never plaintext credentials or a plaintext key.
+ * Favourites/history/resume are plain sets loaded once into
+ * memory and written through on change.
  */
 final class Store {
     private static final String ALIAS = "egymayor_muse_vault";
+    private static final String RSA_ALIAS = ALIAS + "_rsa";
+    private final Context appCtx;
     private final SharedPreferences sp;
+    private volatile SecretKey legacyKey; // API 21/22 unwrapped
     // Insertion-ordered: favourites "Provider order" = added order,
     // "Newest added" = reverse. Synchronized: UI toggles while
     // background threads iterate snapshots.
@@ -36,6 +55,7 @@ final class Store {
             new java.util.LinkedHashSet<>());
 
     Store(Context ctx) {
+        appCtx = ctx.getApplicationContext();
         sp = ctx.getSharedPreferences("muse", Context.MODE_PRIVATE);
         // Parental PIN/category lock removed: purge old data so
         // previously locked categories are visible again. Hidden
@@ -119,17 +139,21 @@ final class Store {
         // from it with no prompt (Ahmed); storing early is
         // what makes a short watch continue correctly.
         boolean watchedNow = dur > 0 && pos * 10 >= dur * 9;
-        if (!watchedNow && pos > 10_000
-                && (dur <= 0 || pos < dur - 60_000))
+        // >=90% marks the poster watched, but must NOT delete
+        // the resume point before dur-60s: 90% of a 2h movie
+        // still has 12 min left, and stopping there lost the
+        // place. Resume is dropped only in the last 60s.
+        boolean nearEnd = dur > 0 && pos >= dur - 60_000;
+        if (pos > 10_000 && !nearEnd)
             e.putLong("pos_" + key, pos);
         else e.remove("pos_" + key);
         if (dur > 0) e.putLong("dur_" + key, dur);
         e.apply();
-        // Watched AFTER the editor above: markWatched used
-        // to run before e.apply(), so the pending putLong
-        // re-stored the resume point it had just removed
-        // (>=90% of a long movie stayed in Continue).
-        if (watchedNow) markWatched(key);
+        // Watched mark only, no pos_ removal (markWatched
+        // removes it — that is for true end-of-media). After
+        // the editor above, as before.
+        if (watchedNow && watched.add(key))
+            saveSet("watched", watched);
     }
 
     /** Finished: watched check + no resume point. Called on true
@@ -205,20 +229,43 @@ final class Store {
     // EVERY call (~40 sites, incl. twice per status refresh).
     private volatile String acctsCacheBlob;
     private volatile java.util.List<Account> acctsCache;
+
+    // Deep copies both ways: a shallow copy let callers mutate
+    // cached Account objects (edit screen) without saving, and
+    // let post-save mutation rewrite the cache behind the blob.
+    private static Account copyAccount(Account a) {
+        if (a == null) return null;
+        Account c = new Account();
+        c.id = a.id; c.name = a.name; c.server = a.server;
+        c.user = a.user; c.pass = a.pass; c.m3u = a.m3u;
+        return c;
+    }
+
+    private static java.util.List<Account> copyAccounts(
+            java.util.List<Account> in) {
+        java.util.List<Account> out = new java.util.ArrayList<>(
+                in == null ? 0 : in.size());
+        if (in != null)
+            for (Account a : in) if (a != null) out.add(copyAccount(a));
+        return out;
+    }
+
     synchronized java.util.List<Account> accounts() {
         java.util.List<Account> out = new java.util.ArrayList<>();
         String enc = sp.getString("accts", null);
         if (enc != null && enc.equals(acctsCacheBlob)
                 && acctsCache != null)
-            return new java.util.ArrayList<>(acctsCache);
+            return copyAccounts(acctsCache);
         if (enc != null) {
+            // Throwable: API 21/22 keystore class errors are
+            // Errors, and they escaped this catch and crashed.
             try {
                 JSONArray arr = new JSONArray(decrypt(enc));
                 for (int i = 0; i < arr.length(); i++) out.add(fromJson(arr.getJSONObject(i)));
                 acctsCacheBlob = enc;
-                acctsCache = new java.util.ArrayList<>(out);
+                acctsCache = copyAccounts(out);
                 return out;
-            } catch (Exception ignored) { }
+            } catch (Throwable ignored) { }
         }
         Account single = accountLegacy();
         if (single != null) { out.add(single); saveAccounts(out); }
@@ -230,20 +277,31 @@ final class Store {
             // If the stored blob no longer decrypts (keystore reset),
             // keep a copy before overwriting it, never silently
             // destroy the only copy of the user's accounts.
+            // Rotate, do not skip when a backup exists: the old
+            // "only if absent" rule kept the FIRST dead blob
+            // forever and discarded every newer one.
             String enc = sp.getString("accts", null);
-            if (enc != null && !sp.contains("accts_backup")) {
+            if (enc != null) {
                 try { decrypt(enc); }
-                catch (Exception bad) {
-                    sp.edit().putString("accts_backup", enc).apply();
+                catch (Throwable bad) {
+                    String prev = sp.getString("accts_backup", null);
+                    if (!enc.equals(prev)) {
+                        SharedPreferences.Editor be = sp.edit()
+                                .putString("accts_backup", enc);
+                        if (prev != null)
+                            be.putString("accts_backup2", prev);
+                        be.apply();
+                    }
                 }
             }
+            java.util.List<Account> copy = copyAccounts(list);
             JSONArray arr = new JSONArray();
-            for (Account a : list) arr.put(toJson(a));
+            for (Account a : copy) arr.put(toJson(a));
             String blob = encrypt(arr.toString());
             sp.edit().putString("accts", blob).apply();
             acctsCacheBlob = blob;
-            acctsCache = new java.util.ArrayList<>(list);
-        } catch (Exception ignored) { }
+            acctsCache = copy;
+        } catch (Throwable ignored) { }
     }
 
     private static JSONObject toJson(Account a) throws Exception {
@@ -366,7 +424,7 @@ final class Store {
         String enc = sp.getString("acct", null);
         if (enc == null) return null;
         try { return fromJson(new JSONObject(decrypt(enc))); }
-        catch (Exception e) { return null; }
+        catch (Throwable e) { return null; }
     }
 
 
@@ -541,20 +599,51 @@ final class Store {
             if (k.startsWith("set_" + prefix)) e.remove(k);
         e.apply();
     }
-    /** All set_* settings for full backup (never credentials). */
+    // Backup allowlist: user-chosen settings only. Device/
+    // account-derived state never leaves or enters via a
+    // backup file: learn_* (per-host/account learning),
+    // resp_*/urlspeed_* (per-account/server speeds), ui_*
+    // (screen/scroll/search state), lock_* (removed PIN),
+    // quran_etag_*, migration flags, hint_shown.
+    private static final java.util.Set<String> BACKUP_SETTINGS =
+            new HashSet<>(java.util.Arrays.asList(
+                    "afr", "aspect", "audio_lang", "boot_autostart",
+                    "brightness", "buffer", "buffer_cushion_ms",
+                    "daily_update", "dashboard", "decoder",
+                    "dedupe_titles", "engine_live", "engine_movie",
+                    "engine_quran", "engine_series",
+                    "ext_player_label", "ext_player_pkg",
+                    "layout", "live_format", "live_preview",
+                    "passthrough", "player_live", "player_movie",
+                    "player_series", "poster_mode", "quran_cols",
+                    "quran_quality", "quran_sort", "quran_view",
+                    "resume_prompt", "sort", "speed", "text_lang",
+                    "theme_colour", "tunneling", "ua",
+                    "video_decoder"));
+
+    private static boolean backupSetting(String k) {
+        if (k == null) return false;
+        if (k.startsWith("learn_") || k.startsWith("resp_")
+                || k.startsWith("urlspeed_") || k.startsWith("ui_")
+                || k.startsWith("lock_")) return false;
+        if (BACKUP_SETTINGS.contains(k)) return true;
+        // Per-tab view/grid size: view_0..2, grid_cols_0..2.
+        return k.matches("(view|grid_cols)_[0-9]+");
+    }
+
+    /** Allowlisted set_* settings for backup (never credentials). */
     java.util.Map<String, Object> exportSettings() {
         java.util.Map<String, Object> out = new java.util.TreeMap<>();
         for (java.util.Map.Entry<String, ?> e : sp.getAll().entrySet())
             if (e.getKey().startsWith("set_")
-                    && !e.getKey().startsWith("set_lock_"))
+                    && backupSetting(e.getKey().substring(4)))
                 out.put(e.getKey().substring(4), e.getValue());
         return out;
     }
     void importSettings(java.util.Map<String, Object> in) {
         android.content.SharedPreferences.Editor ed = sp.edit();
         for (java.util.Map.Entry<String, Object> e : in.entrySet()) {
-            if (e.getKey() == null || e.getKey().startsWith("lock_"))
-                continue; // category lock removed; old backups ignored
+            if (!backupSetting(e.getKey())) continue;
             Object v = e.getValue();
             if (v instanceof Boolean) ed.putBoolean("set_" + e.getKey(), (Boolean) v);
             else if (v != null) ed.putString("set_" + e.getKey(), String.valueOf(v));
@@ -566,7 +655,15 @@ final class Store {
     void setSettingBool(String k, boolean v) { sp.edit().putBoolean("set_" + k, v).apply(); }
 
     // --- Keystore AES-GCM ---
-    private SecretKey key() throws Exception {
+    // API 23+ and API 21/22 paths are separate methods so the
+    // API-23 classes (KeyGenParameterSpec/KeyProperties) are
+    // only ever resolved on devices that have them.
+    private SecretKey key(boolean create) throws Exception {
+        return Build.VERSION.SDK_INT >= 23
+                ? key23() : keyLegacy(create);
+    }
+
+    private SecretKey key23() throws Exception {
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
         if (ks.containsAlias(ALIAS)) return (SecretKey) ks.getKey(ALIAS, null);
@@ -579,9 +676,65 @@ final class Store {
         return g.generateKey();
     }
 
+    /** API 21/22: random AES-256 key wrapped by an
+     *  AndroidKeyStore RSA key; only the wrapped key is
+     *  persisted (vault_wrapped_key). create=false on
+     *  decrypt: a missing wrapped key means the blob is
+     *  undecryptable, and minting a fresh key there would
+     *  hide that from the backup-rotation path. */
+    private synchronized SecretKey keyLegacy(boolean create)
+            throws Exception {
+        if (legacyKey != null) return legacyKey;
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        String wrapped = sp.getString("vault_wrapped_key", null);
+        if (wrapped != null && ks.containsAlias(RSA_ALIAS)) {
+            PrivateKey priv = (PrivateKey) ks.getKey(RSA_ALIAS, null);
+            Cipher c = Cipher.getInstance("RSA/ECB/PKCS1Padding");
+            c.init(Cipher.DECRYPT_MODE, priv);
+            byte[] raw = c.doFinal(
+                    Base64.decode(wrapped, Base64.NO_WRAP));
+            legacyKey = new SecretKeySpec(raw, "AES");
+            java.util.Arrays.fill(raw, (byte) 0);
+            return legacyKey;
+        }
+        if (!create)
+            throw new IllegalStateException("no wrapped vault key");
+        if (!ks.containsAlias(RSA_ALIAS)) {
+            long now = System.currentTimeMillis();
+            KeyPairGenerator g = KeyPairGenerator.getInstance(
+                    "RSA", "AndroidKeyStore");
+            g.initialize(new KeyPairGeneratorSpec.Builder(appCtx)
+                    .setAlias(RSA_ALIAS)
+                    .setSubject(new X500Principal(
+                            "CN=EgyMayorStreamMuse"))
+                    .setSerialNumber(BigInteger.ONE)
+                    .setStartDate(new Date(now - 86_400_000L))
+                    .setEndDate(new Date(
+                            now + 25L * 365 * 86_400_000L))
+                    .build());
+            g.generateKeyPair();
+            ks.load(null);
+        }
+        PublicKey pub = ks.getCertificate(RSA_ALIAS).getPublicKey();
+        byte[] raw = new byte[32];
+        new SecureRandom().nextBytes(raw);
+        Cipher c = Cipher.getInstance("RSA/ECB/PKCS1Padding");
+        c.init(Cipher.ENCRYPT_MODE, pub);
+        String blob = Base64.encodeToString(
+                c.doFinal(raw), Base64.NO_WRAP);
+        // Commit, not apply: the wrapped key must be on disk
+        // before any ciphertext written with it can survive.
+        if (!sp.edit().putString("vault_wrapped_key", blob).commit())
+            throw new IllegalStateException("vault key not saved");
+        legacyKey = new SecretKeySpec(raw, "AES");
+        java.util.Arrays.fill(raw, (byte) 0);
+        return legacyKey;
+    }
+
     private String encrypt(String plain) throws Exception {
         Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-        c.init(Cipher.ENCRYPT_MODE, key());
+        c.init(Cipher.ENCRYPT_MODE, key(true));
         byte[] iv = c.getIV();
         byte[] ct = c.doFinal(plain.getBytes(StandardCharsets.UTF_8));
         byte[] out = new byte[iv.length + ct.length];
@@ -595,7 +748,7 @@ final class Store {
         byte[] iv = new byte[12];
         System.arraycopy(all, 0, iv, 0, 12);
         Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-        c.init(Cipher.DECRYPT_MODE, key(), new GCMParameterSpec(128, iv));
+        c.init(Cipher.DECRYPT_MODE, key(false), new GCMParameterSpec(128, iv));
         return new String(c.doFinal(all, 12, all.length - 12), StandardCharsets.UTF_8);
     }
 }

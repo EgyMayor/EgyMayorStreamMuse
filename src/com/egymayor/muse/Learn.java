@@ -78,16 +78,112 @@ final class Learn {
      *  the next proven play rewrites a token. */
     static int learnedFmt(Store st, String key, String format,
             boolean live) {
+        return learnedFmt(st, key, format, live, "");
+    }
+
+    /** Learned form in the server-filtered order: a form
+     *  this server does not allow (learned .mpeg, panel
+     *  says ts/m3u8) reads back -1 and the start form is
+     *  the first allowed one, never the invented form. */
+    static int learnedFmt(Store st, String key, String format,
+            boolean live, String allowed) {
         String v = st.setting("learn_fmt_" + san(key), "");
         if (v.startsWith("ext:"))
-            return StartLogic.fmtForExt(format, v.substring(4), live);
+            return StartLogic.fmtForExt(format, v.substring(4), live,
+                    allowed);
         return -1;
     }
 
     static void rememberFmt(Store st, String key, String format,
             int fmtIdx, boolean live) {
+        rememberFmt(st, key, format, fmtIdx, live, "");
+    }
+
+    static void rememberFmt(Store st, String key, String format,
+            int fmtIdx, boolean live, String allowed) {
         st.setSetting("learn_fmt_" + san(key),
-                "ext:" + StartLogic.formExt(format, fmtIdx, live));
+                "ext:" + StartLogic.formExt(format, fmtIdx, live,
+                        allowed));
+    }
+
+    // ---- server-address format memory -------------------------
+    /** Byte format this server ADDRESS actually served
+     *  last time (sniffed from the playing response on
+     *  Media3), as an extension token; "" unknown. Auto
+     *  starts from it so zapping pays no check; a failure
+     *  re-sniffs the new response and overwrites it, so a
+     *  panel that changes what it serves is followed,
+     *  never insisted on. A successful play alone is NOT
+     *  byte evidence (see rememberSuccessFmt). */
+    static String serverFmtExt(Store st, String acctId,
+            String url) {
+        String key = StartLogic.serverAddressKey(acctId, url);
+        if (key.isEmpty()) return "";
+        String v = st.setting("learn_serverfmt_" + san(key), "");
+        return v.startsWith("ext:") ? v.substring(4) : "";
+    }
+
+    /** Sniffed bytes only: the one writer allowed to
+     *  overwrite server byte-format memory. */
+    static void rememberServerByteFmt(Store st, String acctId,
+            String url, String ext) {
+        String key = StartLogic.serverAddressKey(acctId, url);
+        if (key.isEmpty() || ext == null || ext.isEmpty())
+            return;
+        st.setSetting("learn_serverfmt_" + san(key),
+                "ext:" + ext);
+    }
+
+    /** Legacy name, same byte-only contract as
+     *  rememberServerByteFmt. Success paths must use
+     *  rememberSuccessFmt, never this directly. */
+    static void rememberServerFmt(Store st, String acctId,
+            String url, String ext) {
+        rememberServerByteFmt(st, acctId, url, ext);
+    }
+
+    /** A form really rendered: learn the ITEM always.
+     *  Learn the server address only under
+     *  StartLogic.learnServerFmtOnSuccess: Built-in
+     *  success is item-only (it cannot sniff, and TS
+     *  bytes on a .m3u8 address generalised to the whole
+     *  server poisoned Auto); Media3 success fills an
+     *  empty server memory but never overwrites a
+     *  different sniffed byte format. Callers replace
+     *  their rememberFmt + rememberServerFmt pair with
+     *  this one call, passing the playing engine. */
+    static void rememberSuccessFmt(Store st, String itemKey,
+            String acctId, String url, String format,
+            int fmtIdx, boolean live, String allowed,
+            String engine) {
+        rememberFmt(st, itemKey, format, fmtIdx, live, allowed);
+        if (!live) return; // VOD container is per-file
+        String ext = StartLogic.formExt(format, fmtIdx, true,
+                allowed);
+        if (StartLogic.learnServerFmtOnSuccess(engine,
+                serverFmtExt(st, acctId, url), ext))
+            rememberServerByteFmt(st, acctId, url, ext);
+    }
+
+    /** Start form + source in one place, preview and
+     *  fullscreen identical. Manual list type overrides
+     *  all memory; Auto: item, server-address bytes,
+     *  server formats, address, setting (StartLogic). */
+    static int initialFmt(Store st, String itemKey,
+            String acctId, String url, String format,
+            boolean live, String allowed) {
+        return StartLogic.initialFmt(format, url, live, allowed,
+                learnedFmt(st, itemKey, format, live, allowed),
+                serverFmtExt(st, acctId, url));
+    }
+
+    static String initialFmtSource(Store st, String itemKey,
+            String acctId, String url, String format,
+            boolean live, String allowed) {
+        return StartLogic.initialFmtSource(format, url, live,
+                allowed,
+                learnedFmt(st, itemKey, format, live, allowed),
+                serverFmtExt(st, acctId, url));
     }
 
     /** Winning UA index for a host; -1 when unknown. */

@@ -75,6 +75,15 @@ final class HangLogic {
         return !key.equals(lastShownKey);
     }
 
+    /** Auto-show key scoped to the app version: the same
+     *  hang/crash on a NEWER build auto-shows once again
+     *  (the fix may not have landed), while repeats on
+     *  the same build stay quiet. Empty stays empty. */
+    static String autoShowKey(String base, int versionCode) {
+        if (base == null || base.isEmpty()) return "";
+        return base + "@" + versionCode;
+    }
+
     /** Stable signature of a crash report: exception class
      *  + stack frames only (time/device lines excluded, so
      *  the same crash tomorrow hashes the same). */
@@ -95,19 +104,61 @@ final class HangLogic {
     }
 
     /** Strip anything credential-shaped from a line of text:
-     *  whole URLs, user:pass@, and key=value secrets. */
+     *  whole URLs, bare hosts/IPs (incl. "Unable to resolve
+     *  host" errors), user:pass@, and key=value secrets.
+     *  Stack frames / file names / version numbers must
+     *  survive: com.egymayor.muse.MainActivity, X.java:12
+     *  and 0.9.107 are not hosts. */
     static String sanitize(String s) {
         if (s == null) return "";
         String out = s;
         // URLs first: http://host/live/user/pass/1.ts must vanish
         // whole, not leave the path (which holds the login).
         out = out.replaceAll("(?i)\\b[a-z][a-z0-9+.-]*://\\S+", "[url]");
+        // DNS/connect errors carry the bare host, often quoted:
+        // Unable to resolve host "xyz.example.com": ...
+        out = out.replaceAll(
+                "(?i)(unable to resolve host|failed to connect to"
+                        + "|could not resolve host|unknown host)"
+                        + "\\s+(\"[^\"]*\"|'[^']*'|\\S+)",
+                "$1 [host]");
+        // Bare IPv4, with optional port/path: 1.2.3.4:8080/u/p
+        out = out.replaceAll(
+                "\\b\\d{1,3}(?:\\.\\d{1,3}){3}(?::\\d{1,5})?(?:/\\S*)?",
+                "[host]");
+        // Bare dotted host with a path (any TLD): the path
+        // holds the login, so the whole thing goes.
+        out = out.replaceAll(
+                "(?i)\\b(?:[a-z0-9-]+\\.)+[a-z]{2,}(?::\\d{1,5})?/\\S+",
+                "[url]");
+        // Bare host with a known TLD, no path: xyz.example.com
+        // (TLD list excludes java/txt/json/apk/ts/... so stack
+        // frames and file names are untouched).
+        out = out.replaceAll(
+                "(?i)\\b(?:[a-z0-9-]+\\.)+(?:com|net|org|io|tv|me|info"
+                        + "|biz|xyz|top|site|online|store|shop|live"
+                        + "|stream|cloud|app|dev|co|cc|gg|ws|bz|mn"
+                        + "|asia|club|vip|pro|mobi|name|host|website"
+                        + "|space|fun|life|world|today|network|digital"
+                        + "|media|zone|group|company|systems|technology"
+                        + "|solutions|services|international|global|one"
+                        + "|link|click|download|uk|de|fr|nl|ru|su|pw"
+                        + "|eg|sa|ae|qa|kw|om|bh|jo|lb|ma|dz|tn|iq|ye|ps|sy|sd|ly)"
+                        // Not java.net.UnknownHostException: a TLD
+                        // followed by .label is a class name.
+                        + "\\b(?!\\.[a-zA-Z])(?::\\d{1,5})?",
+                "[host]");
         // Bare host/path with credentials, e.g. example.com:8080/u/p
         out = out.replaceAll("(?i)\\b[\\w.-]+:\\d{2,5}/\\S+", "[url]");
-        // key=value / key: value secrets
+        // Single-label host + Xtream path: myserver/live/u/p/1.ts
         out = out.replaceAll(
-                "(?i)\\b(password|passwd|pass|pwd|username|user|token|api_key|apikey)\\s*[:=]\\s*\\S+",
+                "(?i)\\b[\\w.-]+/(?:live|movie|series)/\\S+", "[url]");
+        // key=value / key: value secrets (host/server/url too:
+        // their values are the provider address itself)
+        out = out.replaceAll(
+                "(?i)\\b(password|passwd|pass|pwd|username|user|token|api_key|apikey|host|server|url|m3u|playlist)\\s*[:=]\\s*\\S+",
                 "$1=[hidden]");
+        out = out.replaceAll("(?i)\\bbearer\\s+\\S+", "bearer [hidden]");
         // user:pass@host leftovers
         out = out.replaceAll("\\S+:\\S+@", "[hidden]@");
         return out;

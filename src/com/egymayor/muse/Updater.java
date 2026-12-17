@@ -81,7 +81,9 @@ final class Updater {
     private static String newName = "", apkUrl = "", sha = "", error = "";
     private static int newCode = 0;
     private static long expectedSize = 0, downloaded = 0, totalBytes = 0;
-    private static boolean manualCheck = false;
+    // Volatile: a manual tap during the silent check upgrades
+    // it from the UI thread; the fetch thread must see it.
+    private static volatile boolean manualCheck = false;
     private static boolean errorFromCheck = false;
     private static long lastCheckMs = 0;
     private static boolean installerLaunched = false;
@@ -239,14 +241,16 @@ final class Updater {
     // ---------------------------------------------------------------- check
 
     private void fetchInBackground(boolean knownAlready) {
-        final boolean manual = manualCheck;
         new Thread(() -> {
             Exception failure = null;
-            int attempts = UpdateLogic.maxAttempts(manual);
+            int attempts = UpdateLogic.maxAttempts(manualCheck);
             for (int attempt = 1; attempt <= attempts; attempt++) {
                 try {
-                    JSONObject info = fetchInfo(attempt, manual);
-                    handleInfo(info, knownAlready, manual);
+                    JSONObject info = fetchInfo(attempt, manualCheck);
+                    // Read manualCheck NOW, not at thread start:
+                    // a manual tap during the silent check
+                    // upgrades it, and its result must report.
+                    handleInfo(info, knownAlready, manualCheck);
                     return;
                 } catch (Exception e) {
                     failure = e;
@@ -267,7 +271,10 @@ final class Updater {
                 refreshUi(true);
                 return;
             }
-            if (!manual) {
+            if (!manualCheck) {
+                // Read at failure time (see above): an upgraded
+                // manual check must show its error, not stay
+                // silent because it started as an auto check.
                 // Auto-check failure stays silent (no box), but it is
                 // recorded for Settings and retried on next resume
                 // once the 15-minute window passes / next launch.
@@ -301,16 +308,24 @@ final class Updater {
                     return;
                 }
                 if (!s.equalsIgnoreCase(sha)) {
+                    // Metadata changed under a verified APK:
+                    // the cached file no longer matches, so
+                    // READY/PERMISSION must fall back to
+                    // AVAILABLE now, not offer Install on a
+                    // deleted file.
+                    if (phase == Phase.READY
+                            || phase == Phase.PERMISSION)
+                        phase = Phase.AVAILABLE;
                     deleteCached();
-                    try { partFile().delete(); }
-                    catch (Exception ignored) { }
+                    deleteStaleParts(s);
                 }
                 newCode = code; newName = name; apkUrl = url; sha = s;
                 expectedSize = size;
             }
             saveKnown();
             errorFromCheck = false;
-            if (!knownAlready || phase == Phase.CHECKING) {
+            if (!knownAlready || phase == Phase.CHECKING
+                    || phase == Phase.AVAILABLE) {
                 setPhase(Phase.AVAILABLE, null);
                 postShow();
             } else refreshUi(true);
@@ -330,7 +345,7 @@ final class Updater {
             // Up to date: the cached update APK/.part (6.5 MB)
             // must not sit in cache forever (storage slimming).
             deleteCached();
-            try { partFile().delete(); } catch (Exception ignored) { }
+            deleteStaleParts(null);
             recordCheck("up to date");
             clearKnown();
             synchronized (Updater.class) { phase = Phase.IDLE; }
@@ -400,7 +415,18 @@ final class Updater {
         org.json.JSONArray assets = rel.optJSONArray("assets");
         if (assets != null) for (int i = 0; i < assets.length(); i++) {
             JSONObject a = assets.optJSONObject(i);
-            if (a != null && a.optString("name", "").endsWith(".apk")) {
+            // Only our own release APK, with a SHA-256 in the
+            // release body. Anything else (wrong asset name,
+            // no SHA, no URL/size) throws, and fetchInfo
+            // falls back to version.json instead of offering
+            // an unverifiable download.
+            if (a != null
+                    && a.optString("name", "").matches(
+                            "EgyMayorStreamMuse-v[^/]+\\.apk")
+                    && sha.length() == 64
+                    && !a.optString("browser_download_url", "")
+                            .isEmpty()
+                    && a.optLong("size", 0) > 0) {
                 JSONObject info = new JSONObject();
                 info.put("versionName", name);
                 info.put("apkUrl", a.optString("browser_download_url", ""));
@@ -409,7 +435,7 @@ final class Updater {
                 return info;
             }
         }
-        throw new Exception("No APK in latest release");
+        throw new Exception("No matching APK+SHA in latest release");
     }
 
     private JSONObject fetchOne(String base, int attempt) throws Exception {
@@ -446,6 +472,17 @@ final class Updater {
                     return;
                 } catch (Exception bad) {
                     deleteCached(); // corrupt/stale cache: fetch fresh below
+                } catch (Throwable bad) {
+                    // Error (e.g. missing API class on an old
+                    // box), not a bad file: re-downloading
+                    // would hit the same wall. ERROR + Retry,
+                    // never a thread dying in VERIFYING.
+                    errorFromCheck = false;
+                    setPhase(Phase.ERROR, "Verify failed: "
+                            + friendly(bad)
+                            + "\nThe old version stays blocked. Retry to continue.");
+                    postShow();
+                    return;
                 }
             }
             download();
@@ -456,34 +493,62 @@ final class Updater {
         setPhase(Phase.DOWNLOADING, null);
         refreshUi(true);
         new Thread(() -> {
+            // .part is keyed by SHA (partFile): a partial from
+            // another version can never be resumed into this
+            // one. Stale keyed/legacy partials are deleted.
+            deleteStaleParts(sha);
             File part = partFile();
             try {
                 long have = part.exists() ? part.length() : 0;
                 if (expectedSize > 0 && have >= expectedSize) { part.delete(); have = 0; }
                 checkStorage(expectedSize > 0 ? expectedSize - have : 8L * 1024 * 1024);
 
-                HttpURLConnection conn = openAllowed(apkUrl, false,
-                        have > 0 ? "bytes=" + have + "-" : null);
-                boolean append = have > 0 && conn.getResponseCode() == 206;
-                if (!append) have = 0;
-                long len = conn.getContentLengthLong();
-                totalBytes = len > 0 ? have + len : expectedSize;
-                downloaded = have;
-                refreshUi(true);
-
-                try (InputStream in = conn.getInputStream();
-                     FileOutputStream fos = new FileOutputStream(part, append)) {
-                    byte[] buf = new byte[65536];
-                    int n;
-                    while ((n = in.read(buf)) > 0) {
-                        fos.write(buf, 0, n);
-                        downloaded += n;
-                        if (downloaded > MAX_APK)
-                            throw new Exception("Update file is too big, rejected");
-                        refreshUi(false); // throttled
+                // One clean restart if a 206 range does not
+                // match the resume offset (below).
+                for (int restart = 0; ; restart++) {
+                    HttpURLConnection conn = openAllowed(apkUrl, false,
+                            have > 0 ? "bytes=" + have + "-" : null);
+                    boolean append = have > 0
+                            && conn.getResponseCode() == 206;
+                    if (append && !rangeMatches(
+                            conn.getHeaderField("Content-Range"),
+                            have, expectedSize)) {
+                        // Server resumed at the wrong offset:
+                        // appending would corrupt the file.
+                        // Delete the partial, fetch from 0.
+                        conn.disconnect();
+                        try { part.delete(); }
+                        catch (Exception ignored) { }
+                        if (restart >= 1)
+                            throw new Exception("Server sent a "
+                                    + "wrong resume range. Retry.");
+                        have = 0;
+                        continue;
                     }
-                    fos.flush();
-                } finally { conn.disconnect(); }
+                    if (!append) have = 0;
+                    // getContentLengthLong is API 24+.
+                    long len = Build.VERSION.SDK_INT >= 24
+                            ? conn.getContentLengthLong()
+                            : conn.getContentLength();
+                    totalBytes = len > 0 ? have + len : expectedSize;
+                    downloaded = have;
+                    refreshUi(true);
+
+                    try (InputStream in = conn.getInputStream();
+                         FileOutputStream fos = new FileOutputStream(part, append)) {
+                        byte[] buf = new byte[65536];
+                        int n;
+                        while ((n = in.read(buf)) > 0) {
+                            fos.write(buf, 0, n);
+                            downloaded += n;
+                            if (downloaded > MAX_APK)
+                                throw new Exception("Update file is too big, rejected");
+                            refreshUi(false); // throttled
+                        }
+                        fos.flush();
+                    } finally { conn.disconnect(); }
+                    break;
+                }
 
                 if (expectedSize > 0 && downloaded > expectedSize) {
                     // Longer than the real file: the .part is corrupt
@@ -503,14 +568,18 @@ final class Updater {
                 refreshUi(true);
                 try {
                     verify(apk, sha);
-                } catch (Exception bad) {
+                } catch (Throwable bad) {
                     deleteCached(); // never offer a bad file again
                     throw bad;
                 }
                 downloaded = totalBytes = apk.length();
                 setPhase(Phase.READY, null);
                 postAutoInstall();
-            } catch (Exception e) {
+            } catch (Throwable e) {
+                // Throwable, not Exception: an Error (missing
+                // API class on an old box) must land in ERROR
+                // with Retry, not kill the thread in
+                // DOWNLOADING/VERIFYING forever.
                 // Partial .part is kept so Retry resumes where it stopped.
                 errorFromCheck = false;
                 setPhase(Phase.ERROR, "Download failed: " + friendly(e)
@@ -518,6 +587,33 @@ final class Updater {
                 postShow();
             }
         }, "update-download").start();
+    }
+
+    /** 206 Content-Range must start exactly at the resume
+     *  offset and, when the total is known, agree with the
+     *  expected size: "bytes <have>-<end>/<total>". A missing
+     *  or malformed header is a mismatch, not a pass. */
+    private static boolean rangeMatches(String header, long have,
+                                        long expectedSize) {
+        if (header == null) return false;
+        try {
+            String h = header.trim().toLowerCase(Locale.US);
+            if (!h.startsWith("bytes ")) return false;
+            String[] rangeTotal = h.substring(6).split("/", 2);
+            String[] startEnd = rangeTotal[0].split("-", 2);
+            long start = Long.parseLong(startEnd[0].trim());
+            long end = Long.parseLong(startEnd[1].trim());
+            if (start != have || end < start) return false;
+            if (rangeTotal.length == 2
+                    && !" *".equals(rangeTotal[1])
+                    && !"*".equals(rangeTotal[1].trim())) {
+                long total = Long.parseLong(rangeTotal[1].trim());
+                if (total <= end) return false;
+                if (expectedSize > 0 && total != expectedSize)
+                    return false;
+            }
+            return expectedSize <= 0 || end < expectedSize;
+        } catch (Exception e) { return false; }
     }
 
     private void checkStorage(long need) throws Exception {
@@ -541,8 +637,14 @@ final class Updater {
         if (!sha256(apk).equalsIgnoreCase(expectedSha))
             throw new Exception("Downloaded file does not match its SHA-256, rejected");
         PackageManager pm = act.getPackageManager();
-        PackageInfo info = pm.getPackageArchiveInfo(apk.getAbsolutePath(),
-                PackageManager.GET_SIGNING_CERTIFICATES);
+        // GET_SIGNING_CERTIFICATES / signingInfo are API 28+;
+        // API 21-27 must ask for GET_SIGNATURES instead or
+        // signerSha dies with an Error on old boxes.
+        int sigFlag = Build.VERSION.SDK_INT >= 28
+                ? PackageManager.GET_SIGNING_CERTIFICATES
+                : PackageManager.GET_SIGNATURES;
+        PackageInfo info = pm.getPackageArchiveInfo(
+                apk.getAbsolutePath(), sigFlag);
         if (info == null) throw new Exception("Downloaded file is not a valid app");
         if (!act.getPackageName().equals(info.packageName))
             throw new Exception("Downloaded file is a different app, rejected");
@@ -550,8 +652,8 @@ final class Updater {
                 ? info.getLongVersionCode() : info.versionCode);
         if (code <= currentCode())
             throw new Exception("Downloaded file is not newer than the installed version");
-        String mine = signerSha(pm.getPackageInfo(act.getPackageName(),
-                PackageManager.GET_SIGNING_CERTIFICATES));
+        String mine = signerSha(pm.getPackageInfo(
+                act.getPackageName(), sigFlag));
         String theirs = signerSha(info);
         // Some boxes return no signer info for archive files; Android
         // itself enforces signature matching on install, so only reject
@@ -561,10 +663,15 @@ final class Updater {
     }
 
     private static String signerSha(PackageInfo pi) throws Exception {
-        if (pi.signingInfo == null) return null;
-        Signature[] sigs = pi.signingInfo.getApkContentsSigners();
-        if (sigs == null || sigs.length == 0)
-            sigs = pi.signingInfo.getSigningCertificateHistory();
+        Signature[] sigs;
+        if (Build.VERSION.SDK_INT >= 28) {
+            if (pi.signingInfo == null) return null;
+            sigs = pi.signingInfo.getApkContentsSigners();
+            if (sigs == null || sigs.length == 0)
+                sigs = pi.signingInfo.getSigningCertificateHistory();
+        } else {
+            sigs = pi.signatures; // API 21-27 (GET_SIGNATURES)
+        }
         if (sigs == null || sigs.length == 0) return null;
         return hex(MessageDigest.getInstance("SHA-256").digest(sigs[0].toByteArray()));
     }
@@ -960,7 +1067,39 @@ final class Updater {
     }
 
     private File cachedApk() { return new File(act.getCacheDir(), "update.apk"); }
-    private File partFile() { return new File(act.getCacheDir(), "update.apk.part"); }
+
+    /** Partial download, keyed by the expected SHA-256: a
+     *  partial from another version has a different name and
+     *  can never be resumed into this download. */
+    private File partFile() { return partFileFor(sha); }
+
+    private File partFileFor(String forSha) {
+        String key = forSha != null
+                && forSha.matches("[0-9a-fA-F]{64}")
+                ? forSha.toLowerCase(Locale.US) : "unknown";
+        return new File(act.getCacheDir(),
+                "update-" + key + ".apk.part");
+    }
+
+    /** Delete every partial except keepSha's (null = all),
+     *  including the legacy unkeyed update.apk.part. */
+    private void deleteStaleParts(String keepSha) {
+        try {
+            File keep = keepSha == null ? null : partFileFor(keepSha);
+            File[] files = act.getCacheDir().listFiles();
+            if (files == null) return;
+            for (File f : files) {
+                String n = f.getName();
+                if ((n.equals("update.apk.part")
+                        || (n.startsWith("update-")
+                            && n.endsWith(".apk.part")))
+                        && (keep == null
+                            || !f.getAbsolutePath().equals(
+                                    keep.getAbsolutePath())))
+                    try { f.delete(); } catch (Exception ignored) { }
+            }
+        } catch (Throwable ignored) { }
+    }
     private void deleteCached() {
         try { cachedApk().delete(); } catch (Exception ignored) { }
     }
@@ -1014,7 +1153,7 @@ final class Updater {
         return tot > 0 ? (int) Math.min(100, dl * 100 / tot) : 0;
     }
 
-    private static String friendly(Exception e) {
+    private static String friendly(Throwable e) {
         if (e == null) return "Unknown error.";
         String m = e.getMessage();
         if (m == null || m.isEmpty()) m = e.getClass().getSimpleName();
