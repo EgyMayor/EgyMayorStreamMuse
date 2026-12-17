@@ -154,6 +154,26 @@ public final class LogicTest {
                 SearchIndex.normalize("BeIN Sports").equals("bein sports"));
         List<String> toks = SearchIndex.tokenize("BeIN Sports 1 HD");
         check("tokenize", toks.equals(Arrays.asList("bein", "sports", "1", "hd")));
+        check("refine typing forward",
+                SearchIndex.refines(SearchIndex.tokenize("roof"),
+                        SearchIndex.tokenize("roofman")));
+        check("refine adding word",
+                SearchIndex.refines(SearchIndex.tokenize("roof"),
+                        SearchIndex.tokenize("roof man")));
+        check("refine same query",
+                SearchIndex.refines(SearchIndex.tokenize("roof"),
+                        SearchIndex.tokenize("roof")));
+        check("no refine backspace",
+                !SearchIndex.refines(SearchIndex.tokenize("roofman"),
+                        SearchIndex.tokenize("roof")));
+        check("no refine different word",
+                !SearchIndex.refines(SearchIndex.tokenize("roof"),
+                        SearchIndex.tokenize("room")));
+        check("matches full name tokens",
+                SearchIndex.matches("The Roofman 2025",
+                        SearchIndex.tokenize("roofman 2025"))
+                && !SearchIndex.matches("Bullet Proof",
+                        SearchIndex.tokenize("roofman")));
 
         System.out.println("QuranLogic keys / URLs / search");
         String sk = QuranLogic.surahKey("mahmoud-husary/r1", 2);
@@ -973,6 +993,11 @@ public final class LogicTest {
                 typeSame);
         check("quran tab font = other tabs (13sp selected or not)",
                 ScrollLogic.tabSp() == 13f);
+        check("grid title 3 lines, card stays short (71dp)",
+                ScrollLogic.gridTitleLines() == 3
+                        && ScrollLogic.gridBelowPosterDp() == 71
+                        && ScrollLogic.gridTitleSp(6) < 12f
+                        && ScrollLogic.gridTitleSp(5) < 14f);
         check("quran density = other tabs (cat/list row heights)",
                 ScrollLogic.quranRowMinDp(false) == 34
                         && ScrollLogic.listRowDp() == 28

@@ -1214,18 +1214,27 @@ final class Db extends SQLiteOpenHelper {
         List<String> acctOrder = new ArrayList<>();
     }
 
-    long count(Query q) {
-        return count("SELECT COUNT(*) FROM items WHERE " + q.where,
-                translateArgs(q.args));
-    }
+    long count(Query q) { return count(q, null); }
 
-    private long count(String sql, List<String> args) {
-        try (Cursor c = getReadableDatabase().rawQuery(sql, args.toArray(new String[0]))) {
+    /** Signal cancels a superseded scan mid-flight (search typing
+     *  over 237k rows: the stale LIKE scan must not hold a thread
+     *  and the CPU while the newest query waits). */
+    long count(Query q, android.os.CancellationSignal signal) {
+        String sql = "SELECT COUNT(*) FROM items WHERE " + q.where;
+        String[] args = translateArgs(q.args).toArray(new String[0]);
+        try (Cursor c = signal == null
+                ? getReadableDatabase().rawQuery(sql, args)
+                : getReadableDatabase().rawQuery(sql, args, signal)) {
             return c.moveToFirst() ? c.getLong(0) : 0;
         }
     }
 
     List<Item> page(Query q, int offset, int limit) {
+        return page(q, offset, limit, null);
+    }
+
+    List<Item> page(Query q, int offset, int limit,
+            android.os.CancellationSignal signal) {
         List<Item> out = new ArrayList<>(Math.max(0, limit));
         List<String> args = translateArgs(q.args);
         String order = q.order;
@@ -1236,10 +1245,12 @@ final class Db extends SQLiteOpenHelper {
             if (n > 1) args.addAll(codesFor(q.acctOrder));
         }
         args.add(String.valueOf(limit)); args.add(String.valueOf(offset));
-        try (Cursor c = getReadableDatabase().rawQuery(
-                "SELECT acctId,kind,id,name,img,cat,ext,url,archive,rating,seq FROM items WHERE "
-                        + q.where + " ORDER BY " + order + " LIMIT ? OFFSET ?",
-                args.toArray(new String[0]))) {
+        String sql = "SELECT acctId,kind,id,name,img,cat,ext,url,archive,rating,seq FROM items WHERE "
+                + q.where + " ORDER BY " + order + " LIMIT ? OFFSET ?";
+        String[] a = args.toArray(new String[0]);
+        try (Cursor c = signal == null
+                ? getReadableDatabase().rawQuery(sql, a)
+                : getReadableDatabase().rawQuery(sql, a, signal)) {
             while (c.moveToNext()) out.add(read(c));
         }
         return out;

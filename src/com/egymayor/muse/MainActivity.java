@@ -70,6 +70,24 @@ public class MainActivity extends Activity {
     // applied only while its token is still the newest; starting a
     // newer query never cancels the state change that asked for it.
     private volatile long itemsToken;
+    // Cancels the superseded items scan in SQLite itself: a stale
+    // search over 237k rows used to run to completion (plus its
+    // COUNT rescan) while the newest keystroke waited behind it.
+    private volatile android.os.CancellationSignal itemsSignal;
+    private long nextItemsToken() {
+        long t = ++itemsToken;
+        android.os.CancellationSignal old = itemsSignal;
+        itemsSignal = new android.os.CancellationSignal();
+        if (old != null) old.cancel();
+        return t;
+    }
+    // Complete (< one page) search result set for instant
+    // refine-while-typing; signature pins tab/scope/sort/hidden.
+    private String searchCacheSig;
+    private List<String> searchCacheTokens;
+    private List<Item> searchCacheItems;
+    private String pendingSearchSig;
+    private List<String> pendingSearchTokens;
     private volatile long catsToken;
     private long loadingPageToken = -1;
     private String pendingBindStatus; // e.g. "%d result(s) for ..." after bind
@@ -6050,6 +6068,10 @@ public class MainActivity extends Activity {
     private volatile long publishSeq;
 
     private void doPublish(long t0, String note) {
+        // Fresh catalogue rows: a cached complete search set may
+        // now be missing new matches; never refine from it.
+        searchCacheSig = null; searchCacheItems = null;
+        searchCacheTokens = null;
         // Totals/meta are DB work: never on the UI thread (the
         // trailing/fling-retry publishes arrive there).
         final long seq = ++publishSeq;
@@ -6348,11 +6370,20 @@ public class MainActivity extends Activity {
         List<String> args = new ArrayList<>(ids);
         w.append(" AND kind=?"); args.add(String.valueOf(tab));
         if (searching) {
-            for (String tok : SearchIndex.tokenize(searchQ)) {
-                // Sparse norm: Arabic/apostrophe names carry
-                // nameNorm, plain ASCII names match lower(name).
-                w.append(" AND (nameNorm LIKE ? OR lower(name) LIKE ?)");
-                args.add("%" + tok + "%");
+            List<String> toks = SearchIndex.tokenize(searchQ);
+            // Longest token first: AND short-circuits, so the most
+            // selective LIKE rejects almost every row and the
+            // short/common tokens ("the", "2025") rarely run.
+            java.util.Collections.sort(toks,
+                    (a, b) -> Integer.compare(b.length(), a.length()));
+            for (String tok : toks) {
+                // One LIKE, no lower() alloc per row: sparse norm
+                // (Arabic/apostrophe names) when present, else the
+                // plain ASCII name — LIKE is ASCII case-insensitive
+                // and the token is already normalised/lowercase.
+                // Was (nameNorm LIKE ? OR lower(name) LIKE ?): two
+                // LIKEs + a lower() string per scanned row.
+                w.append(" AND coalesce(nullif(nameNorm,''),name) LIKE ?");
                 args.add("%" + tok + "%");
             }
             excludeHidden(w, args, null);
@@ -6474,7 +6505,7 @@ public class MainActivity extends Activity {
 
     private void loadFirstPage(String loadingLabel) {
         final Db.Query q = query;
-        final long token = ++itemsToken;
+        final long token = nextItemsToken();
         loadingPage = false; // supersede any paging of the old query
         final int offset = restoreOffset;
         restoreOffset = 0;
@@ -6485,6 +6516,10 @@ public class MainActivity extends Activity {
         final int loadTab = tab;
         final String statusTemplate = pendingBindStatus;
         pendingBindStatus = null;
+        final android.os.CancellationSignal signal = itemsSignal;
+        final String cacheSig = pendingSearchSig;
+        final List<String> cacheTokens = pendingSearchTokens;
+        pendingSearchSig = null; pendingSearchTokens = null;
         setItemsLoading(true, loadingLabel);
         // Background publish (preserve) = low priority; every user
         // action (category/tab/search/sort/account) jumps the queue.
@@ -6499,8 +6534,8 @@ public class MainActivity extends Activity {
             // first visible rows. Bind the page as soon as it
             // lands; the exact total follows for paging/status.
             int off = offset;
-            List<Item> page = db.page(q, off, PAGE);
-            if (page.isEmpty() && off > 0) { off = 0; page = db.page(q, 0, PAGE); }
+            List<Item> page = db.page(q, off, PAGE, signal);
+            if (page.isEmpty() && off > 0) { off = 0; page = db.page(q, 0, PAGE, signal); }
             final int base = off;
             final List<Item> result = page;
             ui.post(() -> {
@@ -6519,7 +6554,32 @@ public class MainActivity extends Activity {
                 bindItems(preserve, restore);
             });
             if (token != itemsToken) return; // stale: skip COUNT scan
-            long total = db.count(q);
+            // Partial page = exact total already known. The COUNT
+            // rescan of the same 237k-row LIKE search (81 results)
+            // was pure waste and blocked the next keystroke.
+            if (result.size() < PAGE) {
+                long total = base + result.size();
+                if (cacheSig != null && base == 0) {
+                    // Complete result set: typing forward refines
+                    // from memory, no rescan (see doSearch).
+                    searchCacheSig = cacheSig;
+                    searchCacheTokens = cacheTokens;
+                    searchCacheItems = new ArrayList<>(result);
+                }
+                BugReport.timing(preserve ? "list refresh" : "list load",
+                        System.currentTimeMillis() - loadT0, total);
+                ui.post(() -> {
+                    if (token != itemsToken || screen != SCR_HOME) return;
+                    totalShown = total;
+                    totalShownTab = loadTab; totalShownExact = true;
+                    refreshStatusLine(null, progressSummary());
+                    if (statusTemplate != null && status != null)
+                        setTextIfChanged(status, String.format(
+                                java.util.Locale.US, statusTemplate, total));
+                });
+                return;
+            }
+            long total = db.count(q, signal);
             BugReport.timing(preserve ? "list refresh" : "list load",
                     System.currentTimeMillis() - loadT0, total);
             ui.post(() -> {
@@ -6713,7 +6773,7 @@ public class MainActivity extends Activity {
     private void refreshKeyItems() {
         if (screen != SCR_HOME) return;
         query = null;
-        final long token = ++itemsToken;
+        final long token = nextItemsToken();
         loadingPage = false;
         final int special = selSpecial;
         final boolean preserve = preserveNextBind;
@@ -6774,7 +6834,7 @@ public class MainActivity extends Activity {
         if (screen != SCR_HOME) return;
         if (q.isEmpty()) { refreshItems(); return; }
         if (selSpecial != 0) { // search within favourites / continue
-            final long token = ++itemsToken;
+            final long token = nextItemsToken();
             final boolean preserve = preserveNextBind;
             preserveNextBind = false;
             if (!preserve) pendingUserItemsToken = token;
@@ -6813,6 +6873,45 @@ public class MainActivity extends Activity {
             }, "search-keys").start();
             return;
         }
+        // Typing forward from a COMPLETE result set (< one page,
+        // e.g. "roof" 81 of 237,182 -> "roofman"): filter memory,
+        // instant, no catalogue rescan per keystroke. Background
+        // publish (preserveNextBind) never refines: it must see
+        // fresh rows, and it clears the cache.
+        List<String> toks = SearchIndex.tokenize(q);
+        String sig = tab + "|" + (searchAllAccounts ? allIds() : targetIds())
+                + "|" + store.setting("sort", "Provider order")
+                + "|" + new java.util.TreeSet<>(store.hiddenCats())
+                + "|" + store.settingBool("dedupe_titles", false);
+        if (preserveNextBind) {
+            searchCacheSig = null; searchCacheItems = null;
+            searchCacheTokens = null;
+        } else if (sig.equals(searchCacheSig)
+                && searchCacheItems != null
+                && SearchIndex.refines(searchCacheTokens, toks)) {
+            nextItemsToken(); // cancel any in-flight scan
+            pendingUserItemsToken = 0;
+            loadingPage = false;
+            query = null; // complete set, nothing to page
+            List<Item> out = new ArrayList<>();
+            for (Item it : searchCacheItems)
+                if (SearchIndex.matches(it.name, toks)) out.add(it);
+            searchCacheTokens = toks;
+            searchCacheItems = out;
+            shown.clear(); shown.addAll(out);
+            totalShown = out.size(); totalShownExact = true;
+            totalShownTab = tab; baseOffset = 0;
+            refreshStatusLine(null, progressSummary());
+            bindItems(false, false);
+            if (status != null) status.setText(out.size()
+                    + " result(s) for “" + q + "”"
+                    + (searchAllAccounts && !allMode
+                            ? " · all accounts (clear search to restore)"
+                            : ""));
+            return;
+        }
+        pendingSearchSig = sig;
+        pendingSearchTokens = toks;
         // Normal search pages like any list (the old 500-row cap made
         // results past 500 unreachable).
         query = buildQuery(q);
@@ -7018,9 +7117,13 @@ public class MainActivity extends Activity {
                     h.title = new TextView(getContext());
                     h.title.setTextColor(Ui.TXT);
                     h.title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-                    // Two lines: provider prefixes ("4K-AR: …")
-                    // ate the whole single line.
-                    h.title.setMaxLines(2);
+                    // Three reserved lines: prefix ("4K-AR:")
+                    // + full title + year, no ellipsis on real
+                    // names; min=max keeps meta aligned.
+                    h.title.setIncludeFontPadding(false);
+                    h.title.setLineSpacing(0f, 0.88f);
+                    h.title.setMinLines(ScrollLogic.gridTitleLines());
+                    h.title.setMaxLines(ScrollLogic.gridTitleLines());
                     h.title.setEllipsize(android.text.TextUtils.TruncateAt.END);
                     h.cell.addView(h.title);
                     h.meta = new TextView(getContext());
@@ -7066,7 +7169,8 @@ public class MainActivity extends Activity {
                     h.appliedW = posterW; h.appliedH = posterH;
                     h.cell.setLayoutParams(new android.widget.AbsListView.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
-                            posterH + scaledDp(71))); // + bar
+                            posterH + scaledDp(
+                                    ScrollLogic.gridBelowPosterDp())));
                     LinearLayout.LayoutParams frlp =
                             new LinearLayout.LayoutParams(posterW, posterH);
                     frlp.gravity = Gravity.CENTER_HORIZONTAL;

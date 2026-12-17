@@ -193,11 +193,24 @@ public final class ScrollLogic {
     public static int listRowDp() { return 28; }
     /** Grid title/meta by column count, same on every tab. */
     public static float gridTitleSp(int cols) {
-        return cols >= 7 ? 11f : cols >= 6 ? 12f : 14f;
+        return cols >= 7 ? 10f : cols >= 6 ? 10.5f : 12f;
     }
     public static float gridMetaSp(int cols) {
-        return cols >= 6 ? 10f : 12f;
+        return cols >= 6 ? 9.5f : 11f;
     }
+    /** Grid title lines reserved on every card. Two lines
+     *  ellipsized real names: provider prefix ("4K-AR:") took
+     *  line one, title+year overflowed line two (Ahmed
+     *  2026-12-18, "Can't read full movie series name").
+     *  Three reserved lines show prefix + full title + year
+     *  and keep meta aligned across the row. Ahmed
+     *  2026-12-18: cards stay short, more text -- so the
+     *  third line comes from smaller title/meta type and
+     *  tight line spacing, not a taller card. */
+    public static int gridTitleLines() { return 3; }
+    /** Card height below the poster (dp, unscaled): padding,
+     *  resume bar, gridTitleLines title lines, meta line. */
+    public static int gridBelowPosterDp() { return 71; }
     /** Quran row base size: title span is 1.0x of this, sub span
      *  is meta/title, so rendered sizes equal the home list /
      *  grid title+meta exactly. */

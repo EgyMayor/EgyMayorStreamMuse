@@ -32,6 +32,34 @@ final class SearchIndex {
         return out;
     }
 
+    /**
+     * True when every name matching {@code next} also matched
+     * {@code prev}: each old token is a substring of some new
+     * token (typing forward: "roof" -> "roofm", adding a word).
+     * Then the previous COMPLETE result set can be filtered in
+     * memory instead of rescanning the whole catalogue.
+     * Backspace never refines.
+     */
+    static boolean refines(List<String> prev, List<String> next) {
+        if (prev == null || next == null || prev.isEmpty()
+                || next.isEmpty()) return false;
+        for (String p : prev) {
+            boolean covered = false;
+            for (String n : next)
+                if (n.contains(p)) { covered = true; break; }
+            if (!covered) return false;
+        }
+        return true;
+    }
+
+    /** All tokens substring-match the normalised name (SQL twin). */
+    static boolean matches(String name, List<String> tokens) {
+        String n = normalize(name == null ? "" : name);
+        for (String t : tokens)
+            if (!n.contains(t)) return false;
+        return true;
+    }
+
     static String normalize(String s) {
         if (s == null) return "";
         StringBuilder b = new StringBuilder(s.length());
