@@ -1004,6 +1004,29 @@ public final class LogicTest {
                 && !ScrollLogic.tabPressClicksOnUp(false, false)
                 && !ScrollLogic.tabPressClicksOnUp(false, true));
 
+        check("quran continue resume label first, pct/no pct",
+                QuranLogic.resumeLabel(748_000, 2_992_000)
+                        .equals("\u25b6 12:28 \u00b7 25%")
+                && QuranLogic.resumeLabel(748_000, 0)
+                        .equals("\u25b6 12:28")
+                && QuranLogic.resumeLabel(0, 1000).isEmpty());
+        check("quran continue latest per recitation, like series",
+                QuranLogic.continueGroupKey(
+                        QuranLogic.surahKey("ibrahim/r1", 2))
+                        .equals(QuranLogic.continueGroupKey(
+                                QuranLogic.surahKey("ibrahim/r1", 1)))
+                && !QuranLogic.continueGroupKey(
+                        QuranLogic.surahKey("ibrahim/r1", 2))
+                        .equals(QuranLogic.continueGroupKey(
+                                QuranLogic.surahKey("ibrahim/r2", 2)))
+                && !QuranLogic.continueGroupKey(
+                        QuranLogic.radioKey("74"))
+                        .equals(QuranLogic.continueGroupKey(
+                                QuranLogic.radioKey("75")))
+                && QuranLogic.continueGroupKey(
+                        QuranLogic.reciterKey("ibrahim")).isEmpty()
+                && QuranLogic.continueGroupKey("acct:0:1").isEmpty()
+                && QuranLogic.continueGroupKey(null).isEmpty());
         check("continue label number once, no 111.111",
                 QuranLogic.dedupeNumberLabel("111. 111. سورة المسد")
                         .equals("111.  سورة المسد")
@@ -1206,7 +1229,7 @@ public final class LogicTest {
                 && ScrollLogic.previewHeightDp(632, 360) == 216
                 && ScrollLogic.previewHeightDp(100, 540) == 110);
 
-        System.out.println("Per-type player, no auto switch");
+        System.out.println("Default player always, runtime change only");
         check("defaults Live Built-in Movies/Series/Quran Media3",
                 StartLogic.engineForType(0, false, "").equals("Built-in")
                 && StartLogic.engineForType(1, false, "").equals("Media3")
@@ -1215,11 +1238,7 @@ public final class LogicTest {
                 && StartLogic.engineForType(0, true, "Built-in")
                         .equals("Media3")
                 && StartLogic.engineForType(1, true, null)
-                        .equals("Media3")
-                // One-time reset so a stored Built-in VOD pick
-                // does not keep MKV movies dead (Store).
-                && StartLogic.migrateVodMedia3Default(false)
-                && !StartLogic.migrateVodMedia3Default(true));
+                        .equals("Media3"));
         check("old Android Built-in only, Media3 Android 8+",
                 !StartLogic.media3Supported(21)
                 && !StartLogic.media3Supported(25)
@@ -1236,40 +1255,79 @@ public final class LogicTest {
                 && StartLogic.deadSwitchTarget("Built-in",
                         "decoder unsupported", false, true, 26)
                         .equals("Media3"));
-        check("apply player to all: live, movies+series, quran none",
-                java.util.Arrays.equals(
-                        StartLogic.applyPlayerKeys(0, false),
-                        new String[]{"engine_live"})
-                && java.util.Arrays.equals(
-                        StartLogic.applyPlayerKeys(1, false),
-                        new String[]{"engine_movie",
-                                "engine_series"})
-                && java.util.Arrays.equals(
-                        StartLogic.applyPlayerKeys(3, false),
-                        new String[]{"engine_movie",
-                                "engine_series"})
-                && StartLogic.applyPlayerKeys(1, true).length == 0);
-        check("manual per-type pick wins, Auto/learned ignored",
+        check("default always: stored/Auto pick ignored, runtime stores nothing",
                 StartLogic.engineForType(0, false, "Media3")
-                        .equals("Media3")
+                        .equals("Built-in")
                 && StartLogic.engineForType(1, false, "Built-in")
-                        .equals("Built-in")
+                        .equals("Media3")
                 && StartLogic.engineForType(2, false, "Built-in")
-                        .equals("Built-in")
+                        .equals("Media3")
+                && StartLogic.engineForType(3, false, "Built-in")
+                        .equals("Media3")
                 && StartLogic.engineForType(0, false, "Auto")
                         .equals("Built-in")
                 && StartLogic.engineForType(1, false, "Auto")
                         .equals("Media3")
-                && StartLogic.engineSettingKey(0, false)
-                        .equals("engine_live")
-                && StartLogic.engineSettingKey(1, false)
-                        .equals("engine_movie")
-                && StartLogic.engineSettingKey(2, false)
-                        .equals("engine_series")
-                && StartLogic.engineSettingKey(3, false)
-                        .equals("engine_series")
-                && StartLogic.engineSettingKey(0, true)
-                        .equals("engine_quran"));
+                // Runtime change (any pick, any type) stores
+                // nothing, so next item defaults again.
+                && StartLogic.enginePickToStore(0, false,
+                        "Built-in", 34).isEmpty()
+                && StartLogic.enginePickToStore(0, false,
+                        "Media3", 34).isEmpty()
+                && StartLogic.enginePickToStore(1, false,
+                        "Media3", 34).isEmpty()
+                && StartLogic.enginePickToStore(2, false,
+                        "Built-in", 34).isEmpty()
+                && StartLogic.enginePickToStore(0, true,
+                        "Built-in", 34).isEmpty());
+        check("update resets bad settings only, once",
+                StartLogic.shouldResetBadSettings(129, 130)
+                && StartLogic.shouldResetBadSettings(0, 130)
+                && !StartLogic.shouldResetBadSettings(130, 130)
+                && !StartLogic.shouldResetBadSettings(131, 130)
+                && !StartLogic.shouldResetBadSettings(129, 0)
+                // Obsolete stored engine picks dropped on
+                // every update (defaults apply always).
+                && StartLogic.isBadSettingKey(
+                        "set_engine_live", 129)
+                && StartLogic.isBadSettingKey(
+                        "set_engine_movie", 0)
+                && StartLogic.isBadSettingKey(
+                        "set_engine_series", 130)
+                && StartLogic.isBadSettingKey(
+                        "set_engine_quran", 999)
+                // Stale learned assumptions dropped.
+                && StartLogic.isBadSettingKey(
+                        "set_learn_fmt_x", 130)
+                && StartLogic.isBadSettingKey(
+                        "set_learn_serverfmt_x", 130)
+                && StartLogic.isBadSettingKey(
+                        "set_learn_ua_host_x", 130)
+                && StartLogic.isBadSettingKey(
+                        "set_learn_norange_x", 130)
+                && StartLogic.isBadSettingKey(
+                        "set_learn_dead", 130)
+                && StartLogic.isBadSettingKey(
+                        "set_resp_x", 130)
+                && StartLogic.isBadSettingKey(
+                        "set_urlspeed_x", 130)
+                // Kept: accounts/data, explicit settings,
+                // proven learning.
+                && !StartLogic.isBadSettingKey("accts", 129)
+                && !StartLogic.isBadSettingKey("favs", 129)
+                && !StartLogic.isBadSettingKey("hist", 129)
+                && !StartLogic.isBadSettingKey("pos_x", 129)
+                && !StartLogic.isBadSettingKey(
+                        "set_live_format", 129)
+                && !StartLogic.isBadSettingKey(
+                        "set_passthrough", 129)
+                && !StartLogic.isBadSettingKey(
+                        "set_theme_colour", 129)
+                && !StartLogic.isBadSettingKey(
+                        "set_learn_needs_x", 129)
+                && !StartLogic.isBadSettingKey(
+                        "set_learn_tunneling_broken", 129)
+                && !StartLogic.isBadSettingKey(null, 129));
         System.out.println("Preview linked with live settings (Ahmed)");
         check("list type only: preferred form, query kept",
                 StartLogic.liveVariant("http://h/live/1.m3u8?t=x",
@@ -1437,6 +1495,26 @@ public final class LogicTest {
                 && StartLogic.builtInFormSuspect(-38, true, true)
                 && !StartLogic.builtInFormSuspect(1, true, true)
                 && !StartLogic.builtInFormSuspect(1, false, false));
+        // Built-in state contract: no position/duration/
+        // tracks/speed/start polling before onPrepared
+        // (watchdog did it 4x/s while preparing = -38/0
+        // invalid operation, every form/UA retry dead).
+        check("built-in state calls only after prepared",
+                !StartLogic.builtInStateCallAllowed(false)
+                && StartLogic.builtInStateCallAllowed(true)
+                && StartLogic.builtInErrorLabel(-38, 0)
+                        .equals("Built-in player error -38/0"
+                                + " (invalid operation)")
+                && StartLogic.builtInErrorLabel(1, -1004)
+                        .contains("I/O error")
+                && StartLogic.builtInErrorLabel(1, -1007)
+                        .contains("malformed stream")
+                && StartLogic.builtInErrorLabel(1, -1010)
+                        .contains("unsupported format")
+                && StartLogic.builtInErrorLabel(1, -110)
+                        .contains("timed out")
+                && StartLogic.builtInErrorLabel(100, 0)
+                        .contains("media server died"));
         // Learned form is an extension token, not a raw index:
         // VOD original (fmt 0) must still be the original
         // after switching list type, and live HLS learned
@@ -1657,20 +1735,44 @@ public final class LogicTest {
                 && !StartLogic.builtInVodFormAllowed("TS first", 1)
                 && StartLogic.builtInVodFormAllowed("TS first", 2)
                 && !StartLogic.builtInVodFormAllowed("TS first", 3)
-                // Built-in VOD rescue: original/HLS only.
-                // Invented TS movie form -38 (Ahmed video);
-                // start guard reset TS rescue to original
-                // and looped. Original -> HLS, HLS -> none,
-                // original .ts container -> HLS.
+                // Built-in VOD rescue: original -> HLS -> TS
+                // last, never MPEG. Invented TS movie form
+                // -38 (Ahmed video) so TS is never first;
+                // original+HLS both dead left no form and
+                // name retries retested the dead original
+                // (Built-in movies/series dead 2026-12-17).
                 && StartLogic.nextBuiltInVodFmt(
                         "http://h/series/u/p/1.mkv", "TS first", 0,
                         new boolean[4]) == 2
                 && StartLogic.nextBuiltInVodFmt(
                         "http://h/series/u/p/1.mkv", "TS first", 2,
-                        new boolean[]{true, false, false, false}) == -1
+                        new boolean[]{true, false, false, false}) == 1
+                && StartLogic.nextBuiltInVodFmt(
+                        "http://h/series/u/p/1.mkv", "TS first", 1,
+                        new boolean[]{true, false, true, false}) == -1
                 && StartLogic.nextBuiltInVodFmt(
                         "http://h/movie/u/p/1.ts", "Auto", 0,
-                        new boolean[4]) == 2);
+                        new boolean[4]) == 2
+                // TS rescue may start only after HLS tried;
+                // a learned TS form never starts Built-in VOD.
+                && !StartLogic.builtInVodStartAllowed(
+                        "TS first", 1, "", new boolean[4])
+                && StartLogic.builtInVodStartAllowed(
+                        "TS first", 1, "",
+                        new boolean[]{true, false, true, false})
+                && !StartLogic.builtInVodStartAllowed(
+                        "TS first", 3, "",
+                        new boolean[]{true, true, true, false})
+                // allowed_output_formats is LIVE only: a
+                // ts-only panel must not remove the VOD HLS
+                // rescue (Built-in movie/series dead).
+                && StartLogic.nextBuiltInVodFmt(
+                        "http://h/movie/u/p/1.mkv", "TS first", 0,
+                        new boolean[4], "ts") == 2
+                && StartLogic.streamVariant(
+                        "http://h/movie/u/p/1.mkv", "TS first", 2,
+                        false, "ts")
+                        .equals("http://h/movie/u/p/1.m3u8"));
         check("built-in live rescue skips MPEG loading form",
                 StartLogic.nextBuiltInLiveFmt(
                         "http://h/live/u/p/1.m3u8", "TS first", 0,
@@ -1711,14 +1813,20 @@ public final class LogicTest {
                 && StartLogic.liveVariant("http://h/live/u/p/1.ts",
                         "MPEG first", 0, "")
                         .equals("http://h/live/u/p/1.mpeg"));
-        check("server formats VOD original kept, rescue filtered",
+        check("server formats live-only, VOD forms unfiltered",
                 StartLogic.streamVariant(
                         "http://h/movie/u/p/1.mkv", "TS first", 0,
                         false, "m3u8")
                         .equals("http://h/movie/u/p/1.mkv")
+                // Live allowed list says nothing about VOD
+                // serving: rescue order stays list-type order.
                 && StartLogic.streamVariant(
                         "http://h/movie/u/p/1.mkv", "TS first", 1,
                         false, "m3u8")
+                        .equals("http://h/movie/u/p/1.ts")
+                && StartLogic.streamVariant(
+                        "http://h/movie/u/p/1.mkv", "TS first", 2,
+                        false, "ts")
                         .equals("http://h/movie/u/p/1.m3u8")
                 && StartLogic.fmtForExt("TS first", ".mpeg", true,
                         "ts,m3u8") == -1
@@ -2541,6 +2649,22 @@ public final class LogicTest {
                 && "".equals(NameLogic.seasonLabel("Episode 5", "")));
 
         System.out.println("Watch progress");
+        check("S/E label from title/cat/Arabic, never guessed",
+                "S2 E2".equals(NameLogic.seLabel(
+                        "Show S02E02", ""))
+                && "S2 E2".equals(NameLogic.seLabel(
+                        "Episode 2", "Season 2"))
+                && "S2 E5".equals(NameLogic.seLabel(
+                        "Show 2x05", ""))
+                && "E2".equals(NameLogic.seLabel(
+                        "\u0627\u0644\u062d\u0644\u0642\u0629 \u0662", ""))
+                && "".equals(NameLogic.seLabel("Show", "Drama"))
+                && NameLogic.episodeOf("September 5") == 0);
+        check("bar fill unknown track-only, started visible",
+                ScrollLogic.progressFillPct(-1) == -1
+                && ScrollLogic.progressFillPct(0) == 2
+                && ScrollLogic.progressFillPct(25) == 25
+                && ScrollLogic.progressFillPct(140) == 100);
         check("progress pct known/unknown/clamped",
                 ScrollLogic.progressPct(900_000, 3_600_000) == 25
                 && ScrollLogic.progressPct(0, 3_600_000) == -1

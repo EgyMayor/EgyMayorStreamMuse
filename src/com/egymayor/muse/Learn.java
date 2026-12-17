@@ -488,6 +488,7 @@ final class Learn {
     // handing over a new player releases any previous un-adopted one.
     private static ExoPlayer carryPlayer;
     private static android.media.MediaPlayer carryMp;
+    private static boolean carryMpPrepared; // onPrepared fired
     private static AdaptiveLoadControl carryLoad;
     private static String carryKey = "";
     private static String carryUrl = "";
@@ -562,6 +563,7 @@ final class Learn {
         else if (carryMp != null) {
             Ui.parkBuiltIn(carryMp);
             carryMp = null;
+            carryMpPrepared = false;
         }
         carryPlayer = player;
         carryLoad = load;
@@ -614,15 +616,25 @@ final class Learn {
     /** Built-in preview player hand-over: same one-player /
      *  one-connection rule as the Media3 carry. */
     static synchronized void handOverMp(
-            android.media.MediaPlayer player, String key, String url) {
+            android.media.MediaPlayer player, String key, String url,
+            boolean prepared) {
         if (carryMp != player) releaseCarryLocked();
         else if (carryPlayer != null) {
             try { carryPlayer.release(); } catch (Exception ignored) { }
             carryPlayer = null; carryLoad = null;
         }
         carryMp = player;
+        carryMpPrepared = prepared;
         carryKey = key == null ? "" : key;
         carryUrl = url == null ? "" : url;
+    }
+
+    /** Prepared state of the carried Built-in player
+     *  (read before adoptMp clears the holder): the
+     *  adopter must not start()/poll a still-preparing
+     *  player, that is the -38/0 invalid-state error. */
+    static synchronized boolean carryMpPrepared() {
+        return carryMpPrepared;
     }
 
     static synchronized boolean hasCarryMp(String key) {
@@ -633,6 +645,7 @@ final class Learn {
         if (!hasCarryMp(key)) return null;
         android.media.MediaPlayer p = carryMp;
         carryMp = null;
+        carryMpPrepared = false;
         carryKey = "";
         carryUrl = "";
         carryVideoSw = false;
@@ -680,6 +693,7 @@ final class Learn {
         }
         carryPlayer = null;
         carryMp = null;
+        carryMpPrepared = false;
         carryLoad = null;
         carryKey = "";
         carryUrl = "";

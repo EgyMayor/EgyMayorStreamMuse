@@ -34,6 +34,35 @@ final class QuranLogic {
         return n + ".  " + t;
     }
 
+    /** Resume offer first in Continue rows: "▶ 12:28 · 25%".
+     *  It was last in a long Arabic sub and ellipsized away
+     *  (Ahmed Quran Continue screenshot 2026-12-17). */
+    static String resumeLabel(long posMs, long durMs) {
+        if (posMs <= 0) return "";
+        int pct = ScrollLogic.progressPct(posMs, durMs);
+        return "\u25b6 " + ScrollLogic.formatClockMs(posMs)
+                + (pct >= 0 ? " \u00b7 " + pct + "%" : "");
+    }
+
+    /** Continue grouping, same rule as Series (Ahmed
+     *  2026-12-17: Quran Continue showed surah 2 then surah 1
+     *  of one recitation; display latest only). The recitation
+     *  is the parent, like a series: history is newest-first,
+     *  so the first surah of each recitation is the latest and
+     *  wins, older surahs of it are dropped from Continue
+     *  (history/resume kept). A different recitation of the
+     *  same reciter is a different parent. Radios group by
+     *  their own key; reciters are not Continue rows (""). */
+    static String continueGroupKey(String key) {
+        int kind = keyKind(key);
+        if (kind == KIND_SURAH) {
+            String rc = recitationOf(key);
+            return rc.isEmpty() ? "key:" + key : "recitation:" + rc;
+        }
+        if (kind == KIND_RADIO) return "key:" + key;
+        return "";
+    }
+
     static String surahKey(String recitationCode, int surah) {
         return "quran:" + KIND_SURAH + ":" + recitationCode + "/" + surah;
     }

@@ -348,16 +348,39 @@ final class StartLogic {
         return ext.isEmpty() || ".m3u8".equals(ext);
     }
 
-    /** Next Built-in VOD rescue form: original container
-     *  and HLS only, same set builtInVodFormAllowed lets
-     *  start. Invented .ts/.mpeg movie forms are not
-     *  served as TS by panels (Built-in movie TS -38,
-     *  Ahmed video 2026-12-17), and the start guard reset
-     *  a TS rescue pick back to the original, so the
-     *  ladder looped the dead original and never reached
-     *  HLS. Live TS is different: panels serve it. An
-     *  original .ts container still starts as given;
-     *  its rescue is HLS. Media3 keeps TS/MPEG rescue. */
+    /** Built-in VOD form may START: original/HLS always;
+     *  TS only as the last rescue, after HLS was tried
+     *  (a learned TS form must not start Built-in VOD,
+     *  but once original and HLS both proved dead the
+     *  TS form is the one form left inside the 3
+     *  retries -- skipping it left Built-in movies/
+     *  series dead while a name retry retested the
+     *  proven-dead original, Ahmed 2026-12-17).
+     *  MPEG never: stagefright hangs on the label. */
+    static boolean builtInVodStartAllowed(String format, int fmt,
+            String allowed, boolean[] tried) {
+        if (builtInVodFormAllowed(format, fmt, allowed))
+            return true;
+        if (!".ts".equals(formExt(format, fmt, false, allowed)))
+            return false;
+        int hls = hlsFmtIndex(format, false, allowed);
+        return hls >= 0 && tried != null && hls < tried.length
+                && tried[hls];
+    }
+
+    /** Next Built-in VOD rescue form: original, then HLS,
+     *  then TS last (never MPEG). Invented .ts movie
+     *  forms are often not served as TS by panels
+     *  (Built-in movie TS -38, Ahmed video 2026-12-17),
+     *  so TS is never first; but original .mkv stagefright
+     *  cannot parse plus an HLS form the panel does not
+     *  serve left no form at all, and the ladder burned
+     *  the last retries on name changes on the dead
+     *  original. TS after HLS covers panels that do
+     *  serve VOD as TS, inside the same 3 retries:
+     *  original, HLS, TS, name. An original .ts
+     *  container still starts as given; its rescue is
+     *  HLS. Media3 keeps its own rescue order. */
     static int nextBuiltInVodFmt(String url, String format,
             int currentFmt, boolean[] tried) {
         return nextBuiltInVodFmt(url, format, currentFmt, tried, "");
@@ -370,18 +393,22 @@ final class StartLogic {
             tried[currentFmt] = true;
         String cur = streamVariant(url, format, currentFmt, false,
                 allowed);
-        for (int k = 0; k < 4; k++) {
-            String ext = formExt(format, k, false, allowed);
-            if (!ext.isEmpty() && !".m3u8".equals(ext)) {
-                tried[k] = true; // TS/MPEG: never Built-in VOD
-                continue;
+        // Pass 1 original/HLS, pass 2 TS last; MPEG never.
+        for (int pass = 0; pass < 2; pass++)
+            for (int k = 0; k < 4; k++) {
+                String ext = formExt(format, k, false, allowed);
+                boolean first = ext.isEmpty()
+                        || ".m3u8".equals(ext);
+                if (pass == 0 ? !first : !".ts".equals(ext)) {
+                    if (".mpeg".equals(ext)) tried[k] = true;
+                    continue;
+                }
+                if (!tried[k]
+                        && !streamVariant(url, format, k, false,
+                                allowed).equals(cur))
+                    return k;
+                tried[k] = true;
             }
-            if (!tried[k]
-                    && !streamVariant(url, format, k, false, allowed)
-                            .equals(cur))
-                return k;
-            tried[k] = true;
-        }
         return -1;
     }
 
@@ -1513,21 +1540,29 @@ final class StartLogic {
         return liveFormExts(liveFormat, live, "");
     }
 
-    /** Form order filtered by what THIS server says it
-     *  serves. Picked list type still orders the forms, but
-     *  a form the panel does not allow is never invented:
-     *  MPEG on a ts/m3u8 panel burned a retry on bytes the
-     *  panel answers -38/malformed to (and hangs Built-in),
-     *  TS on an HLS-only panel likewise. Live bare (no ext)
-     *  is dropped when formats are known: it is the same
-     *  default stream again, not a new attempt. Movies/
-     *  series keep "" (original container_extension the
-     *  server gave per item) always; only rescue forms
-     *  are filtered. Both players + preview share this. */
+    /** LIVE form order filtered by what THIS server says
+     *  it serves. Picked list type still orders the forms,
+     *  but a form the panel does not allow is never
+     *  invented: MPEG on a ts/m3u8 panel burned a retry
+     *  on bytes the panel answers -38/malformed to (and
+     *  hangs Built-in), TS on an HLS-only panel likewise.
+     *  Live bare (no ext) is dropped when formats are
+     *  known: it is the same default stream again, not a
+     *  new attempt. Movies/series are NOT filtered:
+     *  allowed_output_formats is the panel's LIVE output
+     *  list, VOD forms are per-item container_extension
+     *  plus panel VOD serving, which the live list says
+     *  nothing about. Filtering VOD by it removed the
+     *  HLS rescue on a ts-only panel, so Built-in
+     *  movies/series whose .mkv stagefright cannot parse
+     *  had no form left and died (Ahmed 2026-12-17).
+     *  Both players + preview share this. */
     private static String[] liveFormExts(String liveFormat,
             boolean live, String allowed) {
         String[] base = liveFormExtsBase(liveFormat, live);
-        if (normalizeServerFormats(allowed).isEmpty()) return base;
+        if (!live
+                || normalizeServerFormats(allowed).isEmpty())
+            return base;
         java.util.ArrayList<String> out =
                 new java.util.ArrayList<>(base.length);
         for (String ext : base)
@@ -2070,28 +2105,14 @@ final class StartLogic {
         return UAS[i];
     }
 
-    /** Per-type player (Ahmed 2026-12-16): no Auto, no learned
-     *  engine, no automatic switch while playing. Defaults:
-     *  Live Built-in, Movies/Series/Quran Media3. A manual pick
-     *  in the fullscreen player menu is stored per type and
-     *  wins. Kind: 0 live, 1 movie, 2 series, 3 episode. */
-    static String engineSettingKey(int kind, boolean quran) {
-        if (quran) return "engine_quran";
-        return kind == 0 ? "engine_live"
-                : kind == 1 ? "engine_movie" : "engine_series";
-    }
-
-    /** "Apply player to all" keys (Ahmed 2026-12-16: Movies
-     *  and Series get the same player-menu option Live has).
-     *  Live applies to all live; Movies/Series/episode apply
-     *  to all movies AND series (one VOD player choice);
-     *  Quran is Media3-only, nothing to apply. */
-    static String[] applyPlayerKeys(int kind, boolean quran) {
-        if (quran) return new String[0];
-        if (kind == 0) return new String[]{"engine_live"};
-        return new String[]{"engine_movie", "engine_series"};
-    }
-
+    /** Default player, applied at every fresh start (Ahmed
+     *  2026-12-17: "Apply always, I can change in run time"):
+     *  Live Built-in, Movies/Series/Quran Media3. A runtime
+     *  change in the player menu / rescue Switch is for the
+     *  current item only and is never stored, so the next
+     *  channel/movie/episode starts on the default again.
+     *  No Auto, no learned engine, no automatic switch while
+     *  playing. Kind: 0 live, 1 movie, 2 series, 3 episode. */
     /** Media3 1.11.1 (latest stable) runs on Android 8+
      *  (API 26+) in this app (Ahmed 2026-12-17). Older
      *  Android (5-7, API 21-25) never loads Media3: the
@@ -2114,32 +2135,71 @@ final class StartLogic {
         return !quran && kind == 0 ? "Built-in" : "Media3";
     }
 
-    /** One-time v0.9.100 migration decision: Movies/Series
-     *  default back to Media3 on existing installs too.
-     *  Built-in cannot parse MKV movies (error -38/0 through
-     *  every form, Ahmed video 2026-12-16) while Media3
-     *  plays the original container; a stored Built-in VOD
-     *  pick from apply-to-all would otherwise keep every
-     *  movie dead despite the Media3 default. Afterwards a
-     *  manual Built-in pick persists untouched. */
-    static boolean migrateVodMedia3Default(boolean alreadyMigrated) {
-        return !alreadyMigrated;
-    }
-
     static String engineForType(int kind, boolean quran,
             String stored) {
         return engineForType(kind, quran, stored,
                 MEDIA3_MIN_SDK);
     }
 
+    /** Runtime player changes store nothing: the default
+     *  must apply again at the next fresh start (Ahmed
+     *  2026-12-17). Kept as the one decision point so no
+     *  caller can quietly reintroduce a stored pick. */
+    static String enginePickToStore(int kind, boolean quran,
+            String picked, int sdk) {
+        return "";
+    }
+
+    /** Update reset (Ahmed 2026-12-17: reset only bad
+     *  settings on update, never accounts/favourites/
+     *  history/resume or explicit user settings). Runs
+     *  once when versionCode increases. Machine-written
+     *  stale playback assumptions are dropped so a fixed
+     *  build does not start from the old build's poisoned
+     *  state; they re-derive from the next play. Proven
+     *  useful learning is kept: needs-engine marks,
+     *  tracks, aspect, cushion, tunneling-broken. */
+    static boolean shouldResetBadSettings(int storedVersion,
+            int currentVersion) {
+        return currentVersion > 0
+                && currentVersion > storedVersion;
+    }
+
+    /** Stored per-type engine picks are obsolete: defaults
+     *  apply always and runtime changes are never stored
+     *  (Ahmed 2026-12-17), so any such key left by an older
+     *  build or an imported backup is dropped on update. */
+
+    /** True for a prefs key (full "set_..." name) holding
+     *  bad/stale state to drop on update. Everything else
+     *  is kept, incl. accts/favs/hist/pos_/dur_/watched
+     *  and explicit settings (live_format, decoder,
+     *  passthrough, tunneling, theme, layout...). */
+    static boolean isBadSettingKey(String prefKey,
+            int storedVersion) {
+        if (prefKey == null) return false;
+        if ((prefKey.equals("set_engine_live")
+                    || prefKey.equals("set_engine_movie")
+                    || prefKey.equals("set_engine_series")
+                    || prefKey.equals("set_engine_quran")))
+            return true;
+        return prefKey.startsWith("set_learn_fmt_")
+                || prefKey.startsWith("set_learn_serverfmt_")
+                || prefKey.startsWith("set_learn_ua_host_")
+                || prefKey.startsWith("set_learn_norange_")
+                || prefKey.startsWith("set_learn_videosw_")
+                || prefKey.startsWith("set_learn_amode_")
+                || prefKey.equals("set_learn_dead")
+                || prefKey.startsWith("set_resp_")
+                || prefKey.startsWith("set_urlspeed_");
+    }
+
     static String engineForType(int kind, boolean quran,
             String stored, int sdk) {
-        // Old Android: Built-in is the player, stored Media3
-        // picks (incl. Quran) must never load Media3 there.
-        if (!media3Supported(sdk)) return "Built-in";
-        if (quran) return "Media3"; // Built-in fails Quran -38/0
-        if ("Media3".equals(stored) || "Built-in".equals(stored))
-            return stored;
+        // Default always (Ahmed 2026-12-17): a stored pick
+        // from an older build / imported backup is ignored,
+        // never applied. Old Android: Built-in for every
+        // type incl. Quran, Media3 never loads there.
         return defaultEngine(kind, quran, sdk);
     }
 
@@ -2571,6 +2631,45 @@ final class StartLogic {
     static boolean builtInFormSuspect(int what,
             boolean readyOnce, boolean forcedDiffers) {
         return forcedDiffers && (!readyOnce || what == -38);
+    }
+
+    /** Platform MediaPlayer state contract: position,
+     *  duration, tracks, speed, start/pause/seek are only
+     *  valid once onPrepared fired. Calling them while
+     *  Preparing is undefined, in Idle-after-reset/Error
+     *  it transfers the player to Error and fires
+     *  onError -38/0 (INVALID_OPERATION) -- our 250ms
+     *  watchdog polling getCurrentPosition/getDuration/
+     *  isPlaying on a preparing Built-in player could
+     *  kill every attempt before ready, live and VOD,
+     *  whatever form/UA the ladder tried (Ahmed
+     *  2026-12-17: Built-in plays nothing, -38/0 on
+     *  every retry). His other app guards pos/dur/
+     *  playing behind its ready flag; same rule here,
+     *  preview and fullscreen, carry included. */
+    static boolean builtInStateCallAllowed(boolean prepared) {
+        return prepared;
+    }
+
+    /** Human label for a Built-in onError pair, for the
+     *  retry/dead message and Error log: -38/0 alone
+     *  told Ahmed nothing. Codes are Android's
+     *  MediaPlayer constants; -38 is the native
+     *  INVALID_OPERATION status stagefright/vendor
+     *  players report for an invalid-state call, a
+     *  deleted surface, or a source it cannot open. */
+    static String builtInErrorLabel(int what, int extra) {
+        String kind;
+        if (what == -38) kind = "invalid operation";
+        else if (what == 100) kind = "media server died";
+        else if (what == 200) kind = "not valid for progressive playback";
+        else if (extra == -1004) kind = "I/O error";
+        else if (extra == -1007) kind = "malformed stream";
+        else if (extra == -1010) kind = "unsupported format";
+        else if (extra == -110) kind = "timed out";
+        else kind = "unknown";
+        return "Built-in player error " + what + "/" + extra
+                + " (" + kind + ")";
     }
 
     /** Mime to query platform decoders with when the stream

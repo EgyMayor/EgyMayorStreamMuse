@@ -393,6 +393,13 @@ public final class ScrollLogic {
         long pct = posMs * 100 / durMs;
         return pct < 0 ? 0 : pct > 100 ? 100 : (int) pct;
     }
+    /** Bar fill width %: unknown (-1) = track only, no fill
+     *  (never invent progress); a started item shows at
+     *  least 2% so the fill is visible at couch distance. */
+    public static int progressFillPct(int pct) {
+        if (pct < 0) return -1;
+        return pct < 2 ? 2 : Math.min(100, pct);
+    }
     /** Grouped count 402,097 without String.format. */
     public static String formatGrouped(long n) {
         if (n < 1000 && n > -1000) return "" + n;

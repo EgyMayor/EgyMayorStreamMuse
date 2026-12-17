@@ -200,8 +200,7 @@ final class Crash {
                 // Non-sensitive settings only. Never ua/ext_player_pkg
                 // values beyond presence, never anything account-like.
                 String[] keys = {"buffer", "live_format", "decoder",
-                        "video_decoder", "engine_live", "engine_movie",
-                        "engine_series", "sort",
+                        "video_decoder", "sort",
                         "layout", "poster_mode", "audio_lang", "text_lang",
                         "speed", "aspect"};
                 for (String k : keys) {

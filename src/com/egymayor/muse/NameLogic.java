@@ -46,6 +46,74 @@ final class NameLogic {
         return fromCat > 0 ? fromCat : seasonOf(name);
     }
 
+    private static final java.util.regex.Pattern SE_PAT =
+            java.util.regex.Pattern.compile(
+                    "(?i)\\bS(\\d{1,2})[ ._-]?E(\\d{1,3})\\b");
+    private static final java.util.regex.Pattern NXN_PAT =
+            java.util.regex.Pattern.compile(
+                    "\\b(\\d{1,2})x(\\d{1,3})\\b");
+    private static final java.util.regex.Pattern EP_PAT =
+            java.util.regex.Pattern.compile(
+                    "(?i)(?<![a-z])(?:episode|ep|\\u0627\\u0644\\u062d\\u0644\\u0642\\u0629|\\u062d\\u0644\\u0642\\u0629)[ ._-]*(\\d{1,3})");
+    private static final java.util.regex.Pattern E_PAT =
+            java.util.regex.Pattern.compile(
+                    "(?i)(?<![a-z0-9])E[ ._-]?(\\d{1,3})\\b");
+
+    /** Arabic-Indic digits -> ASCII, so S/E parsing works on
+     *  Arabic episode titles too. */
+    private static String asciiDigits(String name) {
+        if (name == null) return "";
+        StringBuilder b = null;
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            char d = c;
+            if (c >= '\u0660' && c <= '\u0669')
+                d = (char) ('0' + c - '\u0660');
+            else if (c >= '\u06f0' && c <= '\u06f9')
+                d = (char) ('0' + c - '\u06f0');
+            if (d != c && b == null) {
+                b = new StringBuilder(name.length());
+                b.append(name, 0, i);
+            }
+            if (b != null) b.append(d);
+        }
+        return b == null ? name : b.toString();
+    }
+
+    /** Episode number from SxxExx / NxNN / "Episode N" /
+     *  Arabic episode word / standalone E N, else 0. */
+    static int episodeOf(String name) {
+        String n = asciiDigits(name);
+        java.util.regex.Matcher m = SE_PAT.matcher(n);
+        if (m.find()) return Integer.parseInt(m.group(2));
+        m = NXN_PAT.matcher(n);
+        if (m.find()) return Integer.parseInt(m.group(2));
+        m = EP_PAT.matcher(n);
+        if (m.find()) return Integer.parseInt(m.group(1));
+        m = E_PAT.matcher(n);
+        if (m.find()) return Integer.parseInt(m.group(1));
+        return 0;
+    }
+
+    /** "S2 E2" continue label (Ahmed screenshot 2026-12-17:
+     *  S/E above the progress bar), "E2" when only the
+     *  episode is known, "" when neither is. Never guessed. */
+    static String seLabel(String name, String cat) {
+        String n = asciiDigits(name);
+        java.util.regex.Matcher m = SE_PAT.matcher(n);
+        if (m.find())
+            return "S" + Integer.parseInt(m.group(1))
+                    + " E" + Integer.parseInt(m.group(2));
+        m = NXN_PAT.matcher(n);
+        if (m.find())
+            return "S" + Integer.parseInt(m.group(1))
+                    + " E" + Integer.parseInt(m.group(2));
+        int season = seasonOf(name, cat);
+        int ep = episodeOf(name);
+        if (season > 0 && ep > 0) return "S" + season + " E" + ep;
+        return ep > 0 ? "E" + ep : "";
+    }
+
     /** "Season N" label for the player cats list, "" unknown. */
     static String seasonLabel(String name, String cat) {
         int n = seasonOf(name, cat);

@@ -80,20 +80,39 @@ final class Store {
             sp.edit().putString("set_aspect", AspectLogic.FILL)
                     .putBoolean("set_aspect_fill_v33", true).apply();
         }
-        // v0.9.100: Movies/Series default is Media3 (Built-in
-        // cannot parse MKV movies). One-time reset of the
-        // stored VOD picks so existing installs get the
-        // default too; a manual Built-in pick afterwards
-        // persists. Live pick untouched.
-        if (StartLogic.migrateVodMedia3Default(
-                sp.getBoolean("set_vod_media3_default_v100", false))) {
-            sp.edit().putString("set_engine_movie", "Media3")
-                    .putString("set_engine_series", "Media3")
-                    .putBoolean("set_vod_media3_default_v100", true)
-                    .apply();
-        }
+        resetBadSettingsOnUpdate(ctx);
         loadSet("favs", favs);
         loadSet("watched", watched);
+    }
+
+    /** Once per update (versionCode increase): drop only
+     *  bad/stale machine-written playback state (see
+     *  StartLogic.isBadSettingKey). Accounts, favourites,
+     *  history, resume and explicit user settings are
+     *  never touched. Marker is a plain prefs key, not
+     *  set_*, so backup export/import cannot move it. */
+    private void resetBadSettingsOnUpdate(Context ctx) {
+        int current = 0;
+        try {
+            android.content.pm.PackageInfo pi = ctx
+                    .getPackageManager().getPackageInfo(
+                            ctx.getPackageName(), 0);
+            current = (int) (Build.VERSION.SDK_INT >= 28
+                    ? pi.getLongVersionCode() : pi.versionCode);
+        } catch (Throwable ignored) { }
+        if (current <= 0) return;
+        int stored = 0;
+        try {
+            stored = sp.getInt("bad_settings_reset_version", 0);
+        } catch (Throwable ignored) { }
+        if (!StartLogic.shouldResetBadSettings(stored, current))
+            return;
+        android.content.SharedPreferences.Editor e = sp.edit();
+        for (String k : sp.getAll().keySet())
+            if (StartLogic.isBadSettingKey(k, stored))
+                e.remove(k);
+        e.putInt("bad_settings_reset_version", current);
+        e.apply();
     }
 
     private void loadSet(String k, Set<String> out) {
@@ -610,8 +629,7 @@ final class Store {
                     "afr", "aspect", "audio_lang", "boot_autostart",
                     "brightness", "buffer", "buffer_cushion_ms",
                     "daily_update", "dashboard", "decoder",
-                    "dedupe_titles", "engine_live", "engine_movie",
-                    "engine_quran", "engine_series",
+                    "dedupe_titles",
                     "ext_player_label", "ext_player_pkg",
                     "layout", "live_format", "live_preview",
                     "passthrough", "player_live", "player_movie",

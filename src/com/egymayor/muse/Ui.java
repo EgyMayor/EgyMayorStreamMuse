@@ -1307,10 +1307,11 @@ final class Ui {
     // thread frozen, error log popped. Reuse ONE instance:
     // park = clear listeners/surface + reset() (decoder
     // freed, native client kept), acquire = take parked.
-    // Warmed on a worker thread at launch so even the
-    // first click never constructs on the main thread
-    // (MediaPlayer with no looper delivers events on the
-    // main looper). Preview/fullscreen already enforce
+    // Created on the main thread only: MediaPlayer is
+    // not thread-safe and creation + all access must be
+    // on one thread with a Looper (Android docs); the
+    // worker-thread warm-up broke that contract.
+    // Preview/fullscreen already enforce
     // one player / one connection, so one pooled instance
     // is the whole pool; a second parked extra is released.
     private static android.media.MediaPlayer pooledMp;
@@ -1338,20 +1339,6 @@ final class Ui {
         try { mp.release(); } catch (Throwable ignored) { }
     }
 
-    /** Create the pooled instance off the main thread. */
-    static void warmBuiltIn() {
-        synchronized (Ui.class) {
-            if (pooledMp != null) return;
-        }
-        new Thread(() -> {
-            try {
-                android.media.MediaPlayer mp =
-                        new android.media.MediaPlayer();
-                parkBuiltIn(mp);
-            } catch (Throwable ignored) { }
-        }, "builtin-warm").start();
-    }
-
     static void configureBuiltIn(Context ctx,
             android.media.MediaPlayer mp) {
         if (mp == null) return;
@@ -1376,6 +1363,8 @@ final class Ui {
      *  them on prepared, preview never did, so preview could
      *  play a different (or silent) audio track than the same
      *  channel in fullscreen. */
+    /** Prepared players only: getTrackInfo/selectTrack
+     *  before onPrepared are invalid-state calls. */
     static void selectBuiltInTracks(android.media.MediaPlayer mp,
             String audioLang, String textLang) {
         if (mp == null) return;

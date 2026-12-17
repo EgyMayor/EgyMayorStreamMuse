@@ -60,12 +60,12 @@ import java.util.Map;
  * Stream 1.1.48's survival layer:
  *  - Two engines: Media3 ExoPlayer (HLS/DASH/RTSP/SmoothStreaming/
  *    progressive) and the platform MediaPlayer ("Built-in"). Per-type
- *    defaults (Ahmed 2026-12-16): Live Built-in, Movies/Series/Quran
- *    Media3; preview uses the Live choice. NO automatic engine switch
- *    while playing (it caused buffering/restarts): stall/error
- *    retries the same player exactly 3 times, then dead/error;
- *    only the user switches, in the fullscreen Player menu,
- *    remembered per type.
+ *    defaults applied always (Ahmed 2026-12-17): Live Built-in,
+ *    Movies/Series/Quran Media3; preview uses the Live default.
+ *    NO automatic engine switch while playing (it caused
+ *    buffering/restarts): stall/error retries the same player
+ *    exactly 3 times, then dead/error; only the user switches
+ *    in run time, current item only, never stored.
  *  - Silent-audio probe (TeeAudioProcessor byte/peak tap on decoded PCM):
  *    0 bytes after 4 s (only when tunneling/passthrough cannot
  *    bypass the tap -- zero bytes there is sound playing, not
@@ -143,6 +143,7 @@ public class PlayerActivity extends Activity {
     private boolean reconnectPending; // counted retry waiting out backoff
     private boolean playerCleared; // backoff stop+clear/reset: play() alone cannot resume
     private boolean builtinHealthy; // preparing/playing/buffering, not error/completed/paused
+    private boolean mpPrepared; // onPrepared fired: state calls allowed
     private boolean quran;
     private int repeatMode = StartLogic.REPEAT_OFF;
     private Button repeatBtn;
@@ -341,6 +342,7 @@ public class PlayerActivity extends Activity {
             boolean carriedTunnelingOff = Learn.carryTunnelingOff();
             boolean carriedPassthroughOff = Learn.carryPassthroughOff();
             boolean carriedForceStereo = Learn.carryForceStereo();
+            boolean carriedMpPrepared = Learn.carryMpPrepared();
             ExoPlayer carried = carryKey != null && carryKey.equals(keys.get(idx))
                     ? Learn.adopt(carryKey) : null;
             android.media.MediaPlayer carriedMp = carried == null
@@ -355,7 +357,7 @@ public class PlayerActivity extends Activity {
                     carriedTunnelingOff, carriedPassthroughOff,
                     carriedForceStereo);
             else if (carriedMp != null)
-                adoptCarriedMp(carriedMp, carriedUrl);
+                adoptCarriedMp(carriedMp, carriedUrl, carriedMpPrepared);
             else startFresh(idx);
         } catch (Throwable e) {
             BugReport.error("Player failed to start",
@@ -439,7 +441,7 @@ public class PlayerActivity extends Activity {
             // Carried preview never got going: restart the stream
             // on this SAME player (old connection already closed
             // by the error), never a second player/connection.
-            startFresh(idx);
+            startFresh(idx, true); // same carried item/engine
             return;
         }
         player.addAnalyticsListener(analytics);
@@ -498,7 +500,7 @@ public class PlayerActivity extends Activity {
      *  re-attached; if it is still preparing, onPrepared fires
      *  here, if it is already playing we adopt it as ready. */
     private void adoptCarriedMp(android.media.MediaPlayer carried,
-            String carriedUrl) {
+            String carriedUrl, boolean carriedPrepared) {
         resetOpenState(idx);
         if (live && !quran) fmtIdx = StartLogic.fmtForLiveUrl(
                 urls.get(idx),
@@ -507,6 +509,7 @@ public class PlayerActivity extends Activity {
         engine = Learn.ENGINE_BUILTIN;
         adopted = true;
         builtinHealthy = true; // carried preparing/playing
+        mpPrepared = carriedPrepared;
         mp = carried;
         attachMpListeners();
         pendingBuiltIn = false;
@@ -516,13 +519,22 @@ public class PlayerActivity extends Activity {
         zapAt = System.nanoTime();
         startAt = lastAdvanceAt = System.currentTimeMillis();
         lastPos = -1;
-        videoW = mp.getVideoWidth();
-        videoH = mp.getVideoHeight();
+        videoW = mpPrepared ? mp.getVideoWidth() : 0;
+        videoH = mpPrepared ? mp.getVideoHeight() : 0;
         applyAspect();
         setPlayerTitle((idx + 1) + ". " + names.get(idx)
                 + (live ? "   \u25cf LIVE" : ""));
         boolean playing = false;
-        try { playing = mp.isPlaying(); } catch (Exception ignored) { }
+        try { playing = mpPrepared && mp.isPlaying(); }
+        catch (Exception ignored) { }
+        if (mpPrepared) {
+            // Already prepared in preview: onPrepared will
+            // not refire here, so ready must not wait for
+            // it (watchdog start-timeout would ladder a
+            // playing/paused carried stream).
+            readyOnce = true;
+            readyAt = System.currentTimeMillis();
+        }
         if (playing) {
             // Already playing in preview: onPrepared and
             // VIDEO_RENDERING_START fired there and never refire
@@ -538,10 +550,16 @@ public class PlayerActivity extends Activity {
             msg.setText("");
         } else {
             msg.setText("Loading\u2026");
-            if (!playing) try { mp.start(); }
-            catch (Exception ignored) { /* still preparing */ }
+            // Prepared but paused (buffering hand-over):
+            // start is valid. Still preparing: start() is
+            // an invalid-state call, transfers the player
+            // to Error and fires -38/0 -- onPrepared
+            // starts it instead (userPaused is false).
+            if (!playing && mpPrepared) try { mp.start(); }
+            catch (Exception ignored) { }
         }
-        try { mp.setVolume(1f, 1f); } catch (Exception ignored) { }
+        if (mpPrepared) try { mp.setVolume(1f, 1f); }
+        catch (Exception ignored) { }
         if (playing) selectLearnedBuiltInTracks();
         else refreshBuiltInDecoders(); // V/A info before start
         setSpeedNow();
@@ -1210,19 +1228,25 @@ public class PlayerActivity extends Activity {
                 ? learnedUa : defaultUaIdx;
     }
 
-    private String engineKey() {
-        return StartLogic.engineSettingKey(contentKind, quran);
-    }
-
     private String chooseEngine() {
-        // Per-type manual pick, else default. No Auto, no learned
-        // engine, no rescue switch (Ahmed 2026-12-16).
-        return StartLogic.engineForType(contentKind, quran,
-                store.setting(engineKey(), ""),
+        // Default always at a fresh start (Ahmed 2026-12-17:
+        // Live Built-in, Movies/Series/Quran Media3). Runtime
+        // change is current item only, never stored. No Auto,
+        // no learned engine, no automatic switch.
+        return StartLogic.defaultEngine(contentKind, quran,
                 android.os.Build.VERSION.SDK_INT);
     }
 
     private void startFresh(int i) {
+        startFresh(i, false);
+    }
+
+    /** keepEngine: same item restart (carried preview that
+     *  never got going, Retry after dead) keeps the runtime
+     *  player Ahmed chose for this item. Every different
+     *  item (zap, next/previous, auto-next, Channels pick)
+     *  starts on the default again. */
+    private void startFresh(int i, boolean keepEngine) {
         if (adopted && i != idx) {
             // Leaving the carried item: rebuild next Media3 use so the
             // silent-audio probe is installed for the rest of the session.
@@ -1230,7 +1254,7 @@ public class PlayerActivity extends Activity {
             builtUa = -1;
         }
         resetOpenState(i);
-        engine = chooseEngine();
+        if (!keepEngine) engine = chooseEngine();
         setPlayerTitle((idx + 1) + ". " + names.get(idx));
         msg.setText("Loading…");
         updateEngineBtn();
@@ -1266,6 +1290,7 @@ public class PlayerActivity extends Activity {
         reconnectPending = false;
         playerCleared = false;
         builtinHealthy = false;
+        mpPrepared = false; // new attempt: preparing again
         ladderSnapValid = false;
         hideAudioLine(); // stale line never survives an attempt
         if (quran && StartLogic.media3Supported(
@@ -1334,9 +1359,9 @@ public class PlayerActivity extends Activity {
                         store.setting("live_format", "Auto"),
                         fmtIdx, allowedFormats());
             if (!formLive() && !quran && !StartLogic
-                    .builtInVodFormAllowed(
+                    .builtInVodStartAllowed(
                             store.setting("live_format", "Auto"),
-                            fmtIdx, allowedFormats()))
+                            fmtIdx, allowedFormats(), fmtTried))
                 fmtIdx = 0;
             startBuiltIn();
         } else {
@@ -2216,6 +2241,7 @@ public class PlayerActivity extends Activity {
         mp.setOnPreparedListener(p -> {
             if (!Learn.ENGINE_BUILTIN.equals(engine) || gaveUp) return;
             builtinHealthy = true;
+            mpPrepared = true; // state calls allowed from here
             videoW = p.getVideoWidth();
             videoH = p.getVideoHeight();
             applyQualityCushion();
@@ -2310,6 +2336,7 @@ public class PlayerActivity extends Activity {
         });
         mp.setOnErrorListener((p, what, extra) -> {
             builtinHealthy = false; // errored: never hand back
+            mpPrepared = false; // Error state: no state calls
             if (!Learn.ENGINE_BUILTIN.equals(engine) || gaveUp
                     || reconnectPending)
                 return true;
@@ -2318,8 +2345,8 @@ public class PlayerActivity extends Activity {
                 // Unreachable by construction (Quran is Media3 only);
                 // defensive restart still counts in the 3 retries.
                 logError("Playback error",
-                        "Built-in player error " + what + "/"
-                                + extra + " (Quran)");
+                        StartLogic.builtInErrorLabel(what, extra)
+                                + " (Quran)");
                 if (!claimRetry("Quran player error")) return true;
                 engine = Learn.ENGINE_MEDIA3;
                 msg.setText("Quran plays on Media3 — retry "
@@ -2341,8 +2368,8 @@ public class PlayerActivity extends Activity {
                                                 "Auto"),
                                         fmtIdx, formLive(),
                                         allowedFormats()));
-                ladder("Built-in player error " + what + "/"
-                        + extra, KIND_ERROR);
+                ladder(StartLogic.builtInErrorLabel(what, extra),
+                        KIND_ERROR);
             }
             return true;
         });
@@ -2352,6 +2379,8 @@ public class PlayerActivity extends Activity {
         });
         mp.setOnCompletionListener(p -> {
             builtinHealthy = false; // completed: never hand back
+            // PlaybackCompleted: position/duration/start
+            // stay valid, mpPrepared stays true.
             if (!Learn.ENGINE_BUILTIN.equals(engine) || gaveUp) return;
             onEnded(true);
         });
@@ -2377,6 +2406,7 @@ public class PlayerActivity extends Activity {
     private void openBuiltIn(String url, String ua) {
         if (!surfaceReady) { pendingBuiltIn = true; return; }
         ensureMp();
+        mpPrepared = false;
         try {
             mp.reset();
             Ui.configureBuiltIn(this, mp);
@@ -2388,6 +2418,7 @@ public class PlayerActivity extends Activity {
             mp.prepareAsync();
         } catch (Throwable t) {
             builtinHealthy = false;
+            mpPrepared = false;
             containerBad = !quran && StartLogic.formEscapeWorth(
                     urls.get(idx),
                     store.setting("live_format", "Auto"),
@@ -2399,6 +2430,7 @@ public class PlayerActivity extends Activity {
 
     private void stopBuiltIn() {
         builtinHealthy = false;
+        mpPrepared = false; // reset below: Idle, no state calls
         pendingBuiltIn = false;
         if (mp == null) return;
         try { mp.setSurface(null); } catch (Exception ignored) { }
@@ -2410,6 +2442,7 @@ public class PlayerActivity extends Activity {
      *  it hung the main thread in ensureMp). */
     private void releaseBuiltIn() {
         builtinHealthy = false;
+        mpPrepared = false;
         pendingBuiltIn = false;
         if (mp == null) return;
         Ui.parkBuiltIn(mp);
@@ -2472,7 +2505,8 @@ public class PlayerActivity extends Activity {
         // decoder list (API 26+) and AUDIO_NOT_PLAYING tell us
         // the picture is playing silent (AC3/EAC3/DTS). Show
         // the one-tap line; do NOT ladder/restart the picture.
-        if (!Learn.ENGINE_BUILTIN.equals(engine) || gaveUp) {
+        if (!Learn.ENGINE_BUILTIN.equals(engine) || gaveUp
+                || !StartLogic.builtInStateCallAllowed(mpPrepared)) {
             hideAudioLine();
             return;
         }
@@ -2489,6 +2523,7 @@ public class PlayerActivity extends Activity {
      *  audio/video decoder + hardware/software like Media3. */
     private void refreshBuiltInDecoders() {
         if (mp == null || !Learn.ENGINE_BUILTIN.equals(engine)
+                || !mpPrepared
                 || android.os.Build.VERSION.SDK_INT < 26) return;
         try {
             int selV = mp.getSelectedTrack(
@@ -2527,6 +2562,7 @@ public class PlayerActivity extends Activity {
 
     private boolean builtInHasVideo() {
         if (videoW > 0) return true;
+        if (!mpPrepared || mp == null) return false;
         try {
             for (MediaPlayer.TrackInfo t : mp.getTrackInfo())
                 if (t.getTrackType() == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_VIDEO)
@@ -3489,7 +3525,7 @@ public class PlayerActivity extends Activity {
     private boolean isPlayingNow() {
         try {
             return Learn.ENGINE_BUILTIN.equals(engine)
-                    ? mp != null && mp.isPlaying()
+                    ? mp != null && mpPrepared && mp.isPlaying()
                     : player != null && player.isPlaying();
         } catch (Exception e) { return false; }
     }
@@ -3497,7 +3533,8 @@ public class PlayerActivity extends Activity {
     private long curPosMs() {
         try {
             long p = Learn.ENGINE_BUILTIN.equals(engine)
-                    ? (mp == null ? 0 : mp.getCurrentPosition())
+                    ? (mp == null || !mpPrepared ? 0
+                            : mp.getCurrentPosition())
                     : (player == null ? 0 : player.getCurrentPosition());
             // Vendor MediaPlayer on an MKV it cannot parse
             // reported 92:28:44: never display, save, or
@@ -3516,7 +3553,8 @@ public class PlayerActivity extends Activity {
     private long durMs() {
         try {
             long d = Learn.ENGINE_BUILTIN.equals(engine)
-                    ? (mp == null ? 0 : mp.getDuration())
+                    ? (mp == null || !mpPrepared ? 0
+                            : mp.getDuration())
                     : (player == null ? 0 : player.getDuration());
             if (d == C.TIME_UNSET || d < 0) return 0;
             return StartLogic.saneDurationMs(d, live);
@@ -3621,9 +3659,10 @@ public class PlayerActivity extends Activity {
                 return;
             }
             if (Learn.ENGINE_BUILTIN.equals(engine)) {
-                if (mp == null || !readyOnce) {
-                    // seekTo before prepared throws on the
-                    // platform player; onPrepared applies this.
+                if (mp == null || !mpPrepared) {
+                    // seekTo before prepared is an invalid-
+                    // state call (-38/0, Error state);
+                    // onPrepared applies pendingSeekMs.
                     return;
                 }
                 mp.seekTo((int) target);
@@ -3693,7 +3732,8 @@ public class PlayerActivity extends Activity {
                 // PlaybackParams is API 23+: unguarded it
                 // crashed Android 5/6 (forced Built-in) with
                 // NoClassDefFoundError, not caught below.
-                if (mp != null && android.os.Build.VERSION.SDK_INT >= 23)
+                if (mp != null && mpPrepared
+                        && android.os.Build.VERSION.SDK_INT >= 23)
                     mp.setPlaybackParams(new PlaybackParams()
                             .setSpeed(StartLogic.effectiveSpeed(speed,
                                     runtimeSpeedReset)).setPitch(1f));
@@ -3772,7 +3812,7 @@ public class PlayerActivity extends Activity {
         if (n < 0 || n >= urls.size()) return;
         savePos();
         if (n != idx) prevIdx = idx;
-        startFresh(n);
+        startFresh(n, n == idx);
         // Auto-next / zap counts as watching (Continue must show
         // the episode actually reached, not only the first opened).
         store.addHistory(keys.get(n), names.get(n),
@@ -3781,7 +3821,7 @@ public class PlayerActivity extends Activity {
     }
 
     private void toggle() {
-        if (gaveUp) { startFresh(idx); showBar(); return; }
+        if (gaveUp) { startFresh(idx, true); showBar(); return; }
         // Pause during retry backoff: player is stopped/
         // cleared, isPlayingNow is false, so the resume
         // branch below would play() a cleared player and
@@ -3793,7 +3833,8 @@ public class PlayerActivity extends Activity {
             try {
                 if (Learn.ENGINE_BUILTIN.equals(engine)) {
                     builtinHealthy = false;
-                    if (mp != null && mp.isPlaying()) mp.pause();
+                    if (mp != null && mpPrepared && mp.isPlaying())
+                        mp.pause();
                 } else if (player != null) player.pause();
             } catch (Exception ignored) { }
             savePos();
@@ -3836,7 +3877,12 @@ public class PlayerActivity extends Activity {
                 readyAt = startAt = lastAdvanceAt = System.currentTimeMillis();
                 lastPos = -1;
                 if (Learn.ENGINE_BUILTIN.equals(engine)) {
-                    if (mp != null) { mp.start(); builtinHealthy = true; }
+                    // Still preparing: onPrepared starts it
+                    // (userPaused just cleared); start() now
+                    // would be the -38/0 invalid-state error.
+                    if (mp != null && mpPrepared) {
+                        mp.start(); builtinHealthy = true;
+                    }
                 } else if (player != null) player.play();
             }
         } catch (Exception ignored) { }
@@ -4154,9 +4200,11 @@ public class PlayerActivity extends Activity {
         }
     }
 
-    /** The ONLY engine switch: user tap (Player menu or the
-     *  silent-audio Switch line). Remembered per type, retry
-     *  budget reset, VOD position kept. */
+    /** The ONLY engine switch: user tap, in run time.
+     *  Player-menu pick and silent/dead one-tap Switch alike
+     *  are this item only and never stored, so the next
+     *  channel/movie/episode starts on the default again
+     *  (Ahmed 2026-12-17). */
     private void manualSwitchEngine(String picked) {
         manualSwitchEngine(picked, false);
     }
@@ -4169,10 +4217,10 @@ public class PlayerActivity extends Activity {
                 && !StartLogic.media3Supported(
                         android.os.Build.VERSION.SDK_INT))
             picked = Learn.ENGINE_BUILTIN;
-        store.setSetting(engineKey(), picked);
         hideAudioLine();
         if (picked.equals(engine) && !gaveUp) {
-            msg.setText("Player: " + picked + " (" + type + ")");
+            msg.setText("Player: " + picked + " (" + type
+                    + ", this item only)");
             showBar(); return; // no restart, no buffering
         }
         gaveUp = false;
@@ -4202,14 +4250,15 @@ public class PlayerActivity extends Activity {
             resumeGuardMs = pendingSeekMs;
         }
         updateEngineBtn();
-        msg.setText("Switching to " + engine + " player\u2026");
+        msg.setText("Switching to " + engine
+                + " player (this item only)\u2026");
         startEngine();
         showBar();
     }
 
     private void pickEngine() {
-        // Manual switch only (Ahmed 2026-12-16): no Auto option.
-        // Pick is remembered per type (Live/Movies/Series/Quran).
+        // Runtime switch only (Ahmed 2026-12-17): no Auto,
+        // pick is this item only, next item defaults again.
         // Modern (Android 8+): Quran is Media3-only.
         // Old Android: Media3 never loads; Built-in is the
         // player, External stays available for every type.
@@ -4223,7 +4272,7 @@ public class PlayerActivity extends Activity {
                 ? new String[]{Learn.ENGINE_MEDIA3}
                 : new String[]{Learn.ENGINE_MEDIA3,
                         Learn.ENGINE_BUILTIN, "External"};
-        String cur = chooseEngine();
+        String cur = engine; // runtime player actually playing
         int sel = 0;
         for (int i = 0; i < opts.length; i++)
             if (opts[i].equals(cur)) sel = i;
@@ -4233,22 +4282,12 @@ public class PlayerActivity extends Activity {
                 : !modern ? new String[]{
                         "Built-in (old Android player)",
                         "External (choose app)",
-                        "Apply player (" + engine + ") to all "
-                                + (live ? "live"
-                                        : "movies and series"),
                         "List type: " + listTypeLabel() + " \u25be"}
                 : quran
                 ? new String[]{"Media3 (Quran player)"}
-                : live ? new String[]{
-                        "Media3", "Built-in (platform player)",
-                        "External (choose app)",
-                        "Apply player (" + engine + ") to all live",
-                        "List type: " + listTypeLabel() + " \u25be"}
                 : new String[]{"Media3",
                         "Built-in (platform player)",
                         "External (choose app)",
-                        "Apply player (" + engine
-                                + ") to all movies and series",
                         "List type: " + listTypeLabel() + " \u25be"};
         Ui.showCyclic(Ui.dialog(this)
                 .setTitle("Player \u2014 " + type)
@@ -4256,18 +4295,6 @@ public class PlayerActivity extends Activity {
                     d.dismiss();
                     if (!quran && w == labels.length - 1) {
                         pickListType(); return;
-                    }
-                    if (!quran && w == labels.length - 2) {
-                        for (String k : StartLogic
-                                .applyPlayerKeys(contentKind,
-                                        quran))
-                            store.setSetting(k, engine);
-                        msg.setText(live
-                                ? "Player applied to all live: "
-                                        + engine
-                                : "Player applied to all movies"
-                                        + " and series: " + engine);
-                        showBar(); return;
                     }
                     if (w < opts.length
                             && "External".equals(opts[w])) {
@@ -4474,7 +4501,7 @@ public class PlayerActivity extends Activity {
     }
 
     private void pickTrackBuiltIn(int type, String label) {
-        if (mp == null) {
+        if (mp == null || !mpPrepared) {
             Toast.makeText(this, "Stream not ready yet",
                     Toast.LENGTH_SHORT).show();
             return;
@@ -6163,7 +6190,7 @@ public class PlayerActivity extends Activity {
             if (!jumpLiveEdge(pausedMs, false)) {
                 try {
                     if (Learn.ENGINE_BUILTIN.equals(engine)) {
-                        if (mp != null && readyOnce) {
+                        if (mp != null && mpPrepared) {
                             mp.start(); builtinHealthy = true;
                         }
                     } else if (player != null) player.play();
@@ -6226,7 +6253,8 @@ public class PlayerActivity extends Activity {
             try { mp.setOnInfoListener(null); } catch (Exception ignored) { }
             try { mp.setOnCompletionListener(null); } catch (Exception ignored) { }
             try { mp.setSurface(null); } catch (Exception ignored) { }
-            Learn.handOverMp(mp, keys.get(idx), currentUrl());
+            Learn.handOverMp(mp, keys.get(idx), currentUrl(),
+                    mpPrepared);
             handedBack = true;
             mp = null;
         }
@@ -6237,7 +6265,7 @@ public class PlayerActivity extends Activity {
                     && (isPlayingNow() || readyOnce))
                 pausedAtMs = System.currentTimeMillis();
             try {
-                if (mp != null && mp.isPlaying()) {
+                if (mp != null && mpPrepared && mp.isPlaying()) {
                     mp.pause(); builtinHealthy = false;
                 }
             } catch (Exception ignored) { }

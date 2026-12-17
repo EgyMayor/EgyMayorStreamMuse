@@ -327,7 +327,6 @@ public class MainActivity extends Activity {
         Ui.immersive(getWindow());
         Crash.install(this);
         BugReport.install(this); // hang watchdog + breadcrumbs
-        Ui.warmBuiltIn(); // pooled MediaPlayer off main thread
         Crash.noteStart(this);
         boolean recover = Crash.shouldRecover(this);
         store = new Store(this);
@@ -978,6 +977,8 @@ public class MainActivity extends Activity {
     private String previewLastError = ""; // full cause, error log
     private int previewAttempt;
     private String previewEngine = ""; // engine actually previewing
+    private String previewEngineOverrideKey = "";
+    private String previewEngineOverride = ""; // runtime: this item only
     // Decoder names from preview analytics, carried into
     // fullscreen (init events never refire for the adopter).
     private String previewVideoDecoder = "";
@@ -1023,6 +1024,7 @@ public class MainActivity extends Activity {
     private int previewCushionMs; // grows on preview rebuffer
     private boolean previewInRebuffer;
     private boolean previewMpBuffering;
+    private boolean previewMpPrepared; // onPrepared fired
     private long previewLastPosMs = -1;
     private long previewLastAdvanceAt;
     /** Preview stall watchdog: after first frame there was no
@@ -1044,7 +1046,10 @@ public class MainActivity extends Activity {
                     active = previewPlayer.isPlaying()
                             || previewPlayer.getPlaybackState()
                             == androidx.media3.common.Player.STATE_BUFFERING;
-                } else if (previewMp != null) {
+                } else if (previewMp != null && previewMpPrepared) {
+                    // Preparing: polling position/isPlaying is
+                    // an invalid-state call (-38/0); the start
+                    // timeout guards a hung prepare instead.
                     pos = previewMp.getCurrentPosition();
                     active = previewMp.isPlaying() || previewMpBuffering;
                 }
@@ -1154,6 +1159,12 @@ public class MainActivity extends Activity {
             previewAttempt = 0;
             previewHttpCode = 0;
             previewEngine = "";
+            // Fresh channel: default player always; a runtime
+            // change on the previous channel does not carry.
+            if (!it.key().equals(previewEngineOverrideKey)) {
+                previewEngineOverrideKey = "";
+                previewEngineOverride = "";
+            }
             previewVideoSw = StartLogic.videoSwFor(
                     store.setting("video_decoder", "Auto"),
                     Learn.learnedVideoSw(store, it.key()));
@@ -1371,11 +1382,16 @@ public class MainActivity extends Activity {
         }
         if (Learn.hasCarryMp(it.key())) {
             String carriedUrl = Learn.carryUrl();
+            boolean carriedPrepared = Learn.carryMpPrepared();
             android.media.MediaPlayer backMp = Learn.adoptMp(it.key());
             if (backMp == null) return true;
             stopPreview(true); // any stale preview player goes first
             previewMp = backMp;
+            previewMpPrepared = carriedPrepared;
+            previewReady = carriedPrepared;
             previewEngine = Learn.ENGINE_BUILTIN;
+            previewEngineOverrideKey = "";
+            previewEngineOverride = "";
             // Fullscreen may have changed player/list type/speed:
             // preview state must describe the returned player.
             previewFmt = StartLogic.fmtForLiveUrl(url0(it),
@@ -1404,10 +1420,10 @@ public class MainActivity extends Activity {
             previewAudioSuspect = false;
             previewAudioTrackSuspect = false;
             previewHttpCode = 0;
-            previewVideoW = backMp.getVideoWidth();
-            previewVideoH = backMp.getVideoHeight();
+            previewVideoW = carriedPrepared ? backMp.getVideoWidth() : 0;
+            previewVideoH = carriedPrepared ? backMp.getVideoHeight() : 0;
             boolean playing = false;
-            try { playing = backMp.isPlaying(); }
+            try { playing = carriedPrepared && backMp.isPlaying(); }
             catch (Exception ignored) { }
             previewRendered = playing && previewVideoW > 0;
             previewCushionMs = Learn.learnedCushionMs(store, key,
@@ -1417,10 +1433,11 @@ public class MainActivity extends Activity {
             previewLastAdvanceAt = System.currentTimeMillis();
             Posters.setPlaybackPaused(true);
             Learn.setPreviewActive(true);
-            try { stampPreviewAnchor(backMp.getCurrentPosition()); }
-            catch (Exception ignored) { }
+            if (carriedPrepared) try {
+                stampPreviewAnchor(backMp.getCurrentPosition());
+            } catch (Exception ignored) { }
             attachPreviewMpListeners(backMp);
-            selectPreviewBuiltInTracks(backMp);
+            if (carriedPrepared) selectPreviewBuiltInTracks(backMp);
             updatePreviewColumn();
             if (previewTitle != null) previewTitle.setText(
                     it.name + "  \u00b7  preview"
@@ -1432,10 +1449,16 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) { }
             applyPreviewAspect();
             float v = previewMuted ? 0f : 1f;
-            try { backMp.setVolume(v, v); } catch (Exception ignored) { }
-            applyPreviewMpSpeed(backMp);
-            if (!playing) try { backMp.start(); }
-            catch (Exception ignored) { }
+            if (carriedPrepared) {
+                try { backMp.setVolume(v, v); }
+                catch (Exception ignored) { }
+                applyPreviewMpSpeed(backMp);
+                // Prepared but paused: start valid. Still
+                // preparing: start() = -38/0 Error state;
+                // onPrepared starts it.
+                if (!playing) try { backMp.start(); }
+                catch (Exception ignored) { }
+            }
             if (playing) checkPreviewBuiltInAudio();
             previewJumpLiveEdge(false); // Back: current scene
             ui.removeCallbacks(previewTimeout);
@@ -1482,6 +1505,10 @@ public class MainActivity extends Activity {
                 StartLogic.targetBufferBytesFor(pc, 0, true));
         stampPreviewAnchor(back.getCurrentPosition());
         previewEngine = Learn.ENGINE_MEDIA3;
+        // Runtime change in fullscreen, same channel: preview
+        // retries keep it; next channel defaults again.
+        previewEngineOverrideKey = key;
+        previewEngineOverride = Learn.ENGINE_MEDIA3;
         previewVideoDecoder = backVDec;
         previewAudioDecoder = backADec;
         previewAudioMime = backAMime;
@@ -1584,7 +1611,7 @@ public class MainActivity extends Activity {
             try { // preview always 1.00x: wall-vs-position drift
                 long pos = previewPlayer != null
                         ? previewPlayer.getCurrentPosition()
-                        : previewMp != null
+                        : previewMp != null && previewMpPrepared
                         ? previewMp.getCurrentPosition() : -1;
                 if (pos >= 0)
                     behind = Math.max(behind,
@@ -1608,7 +1635,8 @@ public class MainActivity extends Activity {
                 return true;
         } catch (Exception ignored) { }
         try {
-            return previewMp != null && previewMp.isPlaying();
+            return previewMp != null && previewMpPrepared
+                    && previewMp.isPlaying();
         } catch (Exception e) { return false; }
     }
 
@@ -1670,13 +1698,20 @@ public class MainActivity extends Activity {
     /** Stop/release ONLY the Built-in preview player. */
     private void stopPreviewMp(boolean release) {
         previewMpGen++; // stale callbacks go inert
+        boolean wasPrepared = previewMpPrepared;
+        previewMpPrepared = false;
+        previewReady = false;
         if (previewMp == null) return;
         try { previewMp.setOnPreparedListener(null); } catch (Exception ignored) { }
         try { previewMp.setOnErrorListener(null); } catch (Exception ignored) { }
         try { previewMp.setOnVideoSizeChangedListener(null); } catch (Exception ignored) { }
         try { previewMp.setOnInfoListener(null); } catch (Exception ignored) { }
         try { previewMp.setSurface(null); } catch (Exception ignored) { }
-        try { previewMp.stop(); } catch (Exception ignored) { }
+        // stop() in Idle/Initialized/Preparing/Error is an
+        // invalid-state call; reset() alone cancels a
+        // preparing player and frees the decoder.
+        if (wasPrepared) try { previewMp.stop(); }
+        catch (Exception ignored) { }
         try { previewMp.reset(); } catch (Exception ignored) { }
         if (release) {
             // Park, never release+recreate: new MediaPlayer()
@@ -1710,7 +1745,10 @@ public class MainActivity extends Activity {
 
     private void applyPreviewMpSpeed(android.media.MediaPlayer mp) {
         // PlaybackParams is API 23+; Android 5/6 keep 1x in preview.
-        if (android.os.Build.VERSION.SDK_INT < 23) return;
+        // Before onPrepared it is an invalid-state call;
+        // onPrepared applies the speed.
+        if (android.os.Build.VERSION.SDK_INT < 23
+                || !previewMpPrepared) return;
         try {
             mp.setPlaybackParams(
                     new android.media.PlaybackParams()
@@ -1741,6 +1779,8 @@ public class MainActivity extends Activity {
         final int gen = ++previewMpGen;
         mp.setOnPreparedListener(p -> {
             if (gen != previewMpGen) return;
+            previewMpPrepared = true;
+            previewReady = true;
             previewVideoW = p.getVideoWidth();
             previewVideoH = p.getVideoHeight();
             applyPreviewAspect();
@@ -1808,6 +1848,7 @@ public class MainActivity extends Activity {
         });
         mp.setOnErrorListener((p, what, extra) -> {
             if (gen != previewMpGen || previewMp == null) return true;
+            previewMpPrepared = false; // Error state
             ui.removeCallbacks(previewTimeout);
             // Error on a forced form before a frame showed:
             // form suspect whatever the code (same rule as
@@ -1822,8 +1863,8 @@ public class MainActivity extends Activity {
                                     previewFmt, true,
                                     allowedFormats(
                                             previewItem.acctId)));
-            previewLastError = "Built-in player error "
-                    + what + "/" + extra;
+            previewLastError =
+                    StartLogic.builtInErrorLabel(what, extra);
             previewFailed();
             return true;
         });
@@ -1866,7 +1907,7 @@ public class MainActivity extends Activity {
     }
 
     private void checkPreviewBuiltInAudio() {
-        if (previewMp == null
+        if (previewMp == null || !previewMpPrepared
                 || !Learn.ENGINE_BUILTIN.equals(previewEngine)) {
             hidePreviewAudioLine();
             return;
@@ -1928,7 +1969,10 @@ public class MainActivity extends Activity {
         hidePreviewAudioLine(); // stale line never survives
         try {
             String raw = url0(it);
-            String engine = engineForKind(0, false);
+            String engine = it.key().equals(
+                    previewEngineOverrideKey)
+                    ? previewEngineOverride
+                    : engineForKind(0, false);
             previewEngine = engine;
             String allowed = allowedFormats(it.acctId);
             String url = StartLogic.liveVariant(raw,
@@ -1995,6 +2039,8 @@ public class MainActivity extends Activity {
                 previewUrl = openUrl;
                 if (previewMp == null)
                     previewMp = Ui.acquireBuiltIn();
+                previewMpPrepared = false;
+                previewReady = false;
                 attachPreviewMpListeners(previewMp);
                 previewMp.reset();
                 Ui.configureBuiltIn(this, previewMp);
@@ -3637,7 +3683,7 @@ public class MainActivity extends Activity {
                         StartLogic.initialSpeed()); }
                 catch (Exception ignored) { }
             }
-            if (previewMp != null) {
+            if (previewMp != null && previewMpPrepared) {
                 try { previewMp.setVolume(pv, pv); }
                 catch (Exception ignored) { }
                 applyPreviewMpSpeed(previewMp);
@@ -3690,11 +3736,12 @@ public class MainActivity extends Activity {
         previewSwitchBtn.setPadding(Ui.dp(this, 8), 0, Ui.dp(this, 8), 0);
         previewSwitchBtn.setOnClickListener(v -> {
             if (previewItem == null) return;
-            // Manual switch, remembered for Live; preview and
-            // fullscreen share it. One player: playPreviewUrl
-            // releases the Built-in player first.
+            // Runtime switch for THIS channel only, never
+            // stored. Fullscreen carries this same player;
+            // next channel uses the Live default again.
             previewAttempt = 0;
-            store.setSetting("engine_live", Learn.ENGINE_MEDIA3);
+            previewEngineOverrideKey = previewItem.key();
+            previewEngineOverride = Learn.ENGINE_MEDIA3;
             previewRetries = 0;
             previewUaRotations = 0;
             previewHealthySince = 0;
@@ -6770,6 +6817,12 @@ public class MainActivity extends Activity {
 
     // ViewHolders: child lookups + listener wiring happen once at
     // row creation, never per bind; listeners read holder.current.
+    /** Slim watch-progress bar (Ahmed screenshot 2026-12-17:
+     *  S2 E2 above a thin fill bar). Track + weighted fill,
+     *  rebound only when the % actually changes. */
+    private static final class BarHolder {
+        LinearLayout track; View fill, spacer; int applied = -999;
+    }
     private static final class ItemHolder {
         LinearLayout row, texts; android.widget.FrameLayout thumb;
         android.widget.ImageView img;
@@ -6780,7 +6833,7 @@ public class MainActivity extends Activity {
     private static final class GridHolder {
         LinearLayout cell; android.widget.FrameLayout frame;
         android.widget.ImageView img;
-        TextView initial, title, meta, badge, mark;
+        TextView initial, title, meta, badge, mark; BarHolder bar;
         String appliedBadge, appliedMark;
         Item current; int appliedW = -1, appliedH = -1, appliedLogo = -1; int pos;
         float appliedScale = -1; int appliedCols = -1;
@@ -6938,6 +6991,11 @@ public class MainActivity extends Activity {
                     mlp.bottomMargin = Ui.dp(getContext(), 4);
                     h.frame.addView(h.mark, mlp);
                     h.cell.addView(h.frame);
+                    // Resume only: progress bar directly below
+                    // the poster (Ahmed 2026-12-17). INVISIBLE
+                    // when no resume, so titles never shift.
+                    h.bar = makeBar();
+                    h.cell.addView(h.bar.track);
                     h.title = new TextView(getContext());
                     h.title.setTextColor(Ui.TXT);
                     h.title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
@@ -6989,11 +7047,17 @@ public class MainActivity extends Activity {
                     h.appliedW = posterW; h.appliedH = posterH;
                     h.cell.setLayoutParams(new android.widget.AbsListView.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
-                            posterH + scaledDp(64)));
+                            posterH + scaledDp(71))); // + bar
                     LinearLayout.LayoutParams frlp =
                             new LinearLayout.LayoutParams(posterW, posterH);
                     frlp.gravity = Gravity.CENTER_HORIZONTAL;
                     h.frame.setLayoutParams(frlp);
+                    LinearLayout.LayoutParams barLp =
+                            new LinearLayout.LayoutParams(posterW,
+                                    Ui.dp(getContext(), 4));
+                    barLp.gravity = Gravity.CENTER_HORIZONTAL;
+                    barLp.topMargin = Ui.dp(getContext(), 3);
+                    h.bar.track.setLayoutParams(barLp);
                 }
                 if (h.appliedScale != sc || h.appliedCols != cols) {
                     h.appliedScale = sc; h.appliedCols = cols;
@@ -7019,7 +7083,9 @@ public class MainActivity extends Activity {
                 String key = it.key();
                 setTextIfChanged(h.title,
                         (store.favs.contains(key) ? "\u2605 " : "") + it.name);
-                setTextIfChanged(h.meta, metaFor(it, key));
+                Progress pr = it.kind >= 1 && it.kind <= 3
+                        ? progressFor(it, key) : null;
+                setTextIfChanged(h.meta, metaFor(it, key, pr));
                 String badge = serverBadge(it);
                 if (!badge.equals(h.appliedBadge)) {
                     h.appliedBadge = badge;
@@ -7028,8 +7094,9 @@ public class MainActivity extends Activity {
                             ? View.GONE : View.VISIBLE);
                 }
                 String[] am = {h.appliedMark};
-                bindMark(h.mark, am, it, key);
+                bindMark(h.mark, am, pr);
                 h.appliedMark = am[0];
+                bindBar(h.bar, pr);
                 return h.cell;
             }
         };
@@ -7078,7 +7145,8 @@ public class MainActivity extends Activity {
      *  cleared on resume / link / continue-removal. */
     private static final class Progress {
         long resume, dur; int watchedCount; boolean watched;
-        String label = "";
+        String label = "", se = "";
+        int barPct = -2; // -2 hide, -1 track only, 0-100 fill
     }
     private final java.util.Map<String, Progress>
             seriesProgressCache = new java.util.HashMap<>();
@@ -7090,6 +7158,8 @@ public class MainActivity extends Activity {
             pr.dur = store.duration(key);
             pr.watched = store.watched.contains(key);
             pr.watchedCount = pr.watched ? 1 : 0;
+            if (it.kind == 3)
+                pr.se = NameLogic.seLabel(it.name, it.cat);
         } else if (it.kind == 2) {
             Progress cached = seriesProgressCache.get(key);
             if (cached != null) return cached;
@@ -7097,15 +7167,28 @@ public class MainActivity extends Activity {
                     store.episodeKeysForSeries(key));
             List<Item> eps = episodeCache.get(
                     it.acctId + ":" + it.id);
+            java.util.Map<String, Item> epByKey =
+                    new java.util.HashMap<>();
             if (eps != null)
-                for (Item ep : eps) epKeys.add(ep.key());
+                for (Item ep : eps) {
+                    epKeys.add(ep.key());
+                    epByKey.put(ep.key(), ep);
+                }
             // Most recently played episode with a resume point.
             long bestAt = -1;
             java.util.Map<String, Long> atByKey =
                     new java.util.HashMap<>();
+            java.util.Map<String, String> nameByKey =
+                    new java.util.HashMap<>();
             for (Store.Hist h : store.history())
-                if (epKeys.contains(h.key))
+                if (epKeys.contains(h.key)) {
                     atByKey.put(h.key, h.at);
+                    // History name carries SxxExx even when the
+                    // episode cache is cold (after restart):
+                    // S2 E2 still shows above the bar.
+                    if (h.name != null && !h.name.isEmpty())
+                        nameByKey.put(h.key, h.name);
+                }
             for (String ek : epKeys) {
                 if (store.watched.contains(ek)) pr.watchedCount++;
                 long r = store.resume(ek);
@@ -7115,6 +7198,11 @@ public class MainActivity extends Activity {
                     if (at >= bestAt) {
                         bestAt = at; pr.resume = r;
                         pr.dur = store.duration(ek);
+                        Item ep = epByKey.get(ek);
+                        pr.se = ep != null
+                                ? NameLogic.seLabel(ep.name, ep.cat)
+                                : NameLogic.seLabel(
+                                        nameByKey.get(ek), "");
                     }
                 }
             }
@@ -7123,7 +7211,9 @@ public class MainActivity extends Activity {
         }
         if (pr.resume > 0) {
             int pct = ScrollLogic.progressPct(pr.resume, pr.dur);
-            pr.label = "\u25b6 " + ScrollLogic.formatClockMs(pr.resume)
+            pr.barPct = pct;
+            pr.label = (pr.se.isEmpty() ? "" : pr.se + " \u00b7 ")
+                    + "\u25b6 " + ScrollLogic.formatClockMs(pr.resume)
                     + (pct >= 0 ? " \u00b7 " + pct + "%" : "");
         } else if (it.kind == 2 && pr.watchedCount > 0) {
             pr.label = "\u2713 " + pr.watchedCount + " watched";
@@ -7142,9 +7232,8 @@ public class MainActivity extends Activity {
     }
 
     private void bindMark(TextView mark, String[] applied,
-            Item it, String key) {
-        String label = it.kind >= 1 && it.kind <= 3
-                ? progressFor(it, key).label : "";
+            Progress pr) {
+        String label = pr == null ? "" : pr.label;
         if (!label.equals(applied[0])) {
             applied[0] = label;
             mark.setText(label);
@@ -7153,9 +7242,53 @@ public class MainActivity extends Activity {
         }
     }
 
-    private String metaFor(Item it) { return metaFor(it, it.key()); }
+    /** Thin progress track: accent fill on a dim track,
+     *  theme colour (screenshot bar was cyan on blue). */
+    private BarHolder makeBar() {
+        BarHolder b = new BarHolder();
+        b.track = new LinearLayout(this);
+        b.track.setOrientation(LinearLayout.HORIZONTAL);
+        b.track.setBackground(Ui.round(this, Ui.LINE, 0, 2));
+        b.track.setClipToOutline(true);
+        b.track.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override public void getOutline(View v,
+                    android.graphics.Outline o) {
+                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(),
+                        Ui.dp(MainActivity.this, 2));
+            }
+        });
+        b.fill = new View(this);
+        b.fill.setBackgroundColor(Ui.ACCENT);
+        b.spacer = new View(this);
+        b.track.addView(b.fill, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 0f));
+        b.track.addView(b.spacer, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 100f));
+        b.track.setClickable(false); b.track.setFocusable(false);
+        b.track.setVisibility(View.INVISIBLE);
+        return b;
+    }
 
-    private String metaFor(Item it, String key) {
+    private void bindBar(BarHolder b, Progress pr) {
+        bindBarPct(b, pr == null ? -2 : pr.barPct);
+    }
+
+    private void bindBarPct(BarHolder b, int pct) {
+        if (b == null) return;
+        if (pct == b.applied) return;
+        b.applied = pct;
+        b.track.setVisibility(pct == -2 ? View.INVISIBLE : View.VISIBLE);
+        if (pct == -2) return;
+        int fill = ScrollLogic.progressFillPct(pct);
+        b.fill.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                fill < 0 ? 0f : fill));
+        b.spacer.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                fill < 0 ? 100f : 100f - fill));
+    }
+
+    private String metaFor(Item it, String key, Progress pr) {
         StringBuilder m = new StringBuilder();
         if (it.kind == 0 && Learn.isDead(store, key))
             m.append("✕ dead");
@@ -7193,8 +7326,7 @@ public class MainActivity extends Activity {
         // Resume/watched mark in EVERY list (Ahmed: no indication
         // on the poster): movies/episodes direct, series via
         // their linked episodes.
-        if (it.kind >= 1 && it.kind <= 3) {
-            Progress pr = progressFor(it, key);
+        if (pr != null) {
             if (!pr.label.isEmpty()) {
                 if (m.length() > 0) m.append("   ");
                 m.append(pr.label);
@@ -7503,7 +7635,9 @@ public class MainActivity extends Activity {
                         ? (baseOffset + pos + 1) + "  " : "";
                 setTextIfChanged(h.title, num + it.name);
                 String key = it.key();
-                setTextIfChanged(h.meta, metaFor(it, key));
+                Progress pr = it.kind >= 1 && it.kind <= 3
+                        ? progressFor(it, key) : null;
+                setTextIfChanged(h.meta, metaFor(it, key, pr));
                 setTextIfChanged(h.star,
                         store.favs.contains(key) ? "\u2605" : "");
                 String badge = serverBadge(it);
@@ -7514,7 +7648,7 @@ public class MainActivity extends Activity {
                             ? View.GONE : View.VISIBLE);
                 }
                 String[] am = {h.appliedMark};
-                bindMark(h.mark, am, it, key);
+                bindMark(h.mark, am, pr);
                 h.appliedMark = am[0];
                 String name = it.name == null ? "" : it.name.trim();
                 setTextIfChanged(h.initial, name.isEmpty() ? "\u25b6"
@@ -8253,12 +8387,13 @@ public class MainActivity extends Activity {
       }
     }
 
-    /** Per-type internal player: manual pick else default
-     *  (Live Built-in, Movies/Series/Quran Media3). */
+    /** Default internal player, applied always at a fresh
+     *  start (Live Built-in, Movies/Series/Quran Media3;
+     *  old Android Built-in). Runtime change is in the
+     *  player, current item only, never stored. */
     private String engineForKind(int kind, boolean quran) {
-        return StartLogic.engineForType(kind, quran,
-                store.setting(StartLogic.engineSettingKey(kind, quran),
-                        ""), android.os.Build.VERSION.SDK_INT);
+        return StartLogic.defaultEngine(kind, quran,
+                android.os.Build.VERSION.SDK_INT);
     }
 
     /** Formats THIS item's server allows ("ts,m3u8"), from
@@ -8445,7 +8580,8 @@ public class MainActivity extends Activity {
             try { previewMp.setOnVideoSizeChangedListener(null); } catch (Exception ignored) { }
             try { previewMp.setOnInfoListener(null); } catch (Exception ignored) { }
             try { previewMp.setSurface(null); } catch (Exception ignored) { }
-            Learn.handOverMp(previewMp, it.key(), previewUrl);
+            Learn.handOverMp(previewMp, it.key(), previewUrl,
+                    previewMpPrepared);
             i.putExtra("carryKey", it.key());
             previewMp = null;
             previewKey = "";
@@ -8471,6 +8607,7 @@ public class MainActivity extends Activity {
             // could never fail over again).
             expectPlayerReturn = false;
             String backUrl = Learn.carryUrl();
+            boolean backMpPrepared = Learn.carryMpPrepared();
             boolean backSwAudio = Learn.carrySwAudio();
             String backVDec = Learn.carryVideoDecoder();
             String backADec = Learn.carryAudioDecoder();
@@ -8519,6 +8656,8 @@ public class MainActivity extends Activity {
                 back.play();
             } else if (backMp != null) {
                 previewMp = backMp;
+                previewMpPrepared = backMpPrepared;
+                previewReady = backMpPrepared;
                 previewEngine = Learn.ENGINE_BUILTIN;
                 for (int k = 0; k < 4; k++)
                     previewFmtTried[k] = false;
@@ -8530,16 +8669,19 @@ public class MainActivity extends Activity {
                 previewKey = it.key();
                 previewUrl = backUrl;
                 attachPreviewMpListeners(backMp);
-                selectPreviewBuiltInTracks(backMp);
+                if (backMpPrepared) selectPreviewBuiltInTracks(backMp);
                 if (previewSurface != null) try {
                     backMp.setSurface(
                             previewSurface.getHolder().getSurface());
                 } catch (Exception ignored) { }
-                float v = previewMuted ? 0f : 1f;
-                try { backMp.setVolume(v, v); }
-                catch (Exception ignored) { }
-                applyPreviewMpSpeed(backMp);
-                try { backMp.start(); } catch (Exception ignored) { }
+                if (backMpPrepared) {
+                    float v = previewMuted ? 0f : 1f;
+                    try { backMp.setVolume(v, v); }
+                    catch (Exception ignored) { }
+                    applyPreviewMpSpeed(backMp);
+                    try { backMp.start(); }
+                    catch (Exception ignored) { }
+                } // preparing: onPrepared starts it
             }
             playError("Could not open player", e);
         }
@@ -9261,7 +9403,7 @@ public class MainActivity extends Activity {
             "Clear watch history",
             "Clear favourites",
             "About EgyMayorStreamMuse",
-            "Player per type: " + enginesSummary(),
+            "Default players: " + enginesSummary(),
             "UI size: " + uiSize(),
             "Hide duplicate titles: "
                     + (store.settingBool("dedupe_titles", false) ? "On" : "Off"),
@@ -9632,7 +9774,7 @@ public class MainActivity extends Activity {
                     + StorageLogic.formatBytes(db.storageBytes())
                     + " \u00b7 posters "
                     + StorageLogic.formatBytes(Posters.diskCacheBytes())
-                    + "\nPlayer per type: " + enginesSummary()
+                    + "\nDefault players: " + enginesSummary()
                     + " \u00b7 UI size: " + uiSize()
                     + " \u00b7 Dead channels: " + Learn.deadCount(store);
             String report = BugReport.fullReport(this, store, extra);
@@ -9674,7 +9816,7 @@ public class MainActivity extends Activity {
                     + getResources().getDisplayMetrics().widthPixels + "x"
                     + getResources().getDisplayMetrics().heightPixels
                     + " @ " + getResources().getDisplayMetrics().density
-                    + "\nPlayer per type: " + enginesSummary()
+                    + "\nDefault players: " + enginesSummary()
                     + " · UI size: " + uiSize()
                     + " · Dedupe titles: "
                     + (store.settingBool("dedupe_titles", false)
@@ -9744,67 +9886,25 @@ public class MainActivity extends Activity {
                 }));
     }
 
-    /** Settings copy of fullscreen Player menu: per-type
-     *  Media3/Built-in, no Auto. Quran Media3 only. */
+    /** Settings copy of the defaults (Ahmed 2026-12-17:
+     *  defaults apply always, change in run time). Read-only
+     *  here so no stored pick can replace a default; the
+     *  runtime change is Player menu while playing, current
+     *  item only. Quran Media3 modern, Built-in old Android. */
     private void enginesDialog() {
-        String[] names = {"Live", "Movies", "Series"};
-        String[] opts = new String[4];
-        for (int k = 0; k < 3; k++)
-            opts[k] = names[k] + " player: " + engineForKind(k, false);
-        opts[3] = "Quran player: " + engineForKind(0, true);
-        Ui.showCyclic(Ui.dialog(this).setTitle("Player per type")
-                .setItems(opts, (d, w) -> {
-                    if (w == 3) { settingsDialog(); return; }
-                    boolean modern = StartLogic.media3Supported(
-                            android.os.Build.VERSION.SDK_INT);
-                    String[] vals = modern
-                            ? new String[]{Learn.ENGINE_MEDIA3,
-                                    Learn.ENGINE_BUILTIN}
-                            : new String[]{Learn.ENGINE_BUILTIN};
-                    int sel = vals[0].equals(engineForKind(w, false))
-                            ? 0 : vals.length - 1;
-                    // Same apply-to-all as the fullscreen
-                    // Player menu (Ahmed): Movies/Series apply
-                    // to all movies and series, Live to all
-                    // live, using that type's current player.
-                    String cur = engineForKind(w, false);
-                    String[] sub = !modern
-                            ? new String[]{
-                                    "Built-in (platform player)",
-                                    "Apply player (" + cur
-                                            + (w == 0
-                                                    ? ") to all live"
-                                                    : ") to all movies"
-                                                            + " and series")}
-                            : w == 0
-                            ? new String[]{"Media3",
-                                    "Built-in (platform player)",
-                                    "Apply player (" + cur
-                                            + ") to all live"}
-                            : new String[]{"Media3",
-                                    "Built-in (platform player)",
-                                    "Apply player (" + cur
-                                            + ") to all movies"
-                                            + " and series"};
-                    Ui.showCyclic(Ui.dialog(this)
-                            .setTitle(names[w] + " player")
-                            .setSingleChoiceItems(sub,
-                                    sel, (d2, w2) -> { d2.dismiss();
-                                        if (w2 == sub.length - 1) {
-                                            for (String k : StartLogic
-                                                    .applyPlayerKeys(
-                                                            w, false))
-                                                store.setSetting(k,
-                                                        cur);
-                                        } else {
-                                            store.setSetting(
-                                                    StartLogic
-                                                    .engineSettingKey(w, false),
-                                                    vals[w2]);
-                                        }
-                                        enginesDialog();
-                                    }));
-                })
+        String[] opts = {
+            "Live player: " + engineForKind(0, false)
+                    + " (default)",
+            "Movies player: " + engineForKind(1, false)
+                    + " (default)",
+            "Series player: " + engineForKind(2, false)
+                    + " (default)",
+            "Quran player: " + engineForKind(0, true)
+                    + " (default)",
+            "Change while playing: Player menu (this item only)",
+        };
+        Ui.showCyclic(Ui.dialog(this).setTitle("Default players")
+                .setItems(opts, (d, w) -> settingsDialog())
                 .setNegativeButton("Back",
                         (d, w) -> settingsDialog()));
     }
@@ -10293,8 +10393,12 @@ public class MainActivity extends Activity {
         Object ref;
         int surah;
         boolean dim;
+        long resume, dur; // surah Continue progress
     }
 
+    private static final class QHolder {
+        LinearLayout texts; TextView title, sub; BarHolder bar;
+    }
     private final List<QRow> quranRows = new ArrayList<>();
     private final List<String[]> quranCats = new ArrayList<>();
     // each: {label, kind, value}
@@ -10933,8 +11037,15 @@ public class MainActivity extends Activity {
             for (String k : store.favs)
                 if (QuranLogic.isQuranKey(k)) fav++;
         }
-        for (Store.Hist h : store.history())
-            if (QuranLogic.isQuranKey(h.key)) cont++;
+        // Count what Continue SHOWS: latest surah per
+        // recitation only, like one row per series; reciter
+        // history is not a Continue row.
+        java.util.Set<String> contGroups = new java.util.HashSet<>();
+        for (Store.Hist h : store.history()) {
+            String g = QuranLogic.continueGroupKey(h.key);
+            if (!g.isEmpty()) contGroups.add(g);
+        }
+        cont = contGroups.size();
         quranCats.add(new String[]{"★ Favourites", "0", "",
                 String.valueOf(fav)});
         quranCats.add(new String[]{"↺ Continue", "1", "",
@@ -11216,9 +11327,11 @@ public class MainActivity extends Activity {
                 boolean avail = quranRecitation.surahs[s.number];
                 r.dim = !avail;
                 r.title = s.number + ".  سورة " + s.name;
-                long pos = store.resume(r.key);
+                r.resume = store.resume(r.key);
+                r.dur = store.duration(r.key);
                 r.sub = !avail ? "Not available in this recitation"
                         : QuranLogic.joinDetails(
+                            QuranLogic.resumeLabel(r.resume, r.dur),
                             s.ayahs > 0 ? s.ayahs + " ayahs" : "",
                             QuranLogic.revelationLabel(s.revelation),
                             s.juzStart > 0 ? "جزء " + s.juzStart
@@ -11227,7 +11340,6 @@ public class MainActivity extends Activity {
                             s.hizbStart > 0 ? "حزب " + s.hizbStart
                                 + (s.hizbEnd > s.hizbStart
                                     ? "-" + s.hizbEnd : "") : "",
-                            pos > 0 ? "continue at " + fmtClock(pos) : "",
                             store.favs.contains(r.key) ? "★" : "");
                 quranRows.add(r);
             }
@@ -11338,10 +11450,14 @@ public class MainActivity extends Activity {
             }
             for (Store.Hist h : store.history()) names.put(h.key, h.name);
         } else {
+            // Latest only, like Series Continue: history is
+            // newest-first, first surah per recitation wins;
+            // older surahs of it stay in history/resume but
+            // do not fill Continue. Favourites above unchanged.
+            java.util.Set<String> seen = new java.util.HashSet<>();
             for (Store.Hist h : store.history()) {
-                if (!QuranLogic.isQuranKey(h.key)) continue;
-                if (QuranLogic.keyKind(h.key)
-                        == QuranLogic.KIND_RECITER) continue;
+                String g = QuranLogic.continueGroupKey(h.key);
+                if (g.isEmpty() || !seen.add(g)) continue;
                 keys.add(h.key);
                 names.put(h.key, h.name);
             }
@@ -11393,13 +11509,15 @@ public class MainActivity extends Activity {
             r.ref = rc;
             r.surah = n;
             r.dim = !rc.surahs[n];
-            r.title = histName != null && !histName.isEmpty()
-                    ? histName
-                    : n + ".  سورة " + (s == null ? "" : s.name)
-                            + " — " + rc.reciterName;
-            long pos = store.resume(key);
-            r.sub = QuranLogic.joinDetails(rc.reciterName, rc.label(),
-                    pos > 0 ? "continue at " + fmtClock(pos) : "");
+            // Title = surah only. History name repeated reciter
+            // and pushed resume time off the row (screenshot).
+            r.title = n + ".  سورة " + (s == null ? "" : s.name);
+            r.resume = store.resume(key);
+            r.dur = store.duration(key);
+            r.sub = QuranLogic.joinDetails(
+                    QuranLogic.resumeLabel(r.resume, r.dur),
+                    rc.reciterName, rc.label(),
+                    store.favs.contains(key) ? "★" : "");
             return r;
         }
         return null;
@@ -11624,33 +11742,50 @@ public class MainActivity extends Activity {
         // so Arabic metrics grow the row instead of clipping
         // (the v0.9.18-0.9.23 failure was fixed heights).
         LinearLayout row;
+        QHolder h;
         TextView titleV, subV;
         if (convert instanceof LinearLayout
-                && convert.getTag() instanceof TextView[]) {
+                && convert.getTag() instanceof QHolder) {
             row = (LinearLayout) convert;
-            TextView[] h = (TextView[]) convert.getTag();
-            titleV = h[0]; subV = h[1];
+            h = (QHolder) convert.getTag();
+            titleV = h.title; subV = h.sub;
         } else {
             row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.VERTICAL);
             row.setBackground(Ui.focusBg(this));
             row.setPadding(Ui.dp(this, 14), Ui.dp(this, 4),
                     Ui.dp(this, 14), Ui.dp(this, 4));
             row.setDescendantFocusability(
                     ViewGroup.FOCUS_BLOCK_DESCENDANTS);
-            titleV = new TextView(this);
+            h = new QHolder();
+            h.texts = new LinearLayout(this);
+            h.texts.setGravity(Gravity.CENTER_VERTICAL);
+            titleV = h.title = new TextView(this);
             titleV.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
             titleV.setIncludeFontPadding(true);
             titleV.setEllipsize(android.text.TextUtils.TruncateAt.END);
             titleV.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
-            subV = new TextView(this);
+            subV = h.sub = new TextView(this);
             subV.setTextColor(Ui.DIM);
             subV.setSingleLine(true);
             subV.setIncludeFontPadding(true);
             subV.setEllipsize(android.text.TextUtils.TruncateAt.END);
             subV.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
-            row.addView(titleV);
-            row.addView(subV);
-            row.setTag(new TextView[]{titleV, subV});
+            h.texts.addView(titleV);
+            h.texts.addView(subV);
+            row.addView(h.texts, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+            // Resume only: thin progress bar below the row text,
+            // same bar as Movies/Series posters. GONE otherwise.
+            h.bar = makeBar();
+            LinearLayout.LayoutParams barLp =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            Ui.dp(this, 4));
+            barLp.topMargin = Ui.dp(this, 3);
+            row.addView(h.bar.track, barLp);
+            row.setTag(h);
         }
         titleV.setClickable(false); titleV.setFocusable(false);
         subV.setClickable(false); subV.setFocusable(false);
@@ -11659,9 +11794,8 @@ public class MainActivity extends Activity {
                 r.title == null || r.title.isEmpty() ? r.sub : r.title);
         String sub = r.sub == null ? "" : r.sub;
         if (sub.equals(title)) sub = "";
-        row.setOrientation(grid ? LinearLayout.VERTICAL
+        h.texts.setOrientation(grid ? LinearLayout.VERTICAL
                 : LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
         // Title: full desired width first; only ellipsizes if it
         // alone is wider than the whole row.
         titleV.setLayoutParams(grid
@@ -11691,6 +11825,9 @@ public class MainActivity extends Activity {
                 quranCols()) * sc);
         setTextIfChanged(subV,
                 grid || sub.isEmpty() ? sub : "\u00b7  " + sub);
+        bindBarPct(h.bar, r.resume > 0
+                ? ScrollLogic.progressPct(r.resume, r.dur) : -2);
+        if (r.resume <= 0) h.bar.track.setVisibility(View.GONE);
         row.setMinimumHeight(scaledDp(ScrollLogic.quranRowMinDp(grid)));
         row.setLayoutParams(new android.widget.AbsListView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -11707,8 +11844,9 @@ public class MainActivity extends Activity {
                 key -> {
                     for (int i = 0; i < quranRows.size(); i++) {
                         QRow q = quranRows.get(i);
-                        String t = q.title == null || q.title.isEmpty()
-                                ? q.sub : q.title;
+                        String t = QuranLogic.dedupeNumberLabel(
+                                q.title == null || q.title.isEmpty()
+                                        ? q.sub : q.title);
                         if (key.equals(q.action + ":" + q.key + ":"
                                 + q.surah + ":" + t)) {
                             quranRowClicked(i); return;
@@ -11719,8 +11857,9 @@ public class MainActivity extends Activity {
                 },
                 key -> {
                     for (QRow q : quranRows) {
-                        String t = q.title == null || q.title.isEmpty()
-                                ? q.sub : q.title;
+                        String t = QuranLogic.dedupeNumberLabel(
+                                q.title == null || q.title.isEmpty()
+                                        ? q.sub : q.title);
                         if (key.equals(q.action + ":" + q.key + ":"
                                 + q.surah + ":" + t)) {
                             quranRowMenu(q); return;
@@ -12040,9 +12179,20 @@ public class MainActivity extends Activity {
                         quranBindCats();
                         quranRebuildRows(false);
                     } else if (it.contains("Continue watching")) {
+                        // Continue shows latest surah per
+                        // recitation, so removing it must remove
+                        // every surah of that recitation, like a
+                        // series and its episodes; otherwise the
+                        // older surah resurfaces at once.
                         java.util.Set<String> keys =
                                 new java.util.HashSet<>();
-                        keys.add(r.key);
+                        String g = QuranLogic.continueGroupKey(r.key);
+                        for (Store.Hist h : store.history())
+                            if (!g.isEmpty() && g.equals(
+                                    QuranLogic.continueGroupKey(
+                                            h.key)))
+                                keys.add(h.key);
+                        if (keys.isEmpty()) keys.add(r.key);
                         int removed =
                                 store.removeHistoryKeys(keys);
                         Toast.makeText(this, removed > 0
