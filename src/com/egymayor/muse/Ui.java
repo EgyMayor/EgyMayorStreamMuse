@@ -878,9 +878,22 @@ final class Ui {
                 // tunneling/passthrough, Ahmed 2026-12-16).
                 // 16-bit PCM out is what our forced-PCM
                 // capabilities claim anyway.
+                // Media3 1.11.1: Builder(context) DISCARDS
+                // setAudioCapabilities (build() passes null
+                // when context != null, provider then uses
+                // device/HDMI caps). That made forced-PCM and
+                // the EAC3 passthrough gate dead code: EAC3
+                // went encoded to a sink that lied, silent
+                // (Ahmed 2026-12-17). No-arg Builder is the
+                // custom-capabilities route; offload provider
+                // keeps the context explicitly.
                 androidx.media3.exoplayer.audio.DefaultAudioSink.Builder b =
                         new androidx.media3.exoplayer.audio
-                                .DefaultAudioSink.Builder(c)
+                                .DefaultAudioSink.Builder()
+                                .setAudioOffloadSupportProvider(
+                                        new androidx.media3.exoplayer
+                                                .audio
+                                                .DefaultAudioOffloadSupportProvider(c))
                                 .setEnableFloatOutput(false)
                                 .setEnableAudioTrackPlaybackParams(
                                         playbackParams)

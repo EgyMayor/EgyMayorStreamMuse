@@ -118,12 +118,18 @@ final class Store {
         // watch stored nothing). Movies/episodes auto-resume
         // from it with no prompt (Ahmed); storing early is
         // what makes a short watch continue correctly.
-        if (pos > 10_000 && (dur <= 0 || pos < dur - 60_000))
+        boolean watchedNow = dur > 0 && pos * 10 >= dur * 9;
+        if (!watchedNow && pos > 10_000
+                && (dur <= 0 || pos < dur - 60_000))
             e.putLong("pos_" + key, pos);
         else e.remove("pos_" + key);
         if (dur > 0) e.putLong("dur_" + key, dur);
-        if (dur > 0 && pos * 10 >= dur * 9) markWatched(key);
         e.apply();
+        // Watched AFTER the editor above: markWatched used
+        // to run before e.apply(), so the pending putLong
+        // re-stored the resume point it had just removed
+        // (>=90% of a long movie stayed in Continue).
+        if (watchedNow) markWatched(key);
     }
 
     /** Finished: watched check + no resume point. Called on true

@@ -146,6 +146,7 @@ public class PlayerActivity extends Activity {
     private long advancingMs, pendingSeekMs;
     private boolean initialSeekApplied; // resume baked into setMediaItem
     private long resumeGuardMs; // resume target not yet landed
+    private boolean builtinSeekRetried; // one landing retry
     private int attemptGen;
 
     // Per-open ladder state (reset on every fresh item, never loops).
@@ -1063,6 +1064,11 @@ public class PlayerActivity extends Activity {
         int learnedFmt = Learn.learnedFmt(store, keys.get(idx),
                 store.setting("live_format", "TS only"), formLive());
         fmtIdx = learnedFmt >= 0 && learnedFmt <= 3 ? learnedFmt : 0;
+        // VOD starts on the ORIGINAL container every fresh/
+        // manual open, learned invented form or not (learned
+        // HLS resume bypassed the TS/MPEG-only guard). The
+        // picked form is still the first rescue retry.
+        if (!live && !quran && !formLive()) fmtIdx = 0;
         int learnedUa = Learn.learnedUa(store, host);
         uaIdx = learnedUa >= 0 && learnedUa < UAS.length ? learnedUa : defaultUaIdx;
         cushionMs = Learn.learnedCushionMs(store, keys.get(idx), acctKey);
@@ -1121,6 +1127,11 @@ public class PlayerActivity extends Activity {
         stereoDone = false;
         manifestMalformed = false;
         containerBad = false;
+        // Manual restart = new incident: direct first again,
+        // resolve allowed once again. Stale flags either
+        // resolved first (dead while armed) or never again.
+        builtinResolveNext = false;
+        builtinResolveDone = false;
         safePlayer = false;
         silentFlipDone = false;
         swAudio = StartLogic.swAudioFor(quran,
@@ -1147,6 +1158,7 @@ public class PlayerActivity extends Activity {
                 store.setting("live_format", "TS only"), formLive());
         fmtIdx = learnedFmt >= 0 && learnedFmt <= 3
                 ? learnedFmt : 0;
+        if (!live && !quran && !formLive()) fmtIdx = 0;
         int learnedUa = Learn.learnedUa(store, host);
         uaIdx = learnedUa >= 0 && learnedUa < UAS.length
                 ? learnedUa : defaultUaIdx;
@@ -1209,6 +1221,7 @@ public class PlayerActivity extends Activity {
         readyOnce = false;
         renderedFrame = false;
         mpBuffering = false;
+        builtinSeekRetried = false;
         seekDone(); // new attempt: seek state never carries over
         // (cue-index / dead-seek restarts re-arm it after)
         learnedDone = healthDone = false;
@@ -1795,7 +1808,13 @@ public class PlayerActivity extends Activity {
                             boolean playbackParams) {
                 return Ui.retryingSink(
                         new androidx.media3.exoplayer.audio
-                        .DefaultAudioSink.Builder(c)
+                        // No-arg Builder: Builder(context)
+                        // discards custom capabilities in
+                        // Media3 1.11.1 (see Ui.media3Renderers).
+                        .DefaultAudioSink.Builder()
+                        .setAudioOffloadSupportProvider(
+                                new androidx.media3.exoplayer.audio
+                                        .DefaultAudioOffloadSupportProvider(c))
                         .setEnableFloatOutput(false)
                         .setEnableAudioTrackPlaybackParams(
                                 playbackParams)
@@ -2106,7 +2125,9 @@ public class PlayerActivity extends Activity {
             applyAspect();
             onReadyCommon();
             selectLearnedBuiltInTracks();
-            if (!live && pendingSeekMs > 0 && p.getDuration() > pendingSeekMs) {
+            if (!live && pendingSeekMs > 0
+                    && (p.getDuration() <= 0
+                        || p.getDuration() > pendingSeekMs)) {
                 // Keep target until onSeekComplete proves it
                 // landed; clearing here lost resume when the
                 // platform seek reset to 0:03.
@@ -2130,6 +2151,22 @@ public class PlayerActivity extends Activity {
                 long pos = 0;
                 try { pos = p.getCurrentPosition(); }
                 catch (Exception ignored) { }
+                long target = pendingSeekMs > 0 ? pendingSeekMs
+                        : seekTargetMs;
+                if (target > 0 && !live && !builtinSeekRetried
+                        && !StartLogic.resumeLanded(pos, target)) {
+                    // Platform seek reset to ~0:03: retry once
+                    // through seekToMs (restarts original
+                    // container on TS/MPEG form). Guard stays
+                    // armed; save cannot overwrite resume.
+                    logError("Resume seek",
+                            "Built-in seek not landed, at "
+                                    + fmtTime(pos) + " target "
+                                    + fmtTime(target));
+                    seekToMs(target);
+                    builtinSeekRetried = true; // after restart reset
+                    return;
+                }
                 if (StartLogic.resumeLanded(pos, resumeGuardMs))
                     resumeGuardMs = 0;
                 seekDone();
@@ -2815,7 +2852,15 @@ public class PlayerActivity extends Activity {
             if (Learn.ENGINE_MEDIA3.equals(engine) && !silentFlipDone) {
                 if (!claimRetry(cleanWhy)) return;
                 silentFlipDone = true;
-                swAudio = !swAudio;
+                // AC3/EAC3/DTS: both renderer orders decode via
+                // FFmpeg (no platform decoder), so toggling was
+                // an identical retry and passthrough stayed on.
+                // Force FFmpeg + PCM. Other codecs: flip decoder.
+                if (StartLogic.media3AudioCodec(audioMime).length() > 0) {
+                    swAudio = true;
+                    passthroughOff = true;
+                    tunnelingOff = true;
+                } else swAudio = !swAudio;
                 if (!live) pendingSeekMs = curPosMs();
                 msg.setText("No sound — retry " + reconnects + "/"
                         + StartLogic.MAX_RECONNECTS + ", trying the "
@@ -3010,6 +3055,15 @@ public class PlayerActivity extends Activity {
         // Built-in VOD rescue (proven-bad form only, like
         // Media3): all forms in list-type order. Ordinary
         // error after ready must not cycle invented forms.
+        // Built-in live/catch-up form escape only when the
+        // list type allows alternates or the form is proven
+        // bad (rescue), same gate as preview/Media3: an
+        // ordinary post-ready error under TS-only flipped
+        // HLS/bare and burned the 3 retries.
+        if (Learn.ENGINE_BUILTIN.equals(engine) && formLive()
+                && !quran && !rescue
+                && !StartLogic.liveAltAllowed(lf))
+            return false;
         int k = Learn.ENGINE_BUILTIN.equals(engine)
                 && formLive() && !quran
                 ? StartLogic.nextBuiltInLiveFmt(urls.get(idx), lf,
@@ -3470,7 +3524,10 @@ public class PlayerActivity extends Activity {
     private void setSpeedNow() {
         try {
             if (Learn.ENGINE_BUILTIN.equals(engine)) {
-                if (mp != null)
+                // PlaybackParams is API 23+: unguarded it
+                // crashed Android 5/6 (forced Built-in) with
+                // NoClassDefFoundError, not caught below.
+                if (mp != null && android.os.Build.VERSION.SDK_INT >= 23)
                     mp.setPlaybackParams(new PlaybackParams()
                             .setSpeed(StartLogic.effectiveSpeed(speed,
                                     runtimeSpeedReset)).setPitch(1f));
@@ -3492,10 +3549,11 @@ public class PlayerActivity extends Activity {
      */
     private void onEnded(boolean builtin) {
         int act = StartLogic.endAction(live, repeatMode, idx,
-                urls.size());
+                urls.size(), quran || contentKind == 3);
         // True end = watched, even when duration was unknown
         // (watched count stayed 0). Ladder = drop, not finished.
         if (!live && act != StartLogic.END_LADDER
+                && !getIntent().getBooleanExtra("noResume", false)
                 && idx >= 0 && idx < keys.size()) {
             store.markWatched(keys.get(idx));
             // savePos() below / in zapTo would re-store the end
@@ -3734,7 +3792,10 @@ public class PlayerActivity extends Activity {
         if (live || keys == null || idx < 0 || idx >= keys.size()) return;
         if (idx == endedIdx) return; // finished: no resurrection
         if (getIntent().getBooleanExtra("noResume", false)) return;
-        long pos = curPosMs();
+        // Exit during a seek: the target is the position,
+        // not the stale pre-seek one.
+        long pos = seekPending && seekTargetMs > 0
+                ? seekTargetMs : curPosMs();
         // Resume not landed yet (started 0:03 for 12:28):
         // never overwrite the stored point with the early
         // position. Landed = guard clears here too.
@@ -3742,11 +3803,11 @@ public class PlayerActivity extends Activity {
             return;
         if (StartLogic.resumeLanded(pos, resumeGuardMs))
             resumeGuardMs = 0;
-        // Never wipe a stored resume point because this open failed
-        // before reaching a position (pos 0 / not ready yet).
-        if (pos <= 0 && !readyOnce) return;
-        if (pos <= 0 && store.resume(keys.get(idx)) > 0
-                && advancingMs == 0) return;
+        // Never wipe a stored resume point on pos 0: dead /
+        // external / retry-backoff stop+clear the player, so
+        // onPause/Back then saved 0 over a real resume.
+        // Explicit Play-from-start clears in Main first.
+        if (pos <= 0) return;
         store.setResume(keys.get(idx), pos, durMs());
     }
 
@@ -3938,9 +3999,10 @@ public class PlayerActivity extends Activity {
             if (dur <= 0 && keys != null && idx >= 0
                     && idx < keys.size())
                 dur = store.duration(keys.get(idx));
-            long at = pendingSeekMs > 0 ? pendingSeekMs
-                    : curPosMs();
-            pendingSeekMs = StartLogic.resumeSeekMs(at, dur);
+            armRestartPos();
+            pendingSeekMs = StartLogic.resumeSeekMs(
+                    pendingSeekMs, dur);
+            resumeGuardMs = pendingSeekMs;
         }
         updateEngineBtn();
         msg.setText("Switching to " + engine + " player\u2026");
@@ -4048,8 +4110,7 @@ public class PlayerActivity extends Activity {
                     resetRecovery();
                     resetFormAndUa();
                     fmtIdx = 0; // preferred form of new setting
-                    if (!live && pendingSeekMs == 0)
-                        pendingSeekMs = curPosMs();
+                    armRestartPos();
                     startEngine();
                     showBar();
                 }));
@@ -4086,8 +4147,7 @@ public class PlayerActivity extends Activity {
                         reconnects = 0;
                         attemptsThisItem = 0;
                         resetRecovery();
-                        if (!live && pendingSeekMs == 0)
-                            pendingSeekMs = curPosMs();
+                        armRestartPos();
                         startEngine();
                     }
                     showBar();
@@ -4161,7 +4221,8 @@ public class PlayerActivity extends Activity {
                 String lang = infos[i].getLanguage();
                 String mime = "";
                 try {
-                    if (infos[i].getFormat() != null)
+                    if (android.os.Build.VERSION.SDK_INT >= 26
+                            && infos[i].getFormat() != null)
                         mime = infos[i].getFormat()
                                 .getString(android.media.MediaFormat.KEY_MIME);
                 } catch (Exception ignored) { }
@@ -5123,6 +5184,22 @@ public class PlayerActivity extends Activity {
                 }));
     }
 
+    /** Manual-restart position + resume guard: after dead
+     *  the player reports 0, so fall back to stored resume
+     *  instead of restarting the movie at 0:00, and arm
+     *  the guard so a failed landing cannot overwrite it. */
+    private void armRestartPos() {
+        if (live || keys == null || idx < 0 || idx >= keys.size())
+            return;
+        long stored = getIntent().getBooleanExtra("noResume", false)
+                ? 0 : StartLogic.autoResumeMs(false,
+                        store.resume(keys.get(idx)),
+                        store.duration(keys.get(idx)));
+        pendingSeekMs = StartLogic.restartResumeMs(
+                pendingSeekMs, curPosMs(), stored);
+        resumeGuardMs = pendingSeekMs;
+    }
+
     private void retryNow() {
         gaveUp = false;
         reconnects = 0;
@@ -5130,7 +5207,7 @@ public class PlayerActivity extends Activity {
         stallCount = 0;
         resetFormAndUa();
         resetRecovery();
-        if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
+        armRestartPos();
         msg.setText("Reconnecting…");
         startEngine();
         showBar();
@@ -5448,13 +5525,13 @@ public class PlayerActivity extends Activity {
 
     private void external() {
         savePos();
-        if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
+        armRestartPos();
         Intent i = new Intent(Intent.ACTION_VIEW);
         i.setDataAndType(Uri.parse(variant(urls.get(idx), fmtIdx)),
                 "video/*");
         i.putExtra("title", names.get(idx));
-        if (!live && curPosMs() > 0)
-            i.putExtra("position", (int) curPosMs());
+        if (!live && pendingSeekMs > 0)
+            i.putExtra("position", (int) pendingSeekMs);
         try {
             startActivity(Intent.createChooser(i, "Play with"));
             // One connection: a paused internal player still
@@ -5875,8 +5952,7 @@ public class PlayerActivity extends Activity {
                                 resetFormAndUa();
                             }
                             gaveUp = false;
-                            if (!live && pendingSeekMs == 0)
-                                pendingSeekMs = curPosMs();
+                            armRestartPos();
                             msg.setText("Network back — reconnecting…");
                             startEngine();
                         }
@@ -5888,6 +5964,19 @@ public class PlayerActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        // Mute zeroed SYSTEM volume: restore it on exit or
+        // preview/whole device stays silent after Back.
+        if (preMuteVol > 0) {
+            try {
+                AudioManager am = (AudioManager)
+                        getSystemService(AUDIO_SERVICE);
+                if (am != null && am.getStreamVolume(
+                        AudioManager.STREAM_MUSIC) == 0)
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC,
+                            preMuteVol, 0);
+            } catch (Exception ignored) { }
+            preMuteVol = -1;
+        }
         try {
             android.net.ConnectivityManager cm =
                     (android.net.ConnectivityManager)

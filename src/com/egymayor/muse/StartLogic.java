@@ -758,7 +758,25 @@ final class StartLogic {
      *  position must never overwrite the stored point.
      *  A user seek clears the guard (intentional restart). */
     static boolean resumeSaveBlocked(long posMs, long guardMs) {
-        return guardMs > 0 && posMs < guardMs - 60_000;
+        // Until landed (within 5 s): a 0:45 resume landing at
+        // 0:03, or 1:30 landing at 0:35, was saved over the
+        // stored point under the old 60 s window. An explicit
+        // user seek clears the guard first, so this never
+        // blocks an intentional restart.
+        return guardMs > 0 && !resumeLanded(posMs, guardMs);
+    }
+
+    /** Restart position for manual Retry / player switch /
+     *  list type / decoder / network revive: queued target,
+     *  else live position, else the stored resume. After
+     *  dead the player reports 0 and pending is cleared, so
+     *  without the stored point every such restart began
+     *  the movie from 0:00. */
+    static long restartResumeMs(long pendingMs, long currentMs,
+            long storedAutoMs) {
+        if (pendingMs > 0) return pendingMs;
+        if (currentMs > 0) return currentMs;
+        return Math.max(0, storedAutoMs);
     }
 
     /** EAC3 passthrough claimed only when direct playback is
@@ -1721,7 +1739,8 @@ final class StartLogic {
         String m = mime.trim().toLowerCase(java.util.Locale.US);
         if (m.equals("audio/ac3") || m.equals("audio/vnd.dolby.ac3")
                 || m.equals("ac-3") || m.equals("ac3")) return "AC3";
-        if (m.equals("audio/eac3") || m.equals("audio/vnd.dolby.eac3")
+        if (m.equals("audio/eac3") || m.equals("audio/eac3-joc")
+                || m.equals("audio/vnd.dolby.eac3")
                 || m.equals("audio/ec3") || m.equals("ec-3")
                 || m.equals("eac3")) return "EAC3";
         if (m.startsWith("audio/vnd.dts") || m.equals("audio/dts")
@@ -2386,12 +2405,17 @@ final class StartLogic {
             END_NEXT = 2, END_WRAP = 3, END_FINISHED = 4;
     static final int REPEAT_OFF = 0, REPEAT_ONE = 1, REPEAT_ALL = 2;
 
-    /** What to do when media truly ends (never on drop/error). */
+    /** What to do when media truly ends (never on drop/error).
+     *  autoNext only for episodes/Quran surahs: a finished
+     *  movie must stop on controls, never start the next
+     *  catalogue movie (siblings list made it do exactly
+     *  that). Repeat-all still wraps any list the user
+     *  explicitly set to repeat. */
     static int endAction(boolean live, int repeatMode, int idx,
-            int size) {
+            int size, boolean autoNext) {
         if (live) return END_LADDER;
         if (repeatMode == REPEAT_ONE) return END_REPEAT_ONE;
-        if (idx + 1 < size) return END_NEXT;
+        if (autoNext && idx + 1 < size) return END_NEXT;
         if (repeatMode == REPEAT_ALL && size > 0) return END_WRAP;
         return END_FINISHED;
     }

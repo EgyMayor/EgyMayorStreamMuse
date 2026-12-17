@@ -406,8 +406,19 @@ public final class LogicTest {
                 && StartLogic.resumeLanded(800000, 748000)
                 && StartLogic.resumeLanded(0, 0)
                 && StartLogic.resumeSaveBlocked(3000, 748000)
-                && !StartLogic.resumeSaveBlocked(720000, 748000)
+                && StartLogic.resumeSaveBlocked(3000, 45000)
+                && StartLogic.resumeSaveBlocked(35000, 90000)
+                && !StartLogic.resumeSaveBlocked(746000, 748000)
                 && !StartLogic.resumeSaveBlocked(3000, 0));
+        check("restart resume: pending > current > stored, dead=stored",
+                StartLogic.restartResumeMs(900000, 3000, 1800000) == 900000
+                && StartLogic.restartResumeMs(0, 600000, 1800000) == 600000
+                && StartLogic.restartResumeMs(0, 0, 1800000) == 1800000
+                && StartLogic.restartResumeMs(0, 0, 0) == 0);
+        check("EAC3-JOC recognised as EAC3 (Built-in line + bypass)",
+                "EAC3".equals(StartLogic.media3AudioCodec("audio/eac3-joc"))
+                && StartLogic.passthroughBypassPossible(true, "audio/eac3-joc")
+                && !StartLogic.passthroughBypassPossible(false, "audio/eac3-joc"));
         check("EAC3 passthrough: HDMI claim alone never enough",
                 !StartLogic.eac3PassthroughClaimed(true, 28, 1)
                 && !StartLogic.eac3PassthroughClaimed(true, 34, 0)
@@ -685,17 +696,22 @@ public final class LogicTest {
 
         System.out.println("End-of-media / repeat (v0.9.15)");
         check("quran surah end -> next, last wraps repeat-all",
-                StartLogic.endAction(false, StartLogic.REPEAT_ALL, 0, 114)
+                StartLogic.endAction(false, StartLogic.REPEAT_ALL, 0, 114, true)
                         == StartLogic.END_NEXT
-                && StartLogic.endAction(false, StartLogic.REPEAT_ALL, 113, 114)
+                && StartLogic.endAction(false, StartLogic.REPEAT_ALL, 113, 114, true)
                         == StartLogic.END_WRAP);
         check("repeat one / off finished / live ladder",
-                StartLogic.endAction(false, StartLogic.REPEAT_ONE, 113, 114)
+                StartLogic.endAction(false, StartLogic.REPEAT_ONE, 113, 114, true)
                         == StartLogic.END_REPEAT_ONE
-                && StartLogic.endAction(false, StartLogic.REPEAT_OFF, 0, 1)
+                && StartLogic.endAction(false, StartLogic.REPEAT_OFF, 0, 1, false)
                         == StartLogic.END_FINISHED
-                && StartLogic.endAction(true, StartLogic.REPEAT_ALL, 0, 5)
+                && StartLogic.endAction(true, StartLogic.REPEAT_ALL, 0, 5, false)
                         == StartLogic.END_LADDER);
+        check("movie end never auto-plays next catalogue movie",
+                StartLogic.endAction(false, StartLogic.REPEAT_OFF, 0, 301, false)
+                        == StartLogic.END_FINISHED
+                && StartLogic.endAction(false, StartLogic.REPEAT_OFF, 0, 28, true)
+                        == StartLogic.END_NEXT);
         check("repeat cycle All->One->Off->All",
                 StartLogic.nextRepeatMode(StartLogic.REPEAT_ALL)
                         == StartLogic.REPEAT_ONE
