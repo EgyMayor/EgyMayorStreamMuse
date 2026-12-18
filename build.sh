@@ -79,7 +79,10 @@ for c in "Landroidx/media3/decoder/ffmpeg/FfmpegLibrary;" \
          "Landroidx/media3/exoplayer/source/DefaultMediaSourceFactory;" \
          "Landroidx/media3/extractor/DefaultExtractorsFactory;" \
          "Landroidx/media3/datasource/DefaultHttpDataSource;" \
-         "Landroidx/media3/exoplayer/hls/HlsMediaSource\$Factory;"; do
+         "Landroidx/media3/exoplayer/hls/HlsMediaSource\$Factory;" \
+         "Landroidx/media3/exoplayer/dash/DashMediaSource\$Factory;" \
+         "Landroidx/media3/exoplayer/rtsp/RtspMediaSource\$Factory;" \
+         "Landroidx/media3/exoplayer/smoothstreaming/SsMediaSource\$Factory;"; do
   grep -aqF "$c" build/dex/classes.dex || { echo "R8 stripped $c"; exit 1; }
 done
 cd build && zip -q unsigned.apk -j dex/classes*.dex && cd ..
@@ -95,7 +98,7 @@ if [ ! -f muse-debug.keystore ]; then
     -storepass android -keypass android -dname "CN=EgyMayorStreamMuse"
 fi
 "$BT/apksigner" sign --ks muse-debug.keystore --ks-pass pass:android \
-  --out EgyMayorStreamMuse-v0.9.116.apk build/aligned.apk
-"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.116.apk | head -n 2
-ls -lh EgyMayorStreamMuse-v0.9.116.apk
-sha256sum EgyMayorStreamMuse-v0.9.116.apk
+  --out EgyMayorStreamMuse-v0.9.117.apk build/aligned.apk
+"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.117.apk | head -n 2
+ls -lh EgyMayorStreamMuse-v0.9.117.apk
+sha256sum EgyMayorStreamMuse-v0.9.117.apk

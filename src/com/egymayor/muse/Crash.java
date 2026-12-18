@@ -199,7 +199,7 @@ final class Crash {
                   .append(", history: ").append(store.history().size()).append('\n');
                 // Non-sensitive settings only. Never ua/ext_player_pkg
                 // values beyond presence, never anything account-like.
-                String[] keys = {"buffer", "live_format", "decoder",
+                String[] keys = {"buffer", "decoder",
                         "video_decoder", "sort",
                         "layout", "poster_mode", "audio_lang", "text_lang",
                         "speed", "aspect"};

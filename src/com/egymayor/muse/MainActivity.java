@@ -1001,7 +1001,8 @@ public class MainActivity extends Activity {
     private boolean previewMuted = true;
     private boolean expectPlayerReturn; // fullscreen live was opened
     private int previewFmt;
-    private final boolean[] previewFmtTried = new boolean[4];
+    private final boolean[] previewFmtTried =
+            new boolean[StartLogic.FORM_COUNT];
     private boolean previewRendered; // a frame actually showed
     private int previewVideoW, previewVideoH;
     private int previewRetries;
@@ -1059,6 +1060,7 @@ public class MainActivity extends Activity {
     private boolean previewInRebuffer;
     private boolean previewMpBuffering;
     private boolean previewMpPrepared; // onPrepared fired
+    private boolean previewMpLive; // preparing/playing, not reset/error/dead
     private long previewLastPosMs = -1;
     private long previewLastAdvanceAt;
     private String previewHealthConfirmed = "";
@@ -1213,7 +1215,8 @@ public class MainActivity extends Activity {
             previewVideoSw = StartLogic.videoSwFor(
                     store.setting("video_decoder", "Auto"),
                     Learn.learnedVideoSw(store, it.key()));
-            for (int k = 0; k < 4; k++) previewFmtTried[k] = false;
+            for (int k = 0; k < previewFmtTried.length; k++)
+                previewFmtTried[k] = false;
             previewDecoderSuspect = false;
             previewAudioSuspect = false;
             previewAudioTrackSuspect = false;
@@ -1231,7 +1234,7 @@ public class MainActivity extends Activity {
         previewScheduledKey = "";
         // Same learned form fullscreen would start with (0/1/2);
         // the list-type setting itself is applied in playPreviewUrl.
-        String lf = store.setting("live_format", "Auto");
+        String lf = StartLogic.AUTO_FORMAT;
         String allowed = allowedFormats(it.acctId);
         String[] srcOut = new String[1];
         previewFmt = Learn.initialFmtAndSource(store, it.key(),
@@ -1292,8 +1295,7 @@ public class MainActivity extends Activity {
                                 previewItem.key(),
                                 previewItem.acctId,
                                 url0(previewItem),
-                                store.setting("live_format",
-                                        "Auto"),
+                                StartLogic.AUTO_FORMAT,
                                 previewFmt, true,
                                 allowedFormats(
                                         previewItem.acctId),
@@ -1435,19 +1437,34 @@ public class MainActivity extends Activity {
         if (Learn.hasCarryMp(it.key())) {
             String carriedUrl = Learn.carryUrl();
             boolean carriedPrepared = Learn.carryMpPrepared();
+            boolean carriedLive = Learn.carryMpLive();
+            boolean carriedRendered = Learn.carryRendered();
             android.media.MediaPlayer backMp = Learn.adoptMp(it.key());
             if (backMp == null) return true;
             stopPreview(true); // any stale preview player goes first
             previewMp = backMp;
+            if (!carriedLive) {
+                // Reset/error/dead hand-back: restart preview
+                // at once on this same instance instead of
+                // adopting it as "preparing" and waiting for
+                // an onPrepared that never fires (timeout
+                // error message). Fresh key state first.
+                previewItem = it;
+                previewKey = "";
+                previewClickKey = key;
+                startPreview(it);
+                return true;
+            }
             previewMpPrepared = carriedPrepared;
-            previewReady = carriedPrepared;
+            previewMpLive = true;
+            previewReady = carriedPrepared || carriedRendered;
             previewEngine = Learn.ENGINE_BUILTIN;
             previewEngineOverrideKey = "";
             previewEngineOverride = "";
             // Fullscreen may have changed player/list type/speed:
             // preview state must describe the returned player.
             previewFmt = StartLogic.fmtForLiveUrl(url0(it),
-                    store.setting("live_format", "Auto"),
+                    StartLogic.AUTO_FORMAT,
                     carriedUrl, previewFmt,
                     allowedFormats(it.acctId));
             previewItem = it;
@@ -1464,7 +1481,8 @@ public class MainActivity extends Activity {
             // flags from before fullscreen (tried forms,
             // malformed/container-bad, HTTP code) must not
             // steer the returned preview's first retry.
-            for (int k = 0; k < 4; k++) previewFmtTried[k] = false;
+            for (int k = 0; k < previewFmtTried.length; k++)
+                previewFmtTried[k] = false;
             previewManifestMalformed = false;
             previewContainerBad = false;
             previewFormBad = false;
@@ -1477,7 +1495,8 @@ public class MainActivity extends Activity {
             boolean playing = false;
             try { playing = carriedPrepared && backMp.isPlaying(); }
             catch (Exception ignored) { }
-            previewRendered = playing && previewVideoW > 0;
+            previewRendered = carriedRendered
+                    || (playing && previewVideoW > 0);
             previewCushionMs = Learn.learnedCushionMs(store, key,
                     it.acctId);
             previewLastPosMs = -1;
@@ -1512,7 +1531,9 @@ public class MainActivity extends Activity {
                 catch (Exception ignored) { }
             }
             if (playing) checkPreviewBuiltInAudio();
-            previewJumpLiveEdge(false); // Back: current scene
+            // Back carry is continuous watching: no live-edge
+            // restart (new connection + message); stall
+            // watchdog ladders only a genuinely frozen stream.
             ui.removeCallbacks(previewTimeout);
             if (!previewRendered)
                 ui.postDelayed(previewTimeout,
@@ -1531,6 +1552,7 @@ public class MainActivity extends Activity {
         String backVDec = Learn.carryVideoDecoder();
         String backADec = Learn.carryAudioDecoder();
         String backAMime = Learn.carryAudioMime();
+        boolean backRendered = Learn.carryRendered();
         androidx.media3.exoplayer.ExoPlayer back = Learn.adopt(key);
         if (back == null) return true;
         stopPreview(true); // any stale preview player goes first
@@ -1566,7 +1588,7 @@ public class MainActivity extends Activity {
         previewAudioMime = backAMime;
         previewDecoderKey = key;
         previewFmt = StartLogic.fmtForLiveUrl(url0(it),
-                store.setting("live_format", "Auto"), url,
+                StartLogic.AUTO_FORMAT, url,
                 previewFmt, allowedFormats(it.acctId));
         // Actual mode baked into the returned player: fullscreen
         // ladder may have flipped it away from the setting.
@@ -1587,7 +1609,8 @@ public class MainActivity extends Activity {
                 store.setting("video_decoder", "Auto"),
                 backVideoSw || Learn.learnedVideoSw(store, key));
         previewBuiltVideoSw = backVideoSw;
-        for (int k = 0; k < 4; k++) previewFmtTried[k] = false;
+        for (int k = 0; k < previewFmtTried.length; k++)
+                previewFmtTried[k] = false;
         previewDecoderSuspect = false;
         previewTunnelingOff = backTunnelingOff;
         previewItem = it;
@@ -1602,14 +1625,16 @@ public class MainActivity extends Activity {
         previewHealthySince = 0;
         androidx.media3.common.VideoSize vs = back.getVideoSize();
         previewVideoW = vs.width; previewVideoH = vs.height;
-        previewRendered = back.getPlaybackState()
+        previewRendered = backRendered
+                || (back.getPlaybackState()
                 == androidx.media3.common.Player.STATE_READY
-                && vs.width > 0;
+                && vs.width > 0);
         // State callbacks fired in fullscreen never refire for
         // the returned player: seed ready/rebuffer, else the
         // timeout black-suspect and rebuffer cushion grow
         // read stale preview state until the next transition.
-        previewReady = back.getPlaybackState()
+        previewReady = backRendered
+                || back.getPlaybackState()
                 == androidx.media3.common.Player.STATE_READY;
         previewInRebuffer = back.getPlaybackState()
                 == androidx.media3.common.Player.STATE_BUFFERING
@@ -1629,7 +1654,9 @@ public class MainActivity extends Activity {
         catch (Exception ignored) { }
         back.play();
         applyPreviewQualityCushion(previewVideoH);
-        previewJumpLiveEdge(false); // Back: current scene
+        // Back carry is continuous watching: no live-edge
+        // restart (new connection + message); stall
+        // watchdog ladders only a genuinely frozen stream.
         ui.removeCallbacks(previewTimeout);
         if (!previewRendered)
             ui.postDelayed(previewTimeout,
@@ -1654,9 +1681,12 @@ public class MainActivity extends Activity {
             if (previewPlayer != null) {
                 boolean dyn = previewPlayer.isCurrentMediaItemLive()
                         && previewPlayer.isCurrentMediaItemDynamic();
-                behind = dyn ? previewPlayer.getCurrentLiveOffset()
-                        : Math.max(0, previewPlayer.getBufferedPosition()
-                                - previewPlayer.getCurrentPosition());
+                // TS buffered-ahead is the quality cushion
+                // (15-20s FHD/4K by design), NOT behind-live:
+                // counting it restarted a healthy preview on
+                // return/fullscreen. Drift below is the real
+                // old-scene measure; HLS live offset is real.
+                behind = dyn ? previewPlayer.getCurrentLiveOffset() : 0;
             }
         } catch (Exception ignored) { }
         if (previewStartedAtMs > 0) {
@@ -1715,15 +1745,12 @@ public class MainActivity extends Activity {
         if (previewItem == null
                 || !previewItem.key().equals(previewKey)) return false;
         if (previewPlayer != null) {
-            boolean dynamic = false; long behind = 0;
+            boolean dynamic = false;
             try {
                 dynamic = previewPlayer.isCurrentMediaItemLive()
                         && previewPlayer.isCurrentMediaItemDynamic();
-                behind = dynamic
-                        ? previewPlayer.getCurrentLiveOffset()
-                        : Math.max(0, previewPlayer.getBufferedPosition()
-                                - previewPlayer.getCurrentPosition());
             } catch (Exception ignored) { }
+            long behind = previewBehindMs();
             long pausedMs = previewPlaying() || !previewRendered
                     ? 0 : StartLogic.LIVE_PAUSE_EDGE_MS + 1;
             int act = StartLogic.liveEdgeAction(true, false,
@@ -1752,6 +1779,7 @@ public class MainActivity extends Activity {
         previewMpGen++; // stale callbacks go inert
         boolean wasPrepared = previewMpPrepared;
         previewMpPrepared = false;
+        previewMpLive = false;
         previewReady = false;
         if (previewMp == null) return;
         try { previewMp.setOnPreparedListener(null); } catch (Exception ignored) { }
@@ -1832,6 +1860,7 @@ public class MainActivity extends Activity {
         mp.setOnPreparedListener(p -> {
             if (gen != previewMpGen) return;
             previewMpPrepared = true;
+            previewMpLive = true;
             previewReady = true;
             previewVideoW = p.getVideoWidth();
             previewVideoH = p.getVideoHeight();
@@ -1872,7 +1901,7 @@ public class MainActivity extends Activity {
                             previewItem.key(),
                             previewItem.acctId,
                             url0(previewItem),
-                            store.setting("live_format", "Auto"),
+                            StartLogic.AUTO_FORMAT,
                             previewFmt, true,
                             allowedFormats(previewItem.acctId),
                             "Built-in");
@@ -1907,6 +1936,7 @@ public class MainActivity extends Activity {
         mp.setOnErrorListener((p, what, extra) -> {
             if (gen != previewMpGen || previewMp == null) return true;
             previewMpPrepared = false; // Error state
+            previewMpLive = false;
             ui.removeCallbacks(previewTimeout);
             // Error on a forced form before a frame showed:
             // form suspect whatever the code (same rule as
@@ -1916,8 +1946,7 @@ public class MainActivity extends Activity {
                             previewRendered,
                             StartLogic.forcedFormDiffers(
                                     url0(previewItem),
-                                    store.setting("live_format",
-                                            "Auto"),
+                                    StartLogic.AUTO_FORMAT,
                                     previewFmt, true,
                                     allowedFormats(
                                             previewItem.acctId)));
@@ -2034,7 +2063,7 @@ public class MainActivity extends Activity {
             previewEngine = engine;
             String allowed = allowedFormats(it.acctId);
             String url = StartLogic.liveVariant(raw,
-                    store.setting("live_format", "Auto"), previewFmt,
+                    StartLogic.AUTO_FORMAT, previewFmt,
                     allowed);
             previewUrl = url;
             if (previewUaIdx < 0
@@ -2078,12 +2107,12 @@ public class MainActivity extends Activity {
                 stopPreviewExo(true); // one player, one connection
                 // MPEG label hangs Built-in loading: TS form.
                 int bf = StartLogic.builtInLiveFmt(raw,
-                        store.setting("live_format", "Auto"),
+                        StartLogic.AUTO_FORMAT,
                         previewFmt, allowed);
                 if (bf != previewFmt) {
                     previewFmt = bf;
                     url = StartLogic.liveVariant(raw,
-                            store.setting("live_format", "Auto"),
+                            StartLogic.AUTO_FORMAT,
                             previewFmt, allowed);
                     previewUrl = url;
                 }
@@ -2098,6 +2127,7 @@ public class MainActivity extends Activity {
                 if (previewMp == null)
                     previewMp = Ui.acquireBuiltIn();
                 previewMpPrepared = false;
+                previewMpLive = false;
                 previewReady = false;
                 attachPreviewMpListeners(previewMp);
                 previewMp.reset();
@@ -2113,6 +2143,7 @@ public class MainActivity extends Activity {
                 float v = previewMuted ? 0f : 1f;
                 previewMp.setVolume(v, v);
                 previewMp.prepareAsync();
+                previewMpLive = true; // preparing: carry as-is
             } else {
                 stopPreviewMp(true); // one player, one connection
                 boolean swAudio = StartLogic.swAudioFor(false,
@@ -2194,6 +2225,16 @@ public class MainActivity extends Activity {
                     http.setTransferListener(
                             previewBandwidth.getTransferListener());
                 applyPreviewTrackPrefs(it);
+                androidx.media3.common.MediaItem.Builder itemB =
+                        new androidx.media3.common.MediaItem.Builder()
+                                .setUri(android.net.Uri.parse(url))
+                                .setLiveTargetOffsetMs(StartLogic.liveOffsetMs()[0])
+                                .setLiveMinOffsetMs(StartLogic.liveOffsetMs()[1])
+                                .setLiveMaxOffsetMs(StartLogic.liveOffsetMs()[2])
+                                .setLiveMinPlaybackSpeed(StartLogic.liveMinSpeed())
+                                .setLiveMaxPlaybackSpeed(StartLogic.liveMaxSpeed());
+                String mime = StartLogic.mimeTypeForUrl(url);
+                if (!mime.isEmpty()) itemB.setMimeType(mime);
                 androidx.media3.exoplayer.source.MediaSource src =
                         new androidx.media3.exoplayer.source
                                 .DefaultMediaSourceFactory(this,
@@ -2204,15 +2245,7 @@ public class MainActivity extends Activity {
                                         new androidx.media3.exoplayer.upstream
                                                 .DefaultLoadErrorHandlingPolicy(
                                                         StartLogic.loadRetryCount(true)))
-                                .createMediaSource(
-                                        new androidx.media3.common.MediaItem.Builder()
-                                                .setUri(android.net.Uri.parse(url))
-                                                .setLiveTargetOffsetMs(StartLogic.liveOffsetMs()[0])
-                                                .setLiveMinOffsetMs(StartLogic.liveOffsetMs()[1])
-                                                .setLiveMaxOffsetMs(StartLogic.liveOffsetMs()[2])
-                                                .setLiveMinPlaybackSpeed(StartLogic.liveMinSpeed())
-                                                .setLiveMaxPlaybackSpeed(StartLogic.liveMaxSpeed())
-                                                .build());
+                                .createMediaSource(itemB.build());
                 if (previewLoadControl != null)
                     previewLoadControl.update(
                             StartLogic.previewBufferDurationsMs(
@@ -2312,7 +2345,7 @@ public class MainActivity extends Activity {
         if (previewItem == null || previewDetectedExt.isEmpty()
                 || !"bytes".equals(previewDetectedSource))
             return false;
-        String lf = store.setting("live_format", "Auto");
+        String lf = StartLogic.AUTO_FORMAT;
         String allowed = allowedFormats(previewItem.acctId);
         if (previewDetectedExt.equals(StartLogic.formExt(lf,
                 previewFmt, true, allowed))) return false;
@@ -2329,19 +2362,9 @@ public class MainActivity extends Activity {
         return true;
     }
 
-    /** Actual preview form from the URL extension only. */
+    /** Actual preview form from the address. */
     private String previewFormLabel() {
-        String u = previewUrl == null ? "" : previewUrl;
-        int q = u.indexOf('?');
-        if (q >= 0) u = u.substring(0, q);
-        String low = u.toLowerCase(java.util.Locale.US);
-        if (low.endsWith(".m3u8")) return "HLS (.m3u8)";
-        if (low.endsWith(".mpeg") || low.endsWith(".mpg"))
-            return "MPEG (.mpeg)";
-        if (low.endsWith(".ts")) return "TS (.ts)";
-        int dot = u.lastIndexOf('.'), slash = u.lastIndexOf('/');
-        return dot > slash ? u.substring(dot) + " container"
-                : "direct";
+        return StartLogic.formLabelForUrl(previewUrl);
     }
 
     /** Preview could not even start. Exception: counted
@@ -2394,8 +2417,8 @@ public class MainActivity extends Activity {
                 : "Preview error",
                 previewItem.name
                 + "\nLive preview · player " + previewEngine
-                + " · list type " + StartLogic.listTypeLabel(
-                        store.setting("live_format", "Auto"))
+                + " \u00b7 format " + StartLogic.listTypeLabel(
+                        StartLogic.AUTO_FORMAT)
                 + (StartLogic.serverFormatsLabel(
                         allowedFormats(previewItem.acctId)).isEmpty()
                         ? "" : " · server formats "
@@ -2420,7 +2443,7 @@ public class MainActivity extends Activity {
                         ? "\nA decoder " + previewAudioDecoder
                                 + " · " + previewAudioMime : "")
                 + "\n" + previewLastError);
-        String lf = store.setting("live_format", "Auto");
+        String lf = StartLogic.AUTO_FORMAT;
         String allowed = allowedFormats(previewItem.acctId);
         String raw = url0(previewItem);
         if (previewRetries >= StartLogic.MAX_RECONNECTS) {
@@ -7995,7 +8018,10 @@ public class MainActivity extends Activity {
             return;
         }
         Item it = previewItem;
-        previewJumpLiveEdge(false); // stale preview: fresh edge
+        // No live-edge restart here: deliberate fullscreen
+        // press carries the running preview as-is, one
+        // player/one connection (restarting read as a new
+        // player + loading/error message, Ahmed).
         previewClickKey = "";
         int pos = 0;
         for (int i = 0; i < shown.size(); i++)
@@ -8756,7 +8782,7 @@ public class MainActivity extends Activity {
         String url = it.url != null && it.url.length() > 0 ? it.url
                 : new Api(accountFor(it)).streamUrl(it);
         String allowed = allowedFormats(it.acctId);
-        String format = store.setting("live_format", "Auto");
+        String format = StartLogic.AUTO_FORMAT;
         int lf = Learn.initialFmt(store, it.key(), it.acctId,
                 url, format, it.kind == 0, allowed);
         return StartLogic.streamVariant(url, format,
@@ -8883,7 +8909,8 @@ public class MainActivity extends Activity {
                     previewUrl, previewVideoSw, previewSwAudio,
                     previewVideoDecoder, previewAudioDecoder,
                     previewAudioMime, previewTunnelingOff,
-                    previewPassthroughOff, previewForceStereo);
+                    previewPassthroughOff, previewForceStereo,
+                    previewRendered);
             i.putExtra("carryKey", it.key());
             previewPlayerGen++; // preview listener goes inert
             previewPlayer = null; previewLoadControl = null;
@@ -8896,13 +8923,14 @@ public class MainActivity extends Activity {
                 previewMp != null, previewKey, it.key())) {
             // Built-in preview carries too: same player, same
             // connection into fullscreen, never a second one.
-            // Behind live >12s used to DROP the carry and
-            // reconnect beside the dying slot; instead restart
-            // THIS player at the fresh edge, then carry it
-            // (fullscreen onPrepared takes over).
-            if (previewBehindMs()
-                    > StartLogic.LIVE_STALE_BEHIND_MS)
-                previewJumpLiveEdge(true);
+            // Behind-live drift does NOT restart it here:
+            // that was a new connection + loading/error
+            // message on the fullscreen press itself. The
+            // carried stream continues; fullscreen stall
+            // watchdog ladders only a genuinely frozen one.
+            // Dead/reset preview (retry backoff) carries
+            // live=false so fullscreen restarts it at once
+            // instead of waiting on a dead onPrepared.
             previewMpGen++; // preview callbacks go inert
             try { previewMp.setOnPreparedListener(null); } catch (Exception ignored) { }
             try { previewMp.setOnErrorListener(null); } catch (Exception ignored) { }
@@ -8910,7 +8938,8 @@ public class MainActivity extends Activity {
             try { previewMp.setOnInfoListener(null); } catch (Exception ignored) { }
             try { previewMp.setSurface(null); } catch (Exception ignored) { }
             Learn.handOverMp(previewMp, it.key(), previewUrl,
-                    previewMpPrepared);
+                    previewMpPrepared, previewMpLive,
+                    previewRendered);
             i.putExtra("carryKey", it.key());
             previewMp = null;
             previewKey = "";
@@ -8937,6 +8966,8 @@ public class MainActivity extends Activity {
             expectPlayerReturn = false;
             String backUrl = Learn.carryUrl();
             boolean backMpPrepared = Learn.carryMpPrepared();
+            boolean backMpLive = Learn.carryMpLive();
+            boolean backRendered = Learn.carryRendered();
             boolean backSwAudio = Learn.carrySwAudio();
             String backVDec = Learn.carryVideoDecoder();
             String backADec = Learn.carryAudioDecoder();
@@ -8986,7 +9017,9 @@ public class MainActivity extends Activity {
             } else if (backMp != null) {
                 previewMp = backMp;
                 previewMpPrepared = backMpPrepared;
-                previewReady = backMpPrepared;
+                previewMpLive = backMpLive;
+                previewRendered = backRendered;
+                previewReady = backMpPrepared || backRendered;
                 previewEngine = Learn.ENGINE_BUILTIN;
                 for (int k = 0; k < 4; k++)
                     previewFmtTried[k] = false;
@@ -9707,7 +9740,7 @@ public class MainActivity extends Activity {
             "Buffer: " + StartLogic.bufferLabel(
                     store.setting("buffer_cushion_ms", ""),
                     Learn.learnedCushionMs(store, "", "")),
-            "Stream format (Live/Movies/Series): " + StartLogic.listTypeLabel(store.setting("live_format", "Auto")),
+            "Stream format (Live/Movies/Series): Auto",
             "Preferred audio language: " + store.setting("audio_lang", "ar"),
             "Preferred subtitle language: " + store.setting("text_lang", "ar"),
             "Playback speed: starts 1.00x",
@@ -9901,7 +9934,11 @@ public class MainActivity extends Activity {
                                     Toast.LENGTH_SHORT).show();
                             new Updater(this).check(true); break;
                         case 2: pickBufferSetting(); break;
-                        case 3: pickListTypeSetting(); break;
+                        case 3:
+                            Toast.makeText(this,
+                                    "Automatic: app chooses TS, HLS, DASH and every other format",
+                                    Toast.LENGTH_SHORT).show();
+                            break;
                         case 4: pickSetting("Preferred audio language", "audio_lang",
                                 new String[]{"ar", "en", "fr", "tr", "hi", "ur"}); break;
                         case 5: pickSetting("Preferred subtitle language", "text_lang",
@@ -10428,10 +10465,6 @@ public class MainActivity extends Activity {
                 }));
     }
 
-    /** Settings List type: same labels as the player menu
-     *  (TS / HLS (M3U) / MPEG / ... first); raw stored values
-     *  ("Auto") were shown here, a different name for the
-     *  same setting on the duplicate surface. */
     /** Same buffer size as the player top bar (duplicate
      *  surface, same setting): Auto learned or fixed ahead. */
     private void pickBufferSetting() {
@@ -10448,23 +10481,6 @@ public class MainActivity extends Activity {
                     int ms = StartLogic.BUFFER_VALUES_MS[w];
                     store.setSetting("buffer_cushion_ms",
                             ms > 0 ? Integer.toString(ms) : "");
-                    settingsDialog();
-                }));
-    }
-
-    private void pickListTypeSetting() {
-        String cur = store.setting("live_format", "Auto");
-        int checked = 0;
-        for (int i = 0; i < StartLogic.LIVE_FORMAT_VALUES.length; i++)
-            if (StartLogic.LIVE_FORMAT_VALUES[i].equals(cur))
-                checked = i;
-        Ui.showCyclic(Ui.dialog(this)
-                .setTitle("Stream format (Live/Movies/Series)")
-                .setSingleChoiceItems(
-                        StartLogic.LIVE_FORMAT_LABELS, checked,
-                        (d, w) -> {
-                    store.setSetting("live_format",
-                            StartLogic.LIVE_FORMAT_VALUES[w]);
                     settingsDialog();
                 }));
     }

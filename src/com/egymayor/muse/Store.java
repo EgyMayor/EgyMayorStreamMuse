@@ -742,7 +742,7 @@ final class Store {
                     "daily_update", "dashboard", "decoder",
                     "dedupe_titles",
                     "ext_player_label", "ext_player_pkg",
-                    "layout", "live_format", "live_preview",
+                    "layout", "live_preview",
                     "normalize",
                     "passthrough", "player_live", "player_movie",
                     "player_series", "poster_mode", "quran_cols",

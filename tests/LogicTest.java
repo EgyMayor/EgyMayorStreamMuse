@@ -54,7 +54,7 @@ public final class LogicTest {
         boolean[] only = new boolean[4];
         int e = StartLogic.nextLiveFmt("http://h/1.m3u8",
                 "MPEG only", 0, only);
-        return a == 1 && b == 2 && c == 3 && d == -1 && e == -1;
+        return a == 1 && b == 2 && c == 3 && d == -1 && e == 1;
     }
 
     public static void main(String[] args) throws Exception {
@@ -454,7 +454,7 @@ public final class LogicTest {
                 StartLogic.formatsAfterAuth("ts,m3u8", "", true)
                         .isEmpty()
                 && StartLogic.formatsAfterAuth("ts,m3u8", "rtmp",
-                        true).isEmpty()
+                        true).equals("rtmp")
                 && StartLogic.formatsAfterAuth("ts,m3u8", null,
                         true).isEmpty()
                 && StartLogic.formatsAfterAuth("ts,m3u8", "",
@@ -557,7 +557,6 @@ public final class LogicTest {
                 StartLogic.bufferSettingMs("") == 0
                 && StartLogic.bufferSettingMs("junk") == 0
                 && StartLogic.bufferSettingMs("20000") == 20000
-                && StartLogic.bufferSettingMs("999999") == 30000
                 && StartLogic.effectiveCushionMs(20000, 8000) == 20000
                 && StartLogic.effectiveCushionMs(0, 8000) == 8000
                 && "Auto 15s".equals(StartLogic.bufferLabel("", 15000))
@@ -566,6 +565,54 @@ public final class LogicTest {
                 && StartLogic.bufferIndex("") == 0
                 && StartLogic.adaptiveDurationsMs(20000, true, false)[0] == 20000
                 && StartLogic.adaptiveDurationsMs(20000, false, true)[0] == 20000);
+        check("manual buffer range to 100s, Auto still capped 30s",
+                StartLogic.BUFFER_VALUES_MS.length
+                        == StartLogic.BUFFER_LABELS.length
+                && StartLogic.BUFFER_VALUES_MS[
+                        StartLogic.BUFFER_VALUES_MS.length - 1] == 100000
+                && "100s".equals(StartLogic.BUFFER_LABELS[
+                        StartLogic.BUFFER_LABELS.length - 1])
+                && StartLogic.bufferSettingMs("40000") == 40000
+                && StartLogic.bufferSettingMs("100000") == 100000
+                && StartLogic.bufferSettingMs("999999") == 100000
+                && StartLogic.bufferIndex("100000")
+                        == StartLogic.BUFFER_VALUES_MS.length - 1
+                && "100s".equals(StartLogic.bufferLabel("100000", 8000))
+                && StartLogic.effectiveCushionMs(100000, 8000) == 100000
+                // Auto paths never pass 30s on their own.
+                && StartLogic.clampCushionMs(100000) == 30000
+                && StartLogic.growCushionOnStall(30000) == 30000
+                && StartLogic.parseCushionMs("100000") == 30000
+                // Durations honour the pick, min never over max,
+                // startup stays fast at 100s.
+                && StartLogic.adaptiveDurationsMs(100000, true, false)[0]
+                        == 100000
+                && StartLogic.adaptiveDurationsMs(100000, true, false)[1]
+                        == 100000
+                && StartLogic.adaptiveDurationsMs(100000, true, false)[2]
+                        == 600
+                && StartLogic.adaptiveDurationsMs(100000, false, false)[0]
+                        == 100000
+                && StartLogic.adaptiveDurationsMs(100000, false, false)[1]
+                        == 100000
+                && StartLogic.adaptiveDurationsMs(100000, false, true)[1]
+                        == 100000
+                && StartLogic.previewBufferDurationsMs(100000)[0] == 100000
+                && StartLogic.rebufferMs(100000) == 4000
+                // Byte guard: low bitrate sizes for 100s, high
+                // bitrate still stops at the heap cap.
+                && StartLogic.targetBufferBytesFor(100000, 1000000, true)
+                        > StartLogic.targetBufferBytesFor(30000, 1000000, true)
+                && StartLogic.targetBufferBytesFor(100000, 100000000, true)
+                        == 96 * 1024 * 1024
+                // Loading guarantee capped at 15s: past it the
+                // byte cap governs a 100s pick.
+                && StartLogic.shouldContinueLoadingMs(14000, 100000,
+                        999999999, 1000, false, 600, 4000)
+                && !StartLogic.shouldContinueLoadingMs(20000, 100000,
+                        999999999, 1000, false, 600, 4000)
+                && StartLogic.shouldContinueLoadingMs(60000, 100000,
+                        0, 1000, false, 600, 4000));
         check("vod startup fast, cushion behind picture",
                 vodAuto[2] == 500 && vodAuto[1] == 24000 && vodAuto[3] == 2500);
         check("cushion initial: channel > account > legacy seed, clamped",
@@ -675,6 +722,19 @@ public final class LogicTest {
                         20000) == 27000
                 && StartLogic.adjustCushionForNetwork(20000, 50000000,
                         10000000, 20000) == 20000);
+        check("adopted carry never restarts for cushion, HLS seek only",
+                StartLogic.adoptedLiveEdgeAction(true, false, 20000, false)
+                        == StartLogic.EDGE_NONE
+                && StartLogic.adoptedLiveEdgeAction(true, false, 30000, false)
+                        == StartLogic.EDGE_NONE
+                && StartLogic.adoptedLiveEdgeAction(true, false, 13000, true)
+                        == StartLogic.EDGE_SEEK
+                && StartLogic.adoptedLiveEdgeAction(true, false, 4000, true)
+                        == StartLogic.EDGE_NONE
+                && StartLogic.adoptedLiveEdgeAction(false, false, 99999, true)
+                        == StartLogic.EDGE_NONE
+                && StartLogic.adoptedLiveEdgeAction(true, true, 99999, true)
+                        == StartLogic.EDGE_NONE);
         check("live edge pause threshold, short pause keeps scene",
                 StartLogic.liveEdgeAction(true, false, 2000, 0, true,
                         false) == StartLogic.EDGE_NONE
@@ -1397,7 +1457,7 @@ public final class LogicTest {
                 && !StartLogic.isBadSettingKey("favs", 129)
                 && !StartLogic.isBadSettingKey("hist", 129)
                 && !StartLogic.isBadSettingKey("pos_x", 129)
-                && !StartLogic.isBadSettingKey(
+                && StartLogic.isBadSettingKey(
                         "set_live_format", 129)
                 && !StartLogic.isBadSettingKey(
                         "set_passthrough", 129)
@@ -1409,58 +1469,31 @@ public final class LogicTest {
                         "set_learn_tunneling_broken", 129)
                 && !StartLogic.isBadSettingKey(null, 129));
         System.out.println("Preview linked with live settings (Ahmed)");
-        check("list type only: preferred form, query kept",
+        // Automatic format (Ahmed 2026-12-18): no user
+        // control, a stored old pick is ignored, Auto order
+        // TS, HLS, MPEG, bare live; query kept.
+        check("format automatic: stored pick ignored, Auto order",
                 StartLogic.liveVariant("http://h/live/1.m3u8?t=x",
                         "TS only", 0).equals("http://h/live/1.ts?t=x")
                 && StartLogic.liveVariant("http://h/live/1.ts?t=x",
-                        "HLS only", 0).equals("http://h/live/1.m3u8?t=x")
+                        "HLS only", 0).equals("http://h/live/1.ts?t=x")
                 && StartLogic.liveVariant("http://h/live/1.ts",
-                        "TS only", 0).equals("http://h/live/1.ts")
-                && StartLogic.liveVariant("http://h/live/1.m3u8",
-                        "HLS only", 0).equals("http://h/live/1.m3u8"));
-        check("list type first: preferred then other form",
-                StartLogic.liveVariant("http://h/1.m3u8", "TS first", 0)
-                        .equals("http://h/1.ts")
-                && StartLogic.liveVariant("http://h/1.m3u8", "TS first", 1)
-                        .equals("http://h/1.m3u8")
-                && StartLogic.liveVariant("http://h/1.ts", "HLS first", 0)
-                        .equals("http://h/1.m3u8")
-                && StartLogic.liveVariant("http://h/1.ts", "HLS first", 1)
-                        .equals("http://h/1.ts")
-                && StartLogic.liveAltAllowed("TS first")
-                && StartLogic.liveAltAllowed("HLS first")
-                && !StartLogic.liveAltAllowed("TS only")
-                && !StartLogic.liveAltAllowed("HLS only"));
-        check("list type all: TS HLS MPEG, only + first order",
-                StartLogic.LIVE_FORMAT_VALUES.length == 7
-                && StartLogic.liveVariant("http://h/1.m3u8?t=x",
-                        "MPEG only", 0).equals("http://h/1.mpeg?t=x")
-                && StartLogic.liveVariant("http://h/1.mpeg",
-                        "TS only", 2).equals("http://h/1.mpeg")
-                && StartLogic.liveVariant("http://h/1.ts",
-                        "MPEG first", 0).equals("http://h/1.mpeg")
-                && StartLogic.liveVariant("http://h/1.ts",
-                        "MPEG first", 1).equals("http://h/1.ts")
-                && StartLogic.liveVariant("http://h/1.ts",
-                        "MPEG first", 2).equals("http://h/1.m3u8")
-                && StartLogic.liveVariant("http://h/1.ts",
-                        "MPEG first", 3).equals("http://h/1")
-                && StartLogic.liveVariant("http://h/1.m3u8",
-                        "TS first", 2).equals("http://h/1.mpeg")
-                && StartLogic.liveVariant("http://h/1.m3u8",
-                        "HLS first", 2).equals("http://h/1.mpeg")
+                        "MPEG only", 1).equals("http://h/live/1.m3u8")
+                && StartLogic.liveVariant("http://h/live/1.ts",
+                        "MPEG first", 2).equals("http://h/live/1.mpeg")
+                && StartLogic.liveVariant("http://h/live/1.ts",
+                        "HLS first", 4).equals("http://h/live/1")
                 && StartLogic.liveVariant("http://h/chan",
                         "MPEG only", 0).equals("http://h/chan")
-                && StartLogic.liveAltAllowed("MPEG first")
-                && !StartLogic.liveAltAllowed("MPEG only")
+                && StartLogic.liveAltAllowed("TS only")
+                && StartLogic.liveAltAllowed("Auto")
                 && StartLogic.listTypeLabel("MPEG only")
-                        .equals("MPEG")
+                        .equals("Auto")
                 && StartLogic.listTypeLabel("HLS only")
-                        .equals("HLS (M3U)")
-                && StartLogic.hlsFmtIndex("TS first") == 1
-                && StartLogic.hlsFmtIndex("MPEG first") == 2
-                && StartLogic.hlsFmtIndex("TS only") == 1
-                && StartLogic.hlsFmtIndex("TS only", false) == 2);
+                        .equals("Auto")
+                && !StartLogic.manualListType("TS only")
+                && StartLogic.hlsFmtIndex("Auto") == 1
+                && StartLogic.hlsFmtIndex("Auto", false) == 2);
         // Movies/series START on the original container for
         // every list type (Ahmed video 2026-12-16: Built-in
         // burned TS/original/HLS/MPEG retries dead on an MKV
@@ -1482,7 +1515,7 @@ public final class LogicTest {
                 && StartLogic.streamVariant(
                         "http://h/series/u/p/9.mp4",
                         "HLS only", 1, false)
-                        .equals("http://h/series/u/p/9.m3u8")
+                        .equals("http://h/series/u/p/9.ts")
                 && StartLogic.streamVariant(
                         "http://h/movie/u/p/9.mkv",
                         "MPEG first", 0, false)
@@ -1490,7 +1523,7 @@ public final class LogicTest {
                 && StartLogic.streamVariant(
                         "http://h/movie/u/p/9.mkv",
                         "MPEG first", 1, false)
-                        .equals("http://h/movie/u/p/9.mpeg")
+                        .equals("http://h/movie/u/p/9.ts")
                 && StartLogic.streamVariant(
                         "http://h/movie/u/p/9",
                         "TS first", 0, false)
@@ -1542,7 +1575,7 @@ public final class LogicTest {
                         "TS only", 1).equals("http://h/live/1.m3u8")
                 && StartLogic.nextStreamFmt(
                         "http://h/live/1.ts", "TS only",
-                        0, new boolean[4], true) == -1);
+                        0, new boolean[4], true) == 1);
         // Built-in movie dead through invented forms:
         // original container is FIRST for every VOD list
         // type, picked form second, and any Built-in error
@@ -1603,7 +1636,7 @@ public final class LogicTest {
         check("learned form token survives list type change",
                 StartLogic.formExt("TS only", 0, false).equals("")
                 && StartLogic.fmtForExt("TS first", "", false) == 0
-                && StartLogic.fmtForExt("HLS only", ".ts", false) == 2
+                && StartLogic.fmtForExt("HLS only", ".ts", false) == 1
                 && StartLogic.streamVariant(
                         "http://h/series/u/p/9.mkv", "TS first",
                         StartLogic.fmtForExt("TS first", "", false),
@@ -1611,9 +1644,9 @@ public final class LogicTest {
                 && StartLogic.formExt("TS only", 1, true)
                         .equals(".m3u8")
                 && StartLogic.fmtForExt("HLS first", ".m3u8", true)
-                        == 0
+                        == 1
                 && StartLogic.fmtForExt("MPEG first", ".m3u8", true)
-                        == 2
+                        == 1
                 && StartLogic.fmtForExt("TS only", ".junk", true)
                         == -1);
         // Catch-up archive: live form family even though it
@@ -1656,7 +1689,7 @@ public final class LogicTest {
                 && StartLogic.fmtForLiveUrl("http://h/1.m3u8", "TS first",
                         "http://h/1.ts", 1) == 0
                 && StartLogic.fmtForLiveUrl("http://h/1.ts?t=x",
-                        "HLS first", "http://h/1?t=x", 0) == 3
+                        "HLS first", "http://h/1?t=x", 0) == 4
                 && StartLogic.fmtForLiveUrl("http://h/1.ts", "TS only",
                         "http://other/9.ts", 1) == 1
                 && StartLogic.fmtForLiveUrl("http://h/1.ts", "TS only",
@@ -1859,18 +1892,27 @@ public final class LogicTest {
                         new boolean[4]) == 1
                 && StartLogic.nextBuiltInLiveFmt(
                         "http://h/live/u/p/1.m3u8", "TS first", 1,
-                        new boolean[]{true, false, false, false}) == 3);
+                        new boolean[]{true, false, false, false,
+                                false}) == 4);
         check("built-in live start MPEG label -> TS form",
                 StartLogic.builtInLiveFmt(
-                        "http://h/live/u/p/1.m3u8", "MPEG first", 0) == 1
+                        "http://h/live/u/p/1.m3u8", "MPEG first", 0) == 0
+                && StartLogic.builtInLiveFmt(
+                        "http://h/live/u/p/1.m3u8", "Auto", 2) == 0
                 && StartLogic.builtInLiveFmt(
                         "http://h/live/u/p/1.m3u8", "TS first", 0) == 0);
         check("server formats normalize + label",
                 StartLogic.normalizeServerFormats("m3u8,ts,rtmp")
-                        .equals("ts,m3u8")
+                        .equals("ts,m3u8,rtmp")
                 && StartLogic.normalizeServerFormats("HLS")
                         .equals("m3u8")
-                && StartLogic.normalizeServerFormats("rtmp").isEmpty()
+                && StartLogic.normalizeServerFormats("rtmp")
+                        .equals("rtmp")
+                && StartLogic.normalizeServerFormats(
+                        "dash,mpegts,mpg,smoothstreaming")
+                        .equals("ts,mpeg,mpd,ism")
+                && StartLogic.serverFormatsLabel("ts,mpd,rtmp")
+                        .equals("TS, DASH, RTMP")
                 && StartLogic.normalizeServerFormats(null).isEmpty()
                 && StartLogic.serverFormatsLabel("ts,m3u8")
                         .equals("TS, HLS")
@@ -1907,10 +1949,12 @@ public final class LogicTest {
                         new boolean[]{true, true, false, false},
                         "ts,m3u8") == -1
                 && StartLogic.hlsFmtIndex("TS first", true, "ts") == -1
-                // Unknown server info: old order untouched.
+                // Unknown server info: Auto order.
                 && StartLogic.liveVariant("http://h/live/u/p/1.ts",
                         "MPEG first", 0, "")
-                        .equals("http://h/live/u/p/1.mpeg"));
+                        .equals("http://h/live/u/p/1.ts")
+                && StartLogic.fmtForExt("Auto", ".mpd", true, "")
+                        == 3);
         check("server formats live-only, VOD forms unfiltered",
                 StartLogic.streamVariant(
                         "http://h/movie/u/p/1.mkv", "TS first", 0,
@@ -1954,7 +1998,75 @@ public final class LogicTest {
                         .equals(".mp4")
                 && StartLogic.sniffFormat(new byte[]{0x47, 1, 2}, 3)
                         .isEmpty());
-        check("Auto initial: memory > address > server, manual wins",
+        check("all IPTV formats automatic: DASH RTSP direct",
+                // DASH invented only when server says mpd.
+                StartLogic.liveVariant("http://h/live/u/p/1.m3u8",
+                        "Auto", 2, "ts,mpd")
+                        .equals("http://h/live/u/p/1.mpd")
+                && StartLogic.initialFmt("Auto",
+                        "http://h/live/u/p/1.m3u8", true,
+                        "mpd", -1, "") == 0
+                && StartLogic.liveVariant("http://h/live/u/p/1.m3u8",
+                        "Auto", 0, "mpd")
+                        .equals("http://h/live/u/p/1.mpd")
+                // RTMP-only panel: HTTP forms still tried.
+                && StartLogic.liveVariant("http://h/live/u/p/1.m3u8",
+                        "Auto", 0, "rtmp")
+                        .equals("http://h/live/u/p/1.ts")
+                // Direct links never rewritten, any format.
+                && StartLogic.liveVariant("http://h/chan.mpd?t=x",
+                        "Auto", 0).equals("http://h/chan.mpd?t=x")
+                && StartLogic.liveVariant("rtsp://h/chan",
+                        "Auto", 0).equals("rtsp://h/chan")
+                && StartLogic.liveVariant("http://h/chan.flv",
+                        "Auto", 1).equals("http://h/chan.flv")
+                && StartLogic.streamVariant(
+                        "http://cdn.example/film.avi",
+                        "Auto", 1, false)
+                        .equals("http://cdn.example/film.avi")
+                // Address + mime + label for every format.
+                && StartLogic.addressExt("http://h/a.mpd?tok=1")
+                        .equals(".mpd")
+                && StartLogic.addressExt("rtsp://h/a")
+                        .equals(".rtsp")
+                && StartLogic.addressExt("http://h/a.webm")
+                        .equals(".webm")
+                && StartLogic.mimeTypeForUrl("http://h/a.mpd")
+                        .equals("application/dash+xml")
+                && StartLogic.mimeTypeForUrl("rtsp://h/a")
+                        .equals("application/x-rtsp")
+                && StartLogic.mimeTypeForUrl("http://h/a.mkv")
+                        .isEmpty()
+                && StartLogic.formLabelForUrl("http://h/a.mpd")
+                        .equals("DASH (.mpd)")
+                // Built-in rescue skips DASH (Media3 only).
+                && StartLogic.nextBuiltInLiveFmt(
+                        "http://h/live/u/p/1.m3u8", "Auto", 0,
+                        new boolean[StartLogic.FORM_COUNT],
+                        "ts,mpd") == -1
+                // Sniff: DASH, Smooth, FLV, AVI, MP3, AAC.
+                && StartLogic.sniffFormat(
+                        ("<?xml version=\"1.0\"?>"
+                                + "<MPD xmlns=\"urn:mpeg:dash\">")
+                                .getBytes(java.nio.charset
+                                        .StandardCharsets.UTF_8),
+                        40).equals(".mpd")
+                && StartLogic.sniffFormat(
+                        "<SmoothStreamingMedia>".getBytes(
+                                java.nio.charset
+                                        .StandardCharsets.UTF_8),
+                        22).equals(".ism")
+                && StartLogic.sniffFormat(new byte[]{
+                        'F', 'L', 'V', 1}, 4).equals(".flv")
+                && StartLogic.sniffFormat(new byte[]{
+                        'R', 'I', 'F', 'F', 0, 0, 0, 0,
+                        'A', 'V', 'I', ' '}, 12).equals(".avi")
+                && StartLogic.sniffFormat(new byte[]{
+                        'I', 'D', '3', 4}, 4).equals(".mp3")
+                && StartLogic.sniffFormat(new byte[]{
+                        (byte) 0xff, (byte) 0xf1}, 2)
+                        .equals(".aac"));
+        check("Auto initial: memory > server > address, pick ignored",
                 // Server memory HLS beats .ts address.
                 StartLogic.initialFmt("Auto",
                         "http://h/live/u/p/1.ts", true, "ts,m3u8",
@@ -1975,21 +2087,20 @@ public final class LogicTest {
                                 "http://h/live/u/p/1", true,
                                 "m3u8", -1, ""), "m3u8")
                         .equals("http://h/live/u/p/1")
-                // Manual override ignores server memory.
+                // Stored old pick ignored: memory still wins.
                 && StartLogic.initialFmt("TS only",
                         "http://h/live/u/p/1.m3u8", true, "",
-                        -1, ".m3u8") == 0
-                // Manual override also beats ITEM memory.
+                        -1, ".m3u8") == 1
                 && StartLogic.initialFmt("TS only",
                         "http://h/live/u/p/1.m3u8", true, "",
-                        1, "") == 0
+                        1, "") == 1
                 && StartLogic.initialFmt("HLS first",
                         "http://h/live/u/p/1.ts", true, "",
-                        2, ".ts") == 0
+                        2, ".ts") == 2
                 && StartLogic.initialFmtSource("TS only",
                         "http://h/live/u/p/1.m3u8", true, "",
-                        1, "").equals("setting")
-                && StartLogic.manualListType("MPEG first")
+                        1, "").equals("memory")
+                && !StartLogic.manualListType("MPEG first")
                 && !StartLogic.manualListType("Auto")
                 && !StartLogic.manualListType(null)
                 // Auto: server formats beat the synthetic

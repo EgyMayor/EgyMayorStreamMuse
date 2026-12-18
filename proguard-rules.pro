@@ -16,6 +16,9 @@
 -keep class androidx.media3.decoder.ffmpeg.** { *; }
 -keepclasseswithmembernames class * { native <methods>; }
 -keep class androidx.media3.exoplayer.hls.HlsMediaSource$Factory { <init>(...); }
+-keep class androidx.media3.exoplayer.dash.DashMediaSource$Factory { <init>(...); }
+-keep class androidx.media3.exoplayer.rtsp.RtspMediaSource$Factory { <init>(...); }
+-keep class androidx.media3.exoplayer.smoothstreaming.SsMediaSource$Factory { <init>(...); }
 -keep class androidx.core.content.FileProvider { *; }
 -keep class * extends android.app.Activity { *; }
 -keep class * extends android.content.BroadcastReceiver { *; }

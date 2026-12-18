@@ -555,6 +555,19 @@ final class Learn {
     private static ExoPlayer carryPlayer;
     private static android.media.MediaPlayer carryMp;
     private static boolean carryMpPrepared; // onPrepared fired
+    // Built-in carry is actually preparing/playing, not a
+    // reset/error/dead player left by preview retry backoff:
+    // prepared=false alone cannot tell those apart, and
+    // adopting a reset player as "preparing" waited for an
+    // onPrepared that never fires until the start-timeout
+    // error/retry message in fullscreen.
+    private static boolean carryMpLive;
+    // A frame already rendered on the carried player: init/
+    // first-frame callbacks never refire for the adopter, so
+    // without this a buffering-at-press carry read as
+    // never-ready/never-rendered and the start-timeout /
+    // black-screen watchers fired their error messages.
+    private static boolean carryRendered;
     private static AdaptiveLoadControl carryLoad;
     private static String carryKey = "";
     private static String carryUrl = "";
@@ -623,6 +636,18 @@ final class Learn {
             String videoDecoder, String audioDecoder,
             String audioMime, boolean tunnelingOff,
             boolean passthroughOff, boolean forceStereo) {
+        handOver(player, load, key, url, videoSw, swAudio,
+                videoDecoder, audioDecoder, audioMime,
+                tunnelingOff, passthroughOff, forceStereo, false);
+    }
+
+    static synchronized void handOver(ExoPlayer player,
+            AdaptiveLoadControl load, String key, String url,
+            boolean videoSw, boolean swAudio,
+            String videoDecoder, String audioDecoder,
+            String audioMime, boolean tunnelingOff,
+            boolean passthroughOff, boolean forceStereo,
+            boolean rendered) {
         // Re-handing the SAME instance must not release it first
         // and then store a dead player in the holder.
         if (carryPlayer != player) releaseCarryLocked();
@@ -630,6 +655,8 @@ final class Learn {
             Ui.parkBuiltIn(carryMp);
             carryMp = null;
             carryMpPrepared = false;
+            carryMpLive = false;
+            carryRendered = false;
         }
         carryPlayer = player;
         carryLoad = load;
@@ -643,6 +670,8 @@ final class Learn {
         carryVideoDecoder = videoDecoder == null ? "" : videoDecoder;
         carryAudioDecoder = audioDecoder == null ? "" : audioDecoder;
         carryAudioMime = audioMime == null ? "" : audioMime;
+        carryRendered = rendered;
+        carryMpLive = false;
     }
 
     /** Decoder names of the carried player (call before adopt). */
@@ -683,7 +712,7 @@ final class Learn {
      *  one-connection rule as the Media3 carry. */
     static synchronized void handOverMp(
             android.media.MediaPlayer player, String key, String url,
-            boolean prepared) {
+            boolean prepared, boolean live, boolean rendered) {
         if (carryMp != player) releaseCarryLocked();
         else if (carryPlayer != null) {
             try { carryPlayer.release(); } catch (Exception ignored) { }
@@ -691,8 +720,23 @@ final class Learn {
         }
         carryMp = player;
         carryMpPrepared = prepared;
+        carryMpLive = live;
+        carryRendered = rendered;
         carryKey = key == null ? "" : key;
         carryUrl = url == null ? "" : url;
+    }
+
+    /** Carried Built-in player is preparing/playing (read
+     *  before adoptMp clears the holder); false = reset/
+     *  error/dead, adopter must restart it at once. */
+    static synchronized boolean carryMpLive() {
+        return carryMpLive;
+    }
+
+    /** Frame already rendered on the carried player (read
+     *  before adopt/adoptMp clears the holder). */
+    static synchronized boolean carryRendered() {
+        return carryRendered;
     }
 
     /** Prepared state of the carried Built-in player
@@ -712,6 +756,8 @@ final class Learn {
         android.media.MediaPlayer p = carryMp;
         carryMp = null;
         carryMpPrepared = false;
+        carryMpLive = false;
+        carryRendered = false;
         carryKey = "";
         carryUrl = "";
         carryVideoSw = false;
@@ -735,6 +781,8 @@ final class Learn {
         ExoPlayer p = carryPlayer;
         carryPlayer = null;
         carryLoad = null;
+        carryMpLive = false;
+        carryRendered = false;
         carryKey = "";
         carryUrl = "";
         carryVideoSw = false;
@@ -760,6 +808,8 @@ final class Learn {
         carryPlayer = null;
         carryMp = null;
         carryMpPrepared = false;
+        carryMpLive = false;
+        carryRendered = false;
         carryLoad = null;
         carryKey = "";
         carryUrl = "";

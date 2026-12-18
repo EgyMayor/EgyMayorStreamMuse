@@ -119,7 +119,7 @@ public class PlayerActivity extends Activity {
     private View dimView, volFade, brightFade, edgeL, edgeR;
     private EdgeSlider volumeBar, brightnessBar;
     private Button engineBtn, boostBtn, speedBtn, playBtn, aspectBtn;
-    private Button listTypeBtn, bufferBtn;
+    private Button bufferBtn;
     private long seekAccumMs;
     // User seek in flight (any input, both engines): watchdog
     // stall patience + no rebuffer-grow + fast resume apply
@@ -158,7 +158,7 @@ public class PlayerActivity extends Activity {
     // Ladder form snapshot: claim failure rolls form back.
     private boolean ladderSnapValid, ladderSnapManifest, ladderSnapContainer;
     private int ladderSnapFmt;
-    private final boolean[] ladderSnapTried = new boolean[4];
+    private final boolean[] ladderSnapTried = new boolean[StartLogic.FORM_COUNT];
     private int attemptGen;
 
     // Per-open ladder state (reset on every fresh item, never loops).
@@ -184,7 +184,7 @@ public class PlayerActivity extends Activity {
     private boolean handedBack; // player lives in Learn holder
     private int contentKind; // 0 live 1 movie 2 series 3 episode
     private int uaRotations, reconnects, stallCount;
-    private final boolean[] fmtTried = new boolean[4];
+    private final boolean[] fmtTried = new boolean[StartLogic.FORM_COUNT];
     private String host = "", acctKey = "";
     // Buffer cushion ms: Auto learned, or manual size from the
     // top bar. Retuned live in place via the mutable load
@@ -353,6 +353,8 @@ public class PlayerActivity extends Activity {
             boolean carriedPassthroughOff = Learn.carryPassthroughOff();
             boolean carriedForceStereo = Learn.carryForceStereo();
             boolean carriedMpPrepared = Learn.carryMpPrepared();
+            boolean carriedMpLive = Learn.carryMpLive();
+            boolean carriedRendered = Learn.carryRendered();
             ExoPlayer carried = carryKey != null && carryKey.equals(keys.get(idx))
                     ? Learn.adopt(carryKey) : null;
             android.media.MediaPlayer carriedMp = carried == null
@@ -365,9 +367,11 @@ public class PlayerActivity extends Activity {
                     carriedVideoSw, carriedSwAudio,
                     carriedVDec, carriedADec, carriedAMime,
                     carriedTunnelingOff, carriedPassthroughOff,
-                    carriedForceStereo);
+                    carriedForceStereo, carriedRendered);
             else if (carriedMp != null)
-                adoptCarriedMp(carriedMp, carriedUrl, carriedMpPrepared);
+                adoptCarriedMp(carriedMp, carriedUrl,
+                        carriedMpPrepared, carriedMpLive,
+                        carriedRendered);
             else startFresh(idx);
         } catch (Throwable e) {
             BugReport.error("Player failed to start",
@@ -399,7 +403,7 @@ public class PlayerActivity extends Activity {
             String carriedVDec, String carriedADec,
             String carriedAMime, boolean carriedTunnelingOff,
             boolean carriedPassthroughOff,
-            boolean carriedForceStereo) {
+            boolean carriedForceStereo, boolean carriedRendered) {
         resetOpenState(idx);
         tunnelingOff = carriedTunnelingOff;
         passthroughOff = carriedPassthroughOff;
@@ -419,7 +423,7 @@ public class PlayerActivity extends Activity {
         // currentUrl/external/hand-back report the wrong form.
         if (live && !quran) fmtIdx = StartLogic.fmtForLiveUrl(
                 urls.get(idx),
-                store.setting("live_format", "Auto"),
+                StartLogic.AUTO_FORMAT,
                 carriedUrl, fmtIdx, allowedFormats());
         engine = Learn.ENGINE_MEDIA3;
         adopted = true;
@@ -465,13 +469,19 @@ public class PlayerActivity extends Activity {
         videoW = vs.width; videoH = vs.height;
         applyAspect();
         setPlayerTitle((idx + 1) + ". " + names.get(idx) + (live ? "   ● LIVE" : ""));
-        if (player.getPlaybackState() == Player.STATE_READY) {
+        if (player.getPlaybackState() == Player.STATE_READY
+                || carriedRendered) {
             // Already rendering in the preview: onRenderedFirstFrame will
             // not fire again and there is no probe, so don't let the
             // no-picture/silent watchers false-trigger on this attempt.
+            // Buffering at press time after a rendered frame is
+            // still ready-once: without the carried flag the
+            // start-timeout ladder fired its error message on
+            // a stream that had already played in preview.
             readyOnce = true;
             readyAt = System.currentTimeMillis();
-            renderedFrame = player.isPlaying() && videoW > 0;
+            renderedFrame = carriedRendered
+                    || (player.isPlaying() && videoW > 0);
             msg.setText("");
         } else {
             msg.setText("Loading…");
@@ -497,10 +507,13 @@ public class PlayerActivity extends Activity {
             else clearAfrMode();
         }
         updateInfoLine();
-        // Preview left playing while browsing can be far behind
-        // live: opening fullscreen is a return, drop old scene.
-        // Continuous preview (behind <=12s) carries untouched.
-        jumpLiveEdge(0, false);
+        // Carry-over is continuous watching, not a return:
+        // never restart for buffered-ahead (that is the
+        // quality cushion, 15-20s by design -- restarting
+        // opened a new connection + "catching up" message
+        // on the fullscreen press, Ahmed). HLS far behind
+        // may seek the edge on this same connection only.
+        jumpLiveEdge(0, false, true);
         updateEngineBtn();
         updateSeekRow();
     }
@@ -510,17 +523,28 @@ public class PlayerActivity extends Activity {
      *  re-attached; if it is still preparing, onPrepared fires
      *  here, if it is already playing we adopt it as ready. */
     private void adoptCarriedMp(android.media.MediaPlayer carried,
-            String carriedUrl, boolean carriedPrepared) {
+            String carriedUrl, boolean carriedPrepared,
+            boolean carriedLive, boolean carriedRendered) {
         resetOpenState(idx);
         if (live && !quran) fmtIdx = StartLogic.fmtForLiveUrl(
                 urls.get(idx),
-                store.setting("live_format", "Auto"),
+                StartLogic.AUTO_FORMAT,
                 carriedUrl, fmtIdx, allowedFormats());
         engine = Learn.ENGINE_BUILTIN;
         adopted = true;
+        mp = carried;
+        if (!carriedLive) {
+            // Preview dead/reset/retry-backoff player:
+            // prepared=false here is NOT preparing, no
+            // onPrepared will ever fire. Restart at once
+            // on this same instance/engine (old connection
+            // already closed) instead of Loading until the
+            // start-timeout error/retry message.
+            startFresh(idx, true);
+            return;
+        }
         builtinHealthy = true; // carried preparing/playing
         mpPrepared = carriedPrepared;
-        mp = carried;
         attachMpListeners();
         pendingBuiltIn = false;
         if (surfaceReady) try {
@@ -556,10 +580,13 @@ public class PlayerActivity extends Activity {
             // no-picture check keeps guarding black video.
             readyOnce = true;
             readyAt = System.currentTimeMillis();
-            renderedFrame = videoW > 0;
+            renderedFrame = carriedRendered || videoW > 0;
             msg.setText("");
         } else {
-            msg.setText("Loading\u2026");
+            // Rendered in preview, buffering/paused at press:
+            // no Loading message over a carried picture.
+            msg.setText(carriedRendered ? "" : "Loading\u2026");
+            if (carriedRendered) renderedFrame = true;
             // Prepared but paused (buffering hand-over):
             // start is valid. Still preparing: start() is
             // an invalid-state call, transfers the player
@@ -575,11 +602,9 @@ public class PlayerActivity extends Activity {
         setSpeedNow();
         if (playing) checkBuiltInAudio(); // silent in preview too
         applyQualityCushion(); // tier record only: Built-in buffer
-        // Carried Built-in preview paused/stale: restart same
-        // engine at the live edge, never resume the old scene.
-        if (live && !quran && !playing && videoW > 0)
-            jumpLiveEdge(StartLogic.LIVE_PAUSE_EDGE_MS + 1, false);
-        // is platform-controlled, preview drift is caught in Main
+        // is platform-controlled. No live-edge restart on
+        // carry: continuous watching, one connection; the
+        // stall watchdog ladders only a frozen stream.
         updateEngineBtn();
         updateSeekRow();
     }
@@ -748,21 +773,8 @@ public class PlayerActivity extends Activity {
         compactTopButton(infoBtn);
         topBar.addView(infoBtn, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 32)));
-        // List type + buffer size in the top bar (Ahmed):
-        // configure without opening Player menu / Settings.
-        // Quran has no list type (audio as given): buffer only.
-        if (!quran) {
-            listTypeBtn = Ui.button(this, "");
-            listTypeBtn.setContentDescription("List type");
-            listTypeBtn.setOnClickListener(v -> pickListType());
-            compactTopButton(listTypeBtn);
-            LinearLayout.LayoutParams ltLp =
-                    new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    Ui.dp(this, 32));
-            ltLp.leftMargin = Ui.dp(this, 6);
-            topBar.addView(listTypeBtn, ltLp);
-        }
+        // Buffer size in the top bar. No format button:
+        // stream format is automatic (Ahmed 2026-12-18).
         bufferBtn = Ui.button(this, "Buffer");
         bufferBtn.setContentDescription("Buffer size");
         bufferBtn.setOnClickListener(v -> pickBuffer());
@@ -1124,7 +1136,7 @@ public class PlayerActivity extends Activity {
         lastHttpCode = 0; lastErrorHint = "";
         uaRotations = reconnects = stallCount = 0;
         for (int k = 0; k < fmtTried.length; k++) fmtTried[k] = false;
-        String lf = store.setting("live_format", "Auto");
+        String lf = StartLogic.AUTO_FORMAT;
         String allowed = allowedFormats();
         String[] srcOut = new String[1];
         fmtIdx = Learn.initialFmtAndSource(store, keys.get(idx),
@@ -1219,7 +1231,7 @@ public class PlayerActivity extends Activity {
         lastHttpCode = 0;
         for (int k = 0; k < fmtTried.length; k++)
             fmtTried[k] = false;
-        String lf = store.setting("live_format", "Auto");
+        String lf = StartLogic.AUTO_FORMAT;
         String allowed = allowedFormats();
         String[] srcOut = new String[1];
         fmtIdx = Learn.initialFmtAndSource(store, keys.get(idx),
@@ -1325,7 +1337,7 @@ public class PlayerActivity extends Activity {
         if (!live && !quran && pendingSeekMs > 0
                 && StartLogic.seekNeedsOriginalContainer(
                         formLive(), quran, urls.get(idx),
-                        store.setting("live_format", "Auto"),
+                        StartLogic.AUTO_FORMAT,
                         fmtIdx, allowedFormats()))
             fmtIdx = 0;
         readyOnce = false;
@@ -1369,11 +1381,11 @@ public class PlayerActivity extends Activity {
             // platform format: Built-in VOD starts original.
             if (formLive() && !quran)
                 fmtIdx = StartLogic.builtInLiveFmt(urls.get(idx),
-                        store.setting("live_format", "Auto"),
+                        StartLogic.AUTO_FORMAT,
                         fmtIdx, allowedFormats());
             if (!formLive() && !quran && !StartLogic
                     .builtInVodStartAllowed(
-                            store.setting("live_format", "Auto"),
+                            StartLogic.AUTO_FORMAT,
                             fmtIdx, allowedFormats(), fmtTried))
                 fmtIdx = 0;
             startBuiltIn();
@@ -1458,6 +1470,8 @@ public class PlayerActivity extends Activity {
     private MediaItem mediaItemFor(String url) {
         MediaItem.Builder b = new MediaItem.Builder()
                 .setUri(Uri.parse(url));
+        String mime = StartLogic.mimeTypeForUrl(url);
+        if (!mime.isEmpty()) b.setMimeType(mime);
         if (live && !quran) {
             int[] o = StartLogic.liveOffsetMs();
             b.setLiveTargetOffsetMs(o[0])
@@ -1524,6 +1538,13 @@ public class PlayerActivity extends Activity {
      * also just play() the stale buffer).
      */
     private boolean jumpLiveEdge(long pausedMs, boolean explicit) {
+        return jumpLiveEdge(pausedMs, explicit, false);
+    }
+
+    /** adoptedCarry: preview -> fullscreen continuous watch;
+     *  seek-only HLS edge, never a restart/new connection. */
+    private boolean jumpLiveEdge(long pausedMs, boolean explicit,
+            boolean adoptedCarry) {
         boolean dynamic = false;
         long behind = 0;
         if (player != null
@@ -1535,8 +1556,11 @@ public class PlayerActivity extends Activity {
                         : bufferedAheadMs();
             } catch (Exception ignored) { }
         }
-        int act = StartLogic.liveEdgeAction(live, quran, pausedMs,
-                behind, dynamic, explicit);
+        int act = adoptedCarry
+                ? StartLogic.adoptedLiveEdgeAction(live, quran,
+                        behind, dynamic)
+                : StartLogic.liveEdgeAction(live, quran, pausedMs,
+                        behind, dynamic, explicit);
         if (act == StartLogic.EDGE_NONE) return false;
         userPaused = false;
         pausedAtMs = 0;
@@ -1626,7 +1650,7 @@ public class PlayerActivity extends Activity {
         if (!quran) {
             Learn.rememberSuccessFmt(store, keys.get(idx),
                     acctIdOf(), urls.get(idx),
-                    store.setting("live_format", "Auto"), fmtIdx,
+                    StartLogic.AUTO_FORMAT, fmtIdx,
                     formLive(), allowedFormats(), engine);
         }
         Learn.rememberUa(store, host, uaIdx);
@@ -2389,8 +2413,7 @@ public class PlayerActivity extends Activity {
                                 readyOnce,
                                 StartLogic.formEscapeWorth(
                                         urls.get(idx),
-                                        store.setting("live_format",
-                                                "Auto"),
+                                        StartLogic.AUTO_FORMAT,
                                         fmtIdx, formLive(),
                                         allowedFormats()));
                 ladder(StartLogic.builtInErrorLabel(what, extra),
@@ -2446,7 +2469,7 @@ public class PlayerActivity extends Activity {
             mpPrepared = false;
             containerBad = !quran && StartLogic.formEscapeWorth(
                     urls.get(idx),
-                    store.setting("live_format", "Auto"),
+                    StartLogic.AUTO_FORMAT,
                     fmtIdx, formLive(), allowedFormats());
             lastErrorHint = " " + StartLogic.startErrorLabel(t);
             ladder("Built-in player could not open the stream", KIND_ERROR);
@@ -2620,7 +2643,7 @@ public class PlayerActivity extends Activity {
     private String variant(String url, int fmt) {
         if (quran) return url;
         return StartLogic.streamVariant(url,
-                store.setting("live_format", "Auto"), fmt,
+                StartLogic.AUTO_FORMAT, fmt,
                 StartLogic.formLive(live, url), allowedFormats());
     }
 
@@ -2641,16 +2664,8 @@ public class PlayerActivity extends Activity {
     }
 
     private String formLabel() {
-        String u = variant(urls.get(idx), fmtIdx);
-        int q = u.indexOf('?');
-        if (q >= 0) u = u.substring(0, q);
-        String low = u.toLowerCase(Locale.US);
-        if (low.endsWith(".m3u8")) return "HLS (.m3u8)";
-        if (low.endsWith(".mpeg") || low.endsWith(".mpg"))
-            return "MPEG (.mpeg)";
-        if (low.endsWith(".ts")) return "TS (.ts)";
-        int dot = u.lastIndexOf('.'), slash = u.lastIndexOf('/');
-        return dot > slash ? u.substring(dot) + " container" : "direct";
+        return StartLogic.formLabelForUrl(
+                variant(urls.get(idx), fmtIdx));
     }
 
     /** Persistent error log entry (Settings > Error log):
@@ -2670,7 +2685,7 @@ public class PlayerActivity extends Activity {
                     ? names.get(idx) : "?");
             sb.append("\n").append(type)
               .append(" · player ").append(engine)
-              .append(" · list type ")
+              .append(" \u00b7 format ")
               .append(quran ? "as given" : listTypeLabel()
                         + (StartLogic.serverFormatsLabel(
                                 allowedFormats()).isEmpty() ? ""
@@ -2815,7 +2830,7 @@ public class PlayerActivity extends Activity {
         boolean rescueForm = containerBad
                 || (lastHttpCode == 404 && !quran
                     && StartLogic.formEscapeWorth(urls.get(idx),
-                            store.setting("live_format", "Auto"),
+                            StartLogic.AUTO_FORMAT,
                             fmtIdx, formLive(), allowedFormats()));
         containerBad = false;
 
@@ -3086,7 +3101,7 @@ public class PlayerActivity extends Activity {
                     // (TS -> HLS malformed cycle, 2026-12-17).
                     && (formLive() || fmtIdx != 0)
                     && StartLogic.formEscapeWorth(urls.get(idx),
-                            store.setting("live_format", "Auto"),
+                            StartLogic.AUTO_FORMAT,
                             fmtIdx, formLive(), allowedFormats())
                     && nextFmt(true)) {
                 if (!claimRetry(cleanWhy)) return;
@@ -3161,7 +3176,7 @@ public class PlayerActivity extends Activity {
         // original -- UA retries retest it, not the invented
         // rescue form that just failed.
         if (!StartLogic.liveAltAllowed(
-                store.setting("live_format", "Auto"))
+                StartLogic.AUTO_FORMAT)
                 && formLive()) return;
         // Live preferred form already tried and failed
         // (TS -38): reverting spent the UA retry on the
@@ -3171,7 +3186,7 @@ public class PlayerActivity extends Activity {
                 fmtTried[0])) return;
         if (fmtIdx != 0
                 && Learn.learnedFmt(store, keys.get(idx),
-                        store.setting("live_format", "Auto"),
+                        StartLogic.AUTO_FORMAT,
                         formLive(), allowedFormats()) != fmtIdx)
             fmtIdx = 0;
     }
@@ -3195,7 +3210,7 @@ public class PlayerActivity extends Activity {
         boolean hls = base.toLowerCase(Locale.US)
                 .endsWith(".m3u8");
         fmtTried[fmtIdx] = true;
-        String lf = store.setting("live_format", "Auto");
+        String lf = StartLogic.AUTO_FORMAT;
         if (applyDetectedFmt()) return true;
         if (hls) {
             // HLS form proven bad: next UNTRIED non-HLS form.
@@ -3263,7 +3278,7 @@ public class PlayerActivity extends Activity {
 
     private boolean nextFmt(boolean rescue) {
         if (rescue && applyDetectedFmt()) return true;
-        String lf = store.setting("live_format", "Auto");
+        String lf = StartLogic.AUTO_FORMAT;
         // Built-in VOD rescue (proven-bad form only, like
         // Media3): all forms in list-type order. Ordinary
         // error after ready must not cycle invented forms.
@@ -3645,7 +3660,7 @@ public class PlayerActivity extends Activity {
         boolean toOriginal = StartLogic
                 .seekNeedsOriginalContainer(formLive(), quran,
                         urls.get(idx),
-                        store.setting("live_format", "Auto"),
+                        StartLogic.AUTO_FORMAT,
                         fmtIdx, allowedFormats());
         try {
             if (gaveUp) {
@@ -4106,19 +4121,9 @@ public class PlayerActivity extends Activity {
         updateInfoLine();
     }
 
-    /** Top-bar List type + Buffer labels, set-if-changed so
-     *  the bar never ghosts/reflows on every tick. Narrow
-     *  (portrait) screens get short labels, title keeps room. */
+    /** Top-bar Buffer label, set-if-changed so the bar
+     *  never ghosts/reflows on every tick. */
     private void updateTopButtons() {
-        if (store == null) return;
-        boolean narrow = getResources().getDisplayMetrics()
-                .widthPixels < Ui.dp(this, 720);
-        if (listTypeBtn != null) {
-            String t = (narrow ? "" : "List: ")
-                    + listTypeLabel() + " \u25be";
-            if (!t.equals(listTypeBtn.getText().toString()))
-                listTypeBtn.setText(t);
-        }
         if (bufferBtn != null
                 && !"Buffer".equals(bufferBtn.getText().toString()))
             bufferBtn.setText("Buffer");
@@ -4306,26 +4311,18 @@ public class PlayerActivity extends Activity {
         int sel = 0;
         for (int i = 0; i < opts.length; i++)
             if (opts[i].equals(cur)) sel = i;
-        String[] labels = !modern && quran
+        String[] labels = !modern
                 ? new String[]{"Built-in (old Android player)",
                         "External (choose app)"}
-                : !modern ? new String[]{
-                        "Built-in (old Android player)",
-                        "External (choose app)",
-                        "List type: " + listTypeLabel() + " \u25be"}
                 : quran
                 ? new String[]{"Media3 (Quran player)"}
                 : new String[]{"Media3",
                         "Built-in (platform player)",
-                        "External (choose app)",
-                        "List type: " + listTypeLabel() + " \u25be"};
+                        "External (choose app)"};
         Ui.showCyclic(Ui.dialog(this)
                 .setTitle("Player \u2014 " + type)
                 .setSingleChoiceItems(labels, sel, (d, w) -> {
                     d.dismiss();
-                    if (!quran && w == labels.length - 1) {
-                        pickListType(); return;
-                    }
                     if (w < opts.length
                             && "External".equals(opts[w])) {
                         external(); return;
@@ -4378,7 +4375,7 @@ public class PlayerActivity extends Activity {
     private boolean applyDetectedFmt() {
         if (quran || detectedExt.isEmpty()
                 || !"bytes".equals(detectedSource)) return false;
-        String lf = store.setting("live_format", "Auto");
+        String lf = StartLogic.AUTO_FORMAT;
         if (detectedExt.equals(StartLogic.formExt(lf, fmtIdx,
                 formLive(), allowedFormats()))) return false;
         int k = StartLogic.fmtForExt(lf, detectedExt,
@@ -4418,37 +4415,7 @@ public class PlayerActivity extends Activity {
     }
 
     private String listTypeLabel() {
-        return StartLogic.listTypeLabel(
-                store.setting("live_format", "Auto"));
-    }
-
-    /** List type drop list, all options (Ahmed): TS, HLS
-     *  (M3U), MPEG, TS first, HLS first, MPEG first.
-     *  Live starts on the picked form; movies/series start
-     *  on the original container and the picked form is
-     *  the first retry form. One setting for all + preview. */
-    private void pickListType() {
-        String[] labels = StartLogic.LIVE_FORMAT_LABELS;
-        String[] values = StartLogic.LIVE_FORMAT_VALUES;
-        String cur = store.setting("live_format", "Auto");
-        int sel = 0;
-        for (int i = 0; i < values.length; i++)
-            if (values[i].equals(cur)) sel = i;
-        Ui.showCyclic(Ui.dialog(this).setTitle("List type")
-                .setSingleChoiceItems(labels, sel, (d, w) -> {
-                    d.dismiss();
-                    store.setSetting("live_format", values[w]);
-                    updateTopButtons();
-                    msg.setText("List type: " + labels[w]);
-                    gaveUp = false;
-                    reconnects = 0;
-                    attemptsThisItem = 0;
-                    resetRecovery();
-                    resetFormAndUa(); // Auto: memory/address
-                    armRestartPos();
-                    startEngine();
-                    showBar();
-                }));
+        return StartLogic.AUTO_FORMAT;
     }
 
     /** Video decoder drop list (Smarters HW/SW lesson):
@@ -5926,7 +5893,7 @@ public class PlayerActivity extends Activity {
                 .append(" \u00b7 ").append(emptyDash(host)).append("\n");
         // Important first: player, list type, actual form.
         sb.append("Player: ").append(engine)
-                .append(" \u00b7 List type: ")
+                .append(" \u00b7 Format: ")
                 .append(quran ? "\u2014 (as given)" : listTypeLabel()
                         + (StartLogic.serverFormatsLabel(
                                 allowedFormats()).isEmpty() ? ""
@@ -6036,7 +6003,7 @@ public class PlayerActivity extends Activity {
         // ladder was trying when the user gave up on us.
         int extFmt = Learn.initialFmt(store, keys.get(idx),
                 acctIdOf(), urls.get(idx),
-                store.setting("live_format", "Auto"), formLive(),
+                StartLogic.AUTO_FORMAT, formLive(),
                 allowedFormats());
         if (!live && !quran && !formLive()) extFmt = 0;
         Intent i = new Intent(Intent.ACTION_VIEW);
@@ -6420,7 +6387,8 @@ public class PlayerActivity extends Activity {
             Learn.handOver(player, loadControl,
                     keys.get(idx), currentUrl(), videoSwFallback,
                     swAudio, videoDecoder, audioDecoder, audioMime,
-                    tunnelingOff, passthroughOff, forceStereo);
+                    tunnelingOff, passthroughOff, forceStereo,
+                    renderedFrame);
             handedBack = true;
             player = null;
             loadControl = null;
@@ -6447,7 +6415,7 @@ public class PlayerActivity extends Activity {
             try { mp.setOnCompletionListener(null); } catch (Exception ignored) { }
             try { mp.setSurface(null); } catch (Exception ignored) { }
             Learn.handOverMp(mp, keys.get(idx), currentUrl(),
-                    mpPrepared);
+                    mpPrepared, builtinHealthy, renderedFrame);
             handedBack = true;
             mp = null;
         }
