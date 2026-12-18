@@ -5856,7 +5856,12 @@ public class MainActivity extends Activity {
         // Fullscreen media playing: wait between stages instead
         // of downloading catalogues against the stream. Cached
         // lists already show; this stage resumes on return.
-        while (Learn.playbackActive()) {
+        // Movies/series stages also yield to a starting
+        // preview: catalogue downloads beside the preview
+        // stream starved its first frame (slow start).
+        // Live stage proceeds: channels are needed now.
+        while (Learn.playbackActive()
+                || (kind > 0 && Learn.previewActive())) {
             try { Thread.sleep(1000); }
             catch (InterruptedException e) {
                 Thread.currentThread().interrupt();

@@ -375,12 +375,12 @@ public final class LogicTest {
                 && StartLogic.clampBrightnessPercent(0) == 1
                 && StartLogic.clampBrightnessPercent(101) == 100);
         check("reconnect backoff fast first, capped + jitter",
-                StartLogic.reconnectDelayMs(1, 0) == 500
-                && StartLogic.reconnectDelayMs(2, 0) == 1500
-                && StartLogic.reconnectDelayMs(3, 0) == 3000
-                && StartLogic.reconnectDelayMs(4, 0) == 3000
-                && StartLogic.reconnectDelayMs(1, 123) == 623
-                && StartLogic.reconnectDelayMs(1, -123) == 623);
+                StartLogic.reconnectDelayMs(1, 0) == 250
+                && StartLogic.reconnectDelayMs(2, 0) == 750
+                && StartLogic.reconnectDelayMs(3, 0) == 1500
+                && StartLogic.reconnectDelayMs(4, 0) == 1500
+                && StartLogic.reconnectDelayMs(1, 123) == 373
+                && StartLogic.reconnectDelayMs(1, -123) == 373);
         check("exactly 3 retries before dead / pause / gave up",
                 StartLogic.MAX_RECONNECTS == 3
                 && StartLogic.shouldReconnect(0, false, false)
@@ -397,8 +397,8 @@ public final class LogicTest {
                 && !StartLogic.httpAuthOrLimit(404)
                 && !StartLogic.httpAuthOrLimit(0)
                 && StartLogic.retryDelayMs(403, 1, 0) >= 3000
-                && StartLogic.retryDelayMs(404, 1, 0) == 500
-                && StartLogic.retryDelayMs(0, 2, 0) == 1500);
+                && StartLogic.retryDelayMs(404, 1, 0) == 250
+                && StartLogic.retryDelayMs(0, 2, 0) == 750);
         check("transient why never marks dead",
                 StartLogic.isTransientWhy("network connection failed")
                 && StartLogic.isTransientWhy("stream ended")
@@ -522,20 +522,20 @@ public final class LogicTest {
         int[] preview = StartLogic.previewBufferDurationsMs();
         int[] vodAuto = StartLogic.bufferDurationsMs("Auto", false, false);
         check("live first frame fast at any cushion (automatic)",
-                liveSmall[2] == 600 && liveAuto[2] == 600
-                && liveLarge[2] == 600 && preview[2] == 400
-                && StartLogic.adaptiveDurationsMs(45000, true, false)[2] == 600);
+                liveSmall[2] == 400 && liveAuto[2] == 400
+                && liveLarge[2] == 400 && preview[2] == 250
+                && StartLogic.adaptiveDurationsMs(45000, true, false)[2] == 400);
         check("live cushion steady min==max behind picture",
                 liveSmall[0] == liveSmall[1] && liveSmall[0] == 8000
                 && liveAuto[0] == liveAuto[1] && liveAuto[0] == 12000
                 && liveLarge[0] == liveLarge[1] && liveLarge[0] == 30000
                 && preview[0] == preview[1]);
         check("rebuffer resume breaks loop, capped, grows with cushion",
-                liveSmall[3] == 2000 && liveAuto[3] == 2000
-                && liveLarge[3] == 4000
-                && StartLogic.rebufferMs(45000) == 4000
-                && StartLogic.rebufferMs(6000) == 2000
-                && preview[3] == 1500);
+                liveSmall[3] == 1200 && liveAuto[3] == 1500
+                && liveLarge[3] == 2500
+                && StartLogic.rebufferMs(45000) == 2500
+                && StartLogic.rebufferMs(6000) == 1200
+                && preview[3] == 1000);
         check("byte ceiling guard grows with cushion/bitrate, capped",
                 StartLogic.targetBufferBytesFor(6000, 8000000, true)
                         < StartLogic.targetBufferBytesFor(30000, 8000000, true)
@@ -590,7 +590,7 @@ public final class LogicTest {
                 && StartLogic.adaptiveDurationsMs(100000, true, false)[1]
                         == 100000
                 && StartLogic.adaptiveDurationsMs(100000, true, false)[2]
-                        == 600
+                        == 400
                 && StartLogic.adaptiveDurationsMs(100000, false, false)[0]
                         == 100000
                 && StartLogic.adaptiveDurationsMs(100000, false, false)[1]
@@ -598,7 +598,7 @@ public final class LogicTest {
                 && StartLogic.adaptiveDurationsMs(100000, false, true)[1]
                         == 100000
                 && StartLogic.previewBufferDurationsMs(100000)[0] == 100000
-                && StartLogic.rebufferMs(100000) == 4000
+                && StartLogic.rebufferMs(100000) == 2500
                 // Byte guard: low bitrate sizes for 100s, high
                 // bitrate still stops at the heap cap.
                 && StartLogic.targetBufferBytesFor(100000, 1000000, true)
@@ -614,7 +614,7 @@ public final class LogicTest {
                 && StartLogic.shouldContinueLoadingMs(60000, 100000,
                         0, 1000, false, 600, 4000));
         check("vod startup fast, cushion behind picture",
-                vodAuto[2] == 500 && vodAuto[1] == 24000 && vodAuto[3] == 2500);
+                vodAuto[2] == 350 && vodAuto[1] == 24000 && vodAuto[3] == 1800);
         check("cushion initial: channel > account > legacy seed, clamped",
                 StartLogic.initialCushionMs(20000, 9000, "Large") == 20000
                 && StartLogic.initialCushionMs(0, 9000, "Large") == 9000
@@ -646,7 +646,7 @@ public final class LogicTest {
                 StartLogic.cushionAfterStart(12000, 1500) == 15400
                 && StartLogic.cushionAfterStart(12000, 500) == 12000
                 && StartLogic.adaptiveDurationsMs(
-                        StartLogic.cushionAfterStart(12000, 1500), true, false)[2] == 600);
+                        StartLogic.cushionAfterStart(12000, 1500), true, false)[2] == 400);
         check("account cushion EMA smooths one bad channel",
                 StartLogic.emaCushionMs(0, 20000) == 20000
                 && StartLogic.emaCushionMs(12000, 20000) == 14000);
@@ -706,15 +706,15 @@ public final class LogicTest {
         check("tier durations live/VOD/preview, fast start all",
                 StartLogic.adaptiveDurationsMs(8000, true, false)[0] == 8000
                 && StartLogic.adaptiveDurationsMs(20000, true, false)[0] == 20000
-                && StartLogic.adaptiveDurationsMs(20000, true, false)[2] == 600
-                && StartLogic.adaptiveDurationsMs(20000, true, false)[3] == 3333
+                && StartLogic.adaptiveDurationsMs(20000, true, false)[2] == 400
+                && StartLogic.adaptiveDurationsMs(20000, true, false)[3] == 2500
                 && StartLogic.adaptiveDurationsMs(8000, false, false)[0] == 8000
                 && StartLogic.adaptiveDurationsMs(8000, false, false)[1] == 16000
                 && StartLogic.adaptiveDurationsMs(20000, false, false)[1] == 40000
-                && StartLogic.adaptiveDurationsMs(20000, false, false)[2] == 500
+                && StartLogic.adaptiveDurationsMs(20000, false, false)[2] == 350
                 && StartLogic.previewBufferDurationsMs(20000)[0] == 20000
-                && StartLogic.previewBufferDurationsMs(20000)[2] == 400
-                && StartLogic.previewBufferDurationsMs(20000)[3] == 1500);
+                && StartLogic.previewBufferDurationsMs(20000)[2] == 250
+                && StartLogic.previewBufferDurationsMs(20000)[3] == 1000);
         check("shrink/network never below quality tier floor",
                 StartLogic.shrinkCushionOnClean(20000, 60000, 16000,
                         20000) == 20000
@@ -757,11 +757,11 @@ public final class LogicTest {
                 && StartLogic.stallLimitMs(true, true, false) == 10000
                 && StartLogic.stallLimitMs(false, true, true) == 12000);
         check("live start timeout fast failover, later shorter",
-                StartLogic.startTimeoutMs(true, 1) == 12000
-                && StartLogic.startTimeoutMs(true, 2) == 8000
-                && StartLogic.startTimeoutMs(false, 1) == 20000);
+                StartLogic.startTimeoutMs(true, 1) == 6000
+                && StartLogic.startTimeoutMs(true, 2) == 4000
+                && StartLogic.startTimeoutMs(false, 1) == 12000);
         check("preview/ladder waits short, no silent hang",
-                StartLogic.PREVIEW_DELAY_MS == 300
+                StartLogic.PREVIEW_DELAY_MS == 180
                 && StartLogic.PREVIEW_TIMEOUT_MS == 6000
                 && StartLogic.LADDER_THROTTLE_MS == 300);
         check("full URL scan never probes beside a stream",
@@ -2590,8 +2590,8 @@ public final class LogicTest {
         check("quran radio timeouts patient, live IPTV stays fast",
                 StartLogic.startTimeoutMs(true, 1, true) == 12000
                 && StartLogic.startTimeoutMs(true, 2, true) == 8000
-                && StartLogic.startTimeoutMs(false, 1, true) == 20000
-                && StartLogic.startTimeoutMs(true, 1, false) == 12000
+                && StartLogic.startTimeoutMs(false, 1, true) == 12000
+                && StartLogic.startTimeoutMs(true, 1, false) == 6000
                 && StartLogic.connectTimeoutMs(true, true) == 8000
                 && StartLogic.readTimeoutMs(true, true) == 15000
                 && StartLogic.connectTimeoutMs(true, false) == 3500);

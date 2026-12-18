@@ -754,11 +754,11 @@ final class StartLogic {
      *  Healthy playback / manual switch / manual Retry resets. */
     static final int MAX_RECONNECTS = 3;
 
-    /** Backoff 0.5/1.5/3s + jitter 0..499ms for retries 1/2/3. */
+    /** Backoff 0.25/0.75/1.5s + jitter 0..249ms for retries 1/2/3. */
     static long reconnectDelayMs(int attempt, long jitterSeed) {
-        long[] steps = {500, 1500, 3000};
+        long[] steps = {250, 750, 1500};
         int i = attempt < 1 ? 0 : Math.min(attempt - 1, steps.length - 1);
-        long jitter = Math.abs(jitterSeed % 500);
+        long jitter = Math.abs(jitterSeed % 250);
         return steps[i] + jitter;
     }
 
@@ -1007,9 +1007,9 @@ final class StartLogic {
     // first frame; the extra media is the jitter tolerance a
     // realtime TS source cannot grow later (it sends realtime,
     // so the initial burst IS the cushion).
-    static final int LIVE_STARTUP_MS = 600;
-    static final int PREVIEW_STARTUP_MS = 400;
-    static final int VOD_STARTUP_MS = 500;
+    static final int LIVE_STARTUP_MS = 400;
+    static final int PREVIEW_STARTUP_MS = 250;
+    static final int VOD_STARTUP_MS = 350;
     static final int QURAN_STARTUP_MS = 300;
     /** Learned cushion bounds: enough to ride panel hiccups, capped so
      *  a weak box never holds minutes of 4K in RAM. This cap is
@@ -1194,8 +1194,8 @@ final class StartLogic {
         // Resume on 1.0-2.5s and one slow segment drains it
         // straight back into buffering (loop). 2.0-4.0s: one
         // longer wait, then it stays playing.
-        int v = clampManualBufferMs(cushionMs) / 6;
-        return v < 2000 ? 2000 : v > 4000 ? 4000 : v;
+        int v = clampManualBufferMs(cushionMs) / 8;
+        return v < 1200 ? 1200 : v > 2500 ? 2500 : v;
     }
 
     /**
@@ -1236,7 +1236,7 @@ final class StartLogic {
         int c = manual ? clampManualBufferMs(cushionMs)
                 : clampCushionMs(cushionMs);
         int max = manual ? c : Math.min(60000, c * 2);
-        return new int[]{c, max, VOD_STARTUP_MS, 2500};
+        return new int[]{c, max, VOD_STARTUP_MS, 1800};
     }
 
     /** Back-compat wrapper: level only seeds the cushion (see above). */
@@ -1258,7 +1258,7 @@ final class StartLogic {
         // Manual pick applies to preview too (same player
         // carries into fullscreen), so the wider clamp.
         int c = clampManualBufferMs(cushionMs);
-        return new int[]{c, c, PREVIEW_STARTUP_MS, 1500};
+        return new int[]{c, c, PREVIEW_STARTUP_MS, 1000};
     }
 
     // ---- cushion adaptation (grow on trouble, shrink on clean) -------
@@ -3394,8 +3394,8 @@ final class StartLogic {
         // in 7 s (5 s once warm) is hung, not slow — try the next
         // form/engine instead of making the user watch buffering.
         // The ladder + reconnect still bound the total wait.
-        if (live) return attempt <= 1 ? 12000 : 8000;
-        return attempt <= 1 ? 20000 : 15000;
+        if (live) return attempt <= 1 ? 6000 : 4000;
+        return attempt <= 1 ? 12000 : 8000;
     }
 
     /** Quran radio is "live" but is an MP3/HLS audio stream from a
@@ -3416,9 +3416,9 @@ final class StartLogic {
      *  all and direct play was fast. 80 ms started a stream +
      *  decoder for nearly every channel flashed past while
      *  browsing (connection churn on 1-connection accounts).
-     *  300 ms still warms the settled channel fast; a press
+     *  180 ms still warms the settled channel fast; a press
      *  never waits for this (it starts preview directly). */
-    static final int PREVIEW_DELAY_MS = 300;
+    static final int PREVIEW_DELAY_MS = 180;
 
     /** Full all-URL speed scan is background work: it must
      *  never probe beside a playing preview/fullscreen stream
