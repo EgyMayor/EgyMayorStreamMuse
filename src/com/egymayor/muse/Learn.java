@@ -225,13 +225,29 @@ final class Learn {
             String acctId, String url, String format,
             int fmtIdx, boolean live, String allowed,
             String engine) {
-        rememberFmt(st, itemKey, format, fmtIdx, live, allowed);
-        if (!live) return; // VOD container is per-file
-        String ext = StartLogic.formExt(format, fmtIdx, true,
+        // Direct link as given: learn ITS format, never
+        // the form slot (direct .mpd learned as TS, then
+        // Info/next start reported the wrong format).
+        String actual = StartLogic.actualFormExt(url, format,
+                fmtIdx, live, allowed);
+        if (StartLogic.directUnrewritten(url, format, fmtIdx,
+                live, allowed))
+            st.setSetting("learn_fmt_" + san(itemKey),
+                    "ext:" + actual);
+        else rememberFmt(st, itemKey, format, fmtIdx, live,
                 allowed);
-        if (StartLogic.learnServerFmtOnSuccess(engine,
-                serverFmtExt(st, acctId, url), ext))
-            rememberServerByteFmt(st, acctId, url, ext);
+        if (!live) return; // VOD container is per-file
+        // Server-address memory only for a real live form:
+        // a direct .mp4 success must not teach the whole
+        // server address "mp4".
+        boolean liveForm = ".ts".equals(actual)
+                || ".m3u8".equals(actual)
+                || ".mpeg".equals(actual)
+                || ".mpd".equals(actual)
+                || ".ism".equals(actual) || actual.isEmpty();
+        if (liveForm && StartLogic.learnServerFmtOnSuccess(
+                engine, serverFmtExt(st, acctId, url), actual))
+            rememberServerByteFmt(st, acctId, url, actual);
     }
 
     /** Start form + source in one place, preview and
@@ -777,7 +793,12 @@ final class Learn {
 
     /** Take the held player if the key matches (holder cleared), else null. */
     static synchronized ExoPlayer adopt(String key) {
-        if (!hasCarry(key)) return null;
+        // Media3 only: hasCarry is true for a Built-in carry
+        // too, and clearing the holder here destroyed it
+        // before adoptMp could take it (every Built-in
+        // preview -> fullscreen press reconnected, v0.9.117).
+        if (carryPlayer == null || key == null
+                || !key.equals(carryKey)) return null;
         ExoPlayer p = carryPlayer;
         carryPlayer = null;
         carryLoad = null;

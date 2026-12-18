@@ -1060,7 +1060,16 @@ final class StartLogic {
         try {
             int v = Integer.parseInt(
                     stored == null ? "" : stored.trim());
-            return v <= 0 ? 0 : clampManualBufferMs(v);
+            if (v <= 0) return 0;
+            // Snap to a picker step: an imported non-step
+            // value (45000) highlighted Auto in the picker
+            // while label/effective cushion said 45s. One
+            // value everywhere: picker, label, cushion.
+            int c = clampManualBufferMs(v), best = BUFFER_VALUES_MS[1];
+            for (int step : BUFFER_VALUES_MS)
+                if (step > 0 && Math.abs(step - c)
+                        < Math.abs(best - c)) best = step;
+            return best;
         } catch (Exception e) { return 0; }
     }
 
@@ -1195,13 +1204,22 @@ final class StartLogic {
      * learned cushion. min == max: steady drip refill behind the
      * picture, no fill-stop-refill burst loop.
      */
-    static int[] adaptiveDurationsMs(int cushionMs, boolean live, boolean quran) {
-        // Manual clamp, not Auto: cushionMs here may be an
-        // explicit pick up to 100s (Auto values arrive already
-        // capped at 30s by the learned-cushion paths).
+    static int[] adaptiveDurationsMs(int cushionMs, boolean live,
+            boolean quran) {
+        return adaptiveDurationsMs(cushionMs, live, quran,
+                cushionMs > CUSHION_MAX_MS);
+    }
+
+    /** Manual pick is EXACT (label says "40s ahead"):
+     *  max = pick, every section. Auto banks: VOD 2x to
+     *  60s, Quran at least 30s. Mixing them made manual
+     *  30s bank 60s while 40/50s banked less (v0.9.117). */
+    static int[] adaptiveDurationsMs(int cushionMs, boolean live,
+            boolean quran, boolean manual) {
         if (quran) {
-            int c = clampManualBufferMs(cushionMs);
-            return new int[]{c, Math.max(30000, c),
+            int c = manual ? clampManualBufferMs(cushionMs)
+                    : clampCushionMs(cushionMs);
+            return new int[]{c, manual ? c : Math.max(30000, c),
                     QURAN_STARTUP_MS, 1000};
         }
         if (live) {
@@ -1215,8 +1233,9 @@ final class StartLogic {
         // be allowed its 8s tier. A manual pick past the Auto
         // range is exact (max = min): banking 2x of 100s would
         // blow the byte ceiling and min must never exceed max.
-        int c = clampManualBufferMs(cushionMs);
-        int max = c <= CUSHION_MAX_MS ? Math.min(60000, c * 2) : c;
+        int c = manual ? clampManualBufferMs(cushionMs)
+                : clampCushionMs(cushionMs);
+        int max = manual ? c : Math.min(60000, c * 2);
         return new int[]{c, max, VOD_STARTUP_MS, 2500};
     }
 
@@ -1356,6 +1375,12 @@ final class StartLogic {
 
     static int targetBufferBytesFor(int cushionMs, long streamBitrateBps,
             boolean live, boolean quran) {
+        return targetBufferBytesFor(cushionMs, streamBitrateBps,
+                live, quran, cushionMs > CUSHION_MAX_MS);
+    }
+
+    static int targetBufferBytesFor(int cushionMs, long streamBitrateBps,
+            boolean live, boolean quran, boolean manual) {
         if (quran) return 8 * 1024 * 1024; // audio: 100s is ~2MB
         // Unknown bitrate: assume the quality tier's bitrate,
         // not a flat 8 Mb/s. Flat 8 starved FHD/4K preview and
@@ -1372,8 +1397,9 @@ final class StartLogic {
         // VOD mirrors adaptiveDurationsMs: 2x bank only within
         // the Auto range, a bigger pick is exact.
         long cm = clampManualBufferMs(cushionMs);
-        long cushion = live ? cm
-                : cm <= CUSHION_MAX_MS ? Math.min(60000, cm * 2L) : cm;
+        // Mirror durations: manual exact, Auto VOD banks 2x.
+        long cushion = live || manual ? cm
+                : Math.min(60000, clampCushionMs(cushionMs) * 2L);
         // 1.5x headroom: at 1.25x the cap stopped loading well
         // before the cushion on high-bitrate channels, so the
         // cushion never actually filled (stop/start loading).
@@ -1524,9 +1550,24 @@ final class StartLogic {
     static int liveEdgeAction(boolean live, boolean quran,
             long pausedMs, long behindMs, boolean dynamicWindow,
             boolean explicitReselect) {
+        return liveEdgeAction(live, quran, pausedMs, behindMs,
+                dynamicWindow, explicitReselect, 0);
+    }
+
+    /** cushionCoverMs: media already banked ahead (manual
+     *  buffer to 100s, FHD/4K tiers 15/20s). A pause the
+     *  cushion covers resumes in place on the same player/
+     *  connection; only a pause past the bank (and past the
+     *  2s floor) is an old scene. behindMs is HLS live
+     *  offset only -- TS buffered-ahead is the cushion,
+     *  never behind-live. Explicit re-pick still jumps. */
+    static int liveEdgeAction(boolean live, boolean quran,
+            long pausedMs, long behindMs, boolean dynamicWindow,
+            boolean explicitReselect, long cushionCoverMs) {
         if (!live || quran) return EDGE_NONE;
         boolean stale = explicitReselect
-                || pausedMs > LIVE_PAUSE_EDGE_MS
+                || pausedMs > Math.max(LIVE_PAUSE_EDGE_MS,
+                        cushionCoverMs)
                 || behindMs > LIVE_STALE_BEHIND_MS;
         if (!stale) return EDGE_NONE;
         return dynamicWindow ? EDGE_SEEK : EDGE_RESTART;
@@ -1597,8 +1638,8 @@ final class StartLogic {
     // RTSP, progressive MP4/MKV/AVI/FLV/MOV/WebM, audio)
     // play as given, never rewritten.
     static final String AUTO_FORMAT = "Auto";
-    /** Form slots: TS, HLS, MPEG, DASH, bare/original. */
-    static final int FORM_COUNT = 5;
+    /** Form slots: TS, HLS, MPEG, DASH, Smooth, bare. */
+    static final int FORM_COUNT = 6;
 
     /** Always Auto: format is automatic, not a setting. */
     static String listTypeLabel(String liveFormat) {
@@ -1763,19 +1804,44 @@ final class StartLogic {
         if (!serverAllowsNorm(n, ".ts")
                 && !serverAllowsNorm(n, ".m3u8")
                 && !serverAllowsNorm(n, ".mpeg")
-                && !serverAllowsNorm(n, ".mpd"))
+                && !serverAllowsNorm(n, ".mpd")
+                && !serverAllowsNorm(n, ".ism"))
             return FORMS_AUTO_LIVE;
         // Known: only forms this server says it serves, in
         // Auto order; bare dropped (same default stream).
+        // Manifest-only panel (DASH/Smooth declared, no
+        // TS/HLS/MPEG): TS+HLS ride as rescue tail, or a
+        // malformed manifest had NO form to escape to and
+        // Built-in (cannot parse either manifest) burned
+        // its retries on it. Start form stays declared;
+        // allowed lists are not always enforced.
+        boolean manifestOnly = !serverAllowsNorm(n, ".ts")
+                && !serverAllowsNorm(n, ".m3u8")
+                && !serverAllowsNorm(n, ".mpeg");
         int count = 0;
         for (String ext : FORMS_AUTO_LIVE)
-            if (serverAllowsNorm(n, ext)) count++;
+            if (serverAllowsNorm(n, ext)
+                    || (manifestOnly && (".ts".equals(ext)
+                            || ".m3u8".equals(ext)))) count++;
         if (count == FORMS_AUTO_LIVE.length)
             return FORMS_AUTO_LIVE;
         String[] out = new String[count];
         int i = 0;
         for (String ext : FORMS_AUTO_LIVE)
-            if (serverAllowsNorm(n, ext)) out[i++] = ext;
+            if (serverAllowsNorm(n, ext)
+                    || (manifestOnly && (".ts".equals(ext)
+                            || ".m3u8".equals(ext))))
+                out[i++] = ext;
+        // Declared manifest first, rescue tail after: Auto
+        // order puts TS/HLS before DASH/Smooth, which would
+        // start a DASH-only panel on undeclared TS.
+        if (manifestOnly) {
+            java.util.Arrays.sort(out, (a, b) -> {
+                boolean am = ".mpd".equals(a) || ".ism".equals(a);
+                boolean bm = ".mpd".equals(b) || ".ism".equals(b);
+                return am == bm ? 0 : am ? -1 : 1;
+            });
+        }
         return out;
     }
 
@@ -1785,11 +1851,11 @@ final class StartLogic {
     // TS, HLS, MPEG, bare with DASH before bare -- DASH is
     // only ever in the order when the server said mpd.
     private static final String[] FORMS_AUTO_LIVE =
-            {".ts", ".m3u8", ".mpeg", ".mpd", ""};
+            {".ts", ".m3u8", ".mpeg", ".mpd", ".ism", ""};
     private static final String[] FORMS_AUTO_VOD =
             {"", ".ts", ".m3u8", ".mpeg"};
     private static final String[] STREAM_EXTS =
-            {".m3u8", ".mpeg", ".mpg", ".ts", ".mpd"};
+            {".m3u8", ".mpeg", ".mpg", ".ts", ".mpd", ".ism"};
 
     /** Extension token of form fmt in this list type's order
      *  ("" = bare live / original VOD container). Learned form
@@ -1903,7 +1969,25 @@ final class StartLogic {
                 break;
             }
         if (stem == null) {
-            if (live) return url;
+            if (live) {
+                // Extensionless Xtream live address
+                // (/live/user/pass/123): append the form, or
+                // every variant is the same bare URL, Media3
+                // hands a manifest to the progressive
+                // extractor, and no escape exists. Direct
+                // extensionless links (non-numeric tail)
+                // stay exactly as given.
+                int slash = base.lastIndexOf('/');
+                String tail = slash >= 0
+                        ? base.substring(slash + 1) : "";
+                boolean numeric = tail.length() > 0;
+                for (int k = 0; k < tail.length(); k++)
+                    if (!Character.isDigit(tail.charAt(k)))
+                        numeric = false;
+                if (!numeric || !containsIc(base, "/live/"))
+                    return url;
+                stem = base;
+            } else {
             int dot = base.lastIndexOf('.');
             int slash = base.lastIndexOf('/');
             boolean xtream = containsIc(base, "/movie/")
@@ -1913,21 +1997,26 @@ final class StartLogic {
                 stem = base.substring(0, dot);
                 origExt = base.substring(dot);
             } else stem = base;
+            }
         }
         // Direct DASH link (M3U/CDN): play as given. Only a
         // panel that declared mpd gets invented .mpd forms;
         // rewriting a direct .mpd to .ts 404s a working link.
         String allowedNorm = normalizeServerFormats(allowed);
-        if (live && ".mpd".equalsIgnoreCase(origExt)
+        if (live && (".mpd".equalsIgnoreCase(origExt)
+                        || ".ism".equalsIgnoreCase(origExt))
                 && (allowedNorm.isEmpty()
-                        || !serverAllowsNorm(allowedNorm, ".mpd")))
+                        || !serverAllowsNorm(allowedNorm,
+                                origExt.toLowerCase(
+                                        java.util.Locale.US))))
             return url;
         String[] exts = liveFormExts(format, live, allowed);
         int i = fmt < 0 ? 0 : fmt >= exts.length ? exts.length - 1 : fmt;
         String ext = exts[i];
         // Catch-up archive is served as TS only: a learned
         // DASH live form must not invent timeshift .mpd.
-        if (".mpd".equals(ext) && isTimeshiftUrl(url))
+        if ((".mpd".equals(ext) || ".ism".equals(ext))
+                && isTimeshiftUrl(url))
             ext = ".ts";
         if (!live && ext.isEmpty()) ext = origExt;
         return stem + ext + query;
@@ -2014,6 +2103,17 @@ final class StartLogic {
     static int nextNonHlsFmt(String url, String format,
             int currentFmt, boolean[] tried, boolean live,
             String allowed) {
+        return nextNonManifestFmt(url, format, currentFmt,
+                tried, live, allowed);
+    }
+
+    /** Manifest form proven malformed (HLS, DASH or
+     *  SmoothStreaming): next UNTRIED non-manifest form.
+     *  DASH/Smooth malformed used to keep the same form
+     *  (only HLS had an escape) and burn the retries. */
+    static int nextNonManifestFmt(String url, String format,
+            int currentFmt, boolean[] tried, boolean live,
+            String allowed) {
         if (tried == null || tried.length == 0) return -1;
         if (currentFmt >= 0 && currentFmt < tried.length)
             tried[currentFmt] = true;
@@ -2026,13 +2126,67 @@ final class StartLogic {
             String base = v;
             int q = base.indexOf('?');
             if (q >= 0) base = base.substring(0, q);
-            if (endsWithIc(base, ".m3u8") || v.equals(cur)) {
+            if (isManifestExt(addressExt(base))
+                    || v.equals(cur)) {
                 tried[k] = true;
                 continue;
             }
             if (!tried[k]) return k;
         }
         return -1;
+    }
+
+    static boolean isManifestExt(String ext) {
+        return ".m3u8".equals(ext) || ".mpd".equals(ext)
+                || ".ism".equals(ext);
+    }
+
+    /** Direct DASH/Smooth link Built-in can never parse
+     *  (no variant exists to escape to): switch line at
+     *  once, never 3 burned retries. Panel forms that
+     *  rewrite to TS/HLS return false. */
+    static boolean builtInDirectManifest(String url,
+            String variantUrl) {
+        return url != null && url.equals(variantUrl)
+                && (".mpd".equals(addressExt(url))
+                        || ".ism".equals(addressExt(url)));
+    }
+
+    /** External-player mime for the actual format: a
+     *  generic video/* hid DASH/HLS/audio from players
+     *  that route by mime. Unknown keeps video/*. */
+    static String externalMimeForUrl(String url,
+            boolean audioOnly) {
+        return externalMimeForUrl(url, audioOnly, "");
+    }
+
+    /** Detected-bytes ext wins: extensionless manifest
+     *  must reach external apps as its real mime. */
+    static String externalMimeForUrl(String url,
+            boolean audioOnly, String detectedExt) {
+        String e = detectedExt == null || detectedExt.isEmpty()
+                ? addressExt(url) : detectedExt;
+        if (".m3u8".equals(e)) return "application/x-mpegURL";
+        if (".mpd".equals(e)) return "application/dash+xml";
+        if (".ism".equals(e))
+            return "application/vnd.ms-sstr+xml";
+        if (".ts".equals(e)) return "video/MP2T";
+        if (".mpeg".equals(e)) return "video/mpeg";
+        if (".mp4".equals(e)) return "video/mp4";
+        if (".mkv".equals(e)) return "video/x-matroska";
+        if (".avi".equals(e)) return "video/x-msvideo";
+        if (".mov".equals(e)) return "video/quicktime";
+        if (".webm".equals(e)) return "video/webm";
+        if (".flv".equals(e)) return "video/x-flv";
+        if (".wmv".equals(e)) return "video/x-ms-wmv";
+        if (".mp3".equals(e)) return "audio/mpeg";
+        if (".aac".equals(e)) return "audio/aac";
+        if (".ogg".equals(e)) return "audio/ogg";
+        if (".flac".equals(e)) return "audio/flac";
+        if (".wav".equals(e)) return "audio/wav";
+        if (".opus".equals(e)) return "audio/opus";
+        if (".rtsp".equals(e)) return "application/x-rtsp";
+        return audioOnly ? "audio/*" : "video/*";
     }
 
     /** Which fmt an actually-playing live URL is, so a player
@@ -2049,10 +2203,17 @@ final class StartLogic {
         if (url == null || actual == null || actual.isEmpty())
             return fallback;
         int forms = liveFormExts(liveFormat, true, allowed).length;
+        int first = -1;
         for (int f = 0; f < forms; f++)
-            if (liveVariant(url, liveFormat, f, allowed).equals(actual))
-                return f;
-        return fallback;
+            if (liveVariant(url, liveFormat, f, allowed).equals(actual)) {
+                if (first < 0) first = f;
+                // Direct link: every variant identical, slot 0
+                // (TS) is a lie. Prefer the slot matching the
+                // address actually playing.
+                if (formExt(liveFormat, f, true, allowed)
+                        .equals(addressExt(actual))) return f;
+            }
+        return first >= 0 ? first : fallback;
     }
 
     /** Automatic format always allows trying other forms. */
@@ -2183,8 +2344,8 @@ final class StartLogic {
      *  extensionless DASH/HLS/Smooth/RTSP endpoint is not
      *  handed to the progressive extractor. "" = let
      *  Media3 infer (progressive containers sniff fine). */
-    static String mimeTypeForUrl(String url) {
-        String e = addressExt(url);
+    static String mimeTypeForExt(String e) {
+        if (e == null) e = "";
         if (".m3u8".equals(e))
             return "application/x-mpegURL";
         if (".mpd".equals(e)) return "application/dash+xml";
@@ -2192,6 +2353,10 @@ final class StartLogic {
             return "application/vnd.ms-sstr+xml";
         if (".rtsp".equals(e)) return "application/x-rtsp";
         return "";
+    }
+
+    static String mimeTypeForUrl(String url) {
+        return mimeTypeForExt(addressExt(url));
     }
 
     /** Human format label for Stream info / Error log. */
@@ -2205,6 +2370,30 @@ final class StartLogic {
                 : ".mpeg".equals(e) ? "MPEG"
                 : e.substring(1).toUpperCase(java.util.Locale.US);
         return name + " (" + e + ")";
+    }
+
+    /** Format actually being opened: a direct link plays
+     *  as given, so its own extension wins over the form
+     *  slot (direct .mpd/.mp4 reported/learned as TS from
+     *  slot 0). Extensionless falls back to the slot. */
+    static String actualFormExt(String url, String format,
+            int fmt, boolean live, String allowed) {
+        String v = streamVariant(url, format, fmt, live, allowed);
+        String e = addressExt(v);
+        return e.isEmpty() ? formExt(format, fmt, live, allowed)
+                : e;
+    }
+
+    /** True when the variant is the address as given and
+     *  its extension is not the form slot's extension. */
+    static boolean directUnrewritten(String url, String format,
+            int fmt, boolean live, String allowed) {
+        if (url == null) return false;
+        String e = addressExt(url);
+        return !e.isEmpty()
+                && streamVariant(url, format, fmt, live, allowed)
+                        .equals(url)
+                && !e.equals(formExt(format, fmt, live, allowed));
     }
 
     /** Server-address memory key: account + scheme/host/port
@@ -2252,11 +2441,42 @@ final class StartLogic {
      *  (Api.streamUrl always builds .m3u8): trusting it
      *  started HLS on ts-first panels that merely allow
      *  both. VOD always starts original container. */
+    /** Direct link whose own format is not a panel form
+     *  (progressive file, scheme, or manifest the server
+     *  does not declare): address wins over item/server
+     *  memory, which may hold a poisoned slot label.
+     *  Panel synthetic .m3u8 with declared formats is
+     *  NOT pinned: server order still beats address. */
+    static String pinnedDirectExt(String url, String allowed) {
+        String e = addressExt(url);
+        if (e.isEmpty()) return "";
+        boolean streamExt = false;
+        for (String s : STREAM_EXTS) if (s.equals(e)) streamExt = true;
+        if (!streamExt) return e;
+        // Xtream panel address (/live/user/pass/id.m3u8)
+        // is synthetic: declared formats beat its ext.
+        if (url != null && containsIc(url, "/live/"))
+            return "";
+        String norm = normalizeServerFormats(allowed);
+        if (!norm.isEmpty()) {
+            String token = e.substring(1);
+            for (String t : norm.split(","))
+                if (t.equals(token)) return "";
+            return e;
+        }
+        return "";
+    }
+
     static int initialFmt(String format, String url,
             boolean live, String allowed, int itemLearned,
             String serverExt) {
         if (!live) return 0;
         if (manualListType(format)) return 0;
+        String pin = pinnedDirectExt(url, allowed);
+        if (!pin.isEmpty()) {
+            int k = fmtForExt(format, pin, true, allowed);
+            return k >= 0 ? k : 0;
+        }
         if (itemLearned >= 0 && itemLearned < FORM_COUNT)
             return itemLearned;
         int k = serverExt == null || serverExt.isEmpty() ? -1
@@ -2278,6 +2498,8 @@ final class StartLogic {
             String serverExt) {
         if (!live) return "address";
         if (manualListType(format)) return "setting";
+        if (!pinnedDirectExt(url, allowed).isEmpty())
+            return "address";
         if (itemLearned >= 0 && itemLearned < FORM_COUNT)
             return "memory";
         if (serverExt != null && !serverExt.isEmpty()

@@ -738,7 +738,7 @@ final class Store {
     private static final java.util.Set<String> BACKUP_SETTINGS =
             new HashSet<>(java.util.Arrays.asList(
                     "afr", "aspect", "audio_lang", "boot_autostart",
-                    "brightness", "buffer", "buffer_cushion_ms",
+                    "brightness", "buffer_cushion_ms",
                     "daily_update", "dashboard", "decoder",
                     "dedupe_titles",
                     "ext_player_label", "ext_player_pkg",
@@ -775,6 +775,28 @@ final class Store {
         for (java.util.Map.Entry<String, Object> e : in.entrySet()) {
             if (!backupSetting(e.getKey())) continue;
             Object v = e.getValue();
+            if ("buffer_cushion_ms".equals(e.getKey())) {
+                // Typed: boolean stored here crashed every
+                // reader (getString ClassCast); 45000.0
+                // silently became Auto. Accept number or
+                // numeric string, store canonical snapped
+                // step; ignore anything else.
+                int ms = 0;
+                if (v instanceof Number)
+                    ms = (int) Math.round(
+                            ((Number) v).doubleValue());
+                else if (v instanceof String) {
+                    try { ms = (int) Math.round(
+                            Double.parseDouble(
+                                    ((String) v).trim())); }
+                    catch (Exception ignored) { }
+                }
+                int canon = StartLogic.bufferSettingMs(
+                        ms > 0 ? String.valueOf(ms) : "");
+                ed.putString("set_buffer_cushion_ms",
+                        canon > 0 ? String.valueOf(canon) : "");
+                continue;
+            }
             if (v instanceof Boolean) ed.putBoolean("set_" + e.getKey(), (Boolean) v);
             else if (v != null) ed.putString("set_" + e.getKey(), String.valueOf(v));
         }

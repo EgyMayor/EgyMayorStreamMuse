@@ -1239,9 +1239,11 @@ public class MainActivity extends Activity {
         String[] srcOut = new String[1];
         previewFmt = Learn.initialFmtAndSource(store, it.key(),
                 it.acctId, url0(it), lf, true, allowed, srcOut);
-        previewDetectedExt = StartLogic.formExt(lf, previewFmt,
-                true, allowed);
-        previewDetectedSource = srcOut[0];
+        previewDetectedExt = StartLogic.actualFormExt(url0(it),
+                lf, previewFmt, true, allowed);
+        previewDetectedSource = StartLogic.directUnrewritten(
+                url0(it), lf, previewFmt, true, allowed)
+                ? "address" : srcOut[0];
         updatePreviewColumn();
         if (previewTitle != null)
             previewTitle.setText(it.name + "  ·  preview"
@@ -1344,6 +1346,17 @@ public class MainActivity extends Activity {
             }
             @Override public void onPlaybackStateChanged(int state) {
                 if (gen != previewPlayerGen) return;
+                if (state == androidx.media3.common.Player.STATE_ENDED) {
+                    // Clean stream end: no error fires, stall
+                    // check needs playing/buffering, timeout
+                    // needs no frame -- frozen forever without
+                    // this. Counted same-engine retry (3).
+                    previewReady = false;
+                    previewLastError = "stream ended";
+                    ui.removeCallbacks(previewTimeout);
+                    previewFailed();
+                    return;
+                }
                 previewReady = state
                         == androidx.media3.common.Player.STATE_READY;
                 if (previewReady && previewPlayer != null)
@@ -1467,6 +1480,10 @@ public class MainActivity extends Activity {
                     StartLogic.AUTO_FORMAT,
                     carriedUrl, previewFmt,
                     allowedFormats(it.acctId));
+            previewDetectedExt = StartLogic.actualFormExt(
+                    url0(it), StartLogic.AUTO_FORMAT, previewFmt,
+                    true, allowedFormats(it.acctId));
+            previewDetectedSource = "address";
             previewItem = it;
             previewKey = key;
             previewUrl = carriedUrl;
@@ -1590,6 +1607,10 @@ public class MainActivity extends Activity {
         previewFmt = StartLogic.fmtForLiveUrl(url0(it),
                 StartLogic.AUTO_FORMAT, url,
                 previewFmt, allowedFormats(it.acctId));
+        previewDetectedExt = StartLogic.actualFormExt(
+                url0(it), StartLogic.AUTO_FORMAT, previewFmt,
+                true, allowedFormats(it.acctId));
+        previewDetectedSource = "address";
         // Actual mode baked into the returned player: fullscreen
         // ladder may have flipped it away from the setting.
         previewSwAudio = backSwAudio;
@@ -1737,43 +1758,6 @@ public class MainActivity extends Activity {
                         0, true));
     }
 
-    /** Return to previewed channel: drop old scene. HLS seeks
-     *  live edge same player; TS/Built-in restarts same engine
-     *  (reset/stop closes old connection first). Continuous
-     *  preview within 12s behind is untouched. */
-    private boolean previewJumpLiveEdge(boolean explicit) {
-        if (previewItem == null
-                || !previewItem.key().equals(previewKey)) return false;
-        if (previewPlayer != null) {
-            boolean dynamic = false;
-            try {
-                dynamic = previewPlayer.isCurrentMediaItemLive()
-                        && previewPlayer.isCurrentMediaItemDynamic();
-            } catch (Exception ignored) { }
-            long behind = previewBehindMs();
-            long pausedMs = previewPlaying() || !previewRendered
-                    ? 0 : StartLogic.LIVE_PAUSE_EDGE_MS + 1;
-            int act = StartLogic.liveEdgeAction(true, false,
-                    pausedMs, behind, dynamic, explicit);
-            if (act == StartLogic.EDGE_NONE) return false;
-            if (act == StartLogic.EDGE_SEEK) {
-                try {
-                    previewPlayer.seekToDefaultPosition();
-                    previewPlayer.play();
-                    return true;
-                } catch (Exception ignored) { }
-            }
-            startPreview(previewItem); // same player, fresh edge
-            return true;
-        }
-        if (previewMp != null
-                && (explicit || (!previewPlaying() && previewRendered))) {
-            startPreview(previewItem); // reset: fresh edge
-            return true;
-        }
-        return false;
-    }
-
     /** Stop/release ONLY the Built-in preview player. */
     private void stopPreviewMp(boolean release) {
         previewMpGen++; // stale callbacks go inert
@@ -1786,6 +1770,9 @@ public class MainActivity extends Activity {
         try { previewMp.setOnErrorListener(null); } catch (Exception ignored) { }
         try { previewMp.setOnVideoSizeChangedListener(null); } catch (Exception ignored) { }
         try { previewMp.setOnInfoListener(null); } catch (Exception ignored) { }
+        try { previewMp.setOnCompletionListener(null); } catch (Exception ignored) { }
+        try { previewMp.setOnSeekCompleteListener(null); } catch (Exception ignored) { }
+        try { previewMp.setOnBufferingUpdateListener(null); } catch (Exception ignored) { }
         try { previewMp.setSurface(null); } catch (Exception ignored) { }
         // stop() in Idle/Initialized/Preparing/Error is an
         // invalid-state call; reset() alone cancels a
@@ -1932,6 +1919,20 @@ public class MainActivity extends Activity {
                 checkPreviewBuiltInAudio();
             }
             return true;
+        });
+        mp.setOnCompletionListener(p -> {
+            if (gen != previewMpGen || previewMp == null) return;
+            // Clean end/EOF: no error, stall/timeout cannot
+            // catch a completed player, and fullscreen would
+            // hand over live=true then start() a completed
+            // live source. Counted same-engine retry (3).
+            // previewMpPrepared stays true: completed state
+            // keeps stop() valid (fullscreen same rule).
+            previewMpLive = false;
+            previewReady = false;
+            previewLastError = "stream ended";
+            ui.removeCallbacks(previewTimeout);
+            previewFailed();
         });
         mp.setOnErrorListener((p, what, extra) -> {
             if (gen != previewMpGen || previewMp == null) return true;
@@ -2124,6 +2125,22 @@ public class MainActivity extends Activity {
                 // played nothing either.
                 String openUrl = url;
                 previewUrl = openUrl;
+                if (StartLogic.builtInDirectManifest(raw,
+                        openUrl)) {
+                    // Direct DASH/Smooth on Built-in preview:
+                    // switch line at once, no burned retries.
+                    stopPreviewMp(true);
+                    previewMpLive = false;
+                    previewReady = false;
+                    previewLastError = "DASH/SmoothStreaming "
+                            + "needs Media3 player";
+                    showPreviewAudioLine(
+                            ".mpd".equals(StartLogic
+                                    .addressExt(raw))
+                            ? "DASH needs Media3 player"
+                            : "SmoothStreaming needs Media3 player");
+                    return;
+                }
                 if (previewMp == null)
                     previewMp = Ui.acquireBuiltIn();
                 previewMpPrepared = false;
@@ -2233,7 +2250,12 @@ public class MainActivity extends Activity {
                                 .setLiveMaxOffsetMs(StartLogic.liveOffsetMs()[2])
                                 .setLiveMinPlaybackSpeed(StartLogic.liveMinSpeed())
                                 .setLiveMaxPlaybackSpeed(StartLogic.liveMaxSpeed());
-                String mime = StartLogic.mimeTypeForUrl(url);
+                String mime = "bytes".equals(
+                        previewDetectedSource)
+                        ? StartLogic.mimeTypeForExt(
+                                previewDetectedExt) : "";
+                if (mime.isEmpty())
+                    mime = StartLogic.mimeTypeForUrl(url);
                 if (!mime.isEmpty()) itemB.setMimeType(mime);
                 androidx.media3.exoplayer.source.MediaSource src =
                         new androidx.media3.exoplayer.source
@@ -2336,8 +2358,13 @@ public class MainActivity extends Activity {
                 return;
             previewDetectedExt = ext;
             previewDetectedSource = "bytes";
-            Learn.rememberServerByteFmt(store, previewItem.acctId,
-                    url0(previewItem), ext);
+            String raw0 = url0(previewItem);
+            if (StartLogic.pinnedDirectExt(raw0,
+                    allowedFormats(previewItem.acctId)).isEmpty()
+                    && !(StartLogic.addressExt(raw0).isEmpty()
+                            && uri.equals(raw0)))
+                Learn.rememberServerByteFmt(store,
+                        previewItem.acctId, raw0, ext);
         });
     }
 
@@ -2354,9 +2381,14 @@ public class MainActivity extends Activity {
         if (k < 0 || k == previewFmt || previewFmtTried[k])
             return false;
         String raw = url0(previewItem);
-        if (StartLogic.liveVariant(raw, lf, k, allowed).equals(
-                StartLogic.liveVariant(raw, lf, previewFmt,
-                        allowed))) return false;
+        String curVar = StartLogic.liveVariant(raw, lf,
+                previewFmt, allowed);
+        if (StartLogic.liveVariant(raw, lf, k, allowed)
+                .equals(curVar)
+                && StartLogic.mimeTypeForExt(
+                        previewDetectedExt).equals(
+                        StartLogic.mimeTypeForUrl(curVar)))
+            return false;
         previewFmtTried[previewFmt] = true;
         previewFmt = k;
         return true;
@@ -2430,6 +2462,11 @@ public class MainActivity extends Activity {
                         : " · " + StartLogic.detectedLabel(
                                 previewDetectedExt,
                                 previewDetectedSource))
+                + "\nbuffer " + StartLogic.bufferLabel(
+                        store.setting("buffer_cushion_ms", ""),
+                        previewCushionMs)
+                + " · cushion "
+                + StartLogic.formatSeconds(previewCushionMs)
                 + "\nattempt " + previewAttempt
                 + " · retries used " + previewRetries + "/"
                 + StartLogic.MAX_RECONNECTS
@@ -2479,8 +2516,11 @@ public class MainActivity extends Activity {
             String base = cur;
             int q = base.indexOf('?');
             if (q >= 0) base = base.substring(0, q);
-            boolean hls = base.toLowerCase(java.util.Locale.US)
-                    .endsWith(".m3u8");
+            boolean hls = StartLogic.isManifestExt(
+                    StartLogic.addressExt(base))
+                    || ("bytes".equals(previewDetectedSource)
+                            && StartLogic.isManifestExt(
+                                    previewDetectedExt));
             previewFmtTried[previewFmt] = true;
             if (applyPreviewDetectedFmt()) {
                 skipForm = true;
@@ -2489,15 +2529,20 @@ public class MainActivity extends Activity {
                 // form (same rule as fullscreen; reverting to
                 // fmt 0 retested the form that just failed).
                 // None untried: preferred form, UA/reconnect.
-                int k = StartLogic.nextNonHlsFmt(raw, lf,
+                int k = StartLogic.nextNonManifestFmt(raw, lf,
                         previewFmt, previewFmtTried, true, allowed);
                 previewFmt = k >= 0 ? k : 0;
                 skipForm = true;
             } else {
-                // Non-HLS malformed manifest: HLS is the same
-                // manifest, mark it tried, keep this form.
-                int hi = StartLogic.hlsFmtIndex(lf, true, allowed);
-                if (hi >= 0) previewFmtTried[hi] = true;
+                // Non-manifest malformed manifest: every
+                // manifest form is the same, mark all tried.
+                for (String me : new String[]{
+                        ".m3u8", ".mpd", ".ism"}) {
+                    int hi = StartLogic.fmtForExt(lf, me,
+                            true, allowed);
+                    if (hi >= 0 && hi < previewFmtTried.length)
+                        previewFmtTried[hi] = true;
+                }
                 // "Only": forced form served a manifest, escape
                 // to the rescue form on this retry.
                 if (!StartLogic.liveAltAllowed(lf)) {
@@ -8793,7 +8838,12 @@ public class MainActivity extends Activity {
     private boolean launchExternal(Item it, String choice) {
         String url = externalUrl(it);
         Intent i = new Intent(Intent.ACTION_VIEW);
-        i.setDataAndType(android.net.Uri.parse(url), "video/*");
+        i.setDataAndType(android.net.Uri.parse(url),
+                StartLogic.externalMimeForUrl(url, false,
+                        previewItem != null
+                                && previewItem.key()
+                                        .equals(it.key())
+                                ? previewDetectedExt : ""));
         i.putExtra("title", it.name);
         // Auto resume in external players too (MX/VLC honour
         // the "position" ms extra; others ignore it).
@@ -8936,6 +8986,9 @@ public class MainActivity extends Activity {
             try { previewMp.setOnErrorListener(null); } catch (Exception ignored) { }
             try { previewMp.setOnVideoSizeChangedListener(null); } catch (Exception ignored) { }
             try { previewMp.setOnInfoListener(null); } catch (Exception ignored) { }
+            try { previewMp.setOnCompletionListener(null); } catch (Exception ignored) { }
+            try { previewMp.setOnSeekCompleteListener(null); } catch (Exception ignored) { }
+            try { previewMp.setOnBufferingUpdateListener(null); } catch (Exception ignored) { }
             try { previewMp.setSurface(null); } catch (Exception ignored) { }
             Learn.handOverMp(previewMp, it.key(), previewUrl,
                     previewMpPrepared, previewMpLive,
@@ -8979,7 +9032,20 @@ public class MainActivity extends Activity {
                     Learn.adopt(it.key());
             android.media.MediaPlayer backMp = back == null
                     ? Learn.adoptMp(it.key()) : null;
-            if (back != null) {
+            if (back != null && (back.getPlayerError() != null
+                    || back.getPlaybackState()
+                            == androidx.media3.common.Player.STATE_IDLE
+                    || back.getPlaybackState()
+                            == androidx.media3.common.Player.STATE_ENDED)) {
+                // Dead carried player: play() on it does
+                // nothing and no watchdog was re-armed.
+                // Restart preview on the same instance.
+                previewPlayer = back;
+                previewItem = it;
+                previewKey = "";
+                previewClickKey = it.key();
+                startPreview(it);
+            } else if (back != null) {
                 previewPlayer = back;
                 previewEngine = Learn.ENGINE_MEDIA3;
                 previewVideoDecoder = backVDec;
@@ -9014,6 +9080,21 @@ public class MainActivity extends Activity {
                         StartLogic.initialSpeed()); }
                 catch (Exception ignored) { }
                 back.play();
+                ui.removeCallbacks(previewTimeout);
+                if (!backRendered)
+                    ui.postDelayed(previewTimeout,
+                            StartLogic.PREVIEW_TIMEOUT_MS);
+                ui.removeCallbacks(previewStallCheck);
+                ui.postDelayed(previewStallCheck, 2000);
+            } else if (backMp != null && !backMpLive) {
+                // Dead/reset Built-in: listeners alone sit
+                // dead (no onPrepared, no timeout/stall).
+                // Restart preview on the same instance.
+                previewMp = backMp;
+                previewItem = it;
+                previewKey = "";
+                previewClickKey = it.key();
+                startPreview(it);
             } else if (backMp != null) {
                 previewMp = backMp;
                 previewMpPrepared = backMpPrepared;
@@ -9021,7 +9102,7 @@ public class MainActivity extends Activity {
                 previewRendered = backRendered;
                 previewReady = backMpPrepared || backRendered;
                 previewEngine = Learn.ENGINE_BUILTIN;
-                for (int k = 0; k < 4; k++)
+                for (int k = 0; k < previewFmtTried.length; k++)
                     previewFmtTried[k] = false;
                 previewManifestMalformed = false;
                 previewContainerBad = false;
@@ -9044,6 +9125,12 @@ public class MainActivity extends Activity {
                     try { backMp.start(); }
                     catch (Exception ignored) { }
                 } // preparing: onPrepared starts it
+                ui.removeCallbacks(previewTimeout);
+                if (!backRendered)
+                    ui.postDelayed(previewTimeout,
+                            StartLogic.PREVIEW_TIMEOUT_MS);
+                ui.removeCallbacks(previewStallCheck);
+                ui.postDelayed(previewStallCheck, 2000);
             }
             playError("Could not open player", e);
         }
@@ -10682,7 +10769,12 @@ public class MainActivity extends Activity {
         // Last resort: system chooser.
         String url = externalUrl(it);
         Intent i = new Intent(Intent.ACTION_VIEW);
-        i.setDataAndType(android.net.Uri.parse(url), "video/*");
+        i.setDataAndType(android.net.Uri.parse(url),
+                StartLogic.externalMimeForUrl(url, false,
+                        previewItem != null
+                                && previewItem.key()
+                                        .equals(it.key())
+                                ? previewDetectedExt : ""));
         i.putExtra("title", it.name);
         if (it.kind != 0) {
             long pos = StartLogic.autoResumeMs(false,

@@ -530,6 +530,7 @@ public class PlayerActivity extends Activity {
                 urls.get(idx),
                 StartLogic.AUTO_FORMAT,
                 carriedUrl, fmtIdx, allowedFormats());
+        refreshDetectedFromFmt();
         engine = Learn.ENGINE_BUILTIN;
         adopted = true;
         mp = carried;
@@ -1142,14 +1143,17 @@ public class PlayerActivity extends Activity {
         fmtIdx = Learn.initialFmtAndSource(store, keys.get(idx),
                 acctIdOf(), urls.get(idx), lf, formLive(),
                 allowed, srcOut);
-        detectedExt = StartLogic.formExt(lf, fmtIdx,
-                formLive(), allowed);
-        detectedSource = srcOut[0];
+        detectedExt = StartLogic.actualFormExt(urls.get(idx),
+                lf, fmtIdx, formLive(), allowed);
+        detectedSource = StartLogic.directUnrewritten(
+                urls.get(idx), lf, fmtIdx, formLive(), allowed)
+                ? "address" : srcOut[0];
         // VOD starts on the ORIGINAL container every fresh/
         // manual open, learned invented form or not (learned
         // HLS resume bypassed the TS/MPEG-only guard). The
         // picked form is still the first rescue retry.
         if (!live && !quran && !formLive()) fmtIdx = 0;
+        refreshDetectedFromFmt();
         int learnedUa = Learn.learnedUa(store, host);
         uaIdx = learnedUa >= 0 && learnedUa < UAS.length ? learnedUa : defaultUaIdx;
         cushionMs = Learn.learnedCushionMs(store, keys.get(idx), acctKey);
@@ -1237,13 +1241,33 @@ public class PlayerActivity extends Activity {
         fmtIdx = Learn.initialFmtAndSource(store, keys.get(idx),
                 acctIdOf(), urls.get(idx), lf, formLive(),
                 allowed, srcOut);
-        detectedExt = StartLogic.formExt(lf, fmtIdx,
-                formLive(), allowed);
-        detectedSource = srcOut[0];
+        detectedExt = StartLogic.actualFormExt(urls.get(idx),
+                lf, fmtIdx, formLive(), allowed);
+        detectedSource = StartLogic.directUnrewritten(
+                urls.get(idx), lf, fmtIdx, formLive(), allowed)
+                ? "address" : srcOut[0];
         if (!live && !quran && !formLive()) fmtIdx = 0;
+        refreshDetectedFromFmt();
         int learnedUa = Learn.learnedUa(store, host);
         uaIdx = learnedUa >= 0 && learnedUa < UAS.length
                 ? learnedUa : defaultUaIdx;
+    }
+
+    /** Detected format follows fmtIdx after every remap
+     *  (VOD original reset, Built-in remap, carry adopt):
+     *  slot label from before the move reported e.g.
+     *  detected MPEG while Built-in played TS. Bytes
+     *  source is per-attempt and never survives a move. */
+    private void refreshDetectedFromFmt() {
+        if (keys == null || idx < 0 || idx >= keys.size()) return;
+        String lf = StartLogic.AUTO_FORMAT;
+        detectedExt = StartLogic.actualFormExt(urls.get(idx),
+                lf, fmtIdx, formLive(), allowedFormats());
+        detectedSource = StartLogic.directUnrewritten(
+                urls.get(idx), lf, fmtIdx, formLive(),
+                allowedFormats()) ? "address"
+                : "bytes".equals(detectedSource) ? "address"
+                : detectedSource;
     }
 
     private String chooseEngine() {
@@ -1338,8 +1362,10 @@ public class PlayerActivity extends Activity {
                 && StartLogic.seekNeedsOriginalContainer(
                         formLive(), quran, urls.get(idx),
                         StartLogic.AUTO_FORMAT,
-                        fmtIdx, allowedFormats()))
+                        fmtIdx, allowedFormats())) {
             fmtIdx = 0;
+            refreshDetectedFromFmt();
+        }
         readyOnce = false;
         renderedFrame = false;
         mpBuffering = false;
@@ -1388,6 +1414,36 @@ public class PlayerActivity extends Activity {
                             StartLogic.AUTO_FORMAT,
                             fmtIdx, allowedFormats(), fmtTried))
                 fmtIdx = 0;
+            refreshDetectedFromFmt();
+            if (!quran && StartLogic.builtInDirectManifest(
+                    urls.get(idx), currentUrl())) {
+                // Direct DASH/Smooth: Built-in can never
+                // parse it and no variant exists. Switch
+                // line at once, not 3 burned retries.
+                // His tap, never auto-switch.
+                gaveUp = true;
+                builtinHealthy = false;
+                String fmtName = ".mpd".equals(
+                        StartLogic.addressExt(urls.get(idx)))
+                        ? "DASH" : "SmoothStreaming";
+                lastErrorHint = " " + fmtName
+                        + " needs Media3 player";
+                logError("Playback error", fmtName
+                        + " cannot play on Built-in player");
+                msg.setText(fmtName + " cannot play on "
+                        + "Built-in player.");
+                if (StartLogic.media3Supported(
+                        android.os.Build.VERSION.SDK_INT)) {
+                    showSwitchLine(fmtName
+                            + " needs Media3 player. "
+                            + "Switch to Media3?",
+                            Learn.ENGINE_MEDIA3, true);
+                    Learn.rememberNeedsEngine(store,
+                            keys.get(idx), Learn.ENGINE_MEDIA3);
+                }
+                showBar();
+                return;
+            }
             startBuiltIn();
         } else {
             // Same rule the other way: release Built-in fully
@@ -1470,7 +1526,11 @@ public class PlayerActivity extends Activity {
     private MediaItem mediaItemFor(String url) {
         MediaItem.Builder b = new MediaItem.Builder()
                 .setUri(Uri.parse(url));
-        String mime = StartLogic.mimeTypeForUrl(url);
+        // Sniffed bytes first: extensionless manifest
+        // reopens with its real mime, not progressive.
+        String mime = "bytes".equals(detectedSource)
+                ? StartLogic.mimeTypeForExt(detectedExt) : "";
+        if (mime.isEmpty()) mime = StartLogic.mimeTypeForUrl(url);
         if (!mime.isEmpty()) b.setMimeType(mime);
         if (live && !quran) {
             int[] o = StartLogic.liveOffsetMs();
@@ -1497,9 +1557,11 @@ public class PlayerActivity extends Activity {
         }
         if (loadControl != null)
             loadControl.update(
-                    StartLogic.adaptiveDurationsMs(cushionMs, live, quran),
+                    StartLogic.adaptiveDurationsMs(cushionMs, live,
+                            quran, manual > 0),
                     StartLogic.targetBufferBytesFor(cushionMs,
-                            streamBitrateBps(), live, quran));
+                            streamBitrateBps(), live, quran,
+                            manual > 0));
         if (remember && keys != null && idx >= 0 && idx < keys.size())
             Learn.rememberCushionMs(store, keys.get(idx), acctKey, cushionMs);
         updateTopButtons();
@@ -1547,20 +1609,25 @@ public class PlayerActivity extends Activity {
             boolean adoptedCarry) {
         boolean dynamic = false;
         long behind = 0;
+        // Buffered-ahead is the designed cushion, never
+        // behind-live: counting it restarted a brief pause
+        // (sub-2s, FHD cushion 15s) and discarded the bank.
+        long cushionCoverMs = cushionMs;
         if (player != null
                 && Learn.ENGINE_MEDIA3.equals(engine)) {
             try {
                 dynamic = player.isCurrentMediaItemLive()
                         && player.isCurrentMediaItemDynamic();
-                behind = dynamic ? player.getCurrentLiveOffset()
-                        : bufferedAheadMs();
+                behind = dynamic ? player.getCurrentLiveOffset() : 0;
+                cushionCoverMs = Math.max(cushionCoverMs,
+                        bufferedAheadMs());
             } catch (Exception ignored) { }
         }
         int act = adoptedCarry
                 ? StartLogic.adoptedLiveEdgeAction(live, quran,
                         behind, dynamic)
                 : StartLogic.liveEdgeAction(live, quran, pausedMs,
-                        behind, dynamic, explicit);
+                        behind, dynamic, explicit, cushionCoverMs);
         if (act == StartLogic.EDGE_NONE) return false;
         userPaused = false;
         pausedAtMs = 0;
@@ -1678,15 +1745,21 @@ public class PlayerActivity extends Activity {
                 // the whole episode, resuming with the cushion
                 // that just failed (buffering loop). Exit adds
                 // a second grow only if it lasted >3s.
-                cushionMs = StartLogic.growCushionOnRebufferEntry(cushionMs);
-                cushionGrown = true;
+                if (Learn.manualBufferMs(store) <= 0) {
+                    cushionMs = StartLogic
+                            .growCushionOnRebufferEntry(cushionMs);
+                    cushionGrown = true;
+                }
                 applyCushion(true);
             } else if (state == Player.STATE_READY && inRebuffer) {
                 inRebuffer = false;
                 long dur = System.currentTimeMillis() - rebufferSinceMs;
-                if (dur > 3000)
-                    cushionMs = StartLogic.growCushionOnRebuffer(cushionMs, dur);
-                cushionGrown = true;
+                if (dur > 3000
+                        && Learn.manualBufferMs(store) <= 0) {
+                    cushionMs = StartLogic
+                            .growCushionOnRebuffer(cushionMs, dur);
+                    cushionGrown = true;
+                }
                 applyCushion(true);
                 cleanSinceMs = System.currentTimeMillis();
             }
@@ -1984,7 +2057,10 @@ public class PlayerActivity extends Activity {
                 .setMediaCodecSelector(
                         Ui.decoderSelector(videoSwFallback));
         loadControl = null;
-        int[] safeD = StartLogic.adaptiveDurationsMs(cushionMs, live, quran);
+        int safeManual = Learn.manualBufferMs(store);
+        if (safeManual > 0) cushionMs = safeManual;
+        int[] safeD = StartLogic.adaptiveDurationsMs(cushionMs,
+                live, quran, safeManual > 0);
         DefaultExtractorsFactory safeExtractors = Ui.media3Extractors(
                 StartLogic.disableMatroskaCues(live, noRange,
                         pendingSeekMs));
@@ -2005,7 +2081,8 @@ public class PlayerActivity extends Activity {
                                 safeD[2], safeD[3])
                         .setTargetBufferBytes(StartLogic
                                 .targetBufferBytesFor(cushionMs, 0,
-                                        live, quran))
+                                        live, quran,
+                                        safeManual > 0))
                         .build())
                 .setSeekBackIncrementMs(10000)
                 .setSeekForwardIncrementMs(30000)
@@ -2090,9 +2167,13 @@ public class PlayerActivity extends Activity {
         // Automatic buffer: near-zero startup threshold (first frame
         // fast at any cushion), learned cushion behind the picture,
         // retuned live by stall/rebuffer/clean/network adaptation.
+        int buildManual = Learn.manualBufferMs(store);
+        if (buildManual > 0) cushionMs = buildManual;
         loadControl = new AdaptiveLoadControl(
-                StartLogic.adaptiveDurationsMs(cushionMs, live, quran),
-                StartLogic.targetBufferBytesFor(cushionMs, 0, live, quran), live);
+                StartLogic.adaptiveDurationsMs(cushionMs, live,
+                        quran, buildManual > 0),
+                StartLogic.targetBufferBytesFor(cushionMs, 0, live,
+                        quran, buildManual > 0), live);
         // TS: AUD / non-IDR keyframes for direct .ts from IPTV panels.
         // (Applies to progressive extraction; HLS uses its own extractor.)
         // No-Range safe mode: Matroska must not seek for cues (that needs
@@ -2268,7 +2349,14 @@ public class PlayerActivity extends Activity {
     // Built-in (platform MediaPlayer) engine
     // ------------------------------------------------------------------
     private void ensureMp() {
-        if (mp != null) return;
+        if (mp != null) {
+            // Carried dead/reset instance arrives with its
+            // preview listeners stripped; attaching only on
+            // fresh acquire restarted it listener-less (no
+            // onPrepared starter, no error ladder).
+            attachMpListeners();
+            return;
+        }
         // Pooled instance, warmed off the main thread:
         // new MediaPlayer() here hung >=8s (screenshot
         // 2026-12-17) waiting on mediaserver cleanup.
@@ -2371,8 +2459,12 @@ public class PlayerActivity extends Activity {
                     // learned cushion is ours: grow+remember it
                     // so Media3/preview on this channel start
                     // with the bigger cushion this channel needs.
-                    cushionMs = StartLogic.growCushionOnRebufferEntry(cushionMs);
-                    cushionGrown = true;
+                    if (Learn.manualBufferMs(store) <= 0) {
+                        cushionMs = StartLogic
+                                .growCushionOnRebufferEntry(
+                                        cushionMs);
+                        cushionGrown = true;
+                    }
                     applyCushion(true);
                 }
                 mpBuffering = true;
@@ -2699,6 +2791,10 @@ public class PlayerActivity extends Activity {
                               detectedExt, detectedSource));
             if (!server.isEmpty())
                 sb.append(" · server ").append(server);
+            sb.append(" \u00b7 buffer ")
+              .append(StartLogic.bufferLabel(
+                      store.setting("buffer_cushion_ms", ""),
+                      cushionMs));
             sb.append("\nattempt ").append(attemptsThisItem)
               .append(" · retries used ").append(reconnects)
               .append("/").append(StartLogic.MAX_RECONNECTS)
@@ -3124,14 +3220,22 @@ public class PlayerActivity extends Activity {
             stallCount++;
             // Grow the cushion in place + remember it; reconnecting
             // reuses the same player (no rebuild for buffering).
-            cushionMs = StartLogic.growCushionOnStall(cushionMs);
-            cushionGrown = true;
+            boolean manualBuf = Learn.manualBufferMs(store) > 0;
+            if (!manualBuf) {
+                cushionMs = StartLogic.growCushionOnStall(cushionMs);
+                cushionGrown = true;
+            }
             applyCushion(true);
             cleanSinceMs = System.currentTimeMillis();
             // Repeated stalls: cushion grown, reconnect SAME player.
             // No engine switch (Ahmed: auto switch = buffering).
-            msg.setText("Stream stalled — reconnecting (buffer auto-grown to "
-                    + StartLogic.formatSeconds(cushionMs) + ")…");
+            msg.setText(manualBuf
+                    ? "Stream stalled — reconnecting (buffer "
+                            + StartLogic.formatSeconds(cushionMs)
+                            + ")…"
+                    : "Stream stalled — reconnecting (buffer auto-grown to "
+                            + StartLogic.formatSeconds(cushionMs)
+                            + ")…");
             reconnect("stall");
             return;
         }
@@ -3207,8 +3311,12 @@ public class PlayerActivity extends Activity {
         String base = cur;
         int q = base.indexOf('?');
         if (q >= 0) base = base.substring(0, q);
-        boolean hls = base.toLowerCase(Locale.US)
-                .endsWith(".m3u8");
+        // HLS, DASH, Smooth -- or extensionless address
+        // whose sniffed bytes proved a manifest.
+        boolean hls = StartLogic.isManifestExt(
+                StartLogic.addressExt(base))
+                || ("bytes".equals(detectedSource)
+                        && StartLogic.isManifestExt(detectedExt));
         fmtTried[fmtIdx] = true;
         String lf = StartLogic.AUTO_FORMAT;
         if (applyDetectedFmt()) return true;
@@ -3219,14 +3327,19 @@ public class PlayerActivity extends Activity {
             // when every non-HLS form was tried does this
             // retry go back to the preferred/original form
             // (UA/reconnect there, budget still exact).
-            int k = StartLogic.nextNonHlsFmt(urls.get(idx), lf,
+            int k = StartLogic.nextNonManifestFmt(urls.get(idx), lf,
                     fmtIdx, fmtTried, formLive(), allowedFormats());
             fmtIdx = k >= 0 ? k : 0;
         } else {
-            // Non-HLS serving a malformed manifest: the HLS
-            // form is the same manifest, never try it.
-            int hi = StartLogic.hlsFmtIndex(lf, formLive(), allowedFormats());
-            if (hi >= 0) fmtTried[hi] = true;
+            // Non-manifest serving a malformed manifest:
+            // every manifest form is the same manifest,
+            // never try HLS/DASH/Smooth next.
+            for (String me : new String[]{".m3u8", ".mpd", ".ism"}) {
+                int hi = StartLogic.fmtForExt(lf, me,
+                        formLive(), allowedFormats());
+                if (hi >= 0 && hi < fmtTried.length)
+                    fmtTried[hi] = true;
+            }
             // "Only" list type: this forced form served a
             // manifest it should not have; escape to the
             // rescue form (original container for VOD) on
@@ -4362,7 +4475,14 @@ public class PlayerActivity extends Activity {
                     && "bytes".equals(detectedSource)) return;
             detectedExt = ext;
             detectedSource = "bytes";
-            if (formLive())
+            // Server memory only for invented panel forms:
+            // one direct link must not generalise its
+            // format to every channel on the host.
+            if (formLive() && StartLogic.pinnedDirectExt(
+                    urls.get(idx), allowedFormats()).isEmpty()
+                    && !(StartLogic.addressExt(urls.get(idx))
+                            .isEmpty()
+                            && uri.equals(urls.get(idx))))
                 Learn.rememberServerByteFmt(store, acctIdOf(),
                         urls.get(idx), ext);
         });
@@ -4385,10 +4505,14 @@ public class PlayerActivity extends Activity {
                 && !StartLogic.builtInVodFormAllowed(lf, k,
                         allowedFormats()))
             return false; // Built-in movie TS/MPEG -38
+        String curVar = variant(urls.get(idx), fmtIdx);
         if (StartLogic.streamVariant(urls.get(idx), lf, k,
-                formLive(), allowedFormats())
-                .equals(variant(urls.get(idx), fmtIdx)))
-            return false;
+                formLive(), allowedFormats()).equals(curVar)
+                && StartLogic.mimeTypeForExt(detectedExt)
+                        .equals(StartLogic.mimeTypeForUrl(curVar)))
+            return false; // same address AND same mime: no-op
+        // Same address, different mime (extensionless
+        // manifest): reopen unrewritten with detected mime.
         fmtTried[fmtIdx] = true;
         fmtIdx = k;
         return true;
@@ -5953,14 +6077,28 @@ public class PlayerActivity extends Activity {
         long streamBps = streamBitrateBps();
         long netBps = bandwidthMeter != null
                 ? bandwidthMeter.getBitrateEstimate() : 0;
+        // Effective max, not just cushion: Auto VOD banks
+        // 2x, Auto Quran at least 30s; manual is exact.
+        // Built-in buffer is platform-owned: say so instead
+        // of showing Media3 numbers as if they applied.
+        int effMax = StartLogic.adaptiveDurationsMs(cushionMs,
+                live, quran,
+                Learn.manualBufferMs(store) > 0)[1];
         sb.append("Buffer ahead ")
-                .append(StartLogic.formatSeconds(bufferedAheadMs()))
+                .append(Learn.ENGINE_BUILTIN.equals(engine)
+                        ? "platform"
+                        : StartLogic.formatSeconds(
+                                bufferedAheadMs()))
                 .append(" \u00b7 cushion ")
                 .append(StartLogic.formatSeconds(cushionMs))
+                .append(" \u00b7 max ")
+                .append(StartLogic.formatSeconds(effMax))
                 .append(" (")
                 .append(StartLogic.bufferLabel(
                         store.setting("buffer_cushion_ms", ""),
                         cushionMs))
+                .append(Learn.ENGINE_BUILTIN.equals(engine)
+                        ? ", Built-in platform buffer" : "")
                 .append(")")
                 .append(" \u00b7 stream ")
                 .append(StartLogic.formatBitrate(streamBps))
@@ -6007,8 +6145,10 @@ public class PlayerActivity extends Activity {
                 allowedFormats());
         if (!live && !quran && !formLive()) extFmt = 0;
         Intent i = new Intent(Intent.ACTION_VIEW);
-        i.setDataAndType(Uri.parse(variant(urls.get(idx), extFmt)),
-                quran ? "audio/*" : "video/*");
+        String extUrl = variant(urls.get(idx), extFmt);
+        i.setDataAndType(Uri.parse(extUrl),
+                StartLogic.externalMimeForUrl(extUrl, quran,
+                        detectedExt));
         i.putExtra("title", names.get(idx));
         if (!live && pendingSeekMs > 0)
             i.putExtra("position", (int) pendingSeekMs);

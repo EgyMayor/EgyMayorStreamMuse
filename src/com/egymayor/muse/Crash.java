@@ -199,7 +199,15 @@ final class Crash {
                   .append(", history: ").append(store.history().size()).append('\n');
                 // Non-sensitive settings only. Never ua/ext_player_pkg
                 // values beyond presence, never anything account-like.
-                String[] keys = {"buffer", "decoder",
+                // Buffer always, normalized: Auto or the
+                // exact manual step. Legacy "buffer" key
+                // is dead and no longer reported.
+                int bufMs = StartLogic.bufferSettingMs(
+                        store.setting("buffer_cushion_ms", ""));
+                sb.append("buffer: ").append(bufMs > 0
+                        ? "manual " + (bufMs / 1000) + "s"
+                        : "Auto").append('\n');
+                String[] keys = {"decoder",
                         "video_decoder", "sort",
                         "layout", "poster_mode", "audio_lang", "text_lang",
                         "speed", "aspect"};

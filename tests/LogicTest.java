@@ -1482,7 +1482,7 @@ public final class LogicTest {
                 && StartLogic.liveVariant("http://h/live/1.ts",
                         "MPEG first", 2).equals("http://h/live/1.mpeg")
                 && StartLogic.liveVariant("http://h/live/1.ts",
-                        "HLS first", 4).equals("http://h/live/1")
+                        "HLS first", 5).equals("http://h/live/1")
                 && StartLogic.liveVariant("http://h/chan",
                         "MPEG only", 0).equals("http://h/chan")
                 && StartLogic.liveAltAllowed("TS only")
@@ -1689,7 +1689,7 @@ public final class LogicTest {
                 && StartLogic.fmtForLiveUrl("http://h/1.m3u8", "TS first",
                         "http://h/1.ts", 1) == 0
                 && StartLogic.fmtForLiveUrl("http://h/1.ts?t=x",
-                        "HLS first", "http://h/1?t=x", 0) == 4
+                        "HLS first", "http://h/1?t=x", 0) == 5
                 && StartLogic.fmtForLiveUrl("http://h/1.ts", "TS only",
                         "http://other/9.ts", 1) == 1
                 && StartLogic.fmtForLiveUrl("http://h/1.ts", "TS only",
@@ -1893,7 +1893,7 @@ public final class LogicTest {
                 && StartLogic.nextBuiltInLiveFmt(
                         "http://h/live/u/p/1.m3u8", "TS first", 1,
                         new boolean[]{true, false, false, false,
-                                false}) == 4);
+                                false, false}) == 5);
         check("built-in live start MPEG label -> TS form",
                 StartLogic.builtInLiveFmt(
                         "http://h/live/u/p/1.m3u8", "MPEG first", 0) == 0
@@ -2081,12 +2081,15 @@ public final class LogicTest {
                 && StartLogic.initialFmtSource("Auto",
                         "http://h/live/u/p/1.m3u8", true, "",
                         -1, "").equals("address")
-                // Bare address, HLS-only server: server formats.
+                // Bare panel address, HLS-only server: form
+                // appended (bare variant = no escape at all).
                 && StartLogic.liveVariant("http://h/live/u/p/1",
                         "Auto", StartLogic.initialFmt("Auto",
                                 "http://h/live/u/p/1", true,
                                 "m3u8", -1, ""), "m3u8")
-                        .equals("http://h/live/u/p/1")
+                        .equals("http://h/live/u/p/1.m3u8")
+                && StartLogic.liveVariant("http://h/chan",
+                        "Auto", 0).equals("http://h/chan")
                 // Stored old pick ignored: memory still wins.
                 && StartLogic.initialFmt("TS only",
                         "http://h/live/u/p/1.m3u8", true, "",
@@ -2912,6 +2915,104 @@ public final class LogicTest {
                 && !StartLogic.restorePreMute(10, 0, 10)
                 && !StartLogic.restorePreMute(0, 0, -1)
                 && !StartLogic.restorePreMute(10, 5, -1));
+
+        System.out.println("v0.9.117 fault fixes");
+        check("brief pause inside cushion resumes, long jumps",
+                StartLogic.liveEdgeAction(true, false, 1000, 0,
+                        false, false, 15000)
+                        == StartLogic.EDGE_NONE
+                && StartLogic.liveEdgeAction(true, false, 10000, 0,
+                        false, false, 100000)
+                        == StartLogic.EDGE_NONE
+                && StartLogic.liveEdgeAction(true, false, 20000, 0,
+                        false, false, 15000)
+                        == StartLogic.EDGE_RESTART
+                && StartLogic.liveEdgeAction(true, false, 0, 0,
+                        false, true, 100000)
+                        == StartLogic.EDGE_RESTART
+                && StartLogic.liveEdgeAction(true, false, 1000,
+                        13000, true, false, 100000)
+                        == StartLogic.EDGE_SEEK);
+        check("buffer manual exact, auto banks, snap down",
+                StartLogic.adaptiveDurationsMs(30000, false,
+                        false, true)[1] == 30000
+                && StartLogic.adaptiveDurationsMs(40000, false,
+                        false, true)[1] == 40000
+                && StartLogic.adaptiveDurationsMs(50000, false,
+                        false, true)[1] == 50000
+                && StartLogic.adaptiveDurationsMs(30000, false,
+                        false, false)[1] == 60000
+                && StartLogic.adaptiveDurationsMs(8000, false,
+                        true, true)[1] == 8000
+                && StartLogic.adaptiveDurationsMs(8000, false,
+                        true, false)[1] == 30000
+                && StartLogic.targetBufferBytesFor(40000,
+                        8000000, false, false, true)
+                        > StartLogic.targetBufferBytesFor(30000,
+                                8000000, false, false, true)
+                && StartLogic.bufferSettingMs("45000") == 40000
+                && StartLogic.bufferIndex("45000")
+                        == StartLogic.bufferIndex("40000")
+                && StartLogic.bufferSettingMs("1000") == 6000);
+        check("manifest-only panel: declared first, TS escape",
+                StartLogic.liveVariant("http://h/live/u/p/1.m3u8",
+                        "Auto", 0, "mpd")
+                        .equals("http://h/live/u/p/1.mpd")
+                && StartLogic.nextNonManifestFmt(
+                        "http://h/live/u/p/1.m3u8", "Auto", 0,
+                        new boolean[StartLogic.FORM_COUNT],
+                        true, "mpd") == 1
+                && StartLogic.liveVariant("http://h/live/u/p/1.m3u8",
+                        "Auto", 1, "mpd")
+                        .equals("http://h/live/u/p/1.ts")
+                && StartLogic.liveVariant("http://h/live/u/p/1.m3u8",
+                        "Auto", 0, "ism")
+                        .equals("http://h/live/u/p/1.ism")
+                && StartLogic.nextNonManifestFmt(
+                        "http://h/live/u/p/1.m3u8", "Auto", 0,
+                        new boolean[StartLogic.FORM_COUNT],
+                        true, "ism") == 1
+                && StartLogic.fmtForExt("Auto", ".ism", true, "")
+                        == 4
+                && StartLogic.liveVariant("http://h/chan.ism",
+                        "Auto", 0).equals("http://h/chan.ism"));
+        check("direct format actual, external mime, builtin dash",
+                StartLogic.actualFormExt("http://h/chan.mpd",
+                        "Auto", 0, true, "").equals(".mpd")
+                && StartLogic.directUnrewritten(
+                        "http://h/chan.mp4", "Auto", 0, true, "")
+                && !StartLogic.directUnrewritten(
+                        "http://h/live/u/p/1.m3u8", "Auto", 0,
+                        true, "ts,m3u8")
+                && StartLogic.externalMimeForUrl(
+                        "http://h/a.mpd", false)
+                        .equals("application/dash+xml")
+                && StartLogic.externalMimeForUrl(
+                        "http://h/a.mp3", false)
+                        .equals("audio/mpeg")
+                && StartLogic.externalMimeForUrl(
+                        "http://h/a", true).equals("audio/*")
+                && StartLogic.builtInDirectManifest(
+                        "http://h/chan.mpd", "http://h/chan.mpd")
+                && !StartLogic.builtInDirectManifest(
+                        "http://h/live/u/p/1.mpd",
+                        "http://h/live/u/p/1.ts")
+                && StartLogic.pinnedDirectExt(
+                        "http://h/chan.mpd", "ts,m3u8")
+                        .equals(".mpd")
+                && StartLogic.pinnedDirectExt(
+                        "http://h/live/u/p/1.m3u8", "ts,m3u8")
+                        .isEmpty()
+                && StartLogic.initialFmtSource("Auto",
+                        "http://h/chan.mpd", true, "ts,m3u8",
+                        0, ".ts").equals("address")
+                && StartLogic.fmtForLiveUrl("http://h/chan.mpd",
+                        "Auto", "http://h/chan.mpd", 0, "") == 3
+                && StartLogic.mimeTypeForExt(".ism")
+                        .equals("application/vnd.ms-sstr+xml")
+                && StartLogic.externalMimeForUrl("http://h/a",
+                        false, ".mpd")
+                        .equals("application/dash+xml"));
 
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");
