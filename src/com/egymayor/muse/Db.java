@@ -331,8 +331,13 @@ final class Db extends SQLiteOpenHelper {
                 db.execSQL("DROP TABLE IF EXISTS items_new");
                 itemsNew = false;
             }
-            long itemsRows = items ? rowCount(db, "items") : -1;
-            long newRows = itemsNew ? rowCount(db, "items_new") : -1;
+            // Counts only decide when BOTH tables exist
+            // (recoveryAction); the normal open paid a
+            // COUNT(*) over ~400k rows for nothing.
+            long itemsRows = items && itemsNew
+                    ? rowCount(db, "items") : -1;
+            long newRows = items && itemsNew
+                    ? rowCount(db, "items_new") : -1;
             int action = StorageLogic.recoveryAction(
                     items, itemsRows, itemsNew, newRows);
             if (action == StorageLogic.RECOVER_RENAME_NEW) {
@@ -844,7 +849,7 @@ final class Db extends SQLiteOpenHelper {
                         insItem.bindString(8, StorageLogic.compactUrl(it.url));
                         insItem.bindLong(9, it.archiveDays);
                         insItem.bindLong(10, StorageLogic.ratingTenths(it.rating));
-                        insItem.bindString(11, StorageLogic.sparseNorm(it.name, norm(it.name == null ? "" : it.name)));
+                        insItem.bindString(11, StorageLogic.needsNorm(it.name) ? norm(it.name) : "");
                         insItem.bindLong(12, (Integer) r[1]);
                         insItem.executeInsert();
                     }
@@ -1040,7 +1045,7 @@ final class Db extends SQLiteOpenHelper {
                     ins.bindString(8, StorageLogic.compactUrl(it.url));
                     ins.bindLong(9, 0);
                     ins.bindLong(10, StorageLogic.ratingTenths(it.rating));
-                    ins.bindString(11, StorageLogic.sparseNorm(it.name, norm(it.name == null ? "" : it.name)));
+                    ins.bindString(11, StorageLogic.needsNorm(it.name) ? norm(it.name) : "");
                     ins.bindLong(12, seq++);
                     ins.executeInsert();
                 }
@@ -1151,6 +1156,48 @@ final class Db extends SQLiteOpenHelper {
         if (gen == totalsGen) synchronized (totalsCache) {
             totalsCache.put(key, out.clone());
         }
+        return out;
+    }
+
+    /** Totals + per-account counts for one kind in ONE
+     *  GROUP BY acctId,kind scan (publish ran two full
+     *  scans after every stage commit). Fills both caches. */
+    long[] totalsAndCounts(java.util.List<String> acctIds, int kind,
+            java.util.Map<String, Long> perAccountOut) {
+        String tKey = SearchIndex.join(",", acctIds);
+        String cKey = kind + "|" + tKey;
+        long[] tHit; java.util.Map<String, Long> cHit;
+        synchronized (totalsCache) { tHit = totalsCache.get(tKey); }
+        synchronized (perAcctCache) { cHit = perAcctCache.get(cKey); }
+        if (tHit != null && cHit != null) {
+            perAccountOut.putAll(cHit);
+            return tHit.clone();
+        }
+        final long gen = totalsGen;
+        long[] out = new long[3];
+        java.util.Map<String, Long> per = new java.util.HashMap<>();
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT acctId,kind,COUNT(*) FROM items"
+                + " WHERE acctId IN (" + marks(acctIds.size())
+                + ") GROUP BY acctId,kind",
+                codesFor(acctIds).toArray(new String[0]))) {
+            while (c.moveToNext()) {
+                int k = c.getInt(1);
+                long n = c.getLong(2);
+                if (k >= 0 && k < 3) out[k] += n;
+                if (k == kind) per.put(acctFor(c.getString(0)), n);
+            }
+        } catch (Exception ignored) { }
+        if (gen == totalsGen) {
+            synchronized (totalsCache) {
+                totalsCache.put(tKey, out.clone());
+            }
+            synchronized (perAcctCache) {
+                perAcctCache.put(cKey,
+                        new java.util.HashMap<>(per));
+            }
+        }
+        perAccountOut.putAll(per);
         return out;
     }
 

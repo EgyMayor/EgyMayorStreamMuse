@@ -1061,6 +1061,7 @@ public class MainActivity extends Activity {
     private boolean previewMpPrepared; // onPrepared fired
     private long previewLastPosMs = -1;
     private long previewLastAdvanceAt;
+    private String previewHealthConfirmed = "";
     /** Preview stall watchdog: after first frame there was no
      *  watchdog at all, so a hung preview connection buffered/
      *  froze forever. Frozen position while playing/buffering
@@ -1104,9 +1105,15 @@ public class MainActivity extends Activity {
                     // Healthy on this engine: confirm/clear a
                     // needs-engine candidate from a dead other
                     // engine (row mark only, never pre-pick).
-                    if (previewItem != null)
+                    if (previewItem != null
+                            && !(previewItem.key() + "|"
+                                    + previewEngine).equals(
+                                    previewHealthConfirmed)) {
+                        previewHealthConfirmed = previewItem.key()
+                                + "|" + previewEngine;
                         Learn.confirmNeedsOnHealthy(store,
                                 previewItem.key(), previewEngine);
+                    }
                 }
                 previewLastAdvanceAt = now;
             }
@@ -1224,17 +1231,14 @@ public class MainActivity extends Activity {
         previewScheduledKey = "";
         // Same learned form fullscreen would start with (0/1/2);
         // the list-type setting itself is applied in playPreviewUrl.
-        previewFmt = Learn.initialFmt(store, it.key(),
-                it.acctId, url0(it),
-                store.setting("live_format", "Auto"), true,
-                allowedFormats(it.acctId));
-        previewDetectedExt = StartLogic.formExt(
-                store.setting("live_format", "Auto"), previewFmt,
-                true, allowedFormats(it.acctId));
-        previewDetectedSource = Learn.initialFmtSource(store,
-                it.key(), it.acctId, url0(it),
-                store.setting("live_format", "Auto"), true,
-                allowedFormats(it.acctId));
+        String lf = store.setting("live_format", "Auto");
+        String allowed = allowedFormats(it.acctId);
+        String[] srcOut = new String[1];
+        previewFmt = Learn.initialFmtAndSource(store, it.key(),
+                it.acctId, url0(it), lf, true, allowed, srcOut);
+        previewDetectedExt = StartLogic.formExt(lf, previewFmt,
+                true, allowed);
+        previewDetectedSource = srcOut[0];
         updatePreviewColumn();
         if (previewTitle != null)
             previewTitle.setText(it.name + "  ·  preview"
@@ -2292,6 +2296,11 @@ public class MainActivity extends Activity {
         runOnUiThread(() -> {
             if (previewItem == null
                     || !uri.equals(previewUrl)) return;
+            // HLS playlist reloads re-sniff the same bytes
+            // every segment: identical repeat = no work.
+            if (ext.equals(previewDetectedExt)
+                    && "bytes".equals(previewDetectedSource))
+                return;
             previewDetectedExt = ext;
             previewDetectedSource = "bytes";
             Learn.rememberServerByteFmt(store, previewItem.acctId,
@@ -5494,12 +5503,15 @@ public class MainActivity extends Activity {
                     if (g == null) return;
                     long curMs = Servers.probe(a.base(), a.user, a.pass);
                     if (curMs >= 0) {
-                        store.setSetting("resp_" + a.id,
+                        java.util.Map<String, String> kv =
+                                new java.util.HashMap<>();
+                        kv.put("resp_" + a.id,
                                 String.valueOf(curMs));
-                        store.setSetting("urlspeed_"
+                        kv.put("urlspeed_"
                                 + Integer.toHexString(
                                         a.server.hashCode()),
                                 String.valueOf(curMs));
+                        store.setSettings(kv);
                         if (g.urls.size() > 1) deferredScan.add(a);
                     } else {
                         probeFullGroup(a, g, false);
@@ -5690,6 +5702,10 @@ public class MainActivity extends Activity {
             boolean yieldToStream) {
         String best = null;
         long bestMs = Long.MAX_VALUE;
+        // Speeds batched: one prefs apply per scan, not one
+        // whole-file rewrite per probed URL (up to ~110).
+        java.util.Map<String, String> speeds =
+                new java.util.HashMap<>();
         for (String url : g.urls) {
             if (yieldToStream) {
                 while (!StartLogic.fullScanAllowed(
@@ -5708,15 +5724,16 @@ public class MainActivity extends Activity {
             if (!yieldToStream && url.equals(a.server)) continue;
             long ms = Servers.probe(url, a.user, a.pass);
             if (ms >= 0) {
-                store.setSetting("urlspeed_"
+                speeds.put("urlspeed_"
                         + Integer.toHexString(url.hashCode()),
                         String.valueOf(ms));
                 if (ms < bestMs) { bestMs = ms; best = url; }
             }
         }
+        if (best != null && bestMs != Long.MAX_VALUE)
+            speeds.put("resp_" + a.id, String.valueOf(bestMs));
+        store.setSettings(speeds);
         if (best != null && bestMs != Long.MAX_VALUE) {
-            store.setSetting("resp_" + a.id,
-                    String.valueOf(bestMs));
             if (!best.equals(a.server)) {
                 // Deferred scan may have waited while Ahmed
                 // edited/removed this account: never overwrite
@@ -6193,10 +6210,10 @@ public class MainActivity extends Activity {
         new Thread(() -> {
         List<String> ids = targetIds();
         if (ids.isEmpty()) return;
-        long[] t = db.totals(ids);
         final int pubTab = pubTab0;
         java.util.Map<String, Long> perServer =
-                db.countsByAccount(ids, pubTab);
+                new java.util.HashMap<>();
+        long[] t = db.totalsAndCounts(ids, pubTab, perServer);
         long oldest = Long.MAX_VALUE;
         for (String id : ids) {
             long at = db.lastRefresh(id);
@@ -6376,6 +6393,8 @@ public class MainActivity extends Activity {
                         processed.add(ch);
                     }
                 }
+                for (Cat c : processed)
+                    c.norm = SearchIndex.normalize(c.name);
                 favN = favCountFor(t); contN = continueCountFor(t);
                 BugReport.timing("categories load",
                         System.currentTimeMillis() - catT0, cats.size());
@@ -6405,8 +6424,11 @@ public class MainActivity extends Activity {
         } else {
             String nq = SearchIndex.normalize(q);
             shownCats = new ArrayList<>();
-            for (Cat c : allCats)
-                if (SearchIndex.normalize(c.name).contains(nq)) shownCats.add(c);
+            for (Cat c : allCats) {
+                if (c.norm == null)
+                    c.norm = SearchIndex.normalize(c.name);
+                if (c.norm.contains(nq)) shownCats.add(c);
+            }
         }
         if (catList != null) {
             int first = restoreCatsPending ? savedCatFirst
@@ -6861,7 +6883,13 @@ public class MainActivity extends Activity {
     private void prefetchPostersAround(int first) {
         if (shown.isEmpty() || "Off".equals(posterMode)) return;
         java.util.List<String> urls = new ArrayList<>();
-        int from = Math.max(0, first);
+        // AFTER the visible window only: claiming visible
+        // posters here put them on the single prefetch thread
+        // and binds then waited on that claim instead of the
+        // 4-thread pool -- first screen loaded serially.
+        int last = activeList() == null ? -1
+                : activeList().getLastVisiblePosition();
+        int from = Math.max(Math.max(0, first) + 18, last + 1);
         for (int i = from; i < shown.size() && urls.size() < 36; i++) {
             String u = shown.get(i).img;
             if (u != null && u.length() > 0) urls.add(u);
@@ -7060,7 +7088,8 @@ public class MainActivity extends Activity {
 
     private static void setTextIfChanged(TextView t, String s) {
         CharSequence cur = t.getText();
-        if (cur == null || !cur.toString().equals(s)) t.setText(s);
+        // contentEquals: no getText().toString() copy per bind.
+        if (cur == null || !s.contentEquals(cur)) t.setText(s);
     }
 
     // ViewHolders: child lookups + listener wiring happen once at
@@ -7382,9 +7411,7 @@ public class MainActivity extends Activity {
                     h.badge.setVisibility(badge.isEmpty()
                             ? View.GONE : View.VISIBLE);
                 }
-                String[] am = {h.appliedMark};
-                bindMark(h.mark, am, pr);
-                h.appliedMark = am[0];
+                h.appliedMark = bindMark(h.mark, h.appliedMark, pr);
                 bindBar(h.bar, pr);
                 return h.cell;
             }
@@ -7520,15 +7547,15 @@ public class MainActivity extends Activity {
         return b;
     }
 
-    private void bindMark(TextView mark, String[] applied,
+    private String bindMark(TextView mark, String applied,
             Progress pr) {
         String label = pr == null ? "" : pr.label;
-        if (!label.equals(applied[0])) {
-            applied[0] = label;
+        if (!label.equals(applied)) {
             mark.setText(label);
             mark.setVisibility(label.isEmpty()
                     ? View.GONE : View.VISIBLE);
         }
+        return label;
     }
 
     /** Thin progress track: accent fill on a dim track,
@@ -7938,9 +7965,7 @@ public class MainActivity extends Activity {
                     h.badge.setVisibility(badge.isEmpty()
                             ? View.GONE : View.VISIBLE);
                 }
-                String[] am = {h.appliedMark};
-                bindMark(h.mark, am, pr);
-                h.appliedMark = am[0];
+                h.appliedMark = bindMark(h.mark, h.appliedMark, pr);
                 String name = it.name == null ? "" : it.name.trim();
                 setTextIfChanged(h.initial, name.isEmpty() ? "\u25b6"
                         : name.substring(0, 1).toUpperCase(java.util.Locale.US));
@@ -8731,11 +8756,10 @@ public class MainActivity extends Activity {
         String url = it.url != null && it.url.length() > 0 ? it.url
                 : new Api(accountFor(it)).streamUrl(it);
         String allowed = allowedFormats(it.acctId);
+        String format = store.setting("live_format", "Auto");
         int lf = Learn.initialFmt(store, it.key(), it.acctId,
-                url, store.setting("live_format", "Auto"),
-                it.kind == 0, allowed);
-        return StartLogic.streamVariant(url,
-                store.setting("live_format", "Auto"),
+                url, format, it.kind == 0, allowed);
+        return StartLogic.streamVariant(url, format,
                 lf, it.kind == 0, allowed);
     }
 
@@ -8840,6 +8864,11 @@ public class MainActivity extends Activity {
         i.putExtra("live", it.kind == 0);
         i.putExtra("kind", it.kind);
         i.putExtra("acctId", it.acctId);
+        // Formats already cached here: seed the player so its
+        // first zap needs no SQLite open/query for them.
+        // Peek only -- a press never waits on a Db read.
+        String af = serverFormats.get(it.acctId);
+        if (af != null) i.putExtra("allowedFormats", af);
         // Preview carry-over: hand the running player to fullscreen
         // instead of reconnecting. Detach locally first so onPause /
         // stopPreview cannot kill the handed-over player.
@@ -10708,6 +10737,8 @@ public class MainActivity extends Activity {
         i.putExtra("kind", it.kind);
         i.putExtra("noResume", true); // catch-up: don't save resume
         i.putExtra("acctId", it.acctId);
+        String af = serverFormats.get(it.acctId);
+        if (af != null) i.putExtra("allowedFormats", af);
         stopPreview(true);
         startActivity(i);
     }

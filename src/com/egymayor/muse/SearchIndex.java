@@ -62,6 +62,15 @@ final class SearchIndex {
 
     static String normalize(String s) {
         if (s == null) return "";
+        // Fast path: already normalised (most Latin names) --
+        // return as-is, no copy. Category search + refine
+        // call this per name per keystroke.
+        boolean clean = true;
+        for (int i = 0; i < s.length(); i++)
+            if (normalize(s.charAt(i)) != s.charAt(i)) {
+                clean = false; break;
+            }
+        if (clean) return s;
         StringBuilder b = new StringBuilder(s.length());
         for (int i = 0; i < s.length(); i++) {
             char c = normalize(s.charAt(i));

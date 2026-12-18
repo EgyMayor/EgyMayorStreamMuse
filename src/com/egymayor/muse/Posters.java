@@ -76,16 +76,46 @@ final class Posters {
             new LruCache<String, Bitmap>(memCacheBytes()) {
                 @Override protected int sizeOf(String k, Bitmap b) { return b.getByteCount(); }
             };
+    /** One resolve job; identity lets a dropped queue entry
+     *  clear its IN_FLIGHT claim (DiscardOldestPolicy dropped
+     *  the task but left the claim, so that poster stayed
+     *  blank and unretryable until process death). */
+    private static final class ResolveTask implements Runnable {
+        final String url; final boolean prefetch;
+        ResolveTask(String url, boolean prefetch) {
+            this.url = url; this.prefetch = prefetch;
+        }
+        @Override public void run() { resolve(url, prefetch); }
+    }
+
+    /** Bounded queues, drop-oldest WITH claim cleanup. */
+    private static java.util.concurrent.RejectedExecutionHandler
+            dropOldestClearingClaim() {
+        return (r, exec) -> {
+            Runnable old = exec.getQueue().poll();
+            if (old instanceof ResolveTask)
+                synchronized (IN_FLIGHT) {
+                    IN_FLIGHT.remove(((ResolveTask) old).url);
+                }
+            if (!exec.isShutdown()) exec.execute(r);
+        };
+    }
+
     // Bounded + drop-oldest: fast scrolling used to enqueue
     // thousands of stale fetches ahead of visible posters.
     private static final ExecutorService POOL =
             new java.util.concurrent.ThreadPoolExecutor(4, 4, 0L,
                     java.util.concurrent.TimeUnit.MILLISECONDS,
                     new java.util.concurrent.ArrayBlockingQueue<>(96),
-                    new java.util.concurrent.ThreadPoolExecutor
-                            .DiscardOldestPolicy());
-    /** Prefetch runs on its own single thread so it can never starve binds. */
-    private static final ExecutorService PREFETCH = Executors.newSingleThreadExecutor();
+                    dropOldestClearingClaim());
+    /** Prefetch: own single thread, bounded queue (was
+     *  unbounded: stale lists queued minutes of fetches
+     *  ahead of the current screen). */
+    private static final ExecutorService PREFETCH =
+            new java.util.concurrent.ThreadPoolExecutor(1, 1, 0L,
+                    java.util.concurrent.TimeUnit.MILLISECONDS,
+                    new java.util.concurrent.ArrayBlockingQueue<>(64),
+                    dropOldestClearingClaim());
     private static final Handler UI = new Handler(Looper.getMainLooper());
 
     private static long diskCapBytes() {
@@ -247,7 +277,7 @@ final class Posters {
         view.setImageBitmap(null); // placeholder initial shows through
         view.setBackgroundColor(0);
         if (!claim(url, view)) return; // in flight/parked; view is queued
-        POOL.submit(() -> resolve(url, false));
+        POOL.execute(new ResolveTask(url, false));
     }
 
     private static void show(ImageView view, Bitmap bmp) {
@@ -274,7 +304,7 @@ final class Posters {
             if (CACHE.get(url) != null || failedRecently(url)) continue;
             if (!claim(url, null)) continue;
             n++;
-            PREFETCH.submit(() -> resolve(url, true));
+            PREFETCH.execute(new ResolveTask(url, true));
         }
     }
 
@@ -382,7 +412,7 @@ final class Posters {
                     PENDING.clear();
                 }
             }
-            for (String url : wake) POOL.submit(() -> resolve(url, false));
+            for (String url : wake) POOL.execute(new ResolveTask(url, false));
             synchronized (IN_FLIGHT) {
                 if (!PENDING.isEmpty()) schedulePendingCheck(700);
             }

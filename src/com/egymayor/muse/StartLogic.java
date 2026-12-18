@@ -479,8 +479,7 @@ final class StartLogic {
             String base = v;
             int q = base.indexOf('?');
             if (q >= 0) base = base.substring(0, q);
-            String low = base.toLowerCase(java.util.Locale.US);
-            if (low.endsWith(".mpeg") || low.endsWith(".mpg")
+            if (endsWithIc(base, ".mpeg") || endsWithIc(base, ".mpg")
                     || v.equals(cur)) {
                 tried[k] = true;
                 continue;
@@ -514,8 +513,7 @@ final class StartLogic {
         String base = v;
         int q = base.indexOf('?');
         if (q >= 0) base = base.substring(0, q);
-        String low = base.toLowerCase(java.util.Locale.US);
-        if (!low.endsWith(".mpeg") && !low.endsWith(".mpg"))
+        if (!endsWithIc(base, ".mpeg") && !endsWithIc(base, ".mpg"))
             return fmt;
         String[] exts = liveFormExts(format, true, allowed);
         for (int i = 0; i < exts.length; i++)
@@ -573,11 +571,10 @@ final class StartLogic {
     }
 
     private static boolean isStreamFormUrl(String url) {
-        String u = url.toLowerCase(java.util.Locale.US);
-        int q = u.indexOf('?');
-        if (q >= 0) u = u.substring(0, q);
-        return u.endsWith(".ts") || u.endsWith(".mpeg")
-                || u.endsWith(".mpg");
+        int q = url.indexOf('?');
+        String u = q >= 0 ? url.substring(0, q) : url;
+        return endsWithIc(u, ".ts") || endsWithIc(u, ".mpeg")
+                || endsWithIc(u, ".mpg");
     }
 
     /** Full last-error text for Stream info (Ahmed: cannot
@@ -1549,7 +1546,17 @@ final class StartLogic {
      *  unusable (rtmp only, M3U, auth never ran) = "",
      *  which keeps the old invented-form order exactly. */
     static String normalizeServerFormats(String raw) {
-        if (raw == null) return "";
+        if (raw == null || raw.isEmpty()) return "";
+        // Fast path: Db/auth already store the canonical csv
+        // ("ts,m3u8"). Every variant/retry call re-normalised
+        // it (lowercase + regex split) several times per zap.
+        switch (raw) {
+            case "ts": case "m3u8": case "mpeg":
+            case "ts,m3u8": case "ts,mpeg": case "m3u8,mpeg":
+            case "ts,m3u8,mpeg":
+                return raw;
+            default: break;
+        }
         String low = raw.toLowerCase(java.util.Locale.US);
         boolean ts = false, hls = false, mpeg = false;
         for (String t : low.split("[^a-z0-9]+")) {
@@ -1572,11 +1579,36 @@ final class StartLogic {
                 .replace("ts", "TS").replace(",", ", ");
     }
 
-    private static boolean serverAllows(String allowed, String ext) {
-        String n = normalizeServerFormats(allowed);
+    /** ext allowed by an ALREADY normalised csv ("" = unknown,
+     *  old order). No re-normalise / concat per form. */
+    private static boolean serverAllowsNorm(String n, String ext) {
         if (n.isEmpty()) return true; // unknown: old order
         if (ext.isEmpty()) return false; // live bare: not a format
-        return ("," + n + ",").contains("," + ext.substring(1) + ",");
+        String want = ext.substring(1);
+        int i = 0;
+        while (i < n.length()) {
+            int j = n.indexOf(',', i);
+            if (j < 0) j = n.length();
+            if (j - i == want.length()
+                    && n.regionMatches(i, want, 0, want.length()))
+                return true;
+            i = j + 1;
+        }
+        return false;
+    }
+
+    /** ASCII case-insensitive suffix, no whole-URL lowercase
+     *  copy (stream URLs carry credentials + tokens). */
+    private static boolean endsWithIc(String s, String suffix) {
+        int n = s.length(), m = suffix.length();
+        return n >= m && s.regionMatches(true, n - m, suffix, 0, m);
+    }
+
+    private static boolean containsIc(String s, String needle) {
+        int m = needle.length();
+        for (int i = 0, max = s.length() - m; i <= max; i++)
+            if (s.regionMatches(true, i, needle, 0, m)) return true;
+        return false;
     }
 
     private static String[] liveFormExts(String liveFormat,
@@ -1604,35 +1636,52 @@ final class StartLogic {
     private static String[] liveFormExts(String liveFormat,
             boolean live, String allowed) {
         String[] base = liveFormExtsBase(liveFormat, live);
-        if (!live
-                || normalizeServerFormats(allowed).isEmpty())
-            return base;
-        java.util.ArrayList<String> out =
-                new java.util.ArrayList<>(base.length);
+        if (!live) return base;
+        String n = normalizeServerFormats(allowed);
+        if (n.isEmpty()) return base;
+        // Count first: exact-size array, no list growth/copy.
+        int count = 0;
         for (String ext : base)
-            if ((!live && ext.isEmpty())
-                    || serverAllows(allowed, ext))
-                out.add(ext);
-        return out.isEmpty() ? base
-                : out.toArray(new String[0]);
+            if (serverAllowsNorm(n, ext)) count++;
+        if (count == 0 || count == base.length) return base;
+        String[] out = new String[count];
+        int i = 0;
+        for (String ext : base)
+            if (serverAllowsNorm(n, ext)) out[i++] = ext;
+        return out;
     }
+
+    // Shared, never mutated (internal only): allocating a
+    // fresh order array on every variant/form call was zap
+    // garbage on a weak box.
+    private static final String[] FORMS_HLS_LIVE =
+            {".m3u8", ".ts", ".mpeg", ""};
+    private static final String[] FORMS_HLS_VOD =
+            {"", ".m3u8", ".ts", ".mpeg"};
+    private static final String[] FORMS_MPEG_LIVE =
+            {".mpeg", ".ts", ".m3u8", ""};
+    private static final String[] FORMS_MPEG_VOD =
+            {"", ".mpeg", ".ts", ".m3u8"};
+    private static final String[] FORMS_TS_LIVE =
+            {".ts", ".m3u8", ".mpeg", ""};
+    private static final String[] FORMS_TS_VOD =
+            {"", ".ts", ".m3u8", ".mpeg"};
+    private static final String[] STREAM_EXTS =
+            {".m3u8", ".mpeg", ".mpg", ".ts"};
 
     private static String[] liveFormExtsBase(String liveFormat,
             boolean live) {
         if ("HLS only".equals(liveFormat)
                 || "HLS first".equals(liveFormat))
-            return live ? new String[]{".m3u8", ".ts", ".mpeg", ""}
-                    : new String[]{"", ".m3u8", ".ts", ".mpeg"};
+            return live ? FORMS_HLS_LIVE : FORMS_HLS_VOD;
         if ("MPEG only".equals(liveFormat)
                 || "MPEG first".equals(liveFormat))
-            return live ? new String[]{".mpeg", ".ts", ".m3u8", ""}
-                    : new String[]{"", ".mpeg", ".ts", ".m3u8"};
+            return live ? FORMS_MPEG_LIVE : FORMS_MPEG_VOD;
         // Auto / TS only / TS first, and unknown/null.
         // Auto order is only the fallback: initialFmt puts
         // item memory, server-address memory, then the
         // address extension ahead of it (see below).
-        return live ? new String[]{".ts", ".m3u8", ".mpeg", ""}
-                : new String[]{"", ".ts", ".m3u8", ".mpeg"};
+        return live ? FORMS_TS_LIVE : FORMS_TS_VOD;
     }
 
     /** Extension token of form fmt in this list type's order
@@ -1693,8 +1742,7 @@ final class StartLogic {
      *  form (learned .mpeg = 2, VOD 2 = .m3u8 timeshift 404)
      *  and learning catch-up overwrote the live form. */
     static boolean isTimeshiftUrl(String url) {
-        return url != null && url.toLowerCase(java.util.Locale.US)
-                .contains("/timeshift/");
+        return url != null && containsIc(url, "/timeshift/");
     }
 
     /** Form family for a URL: live, or catch-up archive. */
@@ -1735,10 +1783,9 @@ final class StartLogic {
         String base = url, query = "";
         int q = url.indexOf('?');
         if (q >= 0) { base = url.substring(0, q); query = url.substring(q); }
-        String low = base.toLowerCase(java.util.Locale.US);
         String stem = null, origExt = "";
-        for (String ext : new String[]{".m3u8", ".mpeg", ".mpg", ".ts"})
-            if (low.endsWith(ext)) {
+        for (String ext : STREAM_EXTS)
+            if (endsWithIc(base, ext)) {
                 stem = base.substring(0, base.length() - ext.length());
                 origExt = ext;
                 break;
@@ -1747,8 +1794,8 @@ final class StartLogic {
             if (live) return url;
             int dot = base.lastIndexOf('.');
             int slash = base.lastIndexOf('/');
-            boolean xtream = low.contains("/movie/")
-                    || low.contains("/series/");
+            boolean xtream = containsIc(base, "/movie/")
+                    || containsIc(base, "/series/");
             if (!xtream) return url;
             if (dot > slash && dot > 0) {
                 stem = base.substring(0, dot);
@@ -1857,8 +1904,7 @@ final class StartLogic {
             String base = v;
             int q = base.indexOf('?');
             if (q >= 0) base = base.substring(0, q);
-            if (base.toLowerCase(java.util.Locale.US)
-                    .endsWith(".m3u8") || v.equals(cur)) {
+            if (endsWithIc(base, ".m3u8") || v.equals(cur)) {
                 tried[k] = true;
                 continue;
             }
@@ -1946,11 +1992,10 @@ final class StartLogic {
         String base = url;
         int q = base.indexOf('?');
         if (q >= 0) base = base.substring(0, q);
-        String low = base.toLowerCase(java.util.Locale.US);
-        if (low.endsWith(".m3u8")) return ".m3u8";
-        if (low.endsWith(".mpeg") || low.endsWith(".mpg"))
+        if (endsWithIc(base, ".m3u8")) return ".m3u8";
+        if (endsWithIc(base, ".mpeg") || endsWithIc(base, ".mpg"))
             return ".mpeg";
-        if (low.endsWith(".ts")) return ".ts";
+        if (endsWithIc(base, ".ts")) return ".ts";
         return "";
     }
 
@@ -1961,20 +2006,23 @@ final class StartLogic {
      *  URL, is a different memory. */
     static String serverAddressKey(String acctId, String url) {
         if (url == null) return "";
-        String low = url.toLowerCase(java.util.Locale.US);
-        int p = low.indexOf("://");
+        int p = url.indexOf("://");
         if (p < 0) return "";
         int end = url.length();
         for (int k = p + 3; k < url.length(); k++) {
             char c = url.charAt(k);
             if (c == '/' || c == '?' || c == '#') { end = k; break; }
         }
-        String authority = low.substring(p + 3, end);
+        // Lowercase scheme+authority only, never the whole
+        // URL (path carries credentials, query a token).
+        String head = url.substring(0, end)
+                .toLowerCase(java.util.Locale.US);
+        String authority = head.substring(p + 3);
         int at = authority.lastIndexOf('@');
         if (at >= 0) authority = authority.substring(at + 1);
         if (authority.isEmpty()) return "";
         return (acctId == null ? "" : acctId) + "|"
-                + low.substring(0, p) + "://" + authority;
+                + head.substring(0, p) + "://" + authority;
     }
 
     /** True for an explicit Ahmed pick (only/first), as

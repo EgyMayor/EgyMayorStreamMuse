@@ -24,6 +24,8 @@ final class Item {
 
 final class Cat {
     String id = "", name = "", parent = ""; // parent = raw parent category id (sub-categories)
+    String norm; // SearchIndex.normalize(name), cached: category
+                 // search re-normalised every name per keystroke
     int count;
 }
 

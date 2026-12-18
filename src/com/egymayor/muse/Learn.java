@@ -246,6 +246,22 @@ final class Learn {
                 serverFmtExt(st, acctId, url));
     }
 
+    /** Start form + source with ONE learned/server prefs
+     *  read each: callers used to call initialFmt then
+     *  initialFmtSource, re-reading both memories (and
+     *  re-deriving the form order) on every preview/zap. */
+    static int initialFmtAndSource(Store st, String itemKey,
+            String acctId, String url, String format,
+            boolean live, String allowed, String[] sourceOut) {
+        int learned = learnedFmt(st, itemKey, format, live, allowed);
+        String serverExt = serverFmtExt(st, acctId, url);
+        if (sourceOut != null && sourceOut.length > 0)
+            sourceOut[0] = StartLogic.initialFmtSource(format, url,
+                    live, allowed, learned, serverExt);
+        return StartLogic.initialFmt(format, url, live, allowed,
+                learned, serverExt);
+    }
+
     static String initialFmtSource(Store st, String itemKey,
             String acctId, String url, String format,
             boolean live, String allowed) {

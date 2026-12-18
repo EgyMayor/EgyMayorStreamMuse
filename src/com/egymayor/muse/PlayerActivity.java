@@ -137,6 +137,7 @@ public class PlayerActivity extends Activity {
     private final java.util.Map<String, String> serverFormats =
             new java.util.HashMap<>();
     private Db formatsDb;
+    private String lastFormatsAcct, lastFormats; // zap cache
     private ArrayList<String> urls, names, keys, cats, servers, altUrls;
     private int idx, prevIdx = -1, uaIdx, defaultUaIdx, fmtIdx;
     private boolean live, fill = true, readyOnce, renderedFrame, userPaused, gaveUp;
@@ -296,6 +297,15 @@ public class PlayerActivity extends Activity {
         live = getIntent().getBooleanExtra("live", false);
         quran = getIntent().getBooleanExtra("quran", false);
         contentKind = getIntent().getIntExtra("kind", live ? 0 : 1);
+        // Server formats Main already cached: first zap reads
+        // no SQLite for them (Db fallback stays for zap to
+        // another account / direct launch).
+        String seedAcct = getIntent().getStringExtra("acctId");
+        String seedFormats = getIntent()
+                .getStringExtra("allowedFormats");
+        if (seedAcct != null && !seedAcct.isEmpty()
+                && seedFormats != null)
+            serverFormats.put(seedAcct, seedFormats);
         BugReport.note("player live=" + live + " quran=" + quran
                 + " items=" + (urls == null ? 0 : urls.size()));
         // Quran surahs repeat the whole list by default (Ahmed);
@@ -1114,17 +1124,15 @@ public class PlayerActivity extends Activity {
         lastHttpCode = 0; lastErrorHint = "";
         uaRotations = reconnects = stallCount = 0;
         for (int k = 0; k < fmtTried.length; k++) fmtTried[k] = false;
-        fmtIdx = Learn.initialFmt(store, keys.get(idx),
-                acctIdOf(), urls.get(idx),
-                store.setting("live_format", "Auto"), formLive(),
-                allowedFormats());
-        detectedExt = StartLogic.formExt(
-                store.setting("live_format", "Auto"), fmtIdx,
-                formLive(), allowedFormats());
-        detectedSource = Learn.initialFmtSource(store,
-                keys.get(idx), acctIdOf(), urls.get(idx),
-                store.setting("live_format", "Auto"), formLive(),
-                allowedFormats());
+        String lf = store.setting("live_format", "Auto");
+        String allowed = allowedFormats();
+        String[] srcOut = new String[1];
+        fmtIdx = Learn.initialFmtAndSource(store, keys.get(idx),
+                acctIdOf(), urls.get(idx), lf, formLive(),
+                allowed, srcOut);
+        detectedExt = StartLogic.formExt(lf, fmtIdx,
+                formLive(), allowed);
+        detectedSource = srcOut[0];
         // VOD starts on the ORIGINAL container every fresh/
         // manual open, learned invented form or not (learned
         // HLS resume bypassed the TS/MPEG-only guard). The
@@ -1211,17 +1219,15 @@ public class PlayerActivity extends Activity {
         lastHttpCode = 0;
         for (int k = 0; k < fmtTried.length; k++)
             fmtTried[k] = false;
-        fmtIdx = Learn.initialFmt(store, keys.get(idx),
-                acctIdOf(), urls.get(idx),
-                store.setting("live_format", "Auto"), formLive(),
-                allowedFormats());
-        detectedExt = StartLogic.formExt(
-                store.setting("live_format", "Auto"), fmtIdx,
-                formLive(), allowedFormats());
-        detectedSource = Learn.initialFmtSource(store,
-                keys.get(idx), acctIdOf(), urls.get(idx),
-                store.setting("live_format", "Auto"), formLive(),
-                allowedFormats());
+        String lf = store.setting("live_format", "Auto");
+        String allowed = allowedFormats();
+        String[] srcOut = new String[1];
+        fmtIdx = Learn.initialFmtAndSource(store, keys.get(idx),
+                acctIdOf(), urls.get(idx), lf, formLive(),
+                allowed, srcOut);
+        detectedExt = StartLogic.formExt(lf, fmtIdx,
+                formLive(), allowed);
+        detectedSource = srcOut[0];
         if (!live && !quran && !formLive()) fmtIdx = 0;
         int learnedUa = Learn.learnedUa(store, host);
         uaIdx = learnedUa >= 0 && learnedUa < UAS.length
@@ -4355,6 +4361,8 @@ public class PlayerActivity extends Activity {
             if (quran || urls == null || idx < 0
                     || idx >= urls.size()) return;
             if (!uri.equals(currentUrl())) return;
+            if (ext.equals(detectedExt)
+                    && "bytes".equals(detectedSource)) return;
             detectedExt = ext;
             detectedSource = "bytes";
             if (formLive())
@@ -4396,6 +4404,7 @@ public class PlayerActivity extends Activity {
         int bar = key == null ? -1 : key.indexOf(':');
         if (bar <= 0) return "";
         String acctId = key.substring(0, bar);
+        if (acctId.equals(lastFormatsAcct)) return lastFormats;
         String f = serverFormats.get(acctId);
         if (f == null) {
             if (formatsDb == null) formatsDb = new Db(this);
@@ -4403,6 +4412,8 @@ public class PlayerActivity extends Activity {
             f = m.length > 2 && m[2] != null ? m[2] : "";
             serverFormats.put(acctId, f);
         }
+        lastFormatsAcct = acctId;
+        lastFormats = f;
         return f;
     }
 

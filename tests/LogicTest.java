@@ -1875,6 +1875,24 @@ public final class LogicTest {
                 && StartLogic.serverFormatsLabel("ts,m3u8")
                         .equals("TS, HLS")
                 && StartLogic.serverFormatsLabel("").isEmpty());
+        check("formats fast path: canonical + uppercase ext",
+                StartLogic.normalizeServerFormats("ts,m3u8")
+                        .equals("ts,m3u8")
+                && StartLogic.normalizeServerFormats("m3u8,mpeg")
+                        .equals("m3u8,mpeg")
+                && StartLogic.liveVariant(
+                        "http://H/live/U/P/1.M3U8?tok=AbC",
+                        "TS first", 0, "ts,m3u8")
+                        .equals("http://H/live/U/P/1.ts?tok=AbC")
+                && StartLogic.addressExt("http://h/1.TS?x=1")
+                        .equals(".ts")
+                && StartLogic.serverAddressKey("a1",
+                        "HTTP://User:Pass@Host.Example:8080/live/u/p/1.ts")
+                        .equals("a1|http://host.example:8080")
+                && StartLogic.streamVariant(
+                        "http://h/MOVIE/u/p/1.MKV", "TS first", 1,
+                        false, "ts")
+                        .equals("http://h/MOVIE/u/p/1.ts"));
         check("server formats filter invented forms, both players",
                 // TS first pick, HLS-only panel: start HLS.
                 StartLogic.liveVariant("http://h/live/u/p/1.m3u8",

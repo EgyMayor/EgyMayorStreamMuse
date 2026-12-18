@@ -214,7 +214,8 @@ final class Store {
     void markWatched(String key) {
         if (key == null || key.isEmpty()) return;
         if (watched.add(key)) saveSet("watched", watched);
-        sp.edit().remove("pos_" + key).apply();
+        if (sp.contains("pos_" + key))
+            sp.edit().remove("pos_" + key).apply();
     }
 
     // ---- Episode -> series link (poster resume/watched marks) ----
@@ -695,15 +696,31 @@ final class Store {
         setSetting("poster_mode", v);
         Posters.setMode(v);
     }
-    void setSetting(String k, String v) { sp.edit().putString("set_" + k, v).apply(); }
+    void setSetting(String k, String v) {
+        // No-op writes still rewrite the whole prefs file on
+        // apply(); zap/preview re-save the same learned values.
+        String key = "set_" + k;
+        try {
+            if (v == null ? !sp.contains(key)
+                    : v.equals(sp.getString(key, null))) return;
+        } catch (Exception ignored) { }
+        sp.edit().putString(key, v).apply();
+    }
     /** Many settings, ONE apply (saveUiState did ~20 separate
      *  applies in onPause, each rewriting the whole prefs file;
      *  QueuedWork could stall the pause transition). */
     void setSettings(java.util.Map<String, String> kv) {
-        SharedPreferences.Editor e = sp.edit();
-        for (java.util.Map.Entry<String, String> en : kv.entrySet())
-            e.putString("set_" + en.getKey(), en.getValue());
-        e.apply();
+        SharedPreferences.Editor e = null;
+        for (java.util.Map.Entry<String, String> en : kv.entrySet()) {
+            String key = "set_" + en.getKey();
+            try {
+                if (en.getValue() != null && en.getValue()
+                        .equals(sp.getString(key, null))) continue;
+            } catch (Exception ignored) { }
+            if (e == null) e = sp.edit();
+            e.putString(key, en.getValue());
+        }
+        if (e != null) e.apply();
     }
     /** Remove every setting whose key starts with prefix (migration). */
     void removeSettingsWithPrefix(String prefix) {
@@ -765,7 +782,14 @@ final class Store {
     }
 
     boolean settingBool(String k, boolean def) { return sp.getBoolean("set_" + k, def); }
-    void setSettingBool(String k, boolean v) { sp.edit().putBoolean("set_" + k, v).apply(); }
+    void setSettingBool(String k, boolean v) {
+        String key = "set_" + k;
+        try {
+            if (sp.contains(key) && sp.getBoolean(key, !v) == v)
+                return;
+        } catch (Exception ignored) { }
+        sp.edit().putBoolean(key, v).apply();
+    }
 
     // --- Keystore AES-GCM ---
     // API 23+ and API 21/22 paths are separate methods so the
