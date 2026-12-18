@@ -234,6 +234,7 @@ public class MainActivity extends Activity {
     private boolean suppressTabFocusSelect;
     private String savedSearch = "", savedCatSearch = "";
     private int savedItemFirst, savedItemTop, savedCatFirst, savedCatTop;
+    private int savedItemSel = -1, savedItemLast = -1, savedCatLast = -1;
     private int savedBaseOffset, homeFocus; // 1=categories 2=items
     private boolean restoreCatsPending, restoreItemsPending;
     private int restoreOffset;
@@ -516,6 +517,7 @@ public class MainActivity extends Activity {
         if (catSearch != null) savedCatSearch = catSearch.getText().toString();
         if (catList != null) {
             savedCatFirst = catList.getFirstVisiblePosition();
+            savedCatLast = catList.getLastVisiblePosition();
             View cv = catList.getChildAt(0);
             savedCatTop = cv == null ? 0 : cv.getTop() - catList.getPaddingTop();
             if (catList.hasFocus()) homeFocus = 1;
@@ -524,6 +526,8 @@ public class MainActivity extends Activity {
                 itemList == null ? null : activeList();
         if (active != null) {
             savedItemFirst = active.getFirstVisiblePosition();
+            savedItemLast = active.getLastVisiblePosition();
+            savedItemSel = active.getSelectedItemPosition();
             View iv = active.getChildAt(0);
             savedItemTop = iv == null ? 0 : iv.getTop() - active.getPaddingTop();
             savedBaseOffset = baseOffset;
@@ -534,6 +538,7 @@ public class MainActivity extends Activity {
     private void clearSavedHomeState() {
         savedSearch = ""; savedCatSearch = "";
         savedItemFirst = savedItemTop = savedCatFirst = savedCatTop = 0;
+        savedItemSel = savedItemLast = savedCatLast = -1;
         savedBaseOffset = 0; homeFocus = 0;
     }
 
@@ -1180,6 +1185,10 @@ public class MainActivity extends Activity {
     private void startPreview(Item it) {
         if (!previewEnabled() || screen != SCR_HOME || tab != 0
                 || previewBox == null) return;
+        // Audible preview claims audio focus like
+        // fullscreen; muted preview (default) claims
+        // nothing and ducks nothing.
+        if (!previewMuted) Ui.requestAudioFocus(this);
         if (!it.key().equals(previewKey)) {
             previewRetries = 0;
             previewUaIdx = initialPreviewUa(it);
@@ -2682,6 +2691,11 @@ public class MainActivity extends Activity {
 
     @Override protected void onPause() {
         super.onPause();
+        // Release focus with the preview. Opening
+        // fullscreen pauses Main BEFORE PlayerActivity
+        // resumes and re-requests, so the claim survives
+        // the hand-over; Home/external get it clean.
+        Ui.abandonAudioFocus(this);
         BugReport.clearListener(bugListener);
         saveUiState();
         // Release, not just stop: fullscreen (non-carry) or
@@ -2716,6 +2730,9 @@ public class MainActivity extends Activity {
             kv.put("ui_itemtop", String.valueOf(savedItemTop));
             kv.put("ui_catfirst", String.valueOf(savedCatFirst));
             kv.put("ui_cattop", String.valueOf(savedCatTop));
+            kv.put("ui_itemsel", String.valueOf(savedItemSel));
+            kv.put("ui_itemlast", String.valueOf(savedItemLast));
+            kv.put("ui_catlast", String.valueOf(savedCatLast));
             kv.put("ui_baseoffset", String.valueOf(savedBaseOffset));
             kv.put("ui_qlevel", String.valueOf(quranLevel));
             kv.put("ui_qcatkind", String.valueOf(quranCatKind));
@@ -2752,6 +2769,12 @@ public class MainActivity extends Activity {
                     store.setting("ui_catfirst", "0"));
             savedCatTop = Integer.parseInt(
                     store.setting("ui_cattop", "0"));
+            savedItemSel = Integer.parseInt(
+                    store.setting("ui_itemsel", "-1"));
+            savedItemLast = Integer.parseInt(
+                    store.setting("ui_itemlast", "-1"));
+            savedCatLast = Integer.parseInt(
+                    store.setting("ui_catlast", "-1"));
             savedBaseOffset = Integer.parseInt(
                     store.setting("ui_baseoffset", "0"));
             restoreHomeState = true;
@@ -2808,6 +2831,11 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        // Back from fullscreen/other app with an unmuted
+        // preview: re-claim focus (PlayerActivity released
+        // it on pause). Muted preview claims nothing.
+        if (!previewMuted && previewItem != null)
+            Ui.requestAudioFocus(this);
         invalidateColsCache(); // settings may have changed away
         setItemsLoading(false, null); // Opening badge never stays
         BugReport.setListener(bugListener);
@@ -2867,8 +2895,8 @@ public class MainActivity extends Activity {
                 else if (tab >= 0 && tab < tabBtns.size())
                     tabBtns.get(tab).requestFocus();
             } else if (screen == SCR_QURAN
-                    && quranItemList != null)
-                quranItemList.requestFocus();
+                    && quranActiveList() != null)
+                quranActiveList().requestFocus();
         });
     }
 
@@ -2966,10 +2994,13 @@ public class MainActivity extends Activity {
             android.widget.ArrayAdapter<String> ad =
                     new android.widget.ArrayAdapter<>(this,
                             android.R.layout.simple_list_item_1, opts);
+            int checkedUrl = manualUrl[0] == null ? 0
+                    : g.urls.indexOf(manualUrl[0]) + 1;
             android.app.AlertDialog[] dlg = new android.app.AlertDialog[1];
             dlg[0] = Ui.showPlain(Ui.dialog(this)
                     .setTitle("Change connected URL")
-                    .setAdapter(ad, (d, w) -> {
+                    .setSingleChoiceItems(ad, checkedUrl,
+                            (d, w) -> {
                         // Fastest = probe now one by one and
                         // pick the fastest immediately.
                         manualUrl[0] = w == 0 ? null
@@ -3012,20 +3043,38 @@ public class MainActivity extends Activity {
                                                 "  \u00b7  %.2fs",
                                                 fms / 1000.0)
                                                 : "  \u00b7  failed");
+                                // Notify must not sync-jump a
+                                // wheel-scrolled list to the
+                                // stale selection at the top.
+                                android.widget.ListView lv =
+                                        dlg[0] == null ? null
+                                        : dlg[0].getListView();
+                                int f = lv == null ? 0
+                                        : lv.getFirstVisiblePosition();
+                                int l = lv == null ? -1
+                                        : lv.getLastVisiblePosition();
+                                int s = lv == null ? -1
+                                        : lv.getSelectedItemPosition();
+                                View ch = lv == null ? null
+                                        : lv.getChildAt(0);
+                                int tp = ch == null ? 0
+                                        : ch.getTop()
+                                        - lv.getPaddingTop();
                                 ad.notifyDataSetChanged();
+                                if (lv != null && ScrollLogic
+                                        .needsRestore(f, l, s,
+                                                opts.length))
+                                    lv.setSelectionFromTop(f, tp);
                             }
                         });
                     }
                 }
-                // Auto order by speed: fastest first, failed last.
-                java.util.Collections.sort(sorted, (a, b) -> {
-                    long x = speeds.get(a) == null ? -1L : speeds.get(a);
-                    long y = speeds.get(b) == null ? -1L : speeds.get(b);
-                    if (x < 0 && y < 0) return 0;
-                    if (x < 0) return 1;
-                    if (y < 0) return -1;
-                    return Long.compare(x, y);
-                });
+                // Auto order by speed: fastest first, failed
+                // last. Sort on the UI thread after capturing
+                // the selected URL by identity: the old row
+                // number names a different URL after reordering,
+                // and a wheel-scrolled list (stale selection at
+                // the top) must not jump back to the top.
                 ui.post(() -> {
                     android.widget.ListView lv = dlg[0] == null
                             ? null : dlg[0].getListView();
@@ -3033,6 +3082,27 @@ public class MainActivity extends Activity {
                             : lv.getSelectedItemPosition();
                     int first = lv == null ? 0
                             : lv.getFirstVisiblePosition();
+                    int last = lv == null ? -1
+                            : lv.getLastVisiblePosition();
+                    View fch = lv == null ? null : lv.getChildAt(0);
+                    int top = fch == null ? 0
+                            : fch.getTop() - lv.getPaddingTop();
+                    String selUrl = sel > 0 && sel - 1 < sorted.size()
+                            ? sorted.get(sel - 1) : null;
+                    View sch = lv == null ? null
+                            : lv.getChildAt(sel - first);
+                    int selTop = sch == null ? -1
+                            : sch.getTop() - lv.getPaddingTop();
+                    java.util.Collections.sort(sorted, (a, b) -> {
+                        long x = speeds.get(a) == null ? -1L
+                                : speeds.get(a);
+                        long y = speeds.get(b) == null ? -1L
+                                : speeds.get(b);
+                        if (x < 0 && y < 0) return 0;
+                        if (x < 0) return 1;
+                        if (y < 0) return -1;
+                        return Long.compare(x, y);
+                    });
                     for (int i = 0; i < sorted.size(); i++) {
                         long ms = speeds.get(sorted.get(i)) == null ? -1L
                                 : speeds.get(sorted.get(i));
@@ -3046,8 +3116,25 @@ public class MainActivity extends Activity {
                     }
                     ad.notifyDataSetChanged();
                     if (lv != null) {
-                        if (sel >= 0) Ui.selectInPlace(lv, sel);
-                        else lv.setSelectionFromTop(first, 0);
+                        int applied = manualUrl[0] == null ? 0
+                                : sorted.indexOf(manualUrl[0]) + 1;
+                        if (applied > 0)
+                            lv.setItemChecked(applied, true);
+                        else lv.setItemChecked(0, true);
+                        if (ScrollLogic.selInWindow(first, last,
+                                sel)) {
+                            int at = selUrl == null ? 0
+                                    : sorted.indexOf(selUrl) + 1;
+                            if (selTop >= 0)
+                                lv.setSelectionFromTop(
+                                        Math.max(0, at), selTop);
+                            else Ui.selectInPlace(lv,
+                                    Math.max(0, at));
+                        } else {
+                            lv.setSelectionFromTop(
+                                    ScrollLogic.restoreFirst(first,
+                                            opts.length), top);
+                        }
                     }
                 });
             }, "url-speeds").start();
@@ -3064,7 +3151,8 @@ public class MainActivity extends Activity {
                         + (gg.urls.size() - 1) + " more";
             }
             Ui.showCyclic(Ui.dialog(this).setTitle("Select server")
-                    .setItems(opts, (d, w) -> {
+                    .setSingleChoiceItems(opts, srvSel[0] + 1,
+                            (d, w) -> {
             srvSel[0] = w - 1;
             manualUrl[0] = null;
             if (srvSel[0] < 0) {
@@ -3735,6 +3823,8 @@ public class MainActivity extends Activity {
                 applyPreviewMpSpeed(previewMp);
             }
             previewMute.setText(previewMuted ? "Unmute" : "Mute");
+            if (previewMuted) Ui.abandonAudioFocus(this);
+            else Ui.requestAudioFocus(this);
             // No startPreview: toggling sound must not restart it.
         });
         Button previewFull = headerBtn("Fullscreen");
@@ -4879,6 +4969,12 @@ public class MainActivity extends Activity {
             String focusId, int focusDir) {
         switcherList = list;
         switcherMains.clear();
+        // Rebuild on ↑/↓ move: removing every row resets the
+        // ScrollView to the top; restore its scroll after.
+        final android.widget.ScrollView sv =
+                col.getParent() instanceof android.widget.ScrollView
+                ? (android.widget.ScrollView) col.getParent() : null;
+        final int keepScrollY = sv == null ? 0 : sv.getScrollY();
         col.removeAllViews();
         java.util.List<Button[]> grid = new java.util.ArrayList<>();
         Button focus = null;
@@ -5027,6 +5123,8 @@ public class MainActivity extends Activity {
             }
         final Button f = focus;
         if (f != null) col.post(() -> f.requestFocus());
+        if (sv != null && keepScrollY > 0)
+            col.post(() -> sv.scrollTo(0, keepScrollY));
     }
 
     private void moveFromSwitcher(LinearLayout col, AlertDialog d,
@@ -6335,7 +6433,9 @@ public class MainActivity extends Activity {
             int count = shownCats.size() + 3;
             if (count > 0 && sel >= 0) {
                 sel = Math.min(sel, count - 1);
-                if (restore) {
+                if (restore && (savedCatLast < first
+                        || ScrollLogic.selInWindow(first,
+                                savedCatLast, sel))) {
                     // Back from Settings/dashboard: scroll +
                     // selection, selected row in its saved place
                     // (was: first row's offset, pinned near top).
@@ -6345,6 +6445,13 @@ public class MainActivity extends Activity {
                                             ScrollLogic.catRowDp())
                                             + Ui.dp(this, 2),
                                     catList.getHeight()));
+                } else if (restore && first > 0) {
+                    // Applied category was outside the saved
+                    // window (wheel-scrolled away): restore the
+                    // scroll, never jump back to it. Its fill
+                    // paints when it scrolls back into view.
+                    programmaticCatSelection(
+                            Math.min(first, count - 1), true, top);
                 } else if (first > 0
                         && (sel < first
                             || sel > catList.getLastVisiblePosition())) {
@@ -7059,7 +7166,29 @@ public class MainActivity extends Activity {
                             selVisible, shown.size())) {
                 int clamped = ScrollLogic.restoreFirst(first,
                         shown.size());
-                active.setSelectionFromTop(clamped, top);
+                // Return from Settings/Quran/dashboard: the
+                // selected row keeps its saved place, not the
+                // first visible row (highlight jumped to top).
+                // Wheel-scrolled away from it: scroll only.
+                if (restore && savedItemSel >= 0
+                        && (savedItemLast < first
+                                || ScrollLogic.selInWindow(first,
+                                        savedItemLast,
+                                        savedItemSel))) {
+                    int sel = Math.min(savedItemSel,
+                            shown.size() - 1);
+                    View any = active.getChildAt(0);
+                    int rowH = any != null && any.getHeight() > 0
+                            ? any.getHeight()
+                            : Ui.dp(this, grid ? 180 : 36);
+                    active.setSelectionFromTop(sel,
+                            ScrollLogic.restoreSelOffsetCols(
+                                    first, top, sel,
+                                    grid ? gridCols() : 1,
+                                    rowH, active.getHeight()));
+                } else {
+                    active.setSelectionFromTop(clamped, top);
+                }
             }
         } else if (!shown.isEmpty() && baseOffset == 0) {
             // Fresh category/search: start at the top, not wherever
@@ -7068,10 +7197,13 @@ public class MainActivity extends Activity {
         }
         // Same-view background publish: notify keeps scroll/focus;
         // list<->grid switch restores the same first item.
-        if (transferFocus) {
-            // Selection on screen (D-pad position) carries
-            // over; wheel-browsed deep with selection off
-            // screen keeps the preserved scroll instead.
+        if (visibleList != active && preserve && !restore) {
+            // Selection on screen carries over even when the
+            // switch was a mouse click on List/Grid or Size
+            // (focus on the button, not the list): it used to
+            // reset to the first visible row. Wheel-browsed
+            // deep with selection off screen keeps the
+            // preserved scroll instead (set above).
             if (!shown.isEmpty() && transferSel >= first
                     && transferSel <= lastVisible) {
                 // Same place on screen, never pinned to top
@@ -7082,8 +7214,8 @@ public class MainActivity extends Activity {
                     active.setSelectionFromTop(ts, transferTop);
                 else Ui.selectInPlace(active, ts);
             }
-            active.requestFocus();
         }
+        if (transferFocus) active.requestFocus();
     }
 
     /** Poster grid for movies/series: poster + title, same paging data. */
@@ -8465,10 +8597,14 @@ public class MainActivity extends Activity {
         itemMenu(ep, all,
                 () -> { if (dialog != null) dialog.dismiss(); },
                 () -> {
+                    // Preserving: raw notify sync-jumped a
+                    // wheel-scrolled episode list back to the
+                    // auto-selected episode.
                     if (episodeList.getAdapter()
                             instanceof ArrayAdapter)
-                        ((ArrayAdapter<?>) episodeList.getAdapter())
-                                .notifyDataSetChanged();
+                        notifyPreserving(episodeList,
+                                (ArrayAdapter<?>)
+                                        episodeList.getAdapter());
                 });
     }
 
@@ -9695,7 +9831,7 @@ public class MainActivity extends Activity {
             int row = sel / cols, col = sel % cols;
             if (key == android.view.KeyEvent.KEYCODE_DPAD_DOWN
                     && row == rows - 1) {
-                list.setSelection(Math.min(col, count - 1));
+                Ui.selectInPlace(list, Math.min(col, count - 1));
                 return true;
             }
             if (key == android.view.KeyEvent.KEYCODE_DPAD_UP && row == 0) {
@@ -9703,17 +9839,18 @@ public class MainActivity extends Activity {
                 return true;
             }
             if (key == android.view.KeyEvent.KEYCODE_DPAD_LEFT && sel == 0) {
-                list.setSelection(count - 1);
+                Ui.selectInPlace(list, count - 1);
                 return true;
             }
             if (key == android.view.KeyEvent.KEYCODE_DPAD_RIGHT
                     && sel == count - 1) {
-                list.setSelection(0);
+                Ui.selectInPlace(list, 0);
                 return true;
             }
             return false;
         });
-        list.setSelection(Math.min(settingsSel, labels.length - 1));
+        Ui.selectInPlace(list,
+                Math.min(settingsSel, labels.length - 1));
         list.requestFocus();
         list.setOnItemSelectedListener(
                 new android.widget.AdapterView.OnItemSelectedListener() {
@@ -9820,16 +9957,22 @@ public class MainActivity extends Activity {
                                     !store.settingBool("dedupe_titles", false));
                             settingsDialog(); break;
                         case 26:
-                            Ui.dialog(this)
+                            String[] posterVals = {"Off", "Idle",
+                                    "Always"};
+                            int posterChecked = 1;
+                            for (int i = 0; i < posterVals.length; i++)
+                                if (posterVals[i].equals(posterMode))
+                                    posterChecked = i;
+                            Ui.showCyclic(Ui.dialog(this)
                                     .setTitle("Poster mode")
-                                    .setItems(new String[]{"Off", "Idle",
-                                            "Always"}, (d2, w2) -> {
+                                    .setSingleChoiceItems(posterVals,
+                                            posterChecked, (d2, w2) -> {
                                         String[] vals = {"Off", "Idle",
                                                 "Always"};
                                         posterMode = vals[w2];
                                         store.setPosterMode(vals[w2]);
                                         settingsDialog();
-                                    }).show();
+                                    }));
                             break;
                         case 27: showBugReport(); break;
                         case 29: gridColsDialog(); break;
@@ -10062,8 +10205,12 @@ public class MainActivity extends Activity {
     }
 
     private void sortDialogFromSettings() {
+        String cur = store.setting("sort", "Provider order");
+        int checked = 0;
+        for (int i = 0; i < SORTS.length; i++)
+            if (SORTS[i].equals(cur)) checked = i;
         Ui.showCyclic(Ui.dialog(this).setTitle("Sort")
-                .setItems(SORTS, (d, w) -> {
+                .setSingleChoiceItems(SORTS, checked, (d, w) -> {
                     store.setSetting("sort", SORTS[w]);
                     settingsDialog();
                 }));
@@ -10236,12 +10383,14 @@ public class MainActivity extends Activity {
      *  The launcher icon stays EgyMayor red (brand mark). */
     private void pickThemeColour() {
         String[] opts = new String[ThemeLogic.count()];
-        for (int i = 0; i < opts.length; i++)
-            opts[i] = ThemeLogic.name(i)
-                    + (ThemeLogic.name(i).equals(Ui.themeName) ? "  ●" : "");
+        int checked = 0;
+        for (int i = 0; i < opts.length; i++) {
+            opts[i] = ThemeLogic.name(i);
+            if (opts[i].equals(Ui.themeName)) checked = i;
+        }
         Ui.showCyclic(Ui.dialog(this)
                 .setTitle("Theme colour")
-                .setItems(opts, (d, w) -> {
+                .setSingleChoiceItems(opts, checked, (d, w) -> {
                     store.setSetting("theme_colour", ThemeLogic.name(w));
                     Ui.applyTheme(ThemeLogic.name(w));
                     Toast.makeText(this, "Theme colour: "
@@ -10275,9 +10424,16 @@ public class MainActivity extends Activity {
     }
 
     private void pickListTypeSetting() {
+        String cur = store.setting("live_format", "Auto");
+        int checked = 0;
+        for (int i = 0; i < StartLogic.LIVE_FORMAT_VALUES.length; i++)
+            if (StartLogic.LIVE_FORMAT_VALUES[i].equals(cur))
+                checked = i;
         Ui.showCyclic(Ui.dialog(this)
                 .setTitle("Stream format (Live/Movies/Series)")
-                .setItems(StartLogic.LIVE_FORMAT_LABELS, (d, w) -> {
+                .setSingleChoiceItems(
+                        StartLogic.LIVE_FORMAT_LABELS, checked,
+                        (d, w) -> {
                     store.setSetting("live_format",
                             StartLogic.LIVE_FORMAT_VALUES[w]);
                     settingsDialog();
@@ -10285,8 +10441,14 @@ public class MainActivity extends Activity {
     }
 
     private void pickSetting(String title, String key, String[] options) {
+        String cur = store.setting(key, "");
+        // Unset = the labelled default (first option, except
+        // UI size M), never no highlight.
+        int checked = "ui_size".equals(key) ? 1 : 0;
+        for (int i = 0; i < options.length; i++)
+            if (options[i].equals(cur)) checked = i;
         Ui.showCyclic(Ui.dialog(this).setTitle(title)
-                .setItems(options, (d, w) -> {
+                .setSingleChoiceItems(options, checked, (d, w) -> {
                     store.setSetting(key, options[w]);
                     if ("ui_size".equals(key)) {
                         cachedUiSize = null;
@@ -10573,6 +10735,32 @@ public class MainActivity extends Activity {
     private Quran.Recitation quranRecitation;
     private boolean quranFromRecitations; // surahs back-target
     private int quranListSel, quranRecSel, quranSurahSel;
+    // Quran place across screen rebuilds (tab/Settings/login/
+    // error-log round-trips rebuilt the lists at the top).
+    private int savedQuranFirst, savedQuranTop;
+    private int savedQuranSel = -1, savedQuranLast = -1;
+    private boolean restoreQuranPending;
+
+    /** Visible Quran surface: grid only at list level. Focus/
+     *  selection on the hidden list failed silently and left
+     *  focus on a header tab, suppressing the Quran fill. */
+    private android.widget.AbsListView quranActiveList() {
+        return quranGrid != null
+                && quranGrid.getVisibility() == View.VISIBLE
+                ? quranGrid : quranItemList;
+    }
+
+    private void saveQuranState() {
+        android.widget.AbsListView active = quranActiveList();
+        if (active == null || quranRows.isEmpty()) return;
+        savedQuranFirst = active.getFirstVisiblePosition();
+        savedQuranLast = active.getLastVisiblePosition();
+        savedQuranSel = active.getSelectedItemPosition();
+        View child = active.getChildAt(0);
+        savedQuranTop = child == null ? 0
+                : child.getTop() - active.getPaddingTop();
+        restoreQuranPending = true;
+    }
 
     private static final class QRow {
         String title = "", sub = "", key = "";
@@ -10613,6 +10801,7 @@ public class MainActivity extends Activity {
     private String quranLastPressKey = "";
 
     private void showQuran() {
+        saveQuranState(); // old lists: restore place below
         screen = SCR_QURAN;
         BugReport.note("quran");
         suppressTabFocusSelect = true;
@@ -11011,7 +11200,8 @@ public class MainActivity extends Activity {
         if (focusTabOnEntry && quranTabBtn != null) {
             focusTabOnEntry = false;
             quranTabBtn.requestFocus();
-        } else quranItemList.requestFocus();
+        } else if (quranActiveList() != null)
+            quranActiveList().requestFocus();
         ui.post(() -> suppressTabFocusSelect = false);
     }
 
@@ -11408,8 +11598,14 @@ public class MainActivity extends Activity {
             };
             quranCatList.setAdapter(quranCatAdapter);
         } else {
+            // No auto-notify: clear/addAll each notified and
+            // sync-jumped a wheel-scrolled category list to
+            // the stale selection before the preserving
+            // notify could capture its scroll.
+            quranCatAdapter.setNotifyOnChange(false);
             quranCatAdapter.clear();
             quranCatAdapter.addAll(shown);
+            quranCatAdapter.setNotifyOnChange(true);
             notifyQuranCatsPreserving();
         }
         // Selection follows state; suppress its echo. Never move
@@ -11876,11 +12072,16 @@ public class MainActivity extends Activity {
         android.widget.AbsListView qActive =
                 grid ? quranGrid : quranItemList;
         boolean qTransfer = qVisible != qActive && qVisible.hasFocus();
+        int qFirst = qVisible.getFirstVisiblePosition();
+        int qLast = qVisible.getLastVisiblePosition();
         int qTransferSel = qVisible.getSelectedItemPosition();
         View qTransferChild = qVisible.getChildAt(
-                qTransferSel - qVisible.getFirstVisiblePosition());
+                qTransferSel - qFirst);
         int qTransferTop = qTransferChild == null ? -1
                 : qTransferChild.getTop() - qVisible.getPaddingTop();
+        View qFirstChild = qVisible.getChildAt(0);
+        int qTop = qFirstChild == null ? 0
+                : qFirstChild.getTop() - qVisible.getPaddingTop();
         int targetId = grid ? quranGrid.getId() : quranItemList.getId();
         if (quranSearch != null) quranSearch.setNextFocusDownId(targetId);
         if (quranCatList != null) quranCatList.setNextFocusRightId(targetId);
@@ -11911,24 +12112,56 @@ public class MainActivity extends Activity {
             };
             quranGrid.setAdapter(quranGridAdapter);
         } else notifyPreserving(quranGrid, quranGridAdapter);
-        if (resetScroll && !quranRows.isEmpty()) {
-            quranItemList.setSelectionFromTop(0, 0);
-            quranGrid.setSelection(0);
-        }
-        if (qTransfer) {
-            if (!quranRows.isEmpty() && !resetScroll
-                    && qTransferSel >= qVisible
-                            .getFirstVisiblePosition()
-                    && qTransferSel <= qVisible
-                            .getLastVisiblePosition()) {
-                int ts = Math.max(0, Math.min(
-                        qTransferSel, quranRows.size() - 1));
+        if (resetScroll) {
+            restoreQuranPending = false; // fresh list wins
+            if (!quranRows.isEmpty()) {
+                quranItemList.setSelectionFromTop(0, 0);
+                quranGrid.setSelectionFromTop(0, 0);
+            }
+        } else if (restoreQuranPending && !quranRows.isEmpty()) {
+            // Back from tab/Settings/login/error log: selected
+            // row in its saved place; wheel-scrolled away from
+            // it, the saved scroll only.
+            restoreQuranPending = false;
+            if (savedQuranSel >= 0 && (savedQuranLast
+                            < savedQuranFirst
+                    || ScrollLogic.selInWindow(savedQuranFirst,
+                            savedQuranLast, savedQuranSel))) {
+                int sel = Math.min(savedQuranSel,
+                        quranRows.size() - 1);
+                View any = qActive.getChildAt(0);
+                int rowH = any != null && any.getHeight() > 0
+                        ? any.getHeight()
+                        : Ui.dp(this, grid ? 64 : 40);
+                qActive.setSelectionFromTop(sel,
+                        ScrollLogic.restoreSelOffsetCols(
+                                savedQuranFirst, savedQuranTop,
+                                sel, grid ? quranCols() : 1,
+                                rowH, qActive.getHeight()));
+            } else {
+                qActive.setSelectionFromTop(
+                        ScrollLogic.restoreFirst(savedQuranFirst,
+                                quranRows.size()),
+                        savedQuranTop);
+            }
+        } else if (qVisible != qActive && !quranRows.isEmpty()) {
+            // List<->grid (mouse click included, focus on the
+            // button): selection/scroll carry over, never back
+            // to the top or the other surface's stale place.
+            if (ScrollLogic.selInWindow(qFirst, qLast,
+                    qTransferSel)) {
+                int ts = Math.min(qTransferSel,
+                        quranRows.size() - 1);
                 if (qTransferTop >= 0)
                     qActive.setSelectionFromTop(ts, qTransferTop);
                 else Ui.selectInPlace(qActive, ts);
+            } else {
+                qActive.setSelectionFromTop(
+                        ScrollLogic.restoreFirst(qFirst,
+                                quranRows.size()), qTop);
             }
-            qActive.requestFocus();
         }
+        if (qTransfer) qActive.requestFocus();
     }
 
     private View quranRowView(QRow r, int pos, View convert,
@@ -12451,25 +12684,25 @@ public class MainActivity extends Activity {
                 quranLevel = QLV_RECITATIONS;
                 quranBindCats();
                 quranRebuildRows(false);
-                Ui.selectInPlace(quranItemList,
+                Ui.selectInPlace(quranActiveList(),
                         Math.min(quranRecSel, quranRows.size() - 1));
             } else {
                 quranLevel = QLV_LIST;
                 quranBindCats();
                 quranRebuildRows(false);
-                Ui.selectInPlace(quranItemList,
+                Ui.selectInPlace(quranActiveList(),
                         Math.min(quranListSel, quranRows.size() - 1));
             }
-            quranItemList.requestFocus();
+            quranActiveList().requestFocus();
             return;
         }
         if (quranLevel == QLV_RECITATIONS) {
             quranLevel = QLV_LIST;
             quranBindCats();
             quranRebuildRows(false);
-            Ui.selectInPlace(quranItemList,
+            Ui.selectInPlace(quranActiveList(),
                     Math.min(quranListSel, quranRows.size() - 1));
-            quranItemList.requestFocus();
+            quranActiveList().requestFocus();
             return;
         }
         if (quranCatKind != QCAT_RECITERS) {

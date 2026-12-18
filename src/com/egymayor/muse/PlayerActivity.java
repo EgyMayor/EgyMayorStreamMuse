@@ -1287,6 +1287,13 @@ public class PlayerActivity extends Activity {
     }
 
     private void startEngineInner() {
+        // Audible playback claims audio focus (both engines;
+        // neither did before: no sound at start until
+        // another app claimed it, Ahmed 2026-12-18) and
+        // undoes a system-volume mute WE left behind in a
+        // previous process. Neither gates the start.
+        Ui.requestAudioFocus(this);
+        restorePreMuteIfOurs();
         reconnectPending = false;
         playerCleared = false;
         builtinHealthy = false;
@@ -1430,6 +1437,11 @@ public class PlayerActivity extends Activity {
             else player.setMediaItem(mediaItemFor(url));
             lastExoKey = keys.get(idx);
             lastExoUrl = url;
+            // Reused player may carry preview mute (0) if it
+            // reached fullscreen without the adopt unmute;
+            // fullscreen volume is always full (system
+            // volume / mute toggle own loudness).
+            player.setVolume(1f);
             player.prepare();
             player.play();
         }
@@ -2260,6 +2272,13 @@ public class PlayerActivity extends Activity {
                 catch (Exception ignored) { }
             } else pendingSeekMs = 0;
             applyBoost(p.getAudioSessionId());
+            // Fullscreen is never muted by preview: a carried
+            // preview player still PREPARING at adopt time
+            // kept preview volume 0 (adopt only unmuted an
+            // already-prepared player), and a pooled player
+            // reused here may carry it too. Prepared state:
+            // setVolume is valid here, before start.
+            try { p.setVolume(1f, 1f); } catch (Exception ignored) { }
             if (!userPaused) try { p.start(); } catch (Exception ignored) { }
             setSpeedNow();
             checkBuiltInAudio();
@@ -4790,6 +4809,10 @@ public class PlayerActivity extends Activity {
             am.setStreamVolume(AudioManager.STREAM_MUSIC,
                     StartLogic.volumeForPercent(pct, max), 0);
         }
+        if (pct > 0) { // user raised it: mute debt resolved
+            preMuteVol = -1;
+            store.setSetting("pre_mute_vol", "0");
+        }
         if (volumePct != null) volumePct.setText(pct + "%");
         if (speakerBtn != null)
             speakerBtn.setText(pct == 0 ? "🔇" : "🔊");
@@ -4801,14 +4824,50 @@ public class PlayerActivity extends Activity {
         int cur = am.getStreamVolume(AudioManager.STREAM_MUSIC);
         if (cur > 0) {
             preMuteVol = cur;
+            // Persist: if the process dies / app updates
+            // while muted, onDestroy never restores and
+            // system volume stays 0 for every later start
+            // (no sound until another app raises it).
+            store.setSetting("pre_mute_vol",
+                    String.valueOf(cur));
             am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0);
         } else {
             int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
             am.setStreamVolume(AudioManager.STREAM_MUSIC,
                     preMuteVol > 0 ? preMuteVol : Math.max(1, max / 2), 0);
+            preMuteVol = -1;
+            store.setSetting("pre_mute_vol", "0");
         }
         refreshVolumeBrightness();
         showBar();
+    }
+
+    /** Undo a mute WE left at system volume 0 in a
+     *  previous process (see muteToggle). Never unmutes
+     *  a mute set in this session, never touches a 0
+     *  the user set themselves. */
+    private void restorePreMuteIfOurs() {
+        try {
+            int saved = Integer.parseInt(
+                    store.setting("pre_mute_vol", "0"));
+            if (saved <= 0) return;
+            AudioManager am = (AudioManager)
+                    getSystemService(AUDIO_SERVICE);
+            if (am == null) return;
+            int cur = am.getStreamVolume(
+                    AudioManager.STREAM_MUSIC);
+            if (StartLogic.restorePreMute(saved, cur,
+                    preMuteVol))
+                am.setStreamVolume(AudioManager.STREAM_MUSIC,
+                        Math.min(saved, am.getStreamMaxVolume(
+                                AudioManager.STREAM_MUSIC)), 0);
+            // Resolved (restored, or volume no longer 0):
+            // do not restore again. A mute live in THIS
+            // session keeps its saved value for the
+            // process-death case above.
+            if (preMuteVol <= 0)
+                store.setSetting("pre_mute_vol", "0");
+        } catch (Exception ignored) { }
     }
 
     /** Brightness: black dim overlay (up to 85%) + window
@@ -5248,6 +5307,21 @@ public class PlayerActivity extends Activity {
         });
 
         rebuildCats[0] = () -> {
+            // Keep the selected CATEGORY, not its old row
+            // number (same as channels below): filtering
+            // changes row numbers, and the old number then
+            // highlighted a different category.
+            int cFirst = catList.getFirstVisiblePosition();
+            int cLast = catList.getLastVisiblePosition();
+            int cSel = catList.getSelectedItemPosition();
+            int keepCat = cSel >= 0 && cSel < catShown.size()
+                    ? catShown.get(cSel) : -1;
+            View cSelChild = catList.getChildAt(cSel - cFirst);
+            int cSelTop = cSelChild == null ? -1
+                    : cSelChild.getTop() - catList.getPaddingTop();
+            View cChild = catList.getChildAt(0);
+            int cTop = cChild == null ? 0
+                    : cChild.getTop() - catList.getPaddingTop();
             String q = SearchIndex.normalize(
                     catSearch.getText().toString().trim());
             catShown.clear();
@@ -5257,20 +5331,22 @@ public class PlayerActivity extends Activity {
                 catShown.add(i);
             }
             if (catShown.isEmpty()) catShown.add(-1);
-            // Notify must not sync-jump to a stale selection
-            // pinned at the top while searching categories.
-            int cFirst = catList.getFirstVisiblePosition();
-            int cLast = catList.getLastVisiblePosition();
-            int cSel = catList.getSelectedItemPosition();
-            View cChild = catList.getChildAt(0);
-            int cTop = cChild == null ? 0
-                    : cChild.getTop() - catList.getPaddingTop();
             catAdapter.notifyDataSetChanged();
-            if (ScrollLogic.needsRestore(cFirst, cLast, cSel,
-                    catShown.size()))
+            int keep = catShown.indexOf(keepCat);
+            if (keep >= 0 && ScrollLogic.selInWindow(cFirst,
+                    cLast, cSel) && cSelTop >= 0) {
+                catList.setSelectionFromTop(keep, cSelTop);
+            } else if (ScrollLogic.needsRestore(cFirst, cLast,
+                    cSel, catShown.size())
+                    || keep < 0 && cFirst > 0) {
+                // Wheel-scrolled / filtered out: preserve the
+                // scroll window, never jump to a stale row.
                 catList.setSelectionFromTop(
                         ScrollLogic.restoreFirst(cFirst,
                                 catShown.size()), cTop);
+            } else if (keep >= 0 && keep != cSel) {
+                Ui.selectInPlace(catList, keep);
+            }
         };
         rebuildChans[0] = () -> {
             // Keep the selected CHANNEL, not its old row number:
@@ -5297,10 +5373,28 @@ public class PlayerActivity extends Activity {
                 shown.add(i);
             }
             if (shown.isEmpty()) shown.add(-1);
+            int first = chanList.getFirstVisiblePosition();
+            View fChild = chanList.getChildAt(0);
+            int fTop = fChild == null ? 0
+                    : fChild.getTop() - chanList.getPaddingTop();
             chanAdapter.notifyDataSetChanged();
             int keep = shown.indexOf(keepItem);
-            if (keep >= 0) {
+            if (keep >= 0 && selChild != null) {
                 chanList.setSelectionFromTop(keep, topOff);
+                return;
+            }
+            if (keep >= 0 && first > 0) {
+                // Selected channel off screen (wheel-browsed):
+                // preserve the scroll window. topOff was 0
+                // here, pinning the selected channel to the
+                // top on every search/category rebuild.
+                chanList.setSelectionFromTop(
+                        ScrollLogic.restoreFirst(first,
+                                shown.size()), fTop);
+                return;
+            }
+            if (keep >= 0) {
+                Ui.selectInPlace(chanList, keep);
                 return;
             }
             int cur = -1;
@@ -5402,10 +5496,16 @@ public class PlayerActivity extends Activity {
                         selCatId[0] = foundMatch;
                         selIsCurrentCat[0] = true;
                     }
+                    int scrolled = catList
+                            .getFirstVisiblePosition();
                     rebuildCats[0].run();
                     int sel = catIds.indexOf(selCatId[0]);
                     int at = catShown.indexOf(sel);
-                    if (at > 0) Ui.selectInPlace(catList, at);
+                    // Only place the playing category if the
+                    // user has not already scrolled categories
+                    // away; a late publish must not jump scroll.
+                    if (at > 0 && scrolled == 0)
+                        Ui.selectInPlace(catList, at);
                 });
             }).start();
         }
@@ -6222,6 +6322,12 @@ public class PlayerActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        // Return from another app: re-claim audio focus
+        // (it held it while we were away; adopted players
+        // never pass startEngine). Deliberate pause and
+        // dead state claim nothing.
+        if (!userPaused && !gaveUp)
+            Ui.requestAudioFocus(this);
         // Fullscreen playing: background catalogue refresh +
         // posters yield bandwidth/CPU to the stream (8-server
         // parallel refresh during playback = buffering).
@@ -6272,6 +6378,12 @@ public class PlayerActivity extends Activity {
     @Override protected void onPause() {
         super.onPause();
         if (!inPip()) {
+            // Background / Back to muted preview: release
+            // focus so the next app is not ducked by a
+            // player that is no longer audible. PiP keeps
+            // playing, keeps focus. Main re-requests if
+            // its preview is unmuted.
+            Ui.abandonAudioFocus(this);
             resumed = false;
             Learn.setPlaybackActive(false);
             Posters.setPlaybackPaused(false);
@@ -6410,6 +6522,8 @@ public class PlayerActivity extends Activity {
                             preMuteVol, 0);
             } catch (Exception ignored) { }
             preMuteVol = -1;
+            try { store.setSetting("pre_mute_vol", "0"); }
+            catch (Exception ignored) { }
         }
         try {
             android.net.ConnectivityManager cm =

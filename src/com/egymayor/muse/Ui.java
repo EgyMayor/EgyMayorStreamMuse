@@ -1385,6 +1385,12 @@ final class Ui {
         try { mp.setOnCompletionListener(null); } catch (Throwable ignored) { }
         try { mp.setOnBufferingUpdateListener(null); } catch (Throwable ignored) { }
         try { mp.setSurface(null); } catch (Throwable ignored) { }
+        // Preview mutes this same pooled player (volume 0).
+        // Park it clean at full volume: reset() does not
+        // promise to restore the volume scalar, so a pooled
+        // preview player reused in fullscreen could stay
+        // silent on every channel (Ahmed 2026-12-18).
+        try { mp.setVolume(1f, 1f); } catch (Throwable ignored) { }
         try { mp.reset(); } catch (Throwable ignored) { }
         synchronized (Ui.class) {
             if (pooledMp == null) { pooledMp = mp; return; }
@@ -1409,6 +1415,117 @@ final class Ui {
             if (ctx != null) mp.setWakeMode(ctx,
                     android.os.PowerManager.PARTIAL_WAKE_LOCK);
         } catch (Exception ignored) { }
+    }
+
+    // ---- Audio focus: ONE app-level request ----
+    // Neither engine ever requested audio focus (Media3
+    // builder handleAudioFocus=false, Built-in nothing).
+    // Ahmed 2026-12-18: started, many channels no sound;
+    // another app played fine, back here sound worked.
+    // The other app claimed focus / woke the HDMI audio
+    // route; we never did, so a stale focus holder or a
+    // faded/muted route from before launch stayed in
+    // charge of our sound. One request owned here, not
+    // per player: preview -> fullscreen -> Back and
+    // engine switches must not abandon/re-request (a
+    // released player abandoning focus for the whole app
+    // is the classic multi-player trap). Requested only
+    // for AUDIBLE playback (fullscreen, unmuted preview);
+    // muted preview must not duck anything. The listener
+    // only tracks held/lost: no ducking (a silently
+    // ducked stream that never restores is this same
+    // bug), no pause (onPause already pauses when
+    // backgrounded), playback never gated on the grant.
+    private static Object focusRequest; // AudioFocusRequest 26+
+    private static boolean focusHeld;
+    private static final android.media.AudioManager
+            .OnAudioFocusChangeListener focusListener = change -> {
+        synchronized (Ui.class) {
+            focusHeld = change == android.media.AudioManager
+                    .AUDIOFOCUS_GAIN;
+        }
+    };
+
+    static synchronized void requestAudioFocus(Context ctx) {
+        if (ctx == null || focusHeld) return;
+        try {
+            android.media.AudioManager am =
+                    (android.media.AudioManager) ctx
+                            .getApplicationContext()
+                            .getSystemService(
+                                    Context.AUDIO_SERVICE);
+            if (am == null) return;
+            int r;
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                if (focusRequest == null)
+                    focusRequest = Focus26.build(focusListener);
+                r = Focus26.request(am, focusRequest);
+            } else {
+                r = am.requestAudioFocus(focusListener,
+                        android.media.AudioManager.STREAM_MUSIC,
+                        android.media.AudioManager
+                                .AUDIOFOCUS_GAIN);
+            }
+            focusHeld = r == android.media.AudioManager
+                    .AUDIOFOCUS_REQUEST_GRANTED;
+        } catch (Throwable ignored) { }
+    }
+
+    static synchronized void abandonAudioFocus(Context ctx) {
+        if (ctx == null) { focusHeld = false; return; }
+        try {
+            android.media.AudioManager am =
+                    (android.media.AudioManager) ctx
+                            .getApplicationContext()
+                            .getSystemService(
+                                    Context.AUDIO_SERVICE);
+            if (am != null) {
+                if (android.os.Build.VERSION.SDK_INT >= 26) {
+                    if (focusRequest != null)
+                        Focus26.abandon(am, focusRequest);
+                } else {
+                    am.abandonAudioFocus(focusListener);
+                }
+            }
+        } catch (Throwable ignored) { }
+        focusHeld = false;
+    }
+
+    /** API-26 classes isolated so minSdk 21 never loads
+     *  AudioFocusRequest (same pattern as Normalize). */
+    private static final class Focus26 {
+        static Object build(android.media.AudioManager
+                .OnAudioFocusChangeListener listener) {
+            return new android.media.AudioFocusRequest
+                    .Builder(android.media.AudioManager
+                            .AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(
+                            new android.media.AudioAttributes
+                                    .Builder()
+                                    .setUsage(android.media
+                                            .AudioAttributes
+                                            .USAGE_MEDIA)
+                                    .setContentType(android.media
+                                            .AudioAttributes
+                                            .CONTENT_TYPE_MOVIE)
+                                    .build())
+                    .setOnAudioFocusChangeListener(listener)
+                    // Deliver duckable losses to the listener
+                    // instead of the system silently ducking
+                    // us and maybe never restoring.
+                    .setWillPauseWhenDucked(true)
+                    .build();
+        }
+        static int request(android.media.AudioManager am,
+                Object req) {
+            return am.requestAudioFocus(
+                    (android.media.AudioFocusRequest) req);
+        }
+        static void abandon(android.media.AudioManager am,
+                Object req) {
+            am.abandonAudioFocusRequest(
+                    (android.media.AudioFocusRequest) req);
+        }
     }
 
     /** Learned/preferred audio + subtitle track selection,
@@ -1679,17 +1796,62 @@ final class Ui {
 
     private static final class ThemedBuilder
             extends android.app.AlertDialog.Builder {
+        private int checkedItem = -1;
         ThemedBuilder(Context c) { super(c, R.style.AppDialog); }
+
+        @Override public android.app.AlertDialog.Builder
+                setSingleChoiceItems(CharSequence[] items,
+                        int checked,
+                        android.content.DialogInterface
+                                .OnClickListener listener) {
+            checkedItem = checked;
+            return super.setSingleChoiceItems(items, checked,
+                    listener);
+        }
+        @Override public android.app.AlertDialog.Builder
+                setSingleChoiceItems(
+                        android.widget.ListAdapter adapter,
+                        int checked,
+                        android.content.DialogInterface
+                                .OnClickListener listener) {
+            checkedItem = checked;
+            return super.setSingleChoiceItems(adapter, checked,
+                    listener);
+        }
+
+        /** Android opens a single-choice list with the checked
+         *  row pinned to the top. Put it back in context (up
+         *  to two rows above), unless the user already moved. */
+        private void placeChecked(android.app.AlertDialog d) {
+            if (checkedItem < 0) return;
+            android.widget.ListView lv = d.getListView();
+            if (lv == null) return;
+            final int at = checkedItem;
+            lv.post(() -> {
+                if (lv.getSelectedItemPosition() != at) return;
+                View child = lv.getChildAt(0);
+                int rowH = child != null && child.getHeight() > 0
+                        ? child.getHeight()
+                        : dp(lv.getContext(), 48);
+                lv.setSelectionFromTop(at,
+                        ScrollLogic.contextOffset(at,
+                                lv.getHeight(), rowH));
+            });
+        }
 
         @Override public android.app.AlertDialog show() {
             android.app.AlertDialog d = super.show();
             styleDialog(d);
+            placeChecked(d);
             return d;
         }
 
         @Override public android.app.AlertDialog create() {
             android.app.AlertDialog d = super.create();
-            d.setOnShowListener(x -> styleDialog(d));
+            d.setOnShowListener(x -> {
+                styleDialog(d);
+                placeChecked(d);
+            });
             return d;
         }
     }

@@ -863,6 +863,15 @@ public final class LogicTest {
                         == 0
                 && ScrollLogic.restoreSelOffset(10, 0, 4, 31, 600)
                         == 62);
+        check("grid restore selected offset grows per row",
+                ScrollLogic.restoreSelOffsetCols(10, -5, 19, 4,
+                        100, 600) == 195
+                && ScrollLogic.restoreSelOffsetCols(10, 0, 13, 4,
+                        100, 600) == 0
+                && ScrollLogic.selInWindow(10, 21, 19)
+                && !ScrollLogic.selInWindow(10, 21, 4)
+                && !ScrollLogic.selInWindow(10, 21, 22)
+                && !ScrollLogic.selInWindow(10, 21, -1));
         check("restore clamps when list shrank",
                 ScrollLogic.restoreFirst(240, 114) == 113
                 && ScrollLogic.restoreFirst(-5, 114) == 0);
@@ -2765,6 +2774,15 @@ public final class LogicTest {
                         - -4f) < 0.01f
                 && !StartLogic.normalizeSupported(27)
                 && StartLogic.normalizeSupported(28));
+        // No sound at start: restore system volume only
+        // when our mute left it 0 in a previous process;
+        // never unmute this session's mute on zap, never
+        // touch a user-set 0 (no saved value).
+        check("pre-mute restore only previous-process debt",
+                StartLogic.restorePreMute(10, 0, -1)
+                && !StartLogic.restorePreMute(10, 0, 10)
+                && !StartLogic.restorePreMute(0, 0, -1)
+                && !StartLogic.restorePreMute(10, 5, -1));
 
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");

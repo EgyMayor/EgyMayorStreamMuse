@@ -123,6 +123,19 @@ final class StartLogic {
         return sdkInt >= 28;
     }
 
+    /** Mute zeroes SYSTEM volume. Restore it on a later
+     *  start only when WE zeroed it in a previous process
+     *  (saved > 0, stream still 0) and the user has not
+     *  muted again in THIS session (sessionPreMute > 0:
+     *  a zap must never unmute against the user). A volume
+     *  the user set to 0 themselves has no saved value
+     *  and is left alone. */
+    static boolean restorePreMute(int savedVol, int curVol,
+            int sessionPreMute) {
+        return savedVol > 0 && curVol == 0
+                && sessionPreMute <= 0;
+    }
+
     /** Peak after normalize (compressor + makeup, then
      *  limiter), for the logic proof of the gap narrowing. */
     static float normalizedPeakDb(float peakDb) {

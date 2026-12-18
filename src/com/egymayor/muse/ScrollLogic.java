@@ -127,12 +127,29 @@ public final class ScrollLogic {
      *  offset (which pinned it near the top). */
     public static int restoreSelOffset(int first, int topOffset,
             int sel, int rowH, int viewportH) {
+        return restoreSelOffsetCols(first, topOffset, sel, 1,
+                rowH, viewportH);
+    }
+    /** Grid form: sel-first spans whole rows of {@code cols}
+     *  cards, so the offset grows per row, not per card. */
+    public static int restoreSelOffsetCols(int first,
+            int topOffset, int sel, int cols, int rowH,
+            int viewportH) {
+        int c = Math.max(1, cols);
         if (sel < first || rowH <= 0)
-            return contextOffset(sel, viewportH, rowH);
-        int off = topOffset + (sel - first) * rowH;
+            return contextOffset(sel / c, viewportH, rowH);
+        int off = topOffset + ((sel - first) / c) * rowH;
         if (viewportH > rowH)
             off = Math.min(off, viewportH - rowH);
         return Math.max(0, off);
+    }
+    /** Saved selection was inside the saved visible window:
+     *  restore it in place. Outside it (wheel-scrolled away,
+     *  stale selection) restoring it would jump the scroll. */
+    public static boolean selInWindow(int first, int last,
+            int sel) {
+        return sel >= 0 && first >= 0 && last >= first
+                && sel >= first && sel <= last;
     }
 
     /** First-visible row to restore, clamped into the new data. */
