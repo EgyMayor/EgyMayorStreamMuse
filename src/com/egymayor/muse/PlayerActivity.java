@@ -105,6 +105,19 @@ public class PlayerActivity extends Activity {
     private ExoPlayer player;
     private MediaPlayer mp;
     private SurfaceView surface;
+    // Deferred controls (faster start): minimal surface+msg
+    // first, playback starts, full controls build on the next
+    // looper turn. State set before controls exist is replayed
+    // by buildControls (title, one-tap switch line, show/hide).
+    private FrameLayout rootView;
+    private boolean controlsBuilt, controlsWanted = true;
+    private String pendingTitle = "", pendingSwitchLine;
+    private String pendingSwitchTarget = Learn.ENGINE_MEDIA3;
+    private boolean pendingSwitchFromDead;
+    // Built-in decoder-name lookup only (info line): reuse one
+    // codec-list snapshot instead of re-enumerating every call
+    // on the main thread. Playback never reads it.
+    private static android.media.MediaCodecList codecListCache;
     private boolean surfaceReady, pendingBuiltIn;
     private TextView title, msg, timeCur, timeDur;
     private LinearLayout bar, seekRow, topBar, volWrap, brightWrap, chevCol;
@@ -269,8 +282,19 @@ public class PlayerActivity extends Activity {
         if (has) Ui.immersive(getWindow());
     }
 
+    /** No activity transition animation into/out of the
+     *  player (Shamel-fast entry/exit): window animations off
+     *  for this activity + pending transition zeroed on entry
+     *  and on every finish() path. API-safe at minSdk 21. */
+    @Override public void finish() {
+        super.finish();
+        overridePendingTransition(0, 0);
+    }
+
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        getWindow().setWindowAnimations(0);
+        overridePendingTransition(0, 0);
         // Throwable, not Exception: an Error (API mismatch /
         // native link) anywhere in start -- build, adopt,
         // network callback, showBar -- must not crash to
@@ -329,9 +353,9 @@ public class PlayerActivity extends Activity {
         float bright = -1f;
         try { bright = Float.parseFloat(store.setting("brightness", "-1")); }
         catch (Exception ignored) { }
-        if (bright > 0f) setBrightness(bright); // dim applied in buildUi refresh
+        if (bright > 0f) setBrightness(bright); // dim in controls refresh
         try {
-            buildUi();
+            buildMinimalUi();
             String carryKey = getIntent().getStringExtra("carryKey");
             AdaptiveLoadControl carriedLoad =
                     carryKey != null && carryKey.equals(keys.get(idx))
@@ -373,6 +397,12 @@ public class PlayerActivity extends Activity {
                         carriedMpPrepared, carriedMpLive,
                         carriedRendered);
             else startFresh(idx);
+            // Playback/prepare is already running (or the
+            // carried player adopted, same connection):
+            // build the full controls next looper turn, off
+            // the start path. Queued before any async player
+            // callback the start just provoked.
+            ui.post(this::buildControls);
         } catch (Throwable e) {
             BugReport.error("Player failed to start",
                     e.getClass().getSimpleName() + ": "
@@ -610,8 +640,16 @@ public class PlayerActivity extends Activity {
         updateSeekRow();
     }
 
-    private void buildUi() {
+    /** Start-path UI only: surface + dim + message, so
+     *  adopt/startFresh (prepare) is not delayed by building
+     *  ~400 lines of controls. Everything the start/error
+     *  paths dereference synchronously is here (surface,
+     *  dimView, msg); control helpers are null-guarded and
+     *  title/switch-line/show-hide state is replayed when
+     *  buildControls lands a looper turn later. */
+    private void buildMinimalUi() {
         FrameLayout root = new FrameLayout(this);
+        rootView = root;
         root.setBackgroundColor(0xFF000000);
         surface = new SurfaceView(this);
         surface.getHolder().addCallback(new SurfaceHolder.Callback() {
@@ -660,7 +698,40 @@ public class PlayerActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
         msgLp.topMargin = Ui.dp(this, 70);
         root.addView(msg, msgLp);
+        root.setOnClickListener(v -> {
+            // Single click/tap toggles controls.
+            if (bar != null && bar.getVisibility() == View.VISIBLE) {
+                ui.removeCallbacks(hideBar);
+                hideControls();
+            } else showBar();
+        });
+        Ui.contextClick(root, () -> handleBack());
+        setContentView(root);
+    }
 
+    /** Full controls, deferred off the start path (see
+     *  buildMinimalUi). Failure here finishes exactly as a
+     *  buildUi failure in onCreate used to: playing with no
+     *  controls is not a state Ahmed can use. */
+    private void buildControls() {
+        if (controlsBuilt || rootView == null
+                || isFinishing() || isDestroyed()) return;
+        try {
+            buildControlsInner();
+        } catch (Throwable e) {
+            try {
+                BugReport.error("Player failed to start",
+                        e.getClass().getSimpleName() + ": "
+                                + e.getMessage());
+                Toast.makeText(this, "Player failed to start: "
+                        + e.getMessage(), Toast.LENGTH_LONG).show();
+            } catch (Throwable ignored) { }
+            finish();
+        }
+    }
+
+    private void buildControlsInner() {
+        FrameLayout root = rootView;
         // Built-in silent audio (AC3/EAC3/DTS, no platform
         // decoder): line under the picture + one-tap Switch to
         // Media3. Picture keeps playing, nothing switches on
@@ -1070,15 +1141,21 @@ public class PlayerActivity extends Activity {
             c.setClickable(true);
             c.setOnClickListener(v -> showBar());
         }
-        root.setOnClickListener(v -> {
-            // Single click/tap toggles controls.
-            if (bar != null && bar.getVisibility() == View.VISIBLE) {
-                ui.removeCallbacks(hideBar);
-                hideControls();
-            } else showBar();
-        });
-        Ui.contextClick(root, () -> handleBack());
-        setContentView(root);
+        controlsBuilt = true;
+        // Replay state set while controls did not exist:
+        // title (start/adopt), one-tap switch line (dead /
+        // silent / needs-Media3 fired synchronously in
+        // start), then the show/hide state last requested
+        // (onCreate showBar, or a hide that beat us here).
+        if (pendingTitle.length() > 0) setPlayerTitle(pendingTitle);
+        if (pendingSwitchLine != null) {
+            String line = pendingSwitchLine;
+            pendingSwitchLine = null;
+            if (pendingSwitchFromDead || !gaveUp)
+                showSwitchLine(line, pendingSwitchTarget,
+                        pendingSwitchFromDead);
+        }
+        if (controlsWanted) showBar(); else hideControls();
     }
 
     private Button addBtn(LinearLayout row, String label, View.OnClickListener l) {
@@ -2626,7 +2703,17 @@ public class PlayerActivity extends Activity {
      *  presses it; mouse/touch tap it). */
     private void showSwitchLine(String line, String target,
             boolean fromDead) {
-        if (audioLine == null) return;
+        if (audioLine == null) {
+            // Controls not built yet (deferred): keep the
+            // line, buildControls replays it. Dropping it
+            // lost the dead/needs-Media3 one-tap switch.
+            pendingSwitchLine = line;
+            pendingSwitchTarget = target;
+            pendingSwitchFromDead = fromDead;
+            switchTarget = target;
+            switchFromDead = fromDead;
+            return;
+        }
         switchTarget = target;
         switchFromDead = fromDead;
         audioLineText.setText(line);
@@ -2637,6 +2724,7 @@ public class PlayerActivity extends Activity {
     }
 
     private void hideAudioLine() {
+        pendingSwitchLine = null;
         if (audioLine != null) audioLine.setVisibility(View.GONE);
     }
 
@@ -2670,9 +2758,10 @@ public class PlayerActivity extends Activity {
                     MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_VIDEO);
             int selA = mp.getSelectedTrack(
                     MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO);
-            android.media.MediaCodecList codecs =
+            if (codecListCache == null) codecListCache =
                     new android.media.MediaCodecList(
                             android.media.MediaCodecList.REGULAR_CODECS);
+            android.media.MediaCodecList codecs = codecListCache;
             MediaPlayer.TrackInfo[] infos = mp.getTrackInfo();
             for (int i = 0; i < infos.length; i++) {
                 int t = infos[i].getTrackType();
@@ -3490,7 +3579,10 @@ public class PlayerActivity extends Activity {
     // Watchdog: stall, start timeout, no-picture, silent, health
     // ------------------------------------------------------------------
     private void tick() {
-        if (bar == null || gaveUp || !resumed) return;
+        // No bar==null exit: the watchdog (stall/start
+        // timeout/no-picture) must run even if the deferred
+        // controls are delayed; control derefs below guard.
+        if (gaveUp || !resumed) return;
         long now = System.currentTimeMillis();
         boolean playing = isPlayingNow();
         long pos = curPosMs();
@@ -3511,9 +3603,11 @@ public class PlayerActivity extends Activity {
             updateSeekBar(pos);
             updateInfoLine();
         }
-        if (playBtn != null && bar.getVisibility() == View.VISIBLE)
+        if (playBtn != null && bar != null
+                && bar.getVisibility() == View.VISIBLE)
             playBtn.setText(playing ? "Pause" : "Play");
-        if (bigGlyph != null && bar.getVisibility() == View.VISIBLE)
+        if (bigGlyph != null && bar != null
+                && bar.getVisibility() == View.VISIBLE)
             bigGlyph.setText(playing ? "❚❚" : "▶");
 
         long tickDelta = lastTickAt > 0
@@ -4164,7 +4258,7 @@ public class PlayerActivity extends Activity {
 
     private int aspectRetries;
     private void applyAspect() {
-        if (surface.getParent() == null) return;
+        if (surface == null || surface.getParent() == null) return;
         FrameLayout parent = (FrameLayout) surface.getParent();
         int pw = parent.getWidth(), ph = parent.getHeight();
         if (pw == 0 || ph == 0) {
@@ -4292,6 +4386,7 @@ public class PlayerActivity extends Activity {
      *  setText with height changes over the video surface
      *  left ghost/overlapping old title text (Ahmed). */
     private void setPlayerTitle(String t) {
+        pendingTitle = t; // replayed by deferred buildControls
         if (title == null) return;
         if (!t.equals(title.getText().toString())) title.setText(t);
         if (topBar != null) {
@@ -6172,6 +6267,7 @@ public class PlayerActivity extends Activity {
     }
 
     private void showBar() {
+        controlsWanted = true;
         refreshVolumeBrightness();
         updateSeekRow();
         updateSeekBar(curPosMs());
@@ -6198,6 +6294,7 @@ public class PlayerActivity extends Activity {
     }
 
     private void hideControls() {
+        controlsWanted = false;
         if (topBar != null) topBar.setVisibility(View.GONE);
         if (bar != null) bar.setVisibility(View.GONE);
         if (volWrap != null) volWrap.setVisibility(View.GONE);

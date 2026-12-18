@@ -171,8 +171,34 @@ final class Ui {
         private static final java.util.Set<HighlightDrawable> LIVE =
                 java.util.Collections.newSetFromMap(
                         new java.util.WeakHashMap<>());
+        // Small registries so a focus move is O(selected), not
+        // O(every row ever created): only selected fills can
+        // change paint when the owner changes (suppression),
+        // and only a focused view can be the release fallback.
+        // Weak keys: a discarded screen's drawables drop out
+        // with their views. Membership is maintained at every
+        // selected/checked/listSel/focused transition below.
+        private static final java.util.Set<HighlightDrawable> SELECTED =
+                java.util.Collections.newSetFromMap(
+                        new java.util.WeakHashMap<>());
+        private static final java.util.Set<HighlightDrawable> FOCUSED =
+                java.util.Collections.newSetFromMap(
+                        new java.util.WeakHashMap<>());
         private static int nextId = 1;
         private static long claimSeqCounter;
+        // validateOwner() runs per row draw; the shown/attached
+        // parent walk only needs redoing once per frame-ish,
+        // not once per row. Owner changes reset this.
+        private static int validatedOwnerId = -1;
+        private static long validatedAtMs;
+
+        private static void track(
+                java.util.Set<HighlightDrawable> set,
+                HighlightDrawable d, boolean in) {
+            synchronized (set) {
+                if (in) set.add(d); else set.remove(d);
+            }
+        }
 
         private final int id = nextId++;
         private final int kind;
@@ -187,6 +213,13 @@ final class Ui {
                 ownerRef;
         private long claimSeq;
         private int alpha = 255;
+        // Reused in draw(): allocating RectF per row per frame
+        // was pure GC churn on cheap boxes. UI thread only,
+        // one drawable per view, so no sharing hazard.
+        private final android.graphics.RectF rect =
+                new android.graphics.RectF();
+        private final android.graphics.RectF rectInner =
+                new android.graphics.RectF();
 
         HighlightDrawable(Context c, int kind, boolean selected) {
             this.kind = kind;
@@ -194,6 +227,7 @@ final class Ui {
             radiusPx = dp(c, kind == CAT || kind == ROW ? 6 : 10);
             strokePx = Math.max(2f, dp(c, 2));
             synchronized (LIVE) { LIVE.add(this); }
+            if (isSelected()) track(SELECTED, this, true);
         }
 
         static void invalidateAll() {
@@ -209,10 +243,13 @@ final class Ui {
             validateOwner(true);
             if (selected == sel) return;
             selected = sel;
+            track(SELECTED, this, isSelected());
             syncText();
             invalidateSelf();
-            // Selected fill yields/returns vs current owner.
-            invalidateChanged(ARBITER.owner(), id);
+            // No arbiter change: no other drawable's paint
+            // depends on this one's selected flag, so nobody
+            // else needs repainting (was: every selected fill
+            // plus the owner, on every category rebind).
         }
 
         private boolean attachClaimDone;
@@ -229,6 +266,7 @@ final class Ui {
             v.post(() -> {
                 if (host() != v) return;
                 focused = v.isFocused();
+                track(FOCUSED, this, focused);
                 // Category applied row never claims: its fill
                 // paints anyway and must not steal the outline
                 // from the item list being browsed (both).
@@ -247,10 +285,16 @@ final class Ui {
             claimSeq = ++claimSeqCounter;
             activeClaim = true;
             int prev = ARBITER.owner();
+            int prevKind = ARBITER.ownerKind();
+            HighlightDrawable prevD = ownerRef == null
+                    ? null : ownerRef.get();
+            if (prevD != null && prevD.id != prev) prevD = null;
             ownerRef = new java.lang.ref.WeakReference<>(this);
             if (prev != id) {
                 ARBITER.claim(id, kind);
-                invalidateChanged(prev, id);
+                validatedOwnerId = -1;
+                invalidateChanged(prevD, prev, prevKind,
+                        this, id, kind);
             }
         }
 
@@ -260,33 +304,55 @@ final class Ui {
          *  every highlight on the new screen (both lists).
          *  Drop a stale owner to the still-focused fallback. */
         private static void validateOwner(boolean repaint) {
-            if (ARBITER.owner() < 0) return;
+            int owner = ARBITER.owner();
+            if (owner < 0) return;
+            // Fast path: same owner verified within the last
+            // frame-ish. draw() calls this per row; the
+            // isShown() parent walk per row was the cost, and
+            // a stale owner is still dropped <=16ms later.
+            long nowMs = android.os.SystemClock.uptimeMillis();
+            if (owner == validatedOwnerId
+                    && nowMs - validatedAtMs < 16)
+                return;
             HighlightDrawable o = ownerRef == null
                     ? null : ownerRef.get();
             View h = o == null ? null : o.host();
-            if (o != null && o.id == ARBITER.owner()
+            if (o != null && o.id == owner
                     && o.activeClaim && h != null
-                    && h.isAttachedToWindow() && h.isShown())
+                    && h.isAttachedToWindow() && h.isShown()) {
+                validatedOwnerId = owner;
+                validatedAtMs = nowMs;
                 return;
-            int stale = ARBITER.owner();
+            }
+            int staleKind = ARBITER.ownerKind();
             HighlightDrawable fb = fallbackDrawable(o);
             ARBITER.clearStale(fb == null ? -1 : fb.id,
                     fb == null ? -1 : fb.kind);
             ownerRef = fb == null ? null
                     : new java.lang.ref.WeakReference<>(fb);
+            validatedOwnerId = -1;
             if (repaint)
-                invalidateChanged(stale,
-                        fb == null ? -1 : fb.id);
+                invalidateChanged(
+                        o != null && o.id == owner ? o : null,
+                        owner, staleKind,
+                        fb, fb == null ? -1 : fb.id,
+                        fb == null ? -1 : fb.kind);
         }
 
         private static HighlightDrawable fallbackDrawable(
                 HighlightDrawable exclude) {
             HighlightDrawable best = null;
             long bestSeq = -1;
-            synchronized (LIVE) {
-                for (HighlightDrawable d : LIVE) {
+            // Only focused views can fall back: scan that small
+            // set, not every drawable ever created (LIVE).
+            synchronized (FOCUSED) {
+                java.util.Iterator<HighlightDrawable> it =
+                        FOCUSED.iterator();
+                while (it.hasNext()) {
+                    HighlightDrawable d = it.next();
                     View h = d.host();
-                    if (d != exclude && d.focused && h != null
+                    if (h == null) { it.remove(); continue; }
+                    if (d != exclude && d.focused
                             && h.isAttachedToWindow() && h.isShown()
                             && d.claimSeq > bestSeq) {
                         bestSeq = d.claimSeq; best = d;
@@ -296,13 +362,56 @@ final class Ui {
             return best;
         }
 
-        /** Repaint only what can change: old/new owner + selected
-         *  fills (suppression toggles). Never every row (scroll). */
-        private static void invalidateChanged(int prev, int now) {
+        // May a NON-owner selected fill of this class paint
+        // under an owner of the given id/kind? Mirrors
+        // HighlightLogic.selectionMayPaint for id != owner:
+        // pill yields only to another pill; plain row/field
+        // paints only when nobody owns; CAT/DIALOG always
+        // paint, so they never need a suppression repaint.
+        private static boolean pillFillPaints(int ownerId,
+                int ownerKind) {
+            return ownerId < 0 || ownerKind != PILL;
+        }
+        private static boolean rowFillPaints(int ownerId) {
+            return ownerId < 0;
+        }
+
+        /** Repaint only what can actually change paint: the
+         *  old/new owner, plus selected fills whose
+         *  suppression toggled. A row->row focus move (the
+         *  common D-pad step) repaints exactly two drawables;
+         *  the selected tab / applied category keep their
+         *  paint and are not invalidated. Never every row. */
+        private static void invalidateChanged(
+                HighlightDrawable prevD, int prevId, int prevKind,
+                HighlightDrawable nowD, int nowId, int nowKind) {
+            if (prevD != null && prevD != nowD) {
+                prevD.syncText();
+                prevD.invalidateSelf();
+            }
+            if (nowD != null) {
+                nowD.syncText();
+                nowD.invalidateSelf();
+            }
+            boolean pillToggle = pillFillPaints(prevId, prevKind)
+                    != pillFillPaints(nowId, nowKind);
+            boolean rowToggle = rowFillPaints(prevId)
+                    != rowFillPaints(nowId);
+            if (!pillToggle && !rowToggle) return;
             java.util.List<HighlightDrawable> copy;
-            synchronized (LIVE) { copy = new java.util.ArrayList<>(LIVE); }
+            synchronized (SELECTED) {
+                copy = new java.util.ArrayList<>(SELECTED);
+            }
             for (HighlightDrawable d : copy) {
-                if (d.id == prev || d.id == now || d.isSelected()) {
+                if (d == prevD || d == nowD) continue;
+                if (!d.isSelected()) {
+                    track(SELECTED, d, false); // stale entry
+                    continue;
+                }
+                boolean repaint = d.kind == PILL ? pillToggle
+                        : d.kind == CAT || d.kind == DIALOG
+                                ? false : rowToggle;
+                if (repaint) {
                     d.syncText();
                     d.invalidateSelf();
                 }
@@ -320,7 +429,9 @@ final class Ui {
                     fb == null ? -1 : fb.kind);
             ownerRef = fb == null ? null
                     : new java.lang.ref.WeakReference<>(fb);
-            invalidateChanged(id, fallback);
+            validatedOwnerId = -1;
+            invalidateChanged(this, id, kind,
+                    fb, fallback, fb == null ? -1 : fb.kind);
         }
 
 
@@ -349,6 +460,8 @@ final class Ui {
                 }
             }
             focused = f;
+            track(FOCUSED, this, focused);
+            track(SELECTED, this, isSelected());
             // CAT: list selection = applied category, fill
             // only, never the navigation outline owner.
             boolean claims = f || pressed
@@ -388,7 +501,10 @@ final class Ui {
             // Pure paint: no claim, no setTextColor, no invalidate
             // here. Mutating during draw repainted tabs with old +
             // new text/weight overlaid (ghost double text).
-            validateOwner(false); // stale owner never suppresses
+            // Fast path: if I am the active owner and I am being
+            // drawn, the owner is by construction live/shown.
+            if (!(activeClaim && ARBITER.owner() == id))
+                validateOwner(false); // stale owner never suppresses
             boolean mine = ARBITER.isHighlighted(id);
             boolean sel = isSelected();
             boolean selPaints = sel
@@ -416,8 +532,8 @@ final class Ui {
                 fill = SURF3;
             android.graphics.Rect b = getBounds();
             float inset = stroke == 0 ? 0 : strokePx / 2f;
-            android.graphics.RectF r = new android.graphics.RectF(
-                    b.left + inset, b.top + inset,
+            android.graphics.RectF r = rect;
+            r.set(b.left + inset, b.top + inset,
                     b.right - inset, b.bottom - inset);
             if (fill != Color.TRANSPARENT) {
                 paint.setStyle(android.graphics.Paint.Style.FILL);
@@ -429,8 +545,8 @@ final class Ui {
                 // Dark inner edge: accent outline stays readable
                 // over white logos / bright posters (other app).
                 float in2 = inset + strokePx;
-                android.graphics.RectF r2 = new android.graphics.RectF(
-                        b.left + in2, b.top + in2,
+                android.graphics.RectF r2 = rectInner;
+                r2.set(b.left + in2, b.top + in2,
                         b.right - in2, b.bottom - in2);
                 paint.setStyle(android.graphics.Paint.Style.STROKE);
                 paint.setStrokeWidth(Math.max(1f, strokePx / 2f));

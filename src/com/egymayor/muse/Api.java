@@ -43,9 +43,56 @@ final class Api {
 
     Api(Account acct) { this.acct = acct; }
 
+    // Encoded credential prefixes cached per account fields: a
+    // press builds ~301 sibling URLs, and URLEncoder.encode ran
+    // twice per sibling on the click path. Keyed on the exact
+    // server/user/pass, so an edited account can never reuse a
+    // stale prefix; bounded (accounts are few) and never logged.
+    // Value: {live, movie, series, api, timeshift} prefixes,
+    // where the stream id / action is appended.
+    private static final java.util.Map<String, String[]> PREFIX_CACHE =
+            new java.util.LinkedHashMap<String, String[]>(16, 0.75f, true) {
+                @Override protected boolean removeEldestEntry(
+                        java.util.Map.Entry<String, String[]> e) {
+                    return size() > 8;
+                }
+            };
+
+    private String[] prefixes() throws Exception {
+        // Null fields keep the old failure (base()/enc() throw,
+        // streamUrl returns "") and never alias a "null" string
+        // account in the cache key.
+        if (acct.server == null || acct.user == null
+                || acct.pass == null) {
+            String base = acct.base();
+            String cred = enc(acct.user) + "/" + enc(acct.pass) + "/";
+            return new String[]{base + "/live/" + cred,
+                    base + "/movie/" + cred,
+                    base + "/series/" + cred,
+                    base + "/player_api.php?username=" + enc(acct.user)
+                            + "&password=" + enc(acct.pass),
+                    base + "/timeshift/" + cred};
+        }
+        String key = acct.server + "\0" + acct.user + "\0" + acct.pass;
+        synchronized (PREFIX_CACHE) {
+            String[] hit = PREFIX_CACHE.get(key);
+            if (hit != null) return hit;
+            String base = acct.base();
+            String cred = enc(acct.user) + "/" + enc(acct.pass) + "/";
+            String[] built = {
+                    base + "/live/" + cred,
+                    base + "/movie/" + cred,
+                    base + "/series/" + cred,
+                    base + "/player_api.php?username=" + enc(acct.user)
+                            + "&password=" + enc(acct.pass),
+                    base + "/timeshift/" + cred};
+            PREFIX_CACHE.put(key, built);
+            return built;
+        }
+    }
+
     private String apiUrl(String action) throws Exception {
-        return acct.base() + "/player_api.php?username=" + enc(acct.user)
-                + "&password=" + enc(acct.pass)
+        return prefixes()[3]
                 + (action == null ? "" : "&action=" + action);
     }
 
@@ -58,9 +105,9 @@ final class Api {
         String ext = it.ext == null || it.ext.length() == 0 ? "ts" : it.ext;
         try {
             switch (it.kind) {
-                case 0: return acct.base() + "/live/" + enc(acct.user) + "/" + enc(acct.pass) + "/" + it.id + ".m3u8";
-                case 1: return acct.base() + "/movie/" + enc(acct.user) + "/" + enc(acct.pass) + "/" + it.id + "." + ext;
-                default: return acct.base() + "/series/" + enc(acct.user) + "/" + enc(acct.pass) + "/" + it.id + "." + ext;
+                case 0: return prefixes()[0] + it.id + ".m3u8";
+                case 1: return prefixes()[1] + it.id + "." + ext;
+                default: return prefixes()[2] + it.id + "." + ext;
             }
         } catch (Exception e) { return ""; }
     }
@@ -939,8 +986,8 @@ final class Api {
         try {
             String start = new SimpleDateFormat("yyyy-MM-dd:HH-mm", Locale.US)
                     .format(new Date(startMs));
-            return acct.base() + "/timeshift/" + enc(acct.user) + "/" + enc(acct.pass)
-                    + "/" + durationMin + "/" + start + "/" + it.id + ".ts";
+            return prefixes()[4] + durationMin + "/" + start
+                    + "/" + it.id + ".ts";
         } catch (Exception e) { return ""; }
     }
 

@@ -142,6 +142,18 @@ public class MainActivity extends Activity {
             };
     private final java.util.Map<String, Long> catsTotalCache =
             new java.util.HashMap<>();
+    // Press-path category labels, cached across presses (was:
+    // rebuilt by walking every catsCache list on EVERY play
+    // press). Invalidated at every catsCache write/clear/get
+    // (get changes access-order, which decides which duplicate
+    // id wins) and when the shown category rows change.
+    private java.util.Map<String, String> catLabelCache;
+    private void invalidateCatLabels() { catLabelCache = null; }
+    // Which (ids|tab|allMode) allCats/catTotal currently hold:
+    // proves a known total belongs to this tab/scope before
+    // loadFirstPage trusts it instead of a COUNT scan.
+    private String catsLoadedKey;
+    private String catTotalKey; // same proof for catTotal alone
     // User queries (category/tab/search/sort clicks) must never queue
     // behind background-refresh work (v0.9.9 category/live-press fix):
     // items run on a priority pool (user=0 jumps background=1, stale
@@ -461,6 +473,7 @@ public class MainActivity extends Activity {
                             Learn.resetDead(store);
                             if (w == 0) {
                                 episodeCache.clear();
+                                seriesProgressCache.clear();
                                 new Thread(() -> {
                                     for (Account a : store.accounts())
                                         db.deleteAccount(a.id);
@@ -499,7 +512,9 @@ public class MainActivity extends Activity {
         Posters.trimMemory(action == CacheLogic.TRIM_ALL);
         if (action == CacheLogic.TRIM_ALL) {
             episodeCache.clear();
+            seriesProgressCache.clear();
             catsCache.clear(); catsTotalCache.clear();
+            invalidateCatLabels();
             stopPreview(true); // memory pressure: free decoder too
         }
     }
@@ -508,7 +523,9 @@ public class MainActivity extends Activity {
         super.onLowMemory();
         Posters.trimMemory(true);
         episodeCache.clear();
+        seriesProgressCache.clear();
         catsCache.clear(); catsTotalCache.clear();
+        invalidateCatLabels();
     }
 
     // ---------- Back navigation ----------
@@ -2917,7 +2934,7 @@ public class MainActivity extends Activity {
         setItemsLoading(false, null); // Opening badge never stays
         BugReport.setListener(bugListener);
         Posters.setPaused(false);
-        seriesProgressCache.clear();
+        evictStaleSeriesProgress();
         if (screen == SCR_HOME) {
             // Favourite/resume/continue may have changed in player.
             // Only the visible surface rebinds (external report:
@@ -4775,6 +4792,7 @@ public class MainActivity extends Activity {
         Ui.dialog(this).setTitle(c.name)
                 .setItems(new String[]{"Hide this category"}, (d, w) -> {
                     store.setCatHidden(c.id, true); catsCache.clear();
+                    invalidateCatLabels();
                     if (c.id.equals(selCat)) {
                         selCat = null; selSpecial = 0; catStateSeq++;
                     }
@@ -4998,6 +5016,7 @@ public class MainActivity extends Activity {
         acctNames.clear();
         catsCache.clear();
         catsTotalCache.clear();
+        invalidateCatLabels();
         if (screen == SCR_HOME) {
             preserveNextBind = true;
             restoreOffset = baseOffset;
@@ -5381,6 +5400,17 @@ public class MainActivity extends Activity {
     // update (that was the empty-list-on-account-switch bug).
     private volatile int uiGen;
     private boolean preserveNextBind; // background publish: keep scroll
+    // Exact total for the query buildQuery just built, when it
+    // is provably known (All total / category counts); -1 =
+    // loadFirstPage must COUNT. Captured+cleared there, like
+    // pendingSearchSig.
+    private long pendingKnownTotal = -1;
+    // Signatures of the last bound items page / category rows:
+    // a background publish whose page is identical (ids, order,
+    // displayed fields, fav/watched/resume/dead state) skips
+    // the rebind entirely instead of rebinding every >=350ms.
+    private long[] lastItemsSig;
+    private long[] lastCatsSig;
     private static final long REFRESH_TTL_MS = CacheLogic.ttlForKind(0);
 
     /** Old account scope must not label the new one:
@@ -5427,6 +5457,8 @@ public class MainActivity extends Activity {
         allCats = new ArrayList<>();
         shownCats = new ArrayList<>();
         catTotal = 0;
+        catsLoadedKey = null;
+        catTotalKey = null;
         applyCatFilter();
     }
 
@@ -6403,6 +6435,8 @@ public class MainActivity extends Activity {
             // No IPTV account: Favourites/Continue/All rows only.
             allCats = new ArrayList<>();
             catTotal = 0;
+            catsLoadedKey = null;
+            catTotalKey = null;
             cachedFavCount = favCountFor(tab);
             cachedContCount = continueCountFor(tab);
             applyCatFilter();
@@ -6416,10 +6450,14 @@ public class MainActivity extends Activity {
         // Cached categories show INSTANTLY (tab/account switch);
         // the background query below then updates them in place.
         List<Cat> cached = catsCache.get(cacheKey);
+        // get() reorders the access-order cache, which decides
+        // which duplicate category id wins in catLabelMap().
+        invalidateCatLabels();
         if (cached != null && !cached.isEmpty()) {
             allCats = new ArrayList<>(cached);
             Long ct = catsTotalCache.get(cacheKey);
-            if (ct != null) catTotal = ct;
+            if (ct != null) { catTotal = ct; catTotalKey = cacheKey; }
+            catsLoadedKey = cacheKey;
             applyCatFilter();
         }
         final long catT0 = System.currentTimeMillis();
@@ -6484,6 +6522,9 @@ public class MainActivity extends Activity {
                 allCats = result;
                 catsCache.put(cacheKey, new ArrayList<>(result));
                 catsTotalCache.put(cacheKey, total);
+                catsLoadedKey = cacheKey;
+                catTotalKey = cacheKey;
+                invalidateCatLabels();
                 applyCatFilter();
             });
         });
@@ -6503,6 +6544,16 @@ public class MainActivity extends Activity {
                 if (c.norm.contains(nq)) shownCats.add(c);
             }
         }
+        long[] catsSig = catsSig(q);
+        if (!restoreCatsPending && catList != null
+                && catAdapterInst != null
+                && catList.getAdapter() == catAdapterInst
+                && sigEquals(catsSig, lastCatsSig)) {
+            // Publish with identical category rows/selection:
+            // no rebind, scroll/selection/press untouched.
+            return;
+        }
+        invalidateCatLabels(); // shownCats content changed
         if (catList != null) {
             int first = restoreCatsPending ? savedCatFirst
                     : catList.getFirstVisiblePosition();
@@ -6523,8 +6574,11 @@ public class MainActivity extends Activity {
             else sel = 2; // All
             boolean restore = restoreCatsPending;
             restoreCatsPending = false;
-            ArrayAdapter<Cat> adapter = catAdapter(); // notifies if stable
-            if (catList.getAdapter() != adapter) catList.setAdapter(adapter);
+            ArrayAdapter<Cat> adapter = catAdapter();
+            if (catList.getAdapter() != adapter)
+                catList.setAdapter(adapter); // setAdapter rebinds
+            else notifyCatsPreserving(); // exactly one notify
+            lastCatsSig = catsSig;
             int count = shownCats.size() + 3;
             if (count > 0 && sel >= 0) {
                 sel = Math.min(sel, count - 1);
@@ -6583,7 +6637,10 @@ public class MainActivity extends Activity {
      */
     private Db.Query buildQuery(String searchQ) {
         Db.Query q = new Db.Query();
+        pendingKnownTotal = -1; // only proven cases below set it
         boolean searching = searchQ != null && !searchQ.isEmpty();
+        boolean catBranch = false;
+        List<String> branchRawCats = null;
         List<String> ids = searching && searchAllAccounts
                 ? allIds() : targetIds();
         if (ids.isEmpty()) {
@@ -6616,6 +6673,7 @@ public class MainActivity extends Activity {
                 && !store.hiddenCats().contains(selCat)
                 && ids.contains(selCat.substring(0, selCat.indexOf('|')))) {
             int bar = selCat.indexOf('|');
+            catBranch = true;
             // Parent category includes its sub-categories.
             List<String> catIds = new ArrayList<>();
             catIds.add(selCat.substring(bar + 1));
@@ -6624,6 +6682,7 @@ public class MainActivity extends Activity {
                     int b2 = c.id.indexOf('|');
                     if (b2 > 0) catIds.add(c.id.substring(b2 + 1));
                 }
+            branchRawCats = catIds;
             w.append(" AND acctId=? AND cat IN (")
                     .append(Db.marks(catIds.size())).append(")");
             args.add(selCat.substring(0, bar));
@@ -6634,7 +6693,62 @@ public class MainActivity extends Activity {
         } else {
             excludeHidden(w, args, null);
         }
-        if (store.settingBool("dedupe_titles", false)) {
+        boolean dedupe = store.settingBool("dedupe_titles", false);
+        if (!searching && selSpecial == 0 && !dedupe) {
+            // Exact known total, so loadFirstPage can skip the
+            // COUNT rescan after a full page. Search/dedupe and
+            // any hidden category that can remove rows from
+            // this query keep the COUNT (known total would be
+            // wrong there). catsLoadedKey/catTotalKey prove the
+            // counts belong to this tab + account scope.
+            String scopeKey = SearchIndex.join(",", ids)
+                    + "|" + tab + "|" + allMode;
+            java.util.Set<String> hidden = store.hiddenCats();
+            if (selCat == null && hidden.isEmpty()
+                    && scopeKey.equals(catTotalKey)) {
+                pendingKnownTotal = catTotal; // All
+            } else if (catBranch && branchRawCats != null
+                    && scopeKey.equals(catsLoadedKey)) {
+                String selAcct = selCat.substring(
+                        0, selCat.indexOf('|'));
+                boolean hiddenAffects = false;
+                for (String h : hidden) {
+                    if (h == null) continue;
+                    int hb = h.indexOf('|');
+                    if (hb > 0 && selAcct.equals(h.substring(0, hb))
+                            && branchRawCats.contains(
+                                    h.substring(hb + 1)))
+                        hiddenAffects = true;
+                }
+                if (!hiddenAffects) {
+                    // Cat.count is the import tally for exactly
+                    // (account, kind, cat): sum the selected
+                    // category + its sub-categories, once per
+                    // id. Duplicate rows with disagreeing
+                    // counts, or the selected category missing
+                    // from allCats, keep the COUNT.
+                    java.util.Map<String, Integer> counts =
+                            new java.util.HashMap<>();
+                    boolean exact = true;
+                    for (Cat c : allCats) {
+                        if (c.id == null || !c.id.startsWith(
+                                selAcct + "|")) continue;
+                        if (!selCat.equals(c.id)
+                                && !selCat.equals(c.parent))
+                            continue;
+                        Integer prev = counts.put(c.id, c.count);
+                        if (prev != null && prev != c.count)
+                            exact = false;
+                    }
+                    if (exact && counts.containsKey(selCat)) {
+                        long sum = 0;
+                        for (int n : counts.values()) sum += n;
+                        pendingKnownTotal = sum;
+                    }
+                }
+            }
+        }
+        if (dedupe) {
             // Query-level dedupe (Db.Query is where/args/order only):
             // keep the first-stored row per normalised title. Counts
             // and paging stay exact because count() uses the same
@@ -6745,6 +6859,8 @@ public class MainActivity extends Activity {
         final String cacheSig = pendingSearchSig;
         final List<String> cacheTokens = pendingSearchTokens;
         pendingSearchSig = null; pendingSearchTokens = null;
+        final long knownTotal = pendingKnownTotal;
+        pendingKnownTotal = -1;
         setItemsLoading(true, loadingLabel);
         // Background publish (preserve) = low priority; every user
         // action (category/tab/search/sort/account) jumps the queue.
@@ -6767,7 +6883,6 @@ public class MainActivity extends Activity {
                 if (pendingUserItemsToken == token)
                     pendingUserItemsToken = 0;
                 if (token != itemsToken || screen != SCR_HOME) return;
-                shown.clear(); shown.addAll(result);
                 // Provisional total: a full page means there may be
                 // more; the count below makes it exact.
                 totalShown = base + result.size()
@@ -6776,6 +6891,16 @@ public class MainActivity extends Activity {
                 totalShownExact = result.size() < PAGE;
                 refreshStatusLine(null, progressSummary());
                 baseOffset = base;
+                if (preserve && !restore
+                        && publishPageUnchanged(result, base)) {
+                    // Identical page already on screen: keep the
+                    // existing shown objects/scroll/selection and
+                    // skip the rebind (publish storm). Totals
+                    // still update below.
+                    setItemsLoading(false, null);
+                    return;
+                }
+                shown.clear(); shown.addAll(result);
                 bindItems(preserve, restore);
             });
             if (token != itemsToken) return; // stale: skip COUNT scan
@@ -6804,7 +6929,13 @@ public class MainActivity extends Activity {
                 });
                 return;
             }
-            long total = db.count(q, signal);
+            // Known exact total (All/category counts, proven in
+            // buildQuery) skips the COUNT rescan of the whole
+            // partition. A known total below the page just read
+            // is provably stale (refresh landed mid-query):
+            // COUNT then, never show/paginate from a wrong total.
+            long total = knownTotal >= base + result.size()
+                    ? knownTotal : db.count(q, signal);
             BugReport.timing(preserve ? "list refresh" : "list load",
                     System.currentTimeMillis() - loadT0, total);
             ui.post(() -> {
@@ -6844,7 +6975,13 @@ public class MainActivity extends Activity {
         final Item lastShown = shown.isEmpty() ? null
                 : shown.get(shown.size() - 1);
         final long pageT0 = System.currentTimeMillis();
-        new Thread(() -> {
+        // Existing priority pool, not a new Thread per page:
+        // paging is user scroll (prio 0, jumps publish), and a
+        // superseded page skips its DB work entirely. The
+        // loadingPage flag is owned by loadingPageToken: a
+        // stale task must not clear the new query's flag.
+        submitItems(0, () -> {
+            if (token != itemsToken) return;
             List<Item> page;
             try {
                 page = db.pageAfter(q, lastShown, PAGE);
@@ -6890,7 +7027,7 @@ public class MainActivity extends Activity {
                         >= shown.size() - 100)
                     loadNextPage();
             });
-        }, "page-next").start();
+        });
     }
 
     private void loadPrevPage() {
@@ -6900,7 +7037,8 @@ public class MainActivity extends Activity {
         loadingPageToken = token;
         final Db.Query q = query;
         final int offset = Math.max(0, baseOffset - PAGE);
-        new Thread(() -> {
+        submitItems(0, () -> {
+            if (token != itemsToken) return;
             List<Item> page;
             try { page = db.page(q, offset, baseOffset - offset); }
             catch (Exception e) { page = null; }
@@ -6924,7 +7062,7 @@ public class MainActivity extends Activity {
                 notifyItems(ScrollLogic.firstAfterPrepend(first, added),
                         top);
             });
-        }, "page-prev").start();
+        });
     }
 
     private int pendingNotifyFirst = -1;
@@ -7043,9 +7181,14 @@ public class MainActivity extends Activity {
                 if (pendingUserItemsToken == token)
                     pendingUserItemsToken = 0;
                 if (token != itemsToken || screen != SCR_HOME) return;
-                shown.clear(); shown.addAll(result);
                 totalShown = result.size(); totalShownExact = true;
                 totalShownTab = tab; baseOffset = 0;
+                if (preserve && !restore
+                        && publishPageUnchanged(result, 0)) {
+                    setItemsLoading(false, null);
+                    return;
+                }
+                shown.clear(); shown.addAll(result);
                 bindItems(preserve, restore);
             });
         }, "keys").start();
@@ -7094,10 +7237,15 @@ public class MainActivity extends Activity {
                     if (pendingUserItemsToken == token)
                         pendingUserItemsToken = 0;
                     if (token != itemsToken || screen != SCR_HOME) return;
-                    shown.clear(); shown.addAll(result);
                     totalShown = result.size(); totalShownExact = true;
                 totalShownTab = tab; baseOffset = 0;
-                    bindItems(preserve, false);
+                    if (preserve
+                            && publishPageUnchanged(result, 0)) {
+                        setItemsLoading(false, null);
+                    } else {
+                        shown.clear(); shown.addAll(result);
+                        bindItems(preserve, false);
+                    }
                     status.setText(result.size()
                             + " result(s) for “" + q + "”");
                 });
@@ -7193,6 +7341,104 @@ public class MainActivity extends Activity {
         Cat current; int appliedSelected = -1; float appliedScale = -1;
     }
 
+    // ---- Publish rebind signatures (128-bit mix) ----
+    // A background publish re-queries the same page every
+    // >=350ms during a refresh; rebinding identical rows is
+    // the flicker/scroll/press risk and pure main-thread cost.
+    // The signature covers everything a row paints or a press
+    // plays (url included), plus fav/watched/resume/dead/
+    // engine/history state, so a real change always rebinds.
+    private static long mixSig(long h, long v) {
+        h ^= v + 0x9e3779b97f4a7c15L + (h << 6) + (h >>> 2);
+        h *= 0xff51afd7ed558ccdL;
+        return h ^ (h >>> 33);
+    }
+    private static long mixSig(long h, String v) {
+        return mixSig(h, v == null ? 0x51abL : v.hashCode());
+    }
+    private static boolean sigEquals(long[] a, long[] b) {
+        return a != null && b != null && a[0] == b[0] && a[1] == b[1];
+    }
+
+    private long[] catsSig(String q) {
+        long a = 0xcbf29ce484222325L, b = 0x84222325cbf29ce4L;
+        a = mixSig(a, tab); b = mixSig(b, selSpecial);
+        a = mixSig(a, selCat); b = mixSig(b, q);
+        a = mixSig(a, cachedFavCount); b = mixSig(b, cachedContCount);
+        a = mixSig(a, catTotal);
+        a = mixSig(a, Float.floatToIntBits(uiScale()));
+        b = mixSig(b, Ui.themeName);
+        a = mixSig(a, shownCats.size());
+        for (Cat c : shownCats) {
+            a = mixSig(a, c.id); b = mixSig(b, c.name);
+            a = mixSig(a, c.count); b = mixSig(b, c.parent);
+        }
+        return new long[]{a, b};
+    }
+
+    private long[] itemsSig(List<Item> list, int base) {
+        long a = 0xcbf29ce484222325L, b = 0x84222325cbf29ce4L;
+        a = mixSig(a, tab); b = mixSig(b, selSpecial);
+        a = mixSig(a, selCat);
+        a = mixSig(a, searchActive ? 1 : 0);
+        b = mixSig(b, searchAllAccounts ? 1 : 0);
+        a = mixSig(a, allMode ? 1 : 0);
+        b = mixSig(b, isGrid() ? 1 : 0);
+        a = mixSig(a, gridCols());
+        b = mixSig(b, Float.floatToIntBits(uiScale()));
+        a = mixSig(a, posterMode); b = mixSig(b, Ui.themeName);
+        a = mixSig(a, base); b = mixSig(b, list.size());
+        for (Item it : list) {
+            String key = it.key();
+            a = mixSig(a, key); b = mixSig(b, it.name);
+            a = mixSig(a, it.img); b = mixSig(b, it.cat);
+            a = mixSig(a, it.ext); b = mixSig(b, it.url);
+            a = mixSig(a, it.acctId); b = mixSig(b, accountName(it.acctId));
+            a = mixSig(a, it.kind); b = mixSig(b, it.archiveDays);
+            a = mixSig(a, Double.doubleToLongBits(it.rating));
+            b = mixSig(b, it.year); a = mixSig(a, it.seq);
+            a = mixSig(a, store.favs.contains(key) ? 1 : 0);
+            b = mixSig(b, store.watched.contains(key) ? 1 : 0);
+            if (it.kind == 0)
+                a = mixSig(a, Learn.isDead(store, key) ? 1 : 0);
+            b = mixSig(b, Learn.needsEngine(store, key));
+            if (it.kind == 1 || it.kind == 3) {
+                a = mixSig(a, store.resume(key));
+                b = mixSig(b, store.duration(key));
+            } else if (it.kind == 2) {
+                // Cached aggregate only: computing progress for
+                // all 200 series here would recreate the stall
+                // the cache exists to avoid. Absent = marker;
+                // after a bind caches the visible ones the next
+                // signature differs once, then is stable. A
+                // changed series is evicted on resume (below),
+                // so its marker/label change forces a rebind.
+                Progress pr = seriesProgressCache.get(key);
+                if (pr == null) { a = mixSig(a, -999); }
+                else {
+                    a = mixSig(a, pr.label);
+                    b = mixSig(b, pr.barPct);
+                    a = mixSig(a, pr.watchedCount);
+                    b = mixSig(b, pr.resume);
+                }
+            }
+            if (selSpecial == 2) {
+                Long at;
+                synchronized (histAtByKey) { at = histAtByKey.get(key); }
+                a = mixSig(a, at == null ? 0 : at);
+            }
+        }
+        return new long[]{a, b};
+    }
+
+    /** True when a preserve (publish) page is identical to the
+     *  page already bound: caller skips the rebind, keeping the
+     *  existing shown objects, scroll, selection and press. */
+    private boolean publishPageUnchanged(List<Item> result, int base) {
+        return lastItemsSig != null
+                && sigEquals(itemsSig(result, base), lastItemsSig);
+    }
+
     private void bindItems() { bindItems(false, false); }
 
     private void bindItems(boolean preserve, boolean restore) {
@@ -7249,8 +7495,10 @@ public class MainActivity extends Activity {
         if (previewSwitchBtn != null)
             previewSwitchBtn.setNextFocusLeftId(active.getId());
         ArrayAdapter<Item> adapter = grid ? gridAdapter() : itemAdapter();
-        if (active.getAdapter() != adapter) active.setAdapter(adapter);
-        // else: stable adapter already notified — no flicker/reset
+        if (active.getAdapter() != adapter)
+            active.setAdapter(adapter); // setAdapter rebinds
+        else notifyPreserving(active, adapter); // exactly once
+        lastItemsSig = itemsSig(shown, baseOffset);
         if (shown.isEmpty() && status != null)
             setTextIfChanged(status, "Nothing here yet. Try another category, clear search, "
                     + "or press Refresh. Long-press an item for favourite / "
@@ -7322,10 +7570,9 @@ public class MainActivity extends Activity {
 
     /** Poster grid for movies/series: poster + title, same paging data. */
     private ArrayAdapter<Item> gridAdapter() {
-        if (gridAdapterInst != null) {
-            notifyPreserving(itemGrid, gridAdapterInst);
-            return gridAdapterInst;
-        }
+        // Getter never notifies: bindItems notifies exactly once
+        // (was: notify here + bind = double full-visible rebind).
+        if (gridAdapterInst != null) return gridAdapterInst;
         gridAdapterInst = new ArrayAdapter<Item>(this, android.R.layout.simple_list_item_1, shown) {
             @Override public View getView(int pos, View convert, ViewGroup parent) {
                 GridHolder h;
@@ -7531,14 +7778,79 @@ public class MainActivity extends Activity {
     /** Resume/watched state for a poster/row mark. Series
      *  aggregate their linked episodes: continue episode wins,
      *  else watched count. Cached per series (bind is hot);
-     *  cleared on resume / link / continue-removal. */
+     *  evicted precisely on resume (only series whose episode
+     *  inputs changed), on link and on continue-removal. */
     private static final class Progress {
         long resume, dur; int watchedCount; boolean watched;
         String label = "", se = "";
         int barPct = -2; // -2 hide, -1 track only, 0-100 fill
+        java.util.Set<String> epKeys; // inputs this was built from
     }
     private final java.util.Map<String, Progress>
             seriesProgressCache = new java.util.HashMap<>();
+    // Snapshot of progress inputs at last resume: history
+    // key -> at|name|resume|duration, plus the watched set.
+    private java.util.Map<String, String> progressSnapHist;
+    private java.util.Set<String> progressSnapWatched;
+
+    /**
+     * Precise resume invalidation (was: clear ALL series
+     * progress every onResume, so the first Series bind after
+     * any return recomputed every visible series on the main
+     * thread). progressFor(kind 2) reads only: linked/cached
+     * episode keys (changed only in Main, which removes that
+     * series' entry; episodeCache clears also clear this
+     * cache), history at/name for those keys, watched, and
+     * resume/duration for those keys. While Main is paused
+     * only the player writes those, and it addHistory()s a
+     * key before setResume() on it, so any resume change
+     * surfaces as a history-key change here. Evict exactly
+     * the cached series whose episode keys intersect the
+     * changed keys; every other entry is still exact.
+     */
+    private void evictStaleSeriesProgress() {
+        java.util.Map<String, String> curHist =
+                new java.util.HashMap<>();
+        for (Store.Hist h : store.history())
+            curHist.put(h.key, h.at + "|" + h.name + "|"
+                    + store.resume(h.key) + "|"
+                    + store.duration(h.key));
+        java.util.Set<String> curWatched;
+        synchronized (store.watched) {
+            curWatched = new java.util.HashSet<>(store.watched);
+        }
+        if (progressSnapHist == null) {
+            seriesProgressCache.clear(); // no baseline yet
+        } else {
+            java.util.Set<String> changed = new java.util.HashSet<>();
+            for (java.util.Map.Entry<String, String> e
+                    : curHist.entrySet())
+                if (!e.getValue().equals(
+                        progressSnapHist.get(e.getKey())))
+                    changed.add(e.getKey());
+            for (String k : progressSnapHist.keySet())
+                if (!curHist.containsKey(k)) changed.add(k);
+            for (String k : curWatched)
+                if (!progressSnapWatched.contains(k)) changed.add(k);
+            for (String k : progressSnapWatched)
+                if (!curWatched.contains(k)) changed.add(k);
+            if (!changed.isEmpty()) {
+                java.util.Iterator<java.util.Map.Entry<String,
+                        Progress>> it =
+                        seriesProgressCache.entrySet().iterator();
+                while (it.hasNext()) {
+                    Progress pr = it.next().getValue();
+                    if (pr.epKeys == null) { it.remove(); continue; }
+                    for (String ek : pr.epKeys)
+                        if (changed.contains(ek)) {
+                            it.remove(); break;
+                        }
+                }
+            }
+        }
+        progressSnapHist = curHist;
+        progressSnapWatched = curWatched;
+    }
 
     private Progress progressFor(Item it, String key) {
         Progress pr = new Progress();
@@ -7596,6 +7908,7 @@ public class MainActivity extends Activity {
                 }
             }
             pr.watched = pr.watchedCount > 0 && pr.resume == 0;
+            pr.epKeys = epKeys;
             seriesProgressCache.put(key, pr);
         }
         if (pr.resume > 0) {
@@ -7769,10 +8082,10 @@ public class MainActivity extends Activity {
             none.count = 0;
             catRows.add(none);
         }
-        if (catAdapterInst != null) {
-            notifyCatsPreserving();
-            return catAdapterInst;
-        }
+        if (catAdapterInst != null) return catAdapterInst;
+        // Getter never notifies (was: notify here + setAdapter/
+        // notify in applyCatFilter = double full rebind). The
+        // bind path notifies exactly once.
         catAdapterInst = new ArrayAdapter<Cat>(this, android.R.layout.simple_list_item_1, catRows) {
             @Override public View getView(int pos, View convert, ViewGroup parent) {
                 CatHolder h;
@@ -7899,10 +8212,7 @@ public class MainActivity extends Activity {
 
     /** Item rows: poster thumb, title + meta, favourite star. Compact. */
     private ArrayAdapter<Item> itemAdapter() {
-        if (itemAdapterInst != null) {
-            notifyPreserving(itemList, itemAdapterInst);
-            return itemAdapterInst;
-        }
+        if (itemAdapterInst != null) return itemAdapterInst;
         itemAdapterInst = new ArrayAdapter<Item>(this, android.R.layout.simple_list_item_1, shown) {
             @Override public View getView(int pos, View convert, ViewGroup parent) {
                 ItemHolder h;
@@ -8870,10 +9180,17 @@ public class MainActivity extends Activity {
      *  scan walked every cached category list for each of ~300
      *  siblings on the click path — pure press-to-picture latency. */
     private java.util.Map<String, String> catLabelMap() {
+        // Cached across presses; invalidateCatLabels() runs at
+        // every catsCache write/clear/get and whenever the
+        // shown category rows change (applyCatFilter), so the
+        // map (incl. duplicate-id overwrite order) is exactly
+        // what a rebuild would produce.
+        if (catLabelCache != null) return catLabelCache;
         java.util.Map<String, String> map = new java.util.HashMap<>();
         for (List<Cat> list : catsCache.values())
             for (Cat c : list) map.put(c.id, c.name);
         for (Cat c : shownCats) map.put(c.id, c.name);
+        catLabelCache = map;
         return map;
     }
 
@@ -8886,6 +9203,13 @@ public class MainActivity extends Activity {
         return fallback;
     }
 
+    private static Api apiFor(java.util.Map<String, Api> cache,
+            Account a) {
+        Api api = cache.get(a.id);
+        if (api == null) { api = new Api(a); cache.put(a.id, api); }
+        return api;
+    }
+
     private void playInternal(Item it, List<Item> siblings) {
         // Fast click path: decrypt/parse accounts ONCE into a map.
         // accountFor() re-decrypts the whole account list on every
@@ -8893,6 +9217,7 @@ public class MainActivity extends Activity {
         // was pure click-to-player latency on every channel press.
         java.util.Map<String, Account> byId = new java.util.HashMap<>();
         for (Account a : store.accounts()) byId.put(a.id, a);
+        java.util.Map<String, Api> apiById = new java.util.HashMap<>();
         java.util.Map<String, String> catLabels = catLabelMap();
         String curLabel = currentSelectionLabel();
         String catFallback = curLabel == null || curLabel.isEmpty()
@@ -8905,7 +9230,7 @@ public class MainActivity extends Activity {
                 continue; // Xtream series container, not playable
             Account a = byId.containsKey(s.acctId) ? byId.get(s.acctId) : acct;
             String url = s.url != null && s.url.length() > 0 ? s.url
-                    : a == null ? "" : new Api(a).streamUrl(s);
+                    : a == null ? "" : apiFor(apiById, a).streamUrl(s);
             if (url == null || url.isEmpty()) continue;
             if (s.key().equals(it.key())) start = urls.size();
             urls.add(url); names.add(s.name); keys.add(s.key());
@@ -8921,7 +9246,7 @@ public class MainActivity extends Activity {
         if (start < 0) { // clicked item must always be playable
             Account a = byId.containsKey(it.acctId) ? byId.get(it.acctId) : acct;
             String url = it.url != null && it.url.length() > 0 ? it.url
-                    : a == null ? "" : new Api(a).streamUrl(it);
+                    : a == null ? "" : apiFor(apiById, a).streamUrl(it);
             if (url == null || url.isEmpty()) {
                 playError("No stream address for " + it.name
                         + " (account missing?)", null);
@@ -9012,6 +9337,7 @@ public class MainActivity extends Activity {
         expectPlayerReturn = it.kind == 0;
         try {
             startActivity(i);
+            overridePendingTransition(0, 0); // no launch animation
             // History write after launch: never block channel start.
             store.addHistory(it.key(), it.name, it.kind);
         }
@@ -9800,6 +10126,7 @@ public class MainActivity extends Activity {
                 (a, b) -> Long.compare(b.at, a.at));
         store.saveHistory(merged);
         store.mergeFavsWatched(newFavs, newWatched);
+        seriesProgressCache.clear(); // imported resume/watched
         // A combined old file may also carry accounts.
         String extra = "";
         if (root.optJSONArray("accounts") != null) {
@@ -10059,6 +10386,7 @@ public class MainActivity extends Activity {
                         case 16:
                             for (String hid : store.hiddenCats()) store.setCatHidden(hid, false);
                             catsCache.clear();
+                            invalidateCatLabels();
                             Toast.makeText(this, "All categories visible", Toast.LENGTH_SHORT).show();
                             settingsDialog(); break;
                         case 17:
@@ -10088,6 +10416,7 @@ public class MainActivity extends Activity {
                                     + "will be removed. This cannot be undone.",
                                     "Clear", () -> {
                                         store.clearHistory();
+                                        seriesProgressCache.clear();
                                         Toast.makeText(this,
                                                 "Watch history cleared",
                                                 Toast.LENGTH_SHORT).show();
@@ -10658,6 +10987,7 @@ public class MainActivity extends Activity {
                             return;
                         }
                         store.setResume(it.key(), 0, 0);
+                        seriesProgressCache.clear();
                         if (siblings != null) {
                             if (beforePlay != null) beforePlay.run();
                             play(it, siblings);
@@ -10854,6 +11184,7 @@ public class MainActivity extends Activity {
         if (af != null) i.putExtra("allowedFormats", af);
         stopPreview(true);
         startActivity(i);
+        overridePendingTransition(0, 0);
     }
 
     // ================= MP3Quran tab (v0.9.11) =================
@@ -12636,8 +12967,10 @@ public class MainActivity extends Activity {
         i.putExtra("kind", QuranLogic.KIND_SURAH);
         i.putExtra("quran", true);
         i.putExtra("acctId", "");
-        try { startActivity(i); }
-        catch (Exception e) {
+        try {
+            startActivity(i);
+            overridePendingTransition(0, 0);
+        } catch (Exception e) {
             Toast.makeText(this, "Could not open player",
                     Toast.LENGTH_LONG).show();
         }
@@ -12681,8 +13014,10 @@ public class MainActivity extends Activity {
         i.putExtra("kind", QuranLogic.KIND_RADIO);
         i.putExtra("quran", true);
         i.putExtra("acctId", "");
-        try { startActivity(i); }
-        catch (Exception e) {
+        try {
+            startActivity(i);
+            overridePendingTransition(0, 0);
+        } catch (Exception e) {
             Toast.makeText(this, "Could not open player",
                     Toast.LENGTH_LONG).show();
         }

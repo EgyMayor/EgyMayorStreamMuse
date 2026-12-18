@@ -11,7 +11,6 @@ import android.widget.ImageView;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.lang.ref.WeakReference;
@@ -144,6 +143,13 @@ final class Posters {
     }
     private static volatile long pausedAt;
     private static volatile String mode = "Idle";
+    /** Held strong: SharedPreferences keeps only a weak ref to
+     *  its listeners. Keeps the cached {@link #mode} in sync
+     *  with ANY writer of the setting (Store.setPosterMode,
+     *  settings import), so mode() never re-reads prefs on
+     *  the fetch/scroll hot path. */
+    private static android.content.SharedPreferences
+            .OnSharedPreferenceChangeListener modeListener;
     private static volatile Context appCtx;
     private static volatile File diskDir;
     private static final AtomicLong diskBytes = new AtomicLong(-1);
@@ -193,9 +199,24 @@ final class Posters {
         } catch (Exception ignored) { }
         paused = false; // a fresh screen must not inherit a stuck pause
         try {
-            String m = ctx.getSharedPreferences("muse", Context.MODE_PRIVATE)
-                    .getString("set_poster_mode", "Idle");
-            setMode(m);
+            android.content.SharedPreferences sp =
+                    ctx.getSharedPreferences("muse",
+                            Context.MODE_PRIVATE);
+            setMode(sp.getString("set_poster_mode", "Idle"));
+            if (modeListener == null) {
+                modeListener = (prefs, key) -> {
+                    // key == null means prefs were cleared.
+                    if (key == null
+                            || "set_poster_mode".equals(key)) {
+                        try {
+                            setMode(prefs.getString(
+                                    "set_poster_mode", "Idle"));
+                        } catch (Exception ignored) { }
+                    }
+                };
+                sp.registerOnSharedPreferenceChangeListener(
+                        modeListener);
+            }
         } catch (Exception ignored) { }
         if (diskDir != null) return;
         try {
@@ -209,12 +230,12 @@ final class Posters {
     }
 
     /**
-     * Live mode change; unknown values fall back to Idle. After init()
-     * the persisted poster_mode setting is the source of truth (mode()
-     * re-reads it), so callers should write the setting first —
-     * Store.setPosterMode does both. Switching away from Off is a
-     * user "try again" signal: forget cached failures and wake any
-     * parked resolves.
+     * Live mode change; unknown values fall back to Idle. The
+     * cached field is kept in sync by init()'s prefs listener
+     * (any writer of set_poster_mode, incl. settings import)
+     * and by Store.setPosterMode calling this directly.
+     * Switching away from Off is a user "try again" signal:
+     * forget cached failures and wake any parked resolves.
      */
     static void setMode(String m) {
         String next = "Off".equals(m) || "Always".equals(m) ? m : "Idle";
@@ -226,16 +247,16 @@ final class Posters {
         }
     }
 
-    static String mode() {
-        Context ctx = appCtx;
-        if (ctx != null) {
-            try {
-                String m = ctx.getSharedPreferences("muse", Context.MODE_PRIVATE)
-                        .getString("set_poster_mode", mode);
-                if (m != null && !m.equals(mode)) setMode(m);
-            } catch (Exception ignored) { }
-        }
-        return mode;
+    /** Cached mode: no prefs read (this is called per fetch
+     *  decision and per parked-resolve check). Invalidation is
+     *  the init() prefs listener + setMode() above. */
+    static String mode() { return mode; }
+
+    /** Stream is starting/playing and posters must yield CPU
+     *  and bandwidth to it. Always mode is the user's explicit
+     *  override and still wins, as in fetchAllowed(). */
+    private static boolean yieldToPlayback() {
+        return playbackPaused && !"Always".equals(mode);
     }
 
     /** Scroll state from MainActivity; resuming wakes parked resolves. */
@@ -353,40 +374,69 @@ final class Posters {
      */
     private static void resolve(String url, boolean prefetch) {
         Bitmap bmp = null;
-        boolean park = false;
+        boolean parkCandidate = false;
+        boolean fetched = false; // network/data bitmap: persist it
         try {
             bmp = readDisk(url);
             if (bmp == null && !failedRecently(url)) {
                 if (fetchAllowed()) {
                     Fetch f = fetch(url);
                     bmp = f.bmp;
-                    if (bmp != null) writeDisk(url, bmp);
-                    else markFailed(url, f.gone);
-                } else if (!prefetch && !"Off".equals(mode())) {
-                    park = true; // Idle + scrolling: retry when it stops
+                    fetched = bmp != null;
+                    if (f.deferred) {
+                        // Playback started mid-fetch: yield to
+                        // the stream, park (never markFailed),
+                        // wake on setPlaybackPaused(false) /
+                        // the pending recheck.
+                        parkCandidate = !"Off".equals(mode());
+                    } else if (bmp == null) {
+                        markFailed(url, f.gone);
+                    }
+                } else if (!"Off".equals(mode())) {
+                    // Idle + scrolling/playback: retry on wake.
+                    parkCandidate = true;
                 }
             }
         } catch (Throwable t) { // decode OOM etc: never poison IN_FLIGHT
             bmp = null;
+            fetched = false;
             markFailed(url, false);
         }
         List<WeakReference<ImageView>> waiters;
+        boolean park;
         synchronized (IN_FLIGHT) {
             waiters = IN_FLIGHT.remove(url);
-            if (park && waiters != null && !waiters.isEmpty())
-                PENDING.put(url, waiters);
+            // Park only with someone waiting: a pure prefetch
+            // drops its claim (later bind/prefetch re-queues),
+            // but a load() that joined a prefetch claim must
+            // not lose its waiter and blank until rebind.
+            park = parkCandidate && waiters != null
+                    && !waiters.isEmpty();
+            if (park) PENDING.put(url, waiters);
         }
         if (park) { schedulePendingCheck(700); return; }
         if (bmp == null) return;
+        // Deliver BEFORE the disk compress+write: memory cache
+        // and the waiting views first, persistence after, on
+        // this same pool thread. Compressing first delayed
+        // every poster by a JPEG/WEBP encode + file write.
         CACHE.put(url, bmp);
-        if (waiters == null || waiters.isEmpty()) return;
-        final Bitmap result = bmp;
-        UI.post(() -> {
-            for (WeakReference<ImageView> ref : waiters) {
-                ImageView v = ref.get();
-                if (v != null && url.equals(v.getTag())) show(v, result);
-            }
-        });
+        if (waiters != null && !waiters.isEmpty()) {
+            final Bitmap result = bmp;
+            UI.post(() -> {
+                for (WeakReference<ImageView> ref : waiters) {
+                    ImageView v = ref.get();
+                    if (v != null && url.equals(v.getTag()))
+                        show(v, result);
+                }
+            });
+        }
+        // Persist last, and not while a stream is starting:
+        // the poster is already in memory/UI, so skipping the
+        // disk copy under playback loses nothing visible (a
+        // later eviction simply refetches). No claim is held
+        // here, so this cannot block or duplicate a fetch.
+        if (fetched && !yieldToPlayback()) writeDisk(url, bmp);
     }
 
     /** Wake parked resolves once fetching is allowed again. */
@@ -503,8 +553,25 @@ final class Posters {
             if (f.delete()) addDiskBytes(0);
             return null;
         }
-        try (InputStream in = new FileInputStream(f)) {
-            Bitmap bmp = BitmapFactory.decodeStream(in);
+        try {
+            // Bounds first, then the same downsample as network
+            // decode: cache files written by older builds at
+            // the old 512 cap still decode fine (same file
+            // name/key, content sniffed), just right-sized in
+            // memory now instead of full-size ARGB. JPEG disk
+            // posters also get RGB_565 like network ones.
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(f.getAbsolutePath(), o);
+            Bitmap bmp = null;
+            if (o.outWidth > 0 && o.outHeight > 0) {
+                o.inJustDecodeBounds = false;
+                o.inSampleSize = sampleSize(o.outWidth, o.outHeight);
+                if ("image/jpeg".equals(o.outMimeType))
+                    o.inPreferredConfig = Bitmap.Config.RGB_565;
+                bmp = BitmapFactory.decodeFile(
+                        f.getAbsolutePath(), o);
+            }
             if (bmp == null) { // corrupt entry: drop it, refetch next time
                 long len = f.length();
                 if (f.delete()) addDiskBytes(-len);
@@ -599,17 +666,27 @@ final class Posters {
     private static final class Fetch {
         Bitmap bmp;
         boolean gone; // 404/410: retry much later than a timeout
+        /** Playback started mid-fetch: not a failure, park and
+         *  retry when the stream no longer needs the CPU. */
+        boolean deferred;
     }
 
     private static Fetch fetch(String url) {
         Fetch out = new Fetch();
         if (url.startsWith("data:")) {
+            if (yieldToPlayback()) { out.deferred = true; return out; }
             out.bmp = decodeDataUri(url);
             out.gone = out.bmp == null;
             return out;
         }
         String current = url;
         for (int hop = 0; hop <= 5; hop++) {
+            // Between redirect hops: don't start another
+            // download round-trip against a starting stream.
+            if (hop > 0 && yieldToPlayback()) {
+                out.deferred = true;
+                return out;
+            }
             HttpURLConnection c = null;
             boolean keepAlive = false;
             try {
@@ -665,6 +742,14 @@ final class Posters {
                     // Cap-exceeded (data == null) is not EOF.
                     keepAlive = data != null;
                     if (data == null || data.length == 0) return out;
+                    // Between download and decode: decoding now
+                    // would compete with stream start for CPU.
+                    // Park instead (bytes dropped, refetched on
+                    // wake; the poster is not lost or failed).
+                    if (yieldToPlayback()) {
+                        out.deferred = true;
+                        return out;
+                    }
                     out.bmp = decode(data);
                     return out;
                 }
@@ -705,23 +790,33 @@ final class Posters {
     }
 
     /**
-     * Downsampled decode, aspect preserved (power-of-two sample on
-     * both axes). Target roughly a grid cell: a 500x750 poster
-     * becomes 250x375, a wide logo/backdrop is capped by its long
-     * edge instead of being kept full-size.
+     * Power-of-two sample for a grid cell (poster frame is
+     * ~280x420px on a 1080p box at 4 columns, list thumb
+     * 22dp): keep both axes >=200 so a standard 500x750
+     * poster still decodes 250x375 and square art stays
+     * sharp, but cap the long edge toward ~320 (was 512):
+     * wide logos/backdrops no longer decode 2-4x cell size.
+     * Power-of-two granularity means the final long edge
+     * lands in [320,640) for very wide art; an exact 300px
+     * cap would need a post-decode scale (extra allocation
+     * + CPU per poster), not worth it.
      */
+    private static int sampleSize(int w, int h) {
+        int sample = 1;
+        while ((w / (sample * 2) >= 200 && h / (sample * 2) >= 200)
+                || Math.max(w, h) / (sample * 2) >= 320)
+            sample *= 2;
+        return sample;
+    }
+
+    /** Downsampled decode, aspect preserved. */
     private static Bitmap decode(byte[] data) {
         BitmapFactory.Options o = new BitmapFactory.Options();
         o.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(data, 0, data.length, o);
         if (o.outWidth <= 0 || o.outHeight <= 0) return null;
-        int sample = 1;
-        while ((o.outWidth / (sample * 2) >= 200
-                    && o.outHeight / (sample * 2) >= 200)
-                || Math.max(o.outWidth, o.outHeight) / (sample * 2) >= 512)
-            sample *= 2;
         o.inJustDecodeBounds = false;
-        o.inSampleSize = sample;
+        o.inSampleSize = sampleSize(o.outWidth, o.outHeight);
         // Opaque posters (JPEG) in RGB_565: half the memory,
         // effectively doubles the cache. Alpha logos stay ARGB.
         if ("image/jpeg".equals(o.outMimeType))
