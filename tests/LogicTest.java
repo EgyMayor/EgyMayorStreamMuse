@@ -1348,6 +1348,26 @@ public final class LogicTest {
                         96, 96).equals("byte limit")
                 && StartLogic.bufferStateLabel(20000, 100000,
                         50, 96).equals("filling"));
+        check("zap waiting/connect/ready/picture/total",
+                StartLogic.zapLabel(180, 400, 1200, 1400,
+                        9000, false).equals(
+                        "Zap waiting 0.2s \u00b7 connect 0.4s"
+                        + " \u00b7 ready 1.2s \u00b7 picture 1.4s"
+                        + " \u00b7 total 1.4s"));
+        check("zap unknown connect never faked, still waiting",
+                StartLogic.zapLabel(0, -1, -1, -1, 2300, false)
+                        .equals("Zap waiting 0.0s"
+                        + " \u00b7 connect \u2014 \u00b7 ready \u2014"
+                        + " \u00b7 picture \u2014"
+                        + " \u00b7 total 2.3s so far"));
+        check("zap audio-only total is ready, no picture",
+                StartLogic.zapLabel(10, 300, 900, -1, 5000, true)
+                        .equals("Zap waiting 0.0s"
+                        + " \u00b7 connect 0.3s \u00b7 ready 0.9s"
+                        + " \u00b7 total 0.9s"));
+        check("zap carried unknown total is dash",
+                StartLogic.zapLabel(-1, -1, -1, -1, -1, false)
+                        .endsWith("total \u2014"));
         check("headroom format + unknown",
                 StartLogic.formatHeadroom(20000000, 8000000).equals("2.5x")
                 && StartLogic.formatHeadroom(0, 8000000).equals("\u2014")

@@ -143,6 +143,16 @@ public class PlayerActivity extends Activity {
     private int preMuteVol = -1;
     private int attemptsThisItem;
     private long readyMs = -1, firstFrameMs = -1;
+    // Zap timings (Info/Error log, Ahmed screenshot line):
+    // anchor = item open / manual restart / preview press
+    // (carried), waiting = anchor to first stream request,
+    // connect = request to first bytes (Media3 sniff only).
+    // readyMs/firstFrameMs are anchor-relative and include
+    // retries/backoff. Playback never reads these.
+    private long zapOpenAtNano, zapPrepareAtNano;
+    private long zapWaitingMs = -1, zapConnectMs = -1;
+    private boolean zapTotalUnknown; // carried ready, no timing
+    private boolean zapAnchorArmed; // onCreate anchor, first open
     private Store store;
     // Server-reported output formats per account (see
     // MainActivity.allowedFormats): both engines filter
@@ -294,6 +304,8 @@ public class PlayerActivity extends Activity {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        zapOpenAtNano = System.nanoTime(); // waiting incl. create
+        zapAnchorArmed = true;
         getWindow().setWindowAnimations(0);
         overridePendingTransition(0, 0);
         // Throwable, not Exception: an Error (API mismatch /
@@ -380,6 +392,7 @@ public class PlayerActivity extends Activity {
             boolean carriedMpPrepared = Learn.carryMpPrepared();
             boolean carriedMpLive = Learn.carryMpLive();
             boolean carriedRendered = Learn.carryRendered();
+            long[] carriedZap = Learn.carryZap();
             ExoPlayer carried = carryKey != null && carryKey.equals(keys.get(idx))
                     ? Learn.adopt(carryKey) : null;
             android.media.MediaPlayer carriedMp = carried == null
@@ -392,11 +405,12 @@ public class PlayerActivity extends Activity {
                     carriedVideoSw, carriedSwAudio,
                     carriedVDec, carriedADec, carriedAMime,
                     carriedTunnelingOff, carriedPassthroughOff,
-                    carriedForceStereo, carriedRendered);
+                    carriedForceStereo, carriedRendered,
+                    carriedZap);
             else if (carriedMp != null)
                 adoptCarriedMp(carriedMp, carriedUrl,
                         carriedMpPrepared, carriedMpLive,
-                        carriedRendered);
+                        carriedRendered, carriedZap);
             else startFresh(idx);
             // Playback/prepare is already running (or the
             // carried player adopted, same connection):
@@ -434,8 +448,12 @@ public class PlayerActivity extends Activity {
             String carriedVDec, String carriedADec,
             String carriedAMime, boolean carriedTunnelingOff,
             boolean carriedPassthroughOff,
-            boolean carriedForceStereo, boolean carriedRendered) {
+            boolean carriedForceStereo, boolean carriedRendered,
+            long[] carriedZap) {
         resetOpenState(idx);
+        seedCarriedZap(carriedZap, carriedRendered,
+                carried.getPlaybackState()
+                        == Player.STATE_READY);
         tunnelingOff = carriedTunnelingOff;
         passthroughOff = carriedPassthroughOff;
         // Stereo-track rescue already won in preview: keep the
@@ -555,8 +573,11 @@ public class PlayerActivity extends Activity {
      *  here, if it is already playing we adopt it as ready. */
     private void adoptCarriedMp(android.media.MediaPlayer carried,
             String carriedUrl, boolean carriedPrepared,
-            boolean carriedLive, boolean carriedRendered) {
+            boolean carriedLive, boolean carriedRendered,
+            long[] carriedZap) {
         resetOpenState(idx);
+        seedCarriedZap(carriedZap, carriedRendered,
+                carriedPrepared);
         if (live && !quran) fmtIdx = StartLogic.fmtForLiveUrl(
                 urls.get(idx),
                 StartLogic.AUTO_FORMAT,
@@ -1175,7 +1196,13 @@ public class PlayerActivity extends Activity {
     private void resetOpenState(int i) {
         idx = i;
         attemptsThisItem = 0;
-        readyMs = firstFrameMs = -1;
+        if (zapAnchorArmed) {
+            zapAnchorArmed = false;
+            zapPrepareAtNano = 0;
+            zapWaitingMs = zapConnectMs = -1;
+            readyMs = firstFrameMs = -1;
+            zapTotalUnknown = false;
+        } else resetZap();
         host = Learn.hostOf(urls.get(idx));
         // Multi-account list: zap crosses accounts, so the
         // cushion-learning key comes from THIS item's key,
@@ -1275,6 +1302,60 @@ public class PlayerActivity extends Activity {
                         store.duration(keys.get(idx)));
         resumeGuardMs = pendingSeekMs;
         updateInfoLine(); // clear last item's start time at once
+    }
+
+    /** Fresh zap anchor: item open and manual restarts
+     *  (Retry / player switch / decoder pick / external
+     *  return / network-after-dead). Ladder retries keep
+     *  the anchor: their backoff is part of the zap total. */
+    private void resetZap() {
+        zapOpenAtNano = System.nanoTime();
+        zapPrepareAtNano = 0;
+        zapWaitingMs = zapConnectMs = -1;
+        readyMs = firstFrameMs = -1;
+        zapTotalUnknown = false;
+    }
+
+    /** Seed zap timings carried from preview (same stream,
+     *  same connection): ready/picture already happened
+     *  there and their callbacks never refire here. Still
+     *  preparing: the carried anchor makes the later
+     *  ready/picture include the preview wait. */
+    private void seedCarriedZap(long[] zap, boolean rendered,
+            boolean ready) {
+        if (zap != null && zap.length >= 5 && zap[4] > 0) {
+            zapWaitingMs = zap[0];
+            zapConnectMs = zap[1];
+            readyMs = zap[2];
+            firstFrameMs = zap[3];
+            zapOpenAtNano = zap[4];
+            zapTotalUnknown = false;
+        } else if (rendered || ready) {
+            // Already playing but no timing carried: total
+            // is unknown, never the adopt-to-now sliver.
+            zapTotalUnknown = true;
+        }
+    }
+
+    private long zapElapsedMs() {
+        return zapTotalUnknown || zapOpenAtNano <= 0 ? -1
+                : (System.nanoTime() - zapOpenAtNano)
+                        / 1_000_000;
+    }
+
+    private String zapLabelNow() {
+        return StartLogic.zapLabel(zapWaitingMs, zapConnectMs,
+                readyMs, firstFrameMs, zapElapsedMs(), quran);
+    }
+
+    /** Stream request starts now (prepare/prepareAsync):
+     *  waiting is measured once, connect per attempt. */
+    private void stampZapPrepare() {
+        zapPrepareAtNano = System.nanoTime();
+        if (zapWaitingMs < 0 && zapOpenAtNano > 0)
+            zapWaitingMs = (zapPrepareAtNano - zapOpenAtNano)
+                    / 1_000_000;
+        zapConnectMs = -1;
     }
 
     /** Manual restart (Retry / player switch / list type /
@@ -1595,6 +1676,7 @@ public class PlayerActivity extends Activity {
             // fullscreen volume is always full (system
             // volume / mute toggle own loudness).
             player.setVolume(1f);
+            stampZapPrepare();
             player.prepare();
             player.play();
         }
@@ -1761,8 +1843,9 @@ public class PlayerActivity extends Activity {
         readyOnce = true;
         lastHttpCode = 0;
         readyAt = System.currentTimeMillis();
-        long ms = (System.nanoTime() - zapAt) / 1_000_000;
-        readyMs = ms;
+        if (readyMs < 0 && zapOpenAtNano > 0)
+            readyMs = (System.nanoTime() - zapOpenAtNano)
+                    / 1_000_000;
         msg.setText("");
         // Title = name only; start/response sits beside the
         // clock on the same first line, details below.
@@ -1779,11 +1862,16 @@ public class PlayerActivity extends Activity {
     /** A frame really rendered: only now is this combo a winner. */
     private void onFirstFrame() {
         renderedFrame = true;
-        if (firstFrameMs < 0) {
-            firstFrameMs = (System.nanoTime() - zapAt) / 1_000_000;
+        if (firstFrameMs < 0 && zapOpenAtNano > 0) {
+            firstFrameMs = (System.nanoTime() - zapOpenAtNano)
+                    / 1_000_000;
             // Slow start: never raise the startup threshold (next zap
             // would be slower); only keep a bigger cushion behind.
-            int adapted = StartLogic.cushionAfterStart(cushionMs, firstFrameMs);
+            // Attempt-relative (zapAt), as before: the anchor
+            // total includes preview wait / retry backoff, which
+            // must not grow the cushion (playback untouched).
+            int adapted = StartLogic.cushionAfterStart(cushionMs,
+                    (System.nanoTime() - zapAt) / 1_000_000);
             if (adapted != cushionMs) {
                 cushionMs = adapted;
                 cushionGrown = true;
@@ -2644,6 +2732,7 @@ public class PlayerActivity extends Activity {
             headers.put("User-Agent", ua);
             mp.setDataSource(this, Uri.parse(url), headers);
             builtinHealthy = true; // preparing
+            stampZapPrepare();
             mp.prepareAsync();
         } catch (Throwable t) {
             builtinHealthy = false;
@@ -2918,12 +3007,9 @@ public class PlayerActivity extends Activity {
                   .append(StartLogic.formatSeconds(
                           rebufferTotalNowMs()))
                   .append(") \u00b7 dropped ")
-                  .append(droppedFramesTotal)
-                  .append(firstFrameMs < 0 ? ""
-                          : " \u00b7 picture "
-                                  + StartLogic.formatSeconds(
-                                          firstFrameMs));
+                  .append(droppedFramesTotal);
             }
+            sb.append("\n").append(zapLabelNow());
             sb.append("\nattempt ").append(attemptsThisItem)
               .append(" · retries used ").append(reconnects)
               .append("/").append(StartLogic.MAX_RECONNECTS)
@@ -3922,6 +4008,7 @@ public class PlayerActivity extends Activity {
                 gaveUp = false;
                 reconnects = 0;
                 attemptsThisItem = 0;
+                resetZap(); // manual restart: fresh zap
                 resetRecovery();
                 resetFormAndUa();
                 if (toOriginal) fmtIdx = 0;
@@ -4522,6 +4609,7 @@ public class PlayerActivity extends Activity {
             fmtIdx = 0;
         reconnects = stallCount = 0;
         attemptsThisItem = 0;
+        resetZap(); // player switch: fresh zap
         engine = picked;
         if (!live) {
             // Never carry an absurd/end position into the
@@ -4607,10 +4695,18 @@ public class PlayerActivity extends Activity {
      *  (applyDetectedFmt) and remembered for next zap. */
     private void onSniff(String uri, String ext) {
         if (uri == null || ext == null || ext.isEmpty()) return;
+        long sniffAt = System.nanoTime(); // first bytes, loader
         runOnUiThread(() -> {
-            if (quran || urls == null || idx < 0
+            if (urls == null || idx < 0
                     || idx >= urls.size()) return;
             if (!uri.equals(currentUrl())) return;
+            // Connect = request to first bytes of THIS attempt
+            // (playlist/manifest first; segment URIs differ and
+            // never count). Quran too: same sniff tap.
+            if (zapConnectMs < 0 && zapPrepareAtNano > 0)
+                zapConnectMs = (sniffAt - zapPrepareAtNano)
+                        / 1_000_000;
+            if (quran) return;
             if (ext.equals(detectedExt)
                     && "bytes".equals(detectedSource)) return;
             detectedExt = ext;
@@ -4712,6 +4808,7 @@ public class PlayerActivity extends Activity {
                         gaveUp = false;
                         reconnects = 0;
                         attemptsThisItem = 0;
+                        resetZap(); // decoder pick restart
                         resetRecovery();
                         armRestartPos();
                         startEngine();
@@ -5915,6 +6012,7 @@ public class PlayerActivity extends Activity {
         gaveUp = false;
         reconnects = 0;
         attemptsThisItem = 0;
+        resetZap(); // manual Retry: fresh zap
         stallCount = 0;
         resetFormAndUa();
         resetRecovery();
@@ -6179,17 +6277,11 @@ public class PlayerActivity extends Activity {
                 .append(" \u00b7 ").append(fmtTime(curPosMs()));
         long dur = durMs();
         if (dur > 0) sb.append(" / ").append(fmtTime(dur));
-        sb.append(" \u00b7 Start ")
-                .append(readyMs < 0 ? "\u2014"
-                        : StartLogic.formatSeconds(readyMs))
-                .append(firstFrameMs < 0 ? ""
-                        : " \u00b7 picture "
-                                + StartLogic.formatSeconds(
-                                        firstFrameMs))
-                .append(" \u00b7 Speed ")
+        sb.append(" \u00b7 Speed ")
                 .append(String.format(Locale.US, "%.2fx", speed))
                 .append(" \u00b7 ").append(AspectLogic.label(fill))
                 .append("\n");
+        sb.append(zapLabelNow()).append("\n");
         if (videoLine.length() > 0)
             sb.append("Video: ").append(videoLine).append("\n");
         sb.append("V decoder: ")
@@ -6681,6 +6773,7 @@ public class PlayerActivity extends Activity {
             gaveUp = false;
             reconnects = 0;
             attemptsThisItem = 0;
+            resetZap(); // external return: fresh zap
             resetRecovery();
             resetFormAndUa();
             startEngine();
@@ -6750,6 +6843,9 @@ public class PlayerActivity extends Activity {
                     swAudio, videoDecoder, audioDecoder, audioMime,
                     tunnelingOff, passthroughOff, forceStereo,
                     renderedFrame);
+            Learn.setCarryZap(zapWaitingMs, zapConnectMs,
+                    readyMs, firstFrameMs,
+                    zapTotalUnknown ? 0 : zapOpenAtNano);
             handedBack = true;
             player = null;
             loadControl = null;
@@ -6777,6 +6873,9 @@ public class PlayerActivity extends Activity {
             try { mp.setSurface(null); } catch (Exception ignored) { }
             Learn.handOverMp(mp, keys.get(idx), currentUrl(),
                     mpPrepared, builtinHealthy, renderedFrame);
+            Learn.setCarryZap(zapWaitingMs, zapConnectMs,
+                    readyMs, firstFrameMs,
+                    zapTotalUnknown ? 0 : zapOpenAtNano);
             handedBack = true;
             mp = null;
         }
@@ -6823,6 +6922,7 @@ public class PlayerActivity extends Activity {
                             if (gaveUp) {
                                 reconnects = 0;
                                 attemptsThisItem = 0;
+                                resetZap(); // network, new incident
                                 resetRecovery();
                                 resetFormAndUa();
                             }

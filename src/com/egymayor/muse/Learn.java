@@ -600,6 +600,13 @@ final class Learn {
     private static String carryVideoDecoder = "";
     private static String carryAudioDecoder = "";
     private static String carryAudioMime = "";
+    // Zap timings of the carried stream {waiting, connect,
+    // ready, picture, openAtNano}: ready/first-frame callbacks
+    // fired on the other side never refire for the adopter, so
+    // without carrying them Info showed Start \u2014 on every
+    // preview-carried channel. openAtNano is process-wide
+    // nanoTime, valid across the two activities. -1 unknown.
+    private static long[] carryZap = { -1, -1, -1, -1, 0 };
 
     static synchronized void handOver(ExoPlayer player, String key, String url) {
         handOver(player, null, key, url);
@@ -755,6 +762,22 @@ final class Learn {
         return carryRendered;
     }
 
+    /** Zap timings of the carried stream (read before
+     *  adopt/adoptMp clears the holder). */
+    static synchronized long[] carryZap() {
+        return carryZap.clone();
+    }
+
+    /** Set AFTER handOver/handOverMp: handing over a
+     *  different player releases (and clears) the old
+     *  holder first, which would wipe timings set before. */
+    static synchronized void setCarryZap(long waitingMs,
+            long connectMs, long readyMs, long pictureMs,
+            long openAtNano) {
+        carryZap = new long[] { waitingMs, connectMs,
+                readyMs, pictureMs, openAtNano };
+    }
+
     /** Prepared state of the carried Built-in player
      *  (read before adoptMp clears the holder): the
      *  adopter must not start()/poll a still-preparing
@@ -784,6 +807,7 @@ final class Learn {
         carryVideoDecoder = "";
         carryAudioDecoder = "";
         carryAudioMime = "";
+        carryZap = new long[] { -1, -1, -1, -1, 0 };
         return p;
     }
 
@@ -814,6 +838,7 @@ final class Learn {
         carryVideoDecoder = "";
         carryAudioDecoder = "";
         carryAudioMime = "";
+        carryZap = new long[] { -1, -1, -1, -1, 0 };
         return p;
     }
 
@@ -842,5 +867,6 @@ final class Learn {
         carryVideoDecoder = "";
         carryAudioDecoder = "";
         carryAudioMime = "";
+        carryZap = new long[] { -1, -1, -1, -1, 0 };
     }
 }

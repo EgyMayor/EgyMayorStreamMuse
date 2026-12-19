@@ -3467,6 +3467,42 @@ final class StartLogic {
         return String.format(java.util.Locale.US, "%.1fs", v / 1000.0);
     }
 
+    /** Zap timing line (Ahmed screenshot: "ZAP waiting connect
+     *  frame total"). waiting = open/press to first stream
+     *  request (app work + preview settle delay), connect =
+     *  request to first bytes (Media3 sniff tap only; Built-in
+     *  and the plain safe player hide it, shown as \u2014, never
+     *  faked), ready/picture = open to ready/first frame
+     *  (retries and backoff included, so a slow total with a
+     *  fast connect names the ladder, not the server). Total
+     *  is picture (ready for audio-only), else elapsed so far
+     *  while still waiting. -1 = unknown. Seconds, not ms. */
+    static String zapLabel(long waitingMs, long connectMs,
+            long readyMs, long pictureMs, long elapsedMs,
+            boolean audioOnly) {
+        StringBuilder sb = new StringBuilder("Zap waiting ");
+        sb.append(waitingMs < 0 ? "\u2014"
+                : formatSeconds(waitingMs));
+        sb.append(" \u00b7 connect ")
+          .append(connectMs < 0 ? "\u2014"
+                : formatSeconds(connectMs));
+        sb.append(" \u00b7 ready ")
+          .append(readyMs < 0 ? "\u2014"
+                : formatSeconds(readyMs));
+        if (!audioOnly)
+            sb.append(" \u00b7 picture ")
+              .append(pictureMs < 0 ? "\u2014"
+                    : formatSeconds(pictureMs));
+        sb.append(" \u00b7 total ");
+        if (pictureMs >= 0) sb.append(formatSeconds(pictureMs));
+        else if (audioOnly && readyMs >= 0)
+            sb.append(formatSeconds(readyMs));
+        else if (elapsedMs >= 0)
+            sb.append(formatSeconds(elapsedMs)).append(" so far");
+        else sb.append("\u2014");
+        return sb.toString();
+    }
+
     // ---- player Info (top bar button + info box) ---------------------
     static final String INFO_LABEL = "Info";
 

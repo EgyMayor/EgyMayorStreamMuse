@@ -1080,6 +1080,16 @@ public class MainActivity extends Activity {
     private boolean previewMpLive; // preparing/playing, not reset/error/dead
     private long previewLastPosMs = -1;
     private long previewLastAdvanceAt;
+    // Zap timings carried into fullscreen Info (same stream):
+    // anchor = schedule/press, waiting includes the settle
+    // delay, connect = request to first bytes (Media3 sniff
+    // only), ready/picture anchor-relative incl. retries.
+    private String previewZapKey = "";
+    private long previewZapOpenAtNano, previewZapPrepareAtNano;
+    private long previewZapWaitingMs = -1;
+    private long previewZapConnectMs = -1;
+    private long previewZapReadyMs = -1;
+    private long previewZapPictureMs = -1;
     private String previewHealthConfirmed = "";
     /** Preview stall watchdog: after first frame there was no
      *  watchdog at all, so a hung preview connection buffered/
@@ -1184,6 +1194,47 @@ public class MainActivity extends Activity {
         return store.settingBool("live_preview", true);
     }
 
+    private void resetPreviewZap(String key) {
+        previewZapKey = key == null ? "" : key;
+        previewZapOpenAtNano = System.nanoTime();
+        previewZapPrepareAtNano = 0;
+        previewZapWaitingMs = previewZapConnectMs = -1;
+        previewZapReadyMs = previewZapPictureMs = -1;
+    }
+
+    private void seedPreviewZap(long[] zap, String key) {
+        resetPreviewZap(key);
+        if (zap != null && zap.length >= 5 && zap[4] > 0) {
+            previewZapWaitingMs = zap[0];
+            previewZapConnectMs = zap[1];
+            previewZapReadyMs = zap[2];
+            previewZapPictureMs = zap[3];
+            previewZapOpenAtNano = zap[4];
+        }
+    }
+
+    private void stampPreviewZapPrepare() {
+        previewZapPrepareAtNano = System.nanoTime();
+        if (previewZapWaitingMs < 0
+                && previewZapOpenAtNano > 0)
+            previewZapWaitingMs = (previewZapPrepareAtNano
+                    - previewZapOpenAtNano) / 1_000_000;
+        previewZapConnectMs = -1;
+    }
+
+    private long previewZapElapsedMs() {
+        return previewZapOpenAtNano <= 0 ? -1
+                : (System.nanoTime() - previewZapOpenAtNano)
+                        / 1_000_000;
+    }
+
+    private String previewZapLabel() {
+        return StartLogic.zapLabel(previewZapWaitingMs,
+                previewZapConnectMs, previewZapReadyMs,
+                previewZapPictureMs, previewZapElapsedMs(),
+                false);
+    }
+
     private void schedulePreview(Item it) {
         if (!previewEnabled() || screen != SCR_HOME || tab != 0
                 || it == null || it.kind != 0) return;
@@ -1203,6 +1254,9 @@ public class MainActivity extends Activity {
             return;
         }
         previewItem = it;
+        if (!it.key().equals(previewScheduledKey)
+                && !it.key().equals(previewZapKey))
+            resetPreviewZap(it.key()); // waiting incl. settle
         previewScheduledKey = it.key();
         ui.removeCallbacks(previewStart);
         ui.postDelayed(previewStart, StartLogic.PREVIEW_DELAY_MS); // warm focused channel fast, still anti zap-storm
@@ -1216,6 +1270,8 @@ public class MainActivity extends Activity {
         // nothing and ducks nothing.
         if (!previewMuted) Ui.requestAudioFocus(this);
         if (!it.key().equals(previewKey)) {
+            if (!it.key().equals(previewZapKey))
+                resetPreviewZap(it.key());
             previewRetries = 0;
             previewUaIdx = initialPreviewUa(it);
             previewUaRotations = 0;
@@ -1297,6 +1353,9 @@ public class MainActivity extends Activity {
             @Override public void onRenderedFirstFrame() {
                 if (gen == previewPlayerGen) {
                     previewRendered = true;
+                    if (previewZapPictureMs < 0)
+                        previewZapPictureMs =
+                                previewZapElapsedMs();
                     if (previewPlayer != null)
                         stampPreviewAnchor(
                                 previewPlayer.getCurrentPosition());
@@ -1376,6 +1435,8 @@ public class MainActivity extends Activity {
                 }
                 previewReady = state
                         == androidx.media3.common.Player.STATE_READY;
+                if (previewReady && previewZapReadyMs < 0)
+                    previewZapReadyMs = previewZapElapsedMs();
                 if (previewReady && previewPlayer != null)
                     Normalize.apply(
                             previewPlayer.getAudioSessionId(),
@@ -1469,9 +1530,11 @@ public class MainActivity extends Activity {
             boolean carriedPrepared = Learn.carryMpPrepared();
             boolean carriedLive = Learn.carryMpLive();
             boolean carriedRendered = Learn.carryRendered();
+            long[] carriedZap = Learn.carryZap();
             android.media.MediaPlayer backMp = Learn.adoptMp(it.key());
             if (backMp == null) return true;
             stopPreview(true); // any stale preview player goes first
+            seedPreviewZap(carriedZap, it.key());
             previewMp = backMp;
             if (!carriedLive) {
                 // Reset/error/dead hand-back: restart preview
@@ -1587,9 +1650,11 @@ public class MainActivity extends Activity {
         String backADec = Learn.carryAudioDecoder();
         String backAMime = Learn.carryAudioMime();
         boolean backRendered = Learn.carryRendered();
+        long[] backZap = Learn.carryZap();
         androidx.media3.exoplayer.ExoPlayer back = Learn.adopt(key);
         if (back == null) return true;
         stopPreview(true); // any stale preview player goes first
+        seedPreviewZap(backZap, key);
         previewPlayer = back;
         previewLoadControl = load;
         // Retune in place to the quality-tier preview cushion,
@@ -1866,6 +1931,8 @@ public class MainActivity extends Activity {
             previewMpPrepared = true;
             previewMpLive = true;
             previewReady = true;
+            if (previewZapReadyMs < 0)
+                previewZapReadyMs = previewZapElapsedMs();
             previewVideoW = p.getVideoWidth();
             previewVideoH = p.getVideoHeight();
             applyPreviewAspect();
@@ -1892,6 +1959,8 @@ public class MainActivity extends Activity {
             if (what == android.media.MediaPlayer
                     .MEDIA_INFO_VIDEO_RENDERING_START) {
                 previewRendered = true;
+                if (previewZapPictureMs < 0)
+                    previewZapPictureMs = previewZapElapsedMs();
                 // No retry-budget reset on first frame:
                 // sustained advancing resets it (watchdog).
                 if (previewItem != null && previewUaIdx >= 0)
@@ -2176,6 +2245,7 @@ public class MainActivity extends Activity {
                         android.net.Uri.parse(openUrl), h);
                 float v = previewMuted ? 0f : 1f;
                 previewMp.setVolume(v, v);
+                stampPreviewZapPrepare();
                 previewMp.prepareAsync();
                 previewMpLive = true; // preparing: carry as-is
             } else {
@@ -2311,6 +2381,7 @@ public class MainActivity extends Activity {
                 catch (Exception ignored) { }
                 previewPlayer.setMediaSource(src);
                 previewLastExoUrl = url;
+                stampPreviewZapPrepare();
                 previewPlayer.prepare();
                 previewPlayer.play();
             }
@@ -2365,9 +2436,14 @@ public class MainActivity extends Activity {
      *  same rule as fullscreen, only current URI counts. */
     private void onPreviewSniff(String uri, String ext) {
         if (uri == null || ext == null || ext.isEmpty()) return;
+        long sniffAt = System.nanoTime(); // first bytes, loader
         runOnUiThread(() -> {
             if (previewItem == null
                     || !uri.equals(previewUrl)) return;
+            if (previewZapConnectMs < 0
+                    && previewZapPrepareAtNano > 0)
+                previewZapConnectMs = (sniffAt
+                        - previewZapPrepareAtNano) / 1_000_000;
             // HLS playlist reloads re-sniff the same bytes
             // every segment: identical repeat = no work.
             if (ext.equals(previewDetectedExt)
@@ -2484,6 +2560,7 @@ public class MainActivity extends Activity {
                         previewCushionMs)
                 + " · cushion "
                 + StartLogic.formatSeconds(previewCushionMs)
+                + "\n" + previewZapLabel()
                 + "\nattempt " + previewAttempt
                 + " · retries used " + previewRetries + "/"
                 + StartLogic.MAX_RECONNECTS
@@ -2759,6 +2836,7 @@ public class MainActivity extends Activity {
         previewUrl = "";
         previewRendered = false;
         previewStartedAtMs = 0; previewStartPosMs = 0;
+        previewZapKey = ""; previewZapOpenAtNano = 0;
         stopPreviewMp(release);
         stopPreviewExo(release);
         if (previewTitle != null && screen == SCR_HOME && tab == 0)
@@ -3970,6 +4048,7 @@ public class MainActivity extends Activity {
             // stored. Fullscreen carries this same player;
             // next channel uses the Live default again.
             previewAttempt = 0;
+            resetPreviewZap(previewItem.key()); // switch restart
             previewEngineOverrideKey = previewItem.key();
             previewEngineOverride = Learn.ENGINE_MEDIA3;
             previewRetries = 0;
@@ -9291,6 +9370,11 @@ public class MainActivity extends Activity {
                     previewAudioMime, previewTunnelingOff,
                     previewPassthroughOff, previewForceStereo,
                     previewRendered);
+            Learn.setCarryZap(previewZapWaitingMs,
+                    previewZapConnectMs, previewZapReadyMs,
+                    previewZapPictureMs,
+                    previewRendered && previewZapPictureMs < 0
+                            ? 0 : previewZapOpenAtNano);
             i.putExtra("carryKey", it.key());
             previewPlayerGen++; // preview listener goes inert
             previewPlayer = null; previewLoadControl = null;
@@ -9323,6 +9407,11 @@ public class MainActivity extends Activity {
             Learn.handOverMp(previewMp, it.key(), previewUrl,
                     previewMpPrepared, previewMpLive,
                     previewRendered);
+            Learn.setCarryZap(previewZapWaitingMs,
+                    previewZapConnectMs, previewZapReadyMs,
+                    previewZapPictureMs,
+                    previewRendered && previewZapPictureMs < 0
+                            ? 0 : previewZapOpenAtNano);
             i.putExtra("carryKey", it.key());
             previewMp = null;
             previewKey = "";
