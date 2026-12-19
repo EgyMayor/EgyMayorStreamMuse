@@ -61,6 +61,57 @@ final class Ui {
         return (int) (v * c.getResources().getDisplayMetrics().density + 0.5f);
     }
 
+    /** Largest physical display mode Android exposes, or
+     *  {0,0} (API <23 / no list / vendor failure). This is
+     *  the HDMI-side truth the UI metrics are not: Ahmed's
+     *  box renders UI at 1280x720 while HDMI AUTO is
+     *  1080p60 and the TV/box support 4K. */
+    static int[] displayMaxSize(Context c) {
+        if (android.os.Build.VERSION.SDK_INT < 23)
+            return new int[]{0, 0};
+        try {
+            android.view.WindowManager wm =
+                    (android.view.WindowManager) c.getSystemService(
+                            Context.WINDOW_SERVICE);
+            android.view.Display.Mode[] modes = wm
+                    .getDefaultDisplay().getSupportedModes();
+            int bw = 0, bh = 0;
+            for (android.view.Display.Mode m : modes) {
+                int w = m.getPhysicalWidth();
+                int h = m.getPhysicalHeight();
+                if ((long) w * h > (long) bw * bh) {
+                    bw = w; bh = h;
+                }
+            }
+            return new int[]{bw, bh};
+        } catch (Throwable ignored) {
+            return new int[]{0, 0};
+        }
+    }
+
+    /** DISPLAY row (physical current mode + max supported)
+     *  for Info / Error log / Diagnostics, beside SCREEN
+     *  (UI plane). A photo then proves whether Android
+     *  exposes a 4K mode to the app at all. */
+    static String displayModeLabel(Context c) {
+        if (android.os.Build.VERSION.SDK_INT < 23)
+            return "DISPLAY unknown";
+        try {
+            android.view.WindowManager wm =
+                    (android.view.WindowManager) c.getSystemService(
+                            Context.WINDOW_SERVICE);
+            android.view.Display.Mode cur =
+                    wm.getDefaultDisplay().getMode();
+            int[] max = displayMaxSize(c);
+            return StartLogic.displayModeLabel(
+                    cur.getPhysicalWidth(),
+                    cur.getPhysicalHeight(),
+                    cur.getRefreshRate(), max[0], max[1]);
+        } catch (Throwable ignored) {
+            return "DISPLAY unknown";
+        }
+    }
+
     /** True fullscreen (Ahmed 2026-12-14, photo: status + nav
      *  bars over the player on Android 16). The deprecated
      *  SYSTEM_UI flags alone no longer hide the bars on new

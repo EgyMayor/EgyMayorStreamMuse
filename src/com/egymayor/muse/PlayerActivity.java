@@ -243,6 +243,7 @@ public class PlayerActivity extends Activity {
     // note, so a stale 50Hz/interlaced pick never survives a
     // zap/engine switch and notes do not spam per zap.
     private int afrModeId;
+    private boolean afrCoverMode; // forced mode was resolution cover
     private String lastAfrNote = "";
 
     private int boostDb;
@@ -552,8 +553,7 @@ public class PlayerActivity extends Activity {
         if (player.getPlaybackState() == Player.STATE_READY)
             checkAudio();
         if (videoW > 0) {
-            if (store.settingBool("afr", true)) matchRefreshRate();
-            else clearAfrMode();
+            matchDisplayMode(store.settingBool("afr", true));
         }
         updateInfoLine();
         // Carry-over is continuous watching, not a return:
@@ -609,6 +609,7 @@ public class PlayerActivity extends Activity {
         videoW = mpPrepared ? mp.getVideoWidth() : 0;
         videoH = mpPrepared ? mp.getVideoHeight() : 0;
         applyAspect();
+        if (videoW > 0) matchDisplayMode(false);
         setPlayerTitle((idx + 1) + ". " + names.get(idx)
                 + (live ? "   \u25cf LIVE" : ""));
         boolean playing = false;
@@ -1555,7 +1556,7 @@ public class PlayerActivity extends Activity {
         if (Learn.ENGINE_BUILTIN.equals(engine)) {
             videoDecoder = ""; audioDecoder = ""; audioMime = "";
             decoderItemKey = keys.get(idx);
-            clearAfrMode(); // Built-in never switches mode
+            clearAfrMode(); // stale forced mode off; cover re-requests on size
             // Release Media3 fully, not just stop(): a stopped
             // ExoPlayer releases its hardware decoder only
             // asynchronously, so Built-in opened its decoder
@@ -2041,7 +2042,7 @@ public class PlayerActivity extends Activity {
             // Frame rate / audio mime can arrive after video
             // size (HLS variant switch, TS PAT late): AFR and
             // the A line must follow, not wait for a size change
-            // that may never come. matchRefreshRate dedupes the
+            // that may never come. matchDisplayMode dedupes the
             // actual HDMI switch, so this cannot flicker modes.
             if (Learn.ENGINE_BUILTIN.equals(engine)) return;
             resolveDecoderNamesFromTracks();
@@ -2051,9 +2052,7 @@ public class PlayerActivity extends Activity {
             if (readyOnce && !reconnectPending && !gaveUp)
                 checkAudio();
             if (videoW > 0) {
-                if (store.settingBool("afr", true))
-                    matchRefreshRate();
-                else clearAfrMode();
+                matchDisplayMode(store.settingBool("afr", true));
             }
             updateInfoLine();
         }
@@ -2061,8 +2060,7 @@ public class PlayerActivity extends Activity {
             videoW = vs.width; videoH = vs.height;
             applyQualityCushion();
             applyAspect();
-            if (store.settingBool("afr", true)) matchRefreshRate();
-            else clearAfrMode();
+            matchDisplayMode(store.settingBool("afr", true));
         }
         @Override public void onRenderedFirstFrame() {
             onFirstFrame();
@@ -2332,9 +2330,11 @@ public class PlayerActivity extends Activity {
                                 runtimeSpeedReset), swAudio))
                 .setAllowVideoNonSeamlessAdaptiveness(false)
                 .setAllowAudioNonSeamlessAdaptiveness(false));
-        int capH = StartLogic.videoCapHeight(
+        int[] maxMode = Ui.displayMaxSize(this);
+        int capH = StartLogic.videoCapHeightForDisplay(
                 getResources().getDisplayMetrics().widthPixels,
-                getResources().getDisplayMetrics().heightPixels);
+                getResources().getDisplayMetrics().heightPixels,
+                maxMode[0], maxMode[1]);
         if (capH > 0)
             tracks.setParameters(tracks.buildUponParameters()
                     .setMaxVideoSize(capH * 16 / 9, capH));
@@ -2553,6 +2553,7 @@ public class PlayerActivity extends Activity {
             videoH = p.getVideoHeight();
             applyQualityCushion();
             applyAspect();
+            matchDisplayMode(false);
             onReadyCommon();
             selectLearnedBuiltInTracks();
             if (!live && pendingSeekMs > 0
@@ -2582,6 +2583,7 @@ public class PlayerActivity extends Activity {
             videoW = w; videoH = h;
             applyQualityCushion();
             applyAspect();
+            matchDisplayMode(false);
         });
         mp.setOnSeekCompleteListener(p -> {
             if (Learn.ENGINE_BUILTIN.equals(engine)) {
@@ -6047,14 +6049,16 @@ public class PlayerActivity extends Activity {
         BugReport.note(note);
     }
 
-    /** Undo an AFR mode this window forced: a stale 50Hz (or
-     *  interlaced) pick must not survive a zap to a stream
-     *  with no AFR decision, or a switch to Built-in. */
+    /** Undo a display mode this window forced: a stale
+     *  50Hz / interlaced / 4K-cover pick must not survive a
+     *  zap to a stream that does not need it. Back to the
+     *  box AUTO mode. */
     private void clearAfrMode() {
         // Display.Mode / preferredDisplayModeId are API 23+.
         if (android.os.Build.VERSION.SDK_INT < 23) return;
         if (afrModeId == 0) return;
         afrModeId = 0;
+        afrCoverMode = false;
         try {
             WindowManager.LayoutParams lp =
                     getWindow().getAttributes();
@@ -6063,35 +6067,66 @@ public class PlayerActivity extends Activity {
         } catch (Exception ignored) { }
     }
 
-    /** AFR: switch display mode to the video frame rate when
-     *  possible. Media3 fullscreen only; Built-in and preview
-     *  never switch mode (preview carries into fullscreen,
-     *  where this runs on video size). Same resolution only
-     *  and never an ambiguous i/p twin mode: see
-     *  StartLogic.pickRefreshModeIndex. */
-    private void matchRefreshRate() {
+    /** Display mode for this video. Two jobs, one window
+     *  preference (StartLogic.pickDisplayModeIndex):
+     *  AFR rate match at the same resolution (Media3 only,
+     *  setting-gated: allowRateSwitch), and resolution
+     *  cover when the video exceeds the current physical
+     *  mode (3840x2160 video, HDMI AUTO negotiated
+     *  1920x1080: request the smallest covering supported
+     *  mode automatically, both engines, no manual box
+     *  setting). Normal 1080p-and-under video never
+     *  up-switches: no resync blank, no composer scaling.
+     *  Preview never switches (browsing); fullscreen runs
+     *  this on adopt / tracks / video size. If Android
+     *  exposes no covering mode, stay: Info DISPLAY row
+     *  shows max supported, that is the box/TV limit. */
+    private void matchDisplayMode(boolean allowRateSwitch) {
         // Display.Mode APIs are API 23+: unguarded they throw
         // NoSuchMethodError (not Exception) on Android 5.0/5.1.
-        if (android.os.Build.VERSION.SDK_INT < 23
-                || player == null) return;
+        if (android.os.Build.VERSION.SDK_INT < 23) return;
+        boolean builtin = Learn.ENGINE_BUILTIN.equals(engine);
+        if (builtin) allowRateSwitch = false;
+        else if (player == null) return;
         try {
             float fps = 0;
-            for (Tracks.Group g : player.getCurrentTracks().getGroups()) {
-                if (g.getType() != C.TRACK_TYPE_VIDEO) continue;
-                for (int i = 0; i < g.length; i++)
-                    if (g.isTrackSelected(i)) fps = g.getTrackFormat(i).frameRate;
+            if (!builtin) {
+                for (Tracks.Group g : player.getCurrentTracks()
+                        .getGroups()) {
+                    if (g.getType() != C.TRACK_TYPE_VIDEO) continue;
+                    for (int i = 0; i < g.length; i++)
+                        if (g.isTrackSelected(i))
+                            fps = g.getTrackFormat(i).frameRate;
+                }
             }
-            // Unknown fps yet (tracks/size arrive in any
-            // order): keep the current mode. Clearing here
-            // flipped HDMI back to default, then the real fps
-            // switched again — two resync blanks per zap.
-            // Known fps with no match below still clears.
-            if (fps <= 0) return;
-            android.view.Display display = getWindowManager().getDefaultDisplay();
+            android.view.Display display =
+                    getWindowManager().getDefaultDisplay();
             android.view.Display.Mode cur = display.getMode();
-            // Current mode already paces evenly: never switch
-            // (a mode switch mid-play itself judders/blanks).
-            if (StartLogic.refreshRateMatches(fps,
+            boolean overMode = videoW > cur.getPhysicalWidth()
+                    || videoH > cur.getPhysicalHeight();
+            // Zap back from 4K cover to a smaller video:
+            // release to AUTO once, then re-decide AFR at
+            // the AUTO resolution after the resync. Equal
+            // size keeps cover (retry of the same 4K item).
+            if (afrCoverMode && videoW > 0 && !overMode
+                    && (videoW < cur.getPhysicalWidth()
+                        || videoH < cur.getPhysicalHeight())) {
+                clearAfrMode();
+                final boolean rateSwitch = allowRateSwitch;
+                ui.postDelayed(
+                        () -> matchDisplayMode(rateSwitch), 900);
+                return;
+            }
+            // Unknown fps yet and nothing to cover: keep the
+            // current mode. Clearing here flipped HDMI back
+            // to default, then the real fps switched again:
+            // two resync blanks per zap. Over-mode video
+            // still requests cover with fps unknown.
+            if (fps <= 0 && !overMode) return;
+            // Current mode already covers and paces evenly:
+            // never switch (a mode switch mid-play itself
+            // judders/blanks).
+            if (!overMode && StartLogic.refreshRateMatches(fps,
                     cur.getRefreshRate())
                     && Math.abs(cur.getRefreshRate() - 60f) <= 10f)
                 return;
@@ -6105,34 +6140,43 @@ public class PlayerActivity extends Activity {
                 ws[i] = modes[i].getPhysicalWidth();
                 hs[i] = modes[i].getPhysicalHeight();
             }
-            int pick = StartLogic.pickRefreshModeIndex(fps, rates,
-                    ws, hs, cur.getPhysicalWidth(),
-                    cur.getPhysicalHeight());
+            int pick = StartLogic.pickDisplayModeIndex(fps,
+                    rates, ws, hs, cur.getPhysicalWidth(),
+                    cur.getPhysicalHeight(), videoW, videoH,
+                    allowRateSwitch);
             String curLabel = cur.getPhysicalWidth() + "x"
                     + cur.getPhysicalHeight() + "@"
                     + Math.round(cur.getRefreshRate());
             if (pick < 0) {
-                // No unique same-resolution match (or i/p twin):
-                // stay progressive like Built-in, undo any
-                // earlier forced mode in this window.
+                // No covering / unique same-resolution mode:
+                // stay on AUTO, undo any earlier forced mode
+                // in this window (zap back from 4K to 1080p).
                 clearAfrMode();
-                noteAfr("afr skip fps=" + fps + " cur=" + curLabel
-                        + " modes=" + modes.length + " video="
-                        + videoW + "x" + videoH);
+                noteAfr("display skip fps=" + fps + " cur="
+                        + curLabel + " modes=" + modes.length
+                        + " video=" + videoW + "x" + videoH
+                        + " builtin=" + builtin);
                 return;
             }
             android.view.Display.Mode best = modes[pick];
             if (StartLogic.afrSwitchNeeded(best.getModeId(),
                     cur.getModeId())) {
-                WindowManager.LayoutParams lp = getWindow().getAttributes();
+                WindowManager.LayoutParams lp =
+                        getWindow().getAttributes();
                 lp.preferredDisplayModeId = best.getModeId();
                 getWindow().setAttributes(lp);
                 afrModeId = best.getModeId();
-                noteAfr("afr switch fps=" + fps + " " + curLabel
-                        + "->" + best.getPhysicalWidth() + "x"
+                afrCoverMode = best.getPhysicalWidth()
+                        > cur.getPhysicalWidth()
+                        || best.getPhysicalHeight()
+                        > cur.getPhysicalHeight();
+                noteAfr("display switch fps=" + fps + " "
+                        + curLabel + "->"
+                        + best.getPhysicalWidth() + "x"
                         + best.getPhysicalHeight() + "@"
                         + Math.round(best.getRefreshRate())
-                        + " video=" + videoW + "x" + videoH);
+                        + " video=" + videoW + "x" + videoH
+                        + " builtin=" + builtin);
             }
         } catch (Throwable ignored) { }
     }
@@ -6407,6 +6451,7 @@ public class PlayerActivity extends Activity {
         sb.append("\n").append(StartLogic.screenLabel(
                         dm.widthPixels, dm.heightPixels,
                         dm.density))
+                .append("\n").append(Ui.displayModeLabel(this))
                 .append(" \u00b7 heap ")
                 .append(StartLogic.formatMb(
                         Runtime.getRuntime().maxMemory()));

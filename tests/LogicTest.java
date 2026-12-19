@@ -751,7 +751,13 @@ public final class LogicTest {
                 StartLogic.videoCapHeight(2467, 1280) == 1080
                 && StartLogic.videoCapHeight(1280, 720) == 720
                 && StartLogic.videoCapHeight(3840, 2160) == 0
-                && StartLogic.videoCapHeight(0, 0) == 0);
+                && StartLogic.videoCapHeight(0, 0) == 0
+                && StartLogic.videoCapHeightForDisplay(
+                        1280, 720, 3840, 2160) == 0
+                && StartLogic.videoCapHeightForDisplay(
+                        1280, 720, 1920, 1080) == 1080
+                && StartLogic.videoCapHeightForDisplay(
+                        1280, 720, 0, 0) == 720);
         check("stall limit: Built-in live reconnects sooner",
                 StartLogic.stallLimitMs(true, true, true) == 8000
                 && StartLogic.stallLimitMs(true, true, false) == 10000
@@ -2573,6 +2579,47 @@ public final class LogicTest {
                         new int[]{1080}, 1920, 1080) == -1
                 && StartLogic.pickRefreshModeIndex(25f, null,
                         null, null, 1920, 1080) == -1);
+        // Ahmed 2026-12-19: HDMI AUTO 1080p60, TV/box 4K,
+        // UI plane 1280x720, no manual box setting. Cover
+        // only when video exceeds current mode; 1080p video
+        // never up-switches; no covering mode = stay (app
+        // cannot invent 4K Android does not expose).
+        check("display cover: 4K video on 1080p AUTO requests 4K",
+                StartLogic.pickDisplayModeIndex(25f,
+                        new float[]{60f, 50f, 60f, 50f},
+                        new int[]{1920, 1920, 3840, 3840},
+                        new int[]{1080, 1080, 2160, 2160},
+                        1920, 1080, 3840, 2160, true) == 3
+                && StartLogic.pickDisplayModeIndex(0f,
+                        new float[]{60f, 50f, 60f},
+                        new int[]{1920, 3840, 3840},
+                        new int[]{1080, 2160, 2160},
+                        1920, 1080, 3840, 2160, false) == 2
+                && StartLogic.pickDisplayModeIndex(25f,
+                        new float[]{60f, 50f},
+                        new int[]{1920, 1920},
+                        new int[]{1080, 1080},
+                        1920, 1080, 3840, 2160, true) == -1
+                && StartLogic.pickDisplayModeIndex(25f,
+                        new float[]{60f, 50f, 50f},
+                        new int[]{1920, 1920, 3840},
+                        new int[]{1080, 1080, 2160},
+                        1920, 1080, 1920, 1080, true) == 1
+                && StartLogic.pickDisplayModeIndex(25f,
+                        new float[]{60f, 50f, 50f},
+                        new int[]{1920, 1920, 3840},
+                        new int[]{1080, 1080, 2160},
+                        1920, 1080, 1920, 1080, false) == -1);
+        check("DISPLAY row physical, SCREEN row UI plane",
+                StartLogic.displayModeLabel(1920, 1080, 60f,
+                        3840, 2160).equals(
+                        "DISPLAY 1920x1080@60Hz"
+                        + " \u00b7 max 3840x2160")
+                && StartLogic.displayModeLabel(1920, 1080, 60f,
+                        1920, 1080).equals(
+                        "DISPLAY 1920x1080@60Hz")
+                && StartLogic.displayModeLabel(0, 0, 0f, 0, 0)
+                        .equals("DISPLAY unknown"));
         check("SD field rate, operating headroom, late frames kept",
                 StartLogic.sdFieldRateHint(576, 25f)
                 && StartLogic.sdFieldRateHint(480, 29.97f)

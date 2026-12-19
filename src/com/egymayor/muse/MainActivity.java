@@ -2288,12 +2288,16 @@ public class MainActivity extends Activity {
                     // Same ABR cap fullscreen would use: preview
                     // carries into fullscreen, so it must not
                     // climb to a 4K variant on a 1080p phone.
+                    // Cap is by physical display, not the
+                    // 1280x720 UI plane on TV boxes.
                     androidx.media3.exoplayer.trackselection.DefaultTrackSelector pts =
                             new androidx.media3.exoplayer.trackselection
                                     .DefaultTrackSelector(this);
-                    int capH = StartLogic.videoCapHeight(
+                    int[] maxMode = Ui.displayMaxSize(this);
+                    int capH = StartLogic.videoCapHeightForDisplay(
                             getResources().getDisplayMetrics().widthPixels,
-                            getResources().getDisplayMetrics().heightPixels);
+                            getResources().getDisplayMetrics().heightPixels,
+                            maxMode[0], maxMode[1]);
                     pts.setParameters(pts.buildUponParameters()
                             .setAllowVideoNonSeamlessAdaptiveness(false)
                             .setAllowAudioNonSeamlessAdaptiveness(false));
@@ -10673,6 +10677,7 @@ public class MainActivity extends Activity {
                             getResources().getDisplayMetrics().widthPixels,
                             getResources().getDisplayMetrics().heightPixels,
                             getResources().getDisplayMetrics().density)
+                    + "\n" + Ui.displayModeLabel(this)
                     + "\nStorage: catalogue "
                     + StorageLogic.formatBytes(db.storageBytes())
                     + " \u00b7 posters "
@@ -10719,6 +10724,7 @@ public class MainActivity extends Activity {
                             getResources().getDisplayMetrics().widthPixels,
                             getResources().getDisplayMetrics().heightPixels,
                             getResources().getDisplayMetrics().density)
+                    + "\n" + Ui.displayModeLabel(this)
                     + "\nDefault players: " + enginesSummary()
                     + " · UI size: " + uiSize()
                     + " · Dedupe titles: "

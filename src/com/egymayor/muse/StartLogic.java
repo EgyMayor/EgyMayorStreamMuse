@@ -267,6 +267,96 @@ final class StartLogic {
         return best;
     }
 
+    /** Pick a display mode for this video, or -1 = stay.
+     *  Ahmed 2026-12-19: box HDMI AUTO negotiated 1080p60,
+     *  TV and box both 4K, he does not want a manual box
+     *  setting. Two different jobs share one window mode:
+     *  (1) AFR rate match at the SAME resolution (above,
+     *  never up-switch for a 1080p video: a 2160p mode only
+     *  makes the weak composer scale and blanks HDMI), and
+     *  (2) resolution cover: when the VIDEO itself exceeds
+     *  the current physical mode (3840x2160 video on a
+     *  1920x1080 mode), request the smallest supported mode
+     *  that covers it, rate-matched to the fps when known.
+     *  That is the only automatic way out of AUTO=1080p
+     *  without touching the box setting, and it costs one
+     *  HDMI resync only on genuinely-over-mode content.
+     *  If Android's supported-mode list has no covering
+     *  mode, -1: the app cannot invent one, the box/TV
+     *  negotiation (EDID/cable/port) is the limit and the
+     *  DISPLAY row in Info shows max supported as proof.
+     *  allowRateSwitch=false (AFR setting Off, or Built-in)
+     *  still allows resolution cover at a rate nearest the
+     *  current one; it never does a rate-only switch.
+     *  i/p-twin ambiguity only rejects at <=1080 lines:
+     *  there is no 2160i in these mode lists, duplicates
+     *  there are HDR/colour variants, either is fine. */
+    static int pickDisplayModeIndex(float fps, float[] rates,
+            int[] ws, int[] hs, int curW, int curH,
+            int videoW, int videoH, boolean allowRateSwitch) {
+        if (rates == null || ws == null || hs == null) return -1;
+        boolean overMode = videoW > curW || videoH > curH;
+        if (!overMode)
+            return allowRateSwitch
+                    ? pickRefreshModeIndex(fps, rates, ws, hs,
+                            curW, curH)
+                    : -1;
+        float curRate = 0;
+        for (int i = 0; i < rates.length; i++)
+            if (ws[i] == curW && hs[i] == curH
+                    && rates[i] > curRate) curRate = rates[i];
+        int best = -1;
+        long bestScore = Long.MAX_VALUE;
+        for (int i = 0; i < rates.length; i++) {
+            if (ws[i] < videoW || hs[i] < videoH) continue;
+            // Smallest covering mode wins; rate match breaks
+            // ties, then nearest the current rate (least
+            // resync surprise), then nearest 60.
+            long score = (long) ws[i] * hs[i] / 1000;
+            if (fps > 0 && !refreshRateMatches(fps, rates[i]))
+                score += 100000000L;
+            if (curRate > 0)
+                score += (long) (Math.abs(rates[i] - curRate)
+                        * 1000);
+            score += (long) (Math.abs(rates[i] - 60f) * 10);
+            if (score < bestScore) {
+                bestScore = score;
+                best = i;
+            }
+        }
+        if (best < 0) return -1;
+        if (hs[best] <= 1080)
+            for (int i = 0; i < rates.length; i++) {
+                if (i == best) continue;
+                if (ws[i] == ws[best] && hs[i] == hs[best]
+                        && Math.abs(rates[i] - rates[best]) < 0.5f)
+                    return -1; // i/p twin, as AFR
+            }
+        return best;
+    }
+
+    /** Physical HDMI/display row for Info: current mode and
+     *  the largest supported mode. Distinct from SCREEN
+     *  (the app UI plane, 1280x720 on Ahmed's box while
+     *  HDMI AUTO is 1080p60): SCREEN alone made it look
+     *  like the TV connection was 720p. max = what Android
+     *  exposes to apps; if max is 1920x1080 the app cannot
+     *  request 4K whatever the box settings list shows. */
+    static String displayModeLabel(int curW, int curH,
+            float curRate, int maxW, int maxH) {
+        if (curW <= 0 || curH <= 0) return "DISPLAY unknown";
+        StringBuilder sb = new StringBuilder("DISPLAY ")
+                .append(curW).append('x').append(curH);
+        if (curRate > 0)
+            sb.append('@').append(Math.round(curRate))
+                    .append("Hz");
+        if (maxW > 0 && maxH > 0
+                && (maxW != curW || maxH != curH))
+            sb.append(" \u00b7 max ").append(maxW)
+                    .append('x').append(maxH);
+        return sb.toString();
+    }
+
     // ---- SD interlaced field-rate decoder hints -----------------
     /** 480/576-line broadcast SD at 25/29.97fps is interlaced
      *  (576i50 / 480i59.94): the stream frame rate Media3
@@ -1431,6 +1521,23 @@ final class StartLogic {
         if (m <= 720) return 720;
         if (m <= 1440) return 1080; // incl. 1280-high phones
         return 0;
+    }
+
+    /** ABR cap from the PHYSICAL display, not the UI plane.
+     *  Ahmed's box: UI metrics 1280x720, HDMI AUTO 1080p60,
+     *  TV/box 4K. Capping by metrics pinned every Media3
+     *  HLS/DASH variant choice to 720p on a 1080p (or 4K)
+     *  connection, and a 4K variant could never be selected
+     *  to trigger the covering-mode request. Largest
+     *  supported physical mode wins when Android exposes
+     *  it; metrics are only the fallback (old Android /
+     *  no mode list). Single-rendition IPTV was unaffected
+     *  either way; this is variant selection only. */
+    static int videoCapHeightForDisplay(int uiW, int uiH,
+            int maxPhysicalW, int maxPhysicalH) {
+        if (maxPhysicalW > 0 && maxPhysicalH > 0)
+            return videoCapHeight(maxPhysicalW, maxPhysicalH);
+        return videoCapHeight(uiW, uiH);
     }
 
     /** Frozen-position stall limit: Built-in has NO buffer
