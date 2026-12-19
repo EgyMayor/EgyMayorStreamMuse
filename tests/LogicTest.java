@@ -1368,6 +1368,17 @@ public final class LogicTest {
         check("zap carried unknown total is dash",
                 StartLogic.zapLabel(-1, -1, -1, -1, -1, false)
                         .endsWith("total \u2014"));
+        check("screen row like other app (Ahmed photo)",
+                StartLogic.screenLabel(1280, 720, 1.3312501f)
+                        .equals("SCREEN 1280x720"
+                                + " @1.3312501dpi-scale"
+                                + " 962x541 dp")
+                && StartLogic.screenLabel(1920, 1080, 2f)
+                        .equals("SCREEN 1920x1080"
+                                + " @2.0dpi-scale 960x540 dp")
+                && StartLogic.screenLabel(1280, 720, 0f)
+                        .equals("SCREEN 1280x720"
+                                + " @1.0dpi-scale 1280x720 dp"));
         check("headroom format + unknown",
                 StartLogic.formatHeadroom(20000000, 8000000).equals("2.5x")
                 && StartLogic.formatHeadroom(0, 8000000).equals("\u2014")

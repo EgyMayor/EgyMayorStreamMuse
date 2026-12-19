@@ -10669,9 +10669,10 @@ public class MainActivity extends Activity {
             long[] t = ids.isEmpty() ? new long[3] : db.totals(ids);
             String extra = "Catalogue: " + t[0] + " live \u00b7 " + t[1]
                     + " movies \u00b7 " + t[2] + " series\n"
-                    + "Screen: " + getResources().getDisplayMetrics().widthPixels
-                    + "x" + getResources().getDisplayMetrics().heightPixels
-                    + " @ " + getResources().getDisplayMetrics().density
+                    + StartLogic.screenLabel(
+                            getResources().getDisplayMetrics().widthPixels,
+                            getResources().getDisplayMetrics().heightPixels,
+                            getResources().getDisplayMetrics().density)
                     + "\nStorage: catalogue "
                     + StorageLogic.formatBytes(db.storageBytes())
                     + " \u00b7 posters "
@@ -10714,10 +10715,10 @@ public class MainActivity extends Activity {
             String text = Crash.diagnostics(this, store)
                     + "Catalogue: " + t[0] + " live · " + t[1]
                     + " movies · " + t[2] + " series\n"
-                    + "Screen: "
-                    + getResources().getDisplayMetrics().widthPixels + "x"
-                    + getResources().getDisplayMetrics().heightPixels
-                    + " @ " + getResources().getDisplayMetrics().density
+                    + StartLogic.screenLabel(
+                            getResources().getDisplayMetrics().widthPixels,
+                            getResources().getDisplayMetrics().heightPixels,
+                            getResources().getDisplayMetrics().density)
                     + "\nDefault players: " + enginesSummary()
                     + " · UI size: " + uiSize()
                     + " · Dedupe titles: "

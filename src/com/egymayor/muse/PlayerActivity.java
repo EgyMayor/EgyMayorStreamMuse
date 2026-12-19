@@ -6404,14 +6404,10 @@ public class PlayerActivity extends Activity {
                 .append(" \u00b7 UA ").append(UAS[uaIdx]);
         android.util.DisplayMetrics dm =
                 getResources().getDisplayMetrics();
-        float density = dm.density > 0 ? dm.density : 1f;
-        sb.append("\nScreen ").append(dm.widthPixels)
-                .append('x').append(dm.heightPixels)
-                .append(" (")
-                .append(Math.round(dm.widthPixels / density))
-                .append('x')
-                .append(Math.round(dm.heightPixels / density))
-                .append("dp) \u00b7 heap ")
+        sb.append("\n").append(StartLogic.screenLabel(
+                        dm.widthPixels, dm.heightPixels,
+                        dm.density))
+                .append(" \u00b7 heap ")
                 .append(StartLogic.formatMb(
                         Runtime.getRuntime().maxMemory()));
         try {

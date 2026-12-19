@@ -3523,6 +3523,21 @@ final class StartLogic {
     }
 
     /** Network headroom ratio label: "2.5x", unknown -> "—". */
+    /** Screen row like Ahmed's other app (photo 2026-12-19):
+     *  "SCREEN 1280x720 @1.3312501dpi-scale 962x541 dp".
+     *  Raw density kept, dp size rounded from it. Shared by
+     *  Stream Info, Error log and Diagnostics so a photo of
+     *  any surface carries the same row. */
+    static String screenLabel(int widthPx, int heightPx,
+            float density) {
+        float d = density > 0 ? density : 1f;
+        int w = Math.max(0, widthPx);
+        int h = Math.max(0, heightPx);
+        return "SCREEN " + w + "x" + h + " @" + d
+                + "dpi-scale " + Math.round(w / d)
+                + "x" + Math.round(h / d) + " dp";
+    }
+
     /** Bytes -> "3.0 MB" (buffer held / byte cap in Info). */
     static String formatMb(long bytes) {
         return String.format(java.util.Locale.US, "%.1f MB",
@@ -3541,6 +3556,7 @@ final class StartLogic {
         return "filling";
     }
 
+    /** Network headroom ratio label: "2.5x", unknown -> "\u2014". */
     static String formatHeadroom(long bandwidthBps, long streamBps) {
         if (bandwidthBps <= 0 || streamBps <= 0) return "\u2014";
         return String.format(java.util.Locale.US, "%.1fx",
