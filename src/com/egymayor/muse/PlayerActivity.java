@@ -211,6 +211,7 @@ public class PlayerActivity extends Activity {
     private long cleanSinceMs, lastAdaptAt, rebufferSinceMs;
     private boolean inRebuffer;
     private int rebufferCount;
+    private long rebufferTotalMs, peakBufferedAheadMs;
     private boolean swAudio = true;
     private String curAudioLang = "", curTextLang = "";
 
@@ -1248,6 +1249,7 @@ public class PlayerActivity extends Activity {
         cleanSinceMs = System.currentTimeMillis();
         lastAdaptAt = 0; rebufferSinceMs = 0; inRebuffer = false;
         rebufferCount = 0;
+        rebufferTotalMs = 0; peakBufferedAheadMs = 0;
         // Platform audio first, FFmpeg fallback for AC3/DTS the
         // platform cannot decode; FFmpeg-first only if picked.
         swAudio = StartLogic.swAudioFor(quran,
@@ -1738,6 +1740,15 @@ public class PlayerActivity extends Activity {
         return sum;
     }
 
+    /** Total rebuffer time this open, current episode included. */
+    private long rebufferTotalNowMs() {
+        long t = rebufferTotalMs;
+        if (inRebuffer && rebufferSinceMs > 0)
+            t += Math.max(0,
+                    System.currentTimeMillis() - rebufferSinceMs);
+        return t;
+    }
+
     private long bufferedAheadMs() {
         if (player == null) return 0;
         try {
@@ -1831,6 +1842,7 @@ public class PlayerActivity extends Activity {
             } else if (state == Player.STATE_READY && inRebuffer) {
                 inRebuffer = false;
                 long dur = System.currentTimeMillis() - rebufferSinceMs;
+                rebufferTotalMs += Math.max(0, dur);
                 if (dur > 3000
                         && Learn.manualBufferMs(store) <= 0) {
                     cushionMs = StartLogic
@@ -2884,6 +2896,34 @@ public class PlayerActivity extends Activity {
               .append(StartLogic.bufferLabel(
                       store.setting("buffer_cushion_ms", ""),
                       cushionMs));
+            if (Learn.ENGINE_MEDIA3.equals(engine)) {
+                long ahead = bufferedAheadMs();
+                if (ahead > peakBufferedAheadMs)
+                    peakBufferedAheadMs = ahead;
+                sb.append("\nbuffer ahead ")
+                  .append(StartLogic.formatSeconds(ahead))
+                  .append(" \u00b7 peak ")
+                  .append(StartLogic.formatSeconds(
+                          peakBufferedAheadMs))
+                  .append(loadControl != null
+                          ? " \u00b7 held "
+                                  + StartLogic.formatMb(
+                                          loadControl.heldBytes())
+                                  + " / "
+                                  + StartLogic.formatMb(
+                                          loadControl.byteCap())
+                          : "")
+                  .append(" \u00b7 rebuffers ")
+                  .append(rebufferCount).append(" (")
+                  .append(StartLogic.formatSeconds(
+                          rebufferTotalNowMs()))
+                  .append(") \u00b7 dropped ")
+                  .append(droppedFramesTotal)
+                  .append(firstFrameMs < 0 ? ""
+                          : " \u00b7 picture "
+                                  + StartLogic.formatSeconds(
+                                          firstFrameMs));
+            }
             sb.append("\nattempt ").append(attemptsThisItem)
               .append(" · retries used ").append(reconnects)
               .append("/").append(StartLogic.MAX_RECONNECTS)
@@ -3586,6 +3626,11 @@ public class PlayerActivity extends Activity {
         long now = System.currentTimeMillis();
         boolean playing = isPlayingNow();
         long pos = curPosMs();
+        if (player != null && Learn.ENGINE_MEDIA3.equals(engine)) {
+            long ahead = bufferedAheadMs();
+            if (ahead > peakBufferedAheadMs)
+                peakBufferedAheadMs = ahead;
+        }
         // Periodic resume save: position was only saved on
         // pause/Back/zap, so a crash/kill/power loss lost the
         // whole watch and auto resume restarted from the old
@@ -6112,6 +6157,9 @@ public class PlayerActivity extends Activity {
                 .append(" \u00b7 ").append(emptyDash(host)).append("\n");
         // Important first: player, list type, actual form.
         sb.append("Player: ").append(engine)
+                .append(Learn.ENGINE_MEDIA3.equals(engine)
+                        ? " " + androidx.media3.common
+                                .MediaLibraryInfo.VERSION : "")
                 .append(" \u00b7 Format: ")
                 .append(quran ? "\u2014 (as given)" : listTypeLabel()
                         + (StartLogic.serverFormatsLabel(
@@ -6134,6 +6182,10 @@ public class PlayerActivity extends Activity {
         sb.append(" \u00b7 Start ")
                 .append(readyMs < 0 ? "\u2014"
                         : StartLogic.formatSeconds(readyMs))
+                .append(firstFrameMs < 0 ? ""
+                        : " \u00b7 picture "
+                                + StartLogic.formatSeconds(
+                                        firstFrameMs))
                 .append(" \u00b7 Speed ")
                 .append(String.format(Locale.US, "%.2fx", speed))
                 .append(" \u00b7 ").append(AspectLogic.label(fill))
@@ -6176,14 +6228,36 @@ public class PlayerActivity extends Activity {
         // 2x, Auto Quran at least 30s; manual is exact.
         // Built-in buffer is platform-owned: say so instead
         // of showing Media3 numbers as if they applied.
-        int effMax = StartLogic.adaptiveDurationsMs(cushionMs,
-                live, quran,
-                Learn.manualBufferMs(store) > 0)[1];
+        int[] durations = StartLogic.adaptiveDurationsMs(
+                cushionMs, live, quran,
+                Learn.manualBufferMs(store) > 0);
+        int effMax = durations[1];
+        boolean media3 = Learn.ENGINE_MEDIA3.equals(engine);
+        long aheadMs = media3 ? bufferedAheadMs() : 0;
+        if (aheadMs > peakBufferedAheadMs)
+            peakBufferedAheadMs = aheadMs;
+        long heldBytes = media3 && !safePlayer && loadControl != null
+                ? loadControl.heldBytes() : 0;
+        long capBytes = media3 && !safePlayer && loadControl != null
+                ? loadControl.byteCap() : 0;
         sb.append("Buffer ahead ")
-                .append(Learn.ENGINE_BUILTIN.equals(engine)
-                        ? "platform"
-                        : StartLogic.formatSeconds(
-                                bufferedAheadMs()))
+                .append(media3
+                        ? StartLogic.formatSeconds(aheadMs)
+                                + " (peak "
+                                + StartLogic.formatSeconds(
+                                        peakBufferedAheadMs)
+                                + ", "
+                                + StartLogic.bufferStateLabel(
+                                        aheadMs, effMax,
+                                        heldBytes, capBytes)
+                                + ")"
+                        : "platform")
+                .append(media3 && capBytes > 0
+                        ? " \u00b7 held "
+                                + StartLogic.formatMb(heldBytes)
+                                + " / "
+                                + StartLogic.formatMb(capBytes)
+                        : "")
                 .append(" \u00b7 cushion ")
                 .append(StartLogic.formatSeconds(cushionMs))
                 .append(" \u00b7 max ")
@@ -6192,19 +6266,69 @@ public class PlayerActivity extends Activity {
                 .append(StartLogic.bufferLabel(
                         store.setting("buffer_cushion_ms", ""),
                         cushionMs))
-                .append(Learn.ENGINE_BUILTIN.equals(engine)
-                        ? ", Built-in platform buffer" : "")
+                .append(media3 ? "" : ", Built-in platform buffer")
                 .append(")")
-                .append(" \u00b7 stream ")
+                .append(media3 && !safePlayer
+                        ? " \u00b7 start at "
+                                + StartLogic.formatSeconds(
+                                        durations[2])
+                                + " \u00b7 resume "
+                                + StartLogic.formatSeconds(
+                                        durations[3])
+                        : "");
+        // Behind live only when the player really reports it
+        // (dynamic HLS); TS reports 0 = unknown, never fake it.
+        if (media3 && live && player != null) {
+            try {
+                long behind = player.isCurrentMediaItemLive()
+                        && player.isCurrentMediaItemDynamic()
+                        ? player.getCurrentLiveOffset() : 0;
+                if (behind > 0)
+                    sb.append(" \u00b7 behind live ")
+                            .append(StartLogic.formatSeconds(
+                                    behind));
+            } catch (Exception ignored) { }
+        }
+        sb.append(" \u00b7 stream ")
                 .append(StartLogic.formatBitrate(streamBps))
                 .append(" \u00b7 network ~")
                 .append(StartLogic.formatBitrate(netBps))
+                .append(streamBps > 0 && netBps > 0
+                        ? " (" + StartLogic.formatHeadroom(
+                                netBps, streamBps) + ")"
+                        : "")
                 .append("\n");
         sb.append("Attempts ").append(attemptsThisItem)
                 .append(" \u00b7 rebuffers ").append(rebufferCount)
+                .append(" (")
+                .append(StartLogic.formatSeconds(
+                        rebufferTotalNowMs()))
+                .append(")")
                 .append(" \u00b7 stalls ").append(stallCount)
+                .append(Learn.ENGINE_MEDIA3.equals(engine)
+                        ? " \u00b7 dropped " + droppedFramesTotal
+                        : "")
                 .append(" \u00b7 reconnects ").append(reconnects)
                 .append(" \u00b7 UA ").append(UAS[uaIdx]);
+        android.util.DisplayMetrics dm =
+                getResources().getDisplayMetrics();
+        float density = dm.density > 0 ? dm.density : 1f;
+        sb.append("\nScreen ").append(dm.widthPixels)
+                .append('x').append(dm.heightPixels)
+                .append(" (")
+                .append(Math.round(dm.widthPixels / density))
+                .append('x')
+                .append(Math.round(dm.heightPixels / density))
+                .append("dp) \u00b7 heap ")
+                .append(StartLogic.formatMb(
+                        Runtime.getRuntime().maxMemory()));
+        try {
+            android.app.ActivityManager am =
+                    (android.app.ActivityManager)
+                            getSystemService(ACTIVITY_SERVICE);
+            if (am != null && am.isLowRamDevice())
+                sb.append(" \u00b7 low RAM");
+        } catch (Exception ignored) { }
         if (lastErrorHint != null && lastErrorHint.length() > 0)
             // FULL error, wrapped (Ahmed: cannot see last
             // error full -- shortWhy cut it at 90 chars).

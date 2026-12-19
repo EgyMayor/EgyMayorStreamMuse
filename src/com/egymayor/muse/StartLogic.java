@@ -3487,6 +3487,24 @@ final class StartLogic {
     }
 
     /** Network headroom ratio label: "2.5x", unknown -> "—". */
+    /** Bytes -> "3.0 MB" (buffer held / byte cap in Info). */
+    static String formatMb(long bytes) {
+        return String.format(java.util.Locale.US, "%.1f MB",
+                Math.max(0, bytes) / 1048576.0);
+    }
+
+    /** Buffer fill state for Info: full at the target, byte
+     *  limit when the RAM cap stops loading before the target
+     *  (manual 100s on 4K), else still filling. */
+    static String bufferStateLabel(long aheadMs, long targetMs,
+            long heldBytes, long capBytes) {
+        if (targetMs > 0 && aheadMs >= targetMs * 95 / 100)
+            return "full";
+        if (capBytes > 0 && heldBytes >= capBytes * 95 / 100)
+            return "byte limit";
+        return "filling";
+    }
+
     static String formatHeadroom(long bandwidthBps, long streamBps) {
         if (bandwidthBps <= 0 || streamBps <= 0) return "\u2014";
         return String.format(java.util.Locale.US, "%.1fx",

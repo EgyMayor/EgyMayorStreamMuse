@@ -1333,6 +1333,21 @@ public final class LogicTest {
                 StartLogic.formatFps(25f).equals("25 fps")
                 && StartLogic.formatFps(29.97f).equals("29.97 fps")
                 && StartLogic.formatFps(0).equals("\u2014"));
+        check("buffer MB format",
+                StartLogic.formatMb(3L * 1048576).equals("3.0 MB")
+                && StartLogic.formatMb(0).equals("0.0 MB")
+                && StartLogic.formatMb(-5).equals("0.0 MB"));
+        check("buffer state filling/full/byte limit",
+                StartLogic.bufferStateLabel(8, 8000, 3, 12)
+                        .equals("filling")
+                && StartLogic.bufferStateLabel(8000, 8000, 3, 12)
+                        .equals("full")
+                && StartLogic.bufferStateLabel(7600, 8000, 3, 12)
+                        .equals("full")
+                && StartLogic.bufferStateLabel(20000, 100000,
+                        96, 96).equals("byte limit")
+                && StartLogic.bufferStateLabel(20000, 100000,
+                        50, 96).equals("filling"));
         check("headroom format + unknown",
                 StartLogic.formatHeadroom(20000000, 8000000).equals("2.5x")
                 && StartLogic.formatHeadroom(0, 8000000).equals("\u2014")

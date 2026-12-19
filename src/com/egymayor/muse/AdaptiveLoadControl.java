@@ -71,6 +71,9 @@ final class AdaptiveLoadControl implements LoadControl {
     }
 
     int cushionMs() { return cushionMs; }
+    int byteCap() { return byteCap; }
+    /** Bytes currently held in the allocator (Info held MB). */
+    int heldBytes() { return allocator.getTotalBytesAllocated(); }
     int startupMs() { return startupMs; }
     int rebufferMs() { return rebufferMs; }
 
