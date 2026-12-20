@@ -252,8 +252,11 @@ public final class ScrollLogic {
     public static float catCountSp() { return 10f; }
     public static float statusSp() { return 12f; }
     public static float countSp() { return 13f; }
-    public static int catRowDp() { return 26; }
-    public static int listRowDp() { return 25; }
+    // Ahmed 2026-12-20, more rows again: channel 25->22,
+    // category 26->23 (fonts unchanged, thumb/padding
+    // shrunk to fit). ~2 more rows per screen at Size M.
+    public static int catRowDp() { return 23; }
+    public static int listRowDp() { return 22; }
     /** Grid title/meta by column count, same on every tab. */
     public static float gridTitleSp(int cols) {
         return cols >= 7 ? 10f : cols >= 6 ? 10.5f : 12f;

@@ -1102,8 +1102,8 @@ public final class LogicTest {
                         && ScrollLogic.gridTitleSp(5) < 14f);
         check("quran density = other tabs (cat/list row heights)",
                 ScrollLogic.quranRowMinDp(false) == 34
-                        && ScrollLogic.listRowDp() == 25
-                && ScrollLogic.catRowDp() == 26
+                        && ScrollLogic.listRowDp() == 22
+                && ScrollLogic.catRowDp() == 23
                 && ScrollLogic.quranRowsPerScreen(460, false) >= 10);
         check("only one highlight: tab focus selects tab",
                 ScrollLogic.tabFocusSelects(1, 0)
@@ -1245,6 +1245,25 @@ public final class LogicTest {
                         HighlightLogic.KIND_ROW, true)
                 && !both.selectionMayPaint(42,
                         HighlightLogic.KIND_ROW, false));
+        // Channels dialog current category (Ahmed photo
+        // 2026-12-20): exact identity wins over a same-named
+        // category on another server; name only with no id.
+        java.util.List<String> catIdsT = java.util.Arrays.asList(
+                null, "a1|9", "a2|9", "a2|10");
+        java.util.List<String> catLabelsT = java.util.Arrays.asList(
+                "All  ·  8", "X · Sports  ·  39",
+                "N · Sports  ·  12", "N · Movies  ·  5");
+        check("current category exact id, not same name",
+                HighlightLogic.currentCatEntry(catIdsT, "a2|9",
+                        catLabelsT, "X · Sports") == 2);
+        check("current category id absent, no name steal",
+                HighlightLogic.currentCatEntry(catIdsT, "a3|9",
+                        catLabelsT, "Sports") == -1);
+        check("current category name fallback trimmed/prefix",
+                HighlightLogic.currentCatEntry(catIdsT, "",
+                        catLabelsT, " Sports ") == 1
+                && HighlightLogic.currentCatEntry(catIdsT, null,
+                        catLabelsT, "All") == -1);
         both.clearStale(-1, -1); // owner vanished (dialog/hidden)
         check("stale owner cleared, fills return",
                 both.owner() < 0
@@ -3139,6 +3158,54 @@ public final class LogicTest {
                         .equals("a:2:7")
                 && StartLogic.favouriteStar(true).equals("\u2605")
                 && StartLogic.favouriteStar(false).equals("\u2606"));
+
+        long now = java.time.LocalDate.of(2026, 12, 20)
+                .atStartOfDay(java.time.ZoneId.systemDefault())
+                .toInstant().toEpochMilli();
+        check("expired label: panel status wins over future date",
+                StartLogic.accountStatusLabel("Expired", "2027-06-01", now)
+                        .equals("\u26a0 Expired")
+                && StartLogic.accountStatusLabel("expired", "", now)
+                        .equals("\u26a0 Expired")
+                && StartLogic.accountStatusLabel("Banned", "", now)
+                        .equals("\u26a0 Banned")
+                && StartLogic.accountStatusLabel("Active", "2026-12-19", now)
+                        .equals("\u26a0 Expired")
+                && StartLogic.accountStatusLabel("Active", "2027-06-01", now)
+                        .isEmpty()
+                && StartLogic.accountStatusLabel("Active", "", now)
+                        .isEmpty()
+                && StartLogic.accountStatusLabel("", "", now)
+                        .isEmpty()
+                && StartLogic.accountStatusLabel("", "2026-12-20", now)
+                        .equals("\u26a0 Expires today")
+                && StartLogic.accountExpired("Expired", "2027-06-01"));
+
+        check("connected URL row marked, pick only Selected",
+                StartLogic.sameServerUrl(
+                        "http://Host.Example.com:80/",
+                        "host.example.com")
+                && StartLogic.sameServerUrl(
+                        "https://host.example.com",
+                        "https://host.example.com:443/path")
+                && !StartLogic.sameServerUrl(
+                        "http://host.example.com:8080",
+                        "http://host.example.com")
+                && !StartLogic.sameServerUrl(
+                        "http://a.example.com",
+                        "http://b.example.com")
+                && !StartLogic.sameServerUrl(null,
+                        "http://a.example.com")
+                && StartLogic.urlRowPrefix(true, false)
+                        .equals("\u25cf ")
+                && StartLogic.urlRowSuffix(true, true)
+                        .contains("Connected")
+                && StartLogic.urlRowPrefix(false, true)
+                        .equals("\u2713 ")
+                && StartLogic.urlRowSuffix(false, true)
+                        .contains("Selected")
+                && StartLogic.urlRowSuffix(false, false)
+                        .isEmpty());
 
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");

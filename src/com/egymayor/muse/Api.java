@@ -122,7 +122,8 @@ final class Api {
     interface Sink {
         void cat(int kind, Cat c);
         void item(Item it);
-        void meta(String expiry, String connections, String formats);
+        void meta(String expiry, String connections, String formats,
+                String status);
     }
 
     private static final String[] CAT_ACTIONS =
@@ -137,7 +138,8 @@ final class Api {
         CountingSink(Sink inner) { this.inner = inner; }
         @Override public void cat(int kind, Cat c) { rows++; inner.cat(kind, c); }
         @Override public void item(Item it) { rows++; inner.item(it); }
-        @Override public void meta(String e, String c, String f) { inner.meta(e, c, f); }
+        @Override public void meta(String e, String c, String f,
+                String s) { inner.meta(e, c, f, s); }
     }
 
     private static boolean permanent(Exception e) {
@@ -346,7 +348,7 @@ final class Api {
         connections = !activeCons.isEmpty() && !maxCons.isEmpty()
                 ? activeCons + " / " + maxCons
                 : !maxCons.isEmpty() ? maxCons : activeCons;
-        sink.meta(expiry, connections, formats);
+        sink.meta(expiry, connections, formats, status);
         // Inactive-account check lives in authWithRetry (never retried).
     }
 
@@ -357,29 +359,18 @@ final class Api {
      * Static form takes the yyyy-MM-dd string stored in Db meta, so
      * Main can warn from cache without a fresh auth.
      */
-    String expiryWarning() { return expiryWarning(expiry); }
+    String expiryWarning() {
+        return StartLogic.accountStatusLabel(status, expiry);
+    }
 
     static String expiryWarning(String expiryYmd) {
-        if (expiryYmd == null || expiryYmd.length() == 0) return "";
-        try {
-            java.text.SimpleDateFormat fmt =
-                    new java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US);
-            fmt.setLenient(false);
-            long exp = fmt.parse(expiryYmd.trim()).getTime();
-            java.util.Calendar today = java.util.Calendar.getInstance();
-            today.set(java.util.Calendar.HOUR_OF_DAY, 0);
-            today.set(java.util.Calendar.MINUTE, 0);
-            today.set(java.util.Calendar.SECOND, 0);
-            today.set(java.util.Calendar.MILLISECOND, 0);
-            long days = Math.round((exp - today.getTimeInMillis()) / 86400000.0);
-            if (days < 0) return "⚠ Expired";
-            if (days == 0) return "⚠ Expires today";
-            if (days == 1) return "⚠ Expires tomorrow";
-            if (days <= 14) return "⚠ Expires in " + days + " days";
-            return "";
-        } catch (Exception e) {
-            return "";
-        }
+        return StartLogic.accountStatusLabel("", expiryYmd);
+    }
+
+    static String accountLabel(String[] meta) {
+        return meta == null ? "" : StartLogic.accountStatusLabel(
+                meta.length > 3 ? meta[3] : "",
+                meta.length > 0 ? meta[0] : "");
     }
 
     private void readCats(String url, int kind, Sink sink) throws Exception {

@@ -58,7 +58,9 @@ public class MainActivity extends Activity {
     private boolean totalShownExact; // provisional page total never displays
     private boolean loadingPage;
     private int baseOffset; // shown[] is a sliding window of <=600 rows
-    private String expiry = "", connections = "";
+    private String expiry = "", connections = "", acctStatus = "";
+    private final java.util.Map<String, String> acctLabels =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private final Handler ui = new Handler(Looper.getMainLooper());
 
     private TextView status;
@@ -434,18 +436,25 @@ public class MainActivity extends Activity {
                             : java.util.Collections
                                     .singletonList(a.server);
                     String best = null; long bestMs = Long.MAX_VALUE;
+                    Servers.Probe bestPr = null, statusPr = null;
                     for (String u : urls) {
-                        long ms = Servers.probe(u, a.user, a.pass);
+                        Servers.Probe pr = Servers.probeInfo(
+                                u, a.user, a.pass);
+                        if (!pr.status.isEmpty()) statusPr = pr;
+                        long ms = pr.ms;
                         if (ms >= 0) {
                             store.setSetting("urlspeed_"
                                     + Integer.toHexString(
                                             u.hashCode()),
                                     String.valueOf(ms));
                             if (ms < bestMs) {
-                                bestMs = ms; best = u;
+                                bestMs = ms; best = u; bestPr = pr;
                             }
                         }
                     }
+                    // One truth: fastest success, else the
+                    // status-bearing failure (Expired).
+                    noteProbe(a, bestPr != null ? bestPr : statusPr);
                     if (best != null) {
                         store.setSetting("resp_" + a.id,
                                 String.valueOf(bestMs));
@@ -1040,6 +1049,7 @@ public class MainActivity extends Activity {
     private android.view.SurfaceView previewSurface;
     private TextView previewTitle;
     private Button previewMute;
+    private Button previewFull;
     private LinearLayout previewAudioLine; // Built-in silent-audio line
     private TextView previewAudioText;
     private Button previewSwitchBtn;
@@ -2149,8 +2159,13 @@ public class MainActivity extends Activity {
         if (previewAudioLine != null)
             previewAudioLine.setVisibility(View.GONE);
         if (previewBox != null) {
-            previewBox.setNextFocusDownId(View.NO_ID);
-            previewBox.setNextFocusRightId(View.NO_ID);
+            // Restore the under-preview buttons' focus path:
+            // NO_ID here undid Down -> Fullscreen after the
+            // first preview stop (audit 2026-12-20).
+            previewBox.setNextFocusDownId(previewFull != null
+                    ? previewFull.getId() : View.NO_ID);
+            previewBox.setNextFocusRightId(previewMute != null
+                    ? previewMute.getId() : View.NO_ID);
         }
     }
 
@@ -2936,6 +2951,8 @@ public class MainActivity extends Activity {
             previewCol.setVisibility(vis);
         if (previewMute != null && previewMute.getVisibility() != vis)
             previewMute.setVisibility(vis);
+        if (previewFull != null && previewFull.getVisibility() != vis)
+            previewFull.setVisibility(vis);
         if (previewBox != null && previewBox.getVisibility() != vis)
             previewBox.setVisibility(vis);
     }
@@ -3199,6 +3216,8 @@ public class MainActivity extends Activity {
         // URL speeds tested in background, serial per server.
         final java.util.Map<String, Long> urlSpeeds =
                 new java.util.concurrent.ConcurrentHashMap<>();
+        final java.util.Map<String, String> urlStatus =
+                new java.util.concurrent.ConcurrentHashMap<>();
         final java.util.concurrent.atomic.AtomicBoolean probing =
                 new java.util.concurrent.atomic.AtomicBoolean();
         Runnable bgProbe = () -> {
@@ -3209,8 +3228,12 @@ public class MainActivity extends Activity {
             String pp = pass.getText().toString();
             if (pu.isEmpty() || pp.isEmpty()) { probing.set(false); return; }
             new Thread(() -> {
-                for (String u : g.urls)
-                    urlSpeeds.put(u, Servers.probe(u, pu, pp));
+                for (String u : g.urls) {
+                    Servers.Probe pr = Servers.probeInfo(u, pu, pp);
+                    urlSpeeds.put(u, pr.ms);
+                    if (!pr.status.isEmpty())
+                        urlStatus.put(u, pr.status);
+                }
                 probing.set(false);
             }, "url-bg").start();
         };
@@ -3225,7 +3248,10 @@ public class MainActivity extends Activity {
                 m3u.setText(edit.m3u);
             }
             user.setText(edit.user); pass.setText(edit.pass);
-            sub.setText("Edit account — order and lists stay.");
+            String editLabel = Api.accountLabel(db.meta(edit.id));
+            sub.setText("Edit account — order and lists stay."
+                    + (editLabel.isEmpty() ? ""
+                            : "  " + editLabel));
             // Existing account integration: detect its built-in
             // group (URL match first, then name) and show it as
             // that group, not Custom, with masked connected URL.
@@ -3248,32 +3274,187 @@ public class MainActivity extends Activity {
             Servers.Group g = srvGroups.get(srvSel[0]);
             java.util.List<String> sorted =
                     new java.util.ArrayList<>(g.urls);
+            // The URL the saved account uses NOW (Ahmed photo
+            // 2026-12-20: list marked only Fastest (auto), so
+            // which one is connected was unanswerable). A
+            // pending pick is Selected, not Connected, until
+            // Save actually connects it.
+            String connectedUrl = null;
+            if (edit != null)
+                for (String u : g.urls)
+                    if (StartLogic.sameServerUrl(edit.server, u)) {
+                        connectedUrl = u;
+                        break;
+                    }
+            final String connUrl = connectedUrl;
             String[] opts = new String[g.urls.size() + 1];
-            opts[0] = (manualUrl[0] == null ? "\u25cf " : "")
-                    + "Fastest URL (auto)";
-            for (int i = 0; i < g.urls.size(); i++)
-                opts[i + 1] = (g.urls.get(i).equals(manualUrl[0])
-                        ? "\u25cf " : "") + (i + 1) + ". "
-                        + Servers.mask(g.urls.get(i));
+            java.util.Map<String, Long> shownSpeeds =
+                    new java.util.HashMap<>();
+            java.util.Map<String, String> shownStatus =
+                    new java.util.HashMap<>();
+            android.app.AlertDialog[] dlg =
+                    new android.app.AlertDialog[1];
+            android.widget.ArrayAdapter<String>[] adRef =
+                    new android.widget.ArrayAdapter[1];
+            // One label builder for open / pick / each probe
+            // result / final speed sort, so the Connected
+            // marker can never be dropped by a rebuild.
+            Runnable rebuildOpts = () -> {
+                opts[0] = "Fastest URL (auto)"
+                        + (manualUrl[0] == null
+                                ? "  \u00b7  current setting" : "");
+                for (int i = 0; i < sorted.size(); i++) {
+                    String u = sorted.get(i);
+                    boolean conn = u.equals(connUrl);
+                    boolean sel = u.equals(manualUrl[0]);
+                    Long ms = shownSpeeds.get(u);
+                    opts[i + 1] = StartLogic.urlRowPrefix(conn, sel)
+                            + (i + 1) + ". " + Servers.mask(u)
+                            + (ms == null ? ""
+                                    : ms >= 0 ? String.format(
+                                            java.util.Locale.US,
+                                            "  \u00b7  %.2fs",
+                                            ms / 1000.0)
+                                    : "  \u00b7  "
+                                            + (StartLogic
+                                                    .accountExpired(
+                                                            shownStatus
+                                                                    .get(u),
+                                                            "")
+                                                    ? "expired"
+                                                    : "failed"))
+                            + StartLogic.urlRowSuffix(conn, sel);
+                }
+                if (adRef[0] == null) return;
+                // Notify must not sync-jump a wheel-scrolled
+                // list to the stale selection at the top.
+                android.widget.ListView lv = dlg[0] == null ? null
+                        : dlg[0].getListView();
+                int f = lv == null ? 0
+                        : lv.getFirstVisiblePosition();
+                int l = lv == null ? -1
+                        : lv.getLastVisiblePosition();
+                int s = lv == null ? -1
+                        : lv.getSelectedItemPosition();
+                View ch = lv == null ? null : lv.getChildAt(0);
+                int tp = ch == null ? 0
+                        : ch.getTop() - lv.getPaddingTop();
+                View sch = lv == null ? null
+                        : lv.getChildAt(s - f);
+                int sTp = sch == null ? tp
+                        : sch.getTop() - lv.getPaddingTop();
+                adRef[0].notifyDataSetChanged();
+                if (lv != null) {
+                    int anchor = ScrollLogic.notifyAnchor(
+                            f, l, s, opts.length);
+                    if (anchor >= 0)
+                        lv.setSelectionFromTop(anchor,
+                                anchor == s ? sTp : tp);
+                }
+            };
+            rebuildOpts.run();
             android.widget.ArrayAdapter<String> ad =
-                    new android.widget.ArrayAdapter<>(this,
-                            android.R.layout.simple_list_item_1, opts);
+                    new android.widget.ArrayAdapter<String>(this,
+                            android.R.layout
+                                    .simple_list_item_single_choice,
+                            opts) {
+                        @Override public View getView(int pos,
+                                View convert,
+                                android.view.ViewGroup parent) {
+                            View row = super.getView(pos, convert,
+                                    parent);
+                            if (row instanceof TextView) {
+                                TextView t = (TextView) row;
+                                boolean conn = pos > 0
+                                        && pos - 1 < sorted.size()
+                                        && sorted.get(pos - 1)
+                                                .equals(connUrl);
+                                boolean sel = pos > 0
+                                        && pos - 1 < sorted.size()
+                                        && sorted.get(pos - 1)
+                                                .equals(manualUrl[0]);
+                                boolean dead = pos > 0
+                                        && opts[pos].contains(
+                                                "\u00b7  failed")
+                                        || pos > 0 && opts[pos]
+                                                .contains(
+                                                        "\u00b7  expired");
+                                t.setTextColor(conn ? Ui.ACCENT
+                                        : dead && !sel ? Ui.DIM
+                                        : Ui.TXT);
+                                t.setTypeface(pos == 0 || conn
+                                                || sel
+                                        ? android.graphics.Typeface
+                                                .DEFAULT_BOLD
+                                        : android.graphics.Typeface
+                                                .DEFAULT);
+                                t.setMinHeight(Ui.dp(
+                                        MainActivity.this, 42));
+                                t.setPadding(Ui.dp(
+                                                MainActivity.this,
+                                                18),
+                                        Ui.dp(MainActivity.this, 5),
+                                        Ui.dp(MainActivity.this,
+                                                18),
+                                        Ui.dp(MainActivity.this,
+                                                5));
+                            }
+                            return row;
+                        }
+                    };
+            adRef[0] = ad;
             int checkedUrl = manualUrl[0] == null ? 0
                     : g.urls.indexOf(manualUrl[0]) + 1;
-            android.app.AlertDialog[] dlg = new android.app.AlertDialog[1];
+            Servers.Group editGroup = edit == null ? null
+                    : Servers.groupFor(this, edit);
+            String dlgTitle = "Change connected URL \u2014 " + g.id
+                    + (connUrl == null && editGroup != null
+                                    && editGroup.id.equals(g.id)
+                            ? "\nConnected: "
+                                    + Servers.mask(edit.server)
+                                    + " (not in list)" : "");
             dlg[0] = Ui.showPlain(Ui.dialog(this)
-                    .setTitle("Change connected URL")
+                    .setTitle(dlgTitle)
                     .setSingleChoiceItems(ad, checkedUrl,
                             (d, w) -> {
-                        // Fastest = probe now one by one and
-                        // pick the fastest immediately.
                         manualUrl[0] = w == 0 ? null
                                 : sorted.get(w - 1);
+                        // Auto pick: Connected only when this
+                        // group is the saved account's own.
+                        // Add / another group: nothing is
+                        // connected there yet, so Selected
+                        // (audit 2026-12-20).
                         urlBtn.setText(manualUrl[0] == null
-                                ? "Connected URL: Fastest (auto)"
-                                : "Connected URL: "
-                                        + Servers.mask(manualUrl[0]));
+                                ? connUrl != null
+                                        ? "Connected URL: "
+                                                + Servers.mask(connUrl)
+                                                + " \u00b7 auto fastest"
+                                        : editGroup != null
+                                                && editGroup.id
+                                                        .equals(g.id)
+                                                ? "Connected URL: "
+                                                + Servers.mask(
+                                                        edit.server)
+                                                + " (not in list)"
+                                                + " \u00b7 auto fastest"
+                                                : "Selected URL: "
+                                                + "Fastest (auto)"
+                                : "Selected URL: "
+                                        + Servers.mask(manualUrl[0])
+                                        + " (tap to change)");
+                        rebuildOpts.run();
+                        android.widget.ListView lv =
+                                dlg[0] == null ? null
+                                        : dlg[0].getListView();
+                        if (lv != null)
+                            lv.setItemChecked(w, true);
                     }));
+            // Dialog styling restyles visible rows once after
+            // show; rebind after it so Connected accent/bold
+            // and compact rows are what Ahmed actually sees.
+            android.widget.ListView shownLv = dlg[0].getListView();
+            if (shownLv != null)
+                shownLv.post(rebuildOpts);
             // Probe each URL one by one, fill in response speed.
             String pu = user.getText().toString().trim();
             String pp = pass.getText().toString();
@@ -3290,57 +3471,21 @@ public class MainActivity extends Activity {
                 // already cached are reused instantly.
                 for (String u : g.urls) {
                     if (!speeds.containsKey(u)) {
-                        long ms = Servers.probe(u, pu, pp);
+                        Servers.Probe pr =
+                                Servers.probeInfo(u, pu, pp);
+                        long ms = pr.ms;
                         speeds.put(u, ms);
                         urlSpeeds.put(u, ms);
+                        if (!pr.status.isEmpty())
+                            urlStatus.put(u, pr.status);
                         // Show each result immediately, not late.
                         final String fu = u; final long fms = ms;
+                        final String fst = pr.status;
                         ui.post(() -> {
-                            int idx = sorted.indexOf(fu);
-                            if (idx >= 0) {
-                                opts[idx + 1] = (fu.equals(manualUrl[0])
-                                        ? "\u25cf " : "")
-                                        + (idx + 1) + ". "
-                                        + Servers.mask(fu)
-                                        + (fms >= 0 ? String.format(
-                                                java.util.Locale.US,
-                                                "  \u00b7  %.2fs",
-                                                fms / 1000.0)
-                                                : "  \u00b7  failed");
-                                // Notify must not sync-jump a
-                                // wheel-scrolled list to the
-                                // stale selection at the top.
-                                android.widget.ListView lv =
-                                        dlg[0] == null ? null
-                                        : dlg[0].getListView();
-                                int f = lv == null ? 0
-                                        : lv.getFirstVisiblePosition();
-                                int l = lv == null ? -1
-                                        : lv.getLastVisiblePosition();
-                                int s = lv == null ? -1
-                                        : lv.getSelectedItemPosition();
-                                View ch = lv == null ? null
-                                        : lv.getChildAt(0);
-                                int tp = ch == null ? 0
-                                        : ch.getTop()
-                                        - lv.getPaddingTop();
-                                View sch2 = lv == null ? null
-                                        : lv.getChildAt(s - f);
-                                int sTp = sch2 == null ? tp
-                                        : sch2.getTop()
-                                        - lv.getPaddingTop();
-                                ad.notifyDataSetChanged();
-                                if (lv != null) {
-                                    int anchor = ScrollLogic
-                                            .notifyAnchor(f, l, s,
-                                                    opts.length);
-                                    if (anchor >= 0)
-                                        lv.setSelectionFromTop(
-                                                anchor,
-                                                anchor == s
-                                                        ? sTp : tp);
-                                }
-                            }
+                            shownSpeeds.put(fu, fms);
+                            if (fst != null && !fst.isEmpty())
+                                shownStatus.put(fu, fst);
+                            rebuildOpts.run();
                         });
                     }
                 }
@@ -3378,18 +3523,10 @@ public class MainActivity extends Activity {
                         if (y < 0) return -1;
                         return Long.compare(x, y);
                     });
-                    for (int i = 0; i < sorted.size(); i++) {
-                        long ms = speeds.get(sorted.get(i)) == null ? -1L
-                                : speeds.get(sorted.get(i));
-                        opts[i + 1] = (sorted.get(i)
-                                .equals(manualUrl[0]) ? "\u25cf " : "")
-                                + (i + 1) + ". "
-                                + Servers.mask(sorted.get(i))
-                                + (ms >= 0 ? String.format(java.util.Locale.US,
-                                        "  \u00b7  %.2fs", ms / 1000.0)
-                                        : "  \u00b7  failed");
-                    }
-                    ad.notifyDataSetChanged();
+                    // Labels rebuilt by identity after sorting:
+                    // Connected/Selected markers and expired
+                    // (not just failed) survive the reorder.
+                    rebuildOpts.run();
                     if (lv != null) {
                         int applied = manualUrl[0] == null ? 0
                                 : sorted.indexOf(manualUrl[0]) + 1;
@@ -3443,13 +3580,26 @@ public class MainActivity extends Activity {
                 urlBtn.setVisibility(View.GONE);
             } else {
                 Servers.Group g = srvGroups.get(srvSel[0]);
-                srvBtn.setText("Server: " + Servers.displayName(g) + " "
-                        + Servers.mask(g.urls.get(0)) + " +"
-                        + (g.urls.size() - 1) + " more");
+                // Back on the saved account's own group: the
+                // connected URL is still edit.server, not the
+                // group's first URL (audit 2026-12-20). Any
+                // other group / Add: Selected, not Connected.
+                Servers.Group eg = edit == null ? null
+                        : Servers.groupFor(this, edit);
+                boolean own = eg != null && eg.id.equals(g.id);
+                srvBtn.setText("Server: " + Servers.displayName(g)
+                        + (own ? "  connected "
+                                + Servers.mask(edit.server)
+                                : " " + Servers.mask(g.urls.get(0)))
+                        + " +" + (g.urls.size() - 1) + " more");
                 server.setVisibility(View.GONE);
                 m3u.setVisibility(View.GONE);
                 urlBtn.setVisibility(View.VISIBLE);
-                urlBtn.setText("Connected URL: Fastest (auto)");
+                urlBtn.setText(own
+                        ? "Connected URL: "
+                                + Servers.mask(edit.server)
+                                + " \u00b7 auto fastest"
+                        : "Selected URL: Fastest (auto)");
                 // Always follow selected group (was: Hydra stuck
                 // when cycling to N). User can edit after.
                 if (edit != null && NameLogic.isVariant(edit.name, g.id))
@@ -3481,19 +3631,36 @@ public class MainActivity extends Activity {
                 status.setText("Finding best " + g.id + " server…");
                 new Thread(() -> {
                     String best = null;
+                    String loginStatus = "", loginExpiry = "";
                     if (manualUrl[0] != null) {
-                        if (Servers.probe(manualUrl[0], u, pw) >= 0)
-                            best = manualUrl[0];
+                        Servers.Probe pr = Servers.probeInfo(
+                                manualUrl[0], u, pw);
+                        loginStatus = pr.status;
+                        loginExpiry = pr.expiry;
+                        if (pr.ms >= 0) best = manualUrl[0];
                     } else {
                         // Choose fastest server, one by one.
                         String[] f = Servers.fastest(g, u, pw);
-                        if (f != null) best = f[0];
+                        best = f[0];
+                        loginStatus = f[2]; loginExpiry = f[3];
                     }
                     final String chosen = best;
+                    final String st = loginStatus, exp = loginExpiry;
                     ui.post(() -> {
                         go.setEnabled(true);
                         if (chosen == null) {
-                            status.setText("No " + g.id
+                            String label = StartLogic
+                                    .accountStatusLabel(st, exp);
+                            status.setText(label.contains("Expired")
+                                    ? "Account expired"
+                                            + (exp.isEmpty() ? "."
+                                                    : " (" + exp + ").")
+                                    : !label.isEmpty()
+                                            ? "Account " + st
+                                                    .toLowerCase(
+                                                    java.util.Locale.US)
+                                                    + "."
+                                            : "No " + g.id
                                     + " server accepted this login. "
                                     + "Check username/password.");
                             return;
@@ -3515,6 +3682,15 @@ public class MainActivity extends Activity {
                                 : store.upsertAccount(a);
                         serverFormats.remove(acct.id); // edited server
                         acctNames.remove(acct.id);
+                        // Login just proved this status/expiry:
+                        // store it now, or a renewed account keeps
+                        // saying Expired until catalogue auth lands.
+                        db.saveAccountMeta(acct.id, exp, st);
+                        String saveLb = StartLogic
+                                .accountStatusLabel(st, exp);
+                        if (saveLb.isEmpty())
+                            acctLabels.remove(acct.id);
+                        else acctLabels.put(acct.id, saveLb);
                         allMode = false;
                         store.setActiveId(acct.id);
                         selCat = null; selSpecial = 0;
@@ -3540,10 +3716,21 @@ public class MainActivity extends Activity {
             if (a.base().startsWith("http://") && !a.isM3u())
                 Toast.makeText(this, "Note: this server uses plain HTTP; your login travels unencrypted.",
                         Toast.LENGTH_LONG).show();
+            boolean credsChanged = edit != null
+                    && (!a.server.equals(edit.server)
+                            || !a.user.equals(edit.user)
+                            || !a.pass.equals(edit.pass)
+                            || !a.m3u.equals(edit.m3u));
             acct = edit == null ? store.upsertAccount(a)
                     : store.updateAccount(a);
             serverFormats.remove(acct.id); // edited server
             acctNames.remove(acct.id);
+            if (credsChanged) {
+                // Old panel truth no longer applies to these
+                // credentials; auth below re-learns it.
+                db.saveAccountMeta(acct.id, "", "");
+                acctLabels.remove(acct.id);
+            }
             allMode = false;
             store.setActiveId(acct.id);
             selCat = null; selSpecial = 0; clearSavedHomeState();
@@ -4102,27 +4289,20 @@ public class MainActivity extends Activity {
             else Ui.requestAudioFocus(this);
             // No startPreview: toggling sound must not restart it.
         });
-        Button previewFull = headerBtn("Fullscreen");
+        previewFull = headerBtn("Fullscreen");
         previewFull.setTextSize(11);
         previewFull.setMinHeight(Ui.dp(this, 28));
         previewFull.setMinimumHeight(Ui.dp(this, 28));
         previewFull.setOnClickListener(v -> previewToFullscreen());
-        android.widget.FrameLayout.LayoutParams mub =
-                new android.widget.FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        Ui.dp(this, 28),
-                        Gravity.BOTTOM | Gravity.END);
-        mub.rightMargin = Ui.dp(this, 8); mub.bottomMargin = Ui.dp(this, 8);
-        previewBox.addView(previewMute, mub);
-        android.widget.FrameLayout.LayoutParams fub =
-                new android.widget.FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        Ui.dp(this, 28),
-                        Gravity.BOTTOM | Gravity.START);
-        fub.leftMargin = Ui.dp(this, 8); fub.bottomMargin = Ui.dp(this, 8);
-        previewBox.addView(previewFull, fub);
-        // Built-in silent-audio one-tap line, under the picture
-        // above Fullscreen/Mute. Manual Switch only.
+        // Fullscreen/Mute sit UNDER the preview, not over the
+        // picture (Ahmed 2026-12-20): added to previewCol
+        // below previewBox, Fullscreen left, Mute right.
+        previewFull.setId(View.generateViewId());
+        previewMute.setId(View.generateViewId());
+        previewFull.setNextFocusRightId(previewMute.getId());
+        previewMute.setNextFocusLeftId(previewFull.getId());
+        // Built-in silent-audio one-tap line, at the bottom
+        // of the picture. Manual Switch only.
         previewAudioLine = new LinearLayout(this);
         previewAudioLine.setOrientation(LinearLayout.HORIZONTAL);
         previewAudioLine.setGravity(Gravity.CENTER_VERTICAL);
@@ -4171,7 +4351,7 @@ public class MainActivity extends Activity {
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                         Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         palLp.leftMargin = palLp.rightMargin = Ui.dp(this, 8);
-        palLp.bottomMargin = Ui.dp(this, 44); // above Fullscreen/Mute
+        palLp.bottomMargin = Ui.dp(this, 8);
         previewBox.addView(previewAudioLine, palLp);
         previewBox.setFocusable(true);
         previewBox.setOnClickListener(v -> previewToFullscreen());
@@ -4256,6 +4436,21 @@ public class MainActivity extends Activity {
         int previewHdp = ScrollLogic.previewHeightDp(previewWdp, heightDp);
         previewCol.addView(previewBox, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, previewHdp)));
+        // Fullscreen left, Mute right, under the preview.
+        LinearLayout previewBtnRow = new LinearLayout(this);
+        previewBtnRow.setOrientation(LinearLayout.HORIZONTAL);
+        previewBtnRow.addView(previewFull, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 28)));
+        View previewBtnSpacer = new View(this);
+        previewBtnRow.addView(previewBtnSpacer, new LinearLayout.LayoutParams(
+                0, Ui.dp(this, 28), 1f));
+        previewBtnRow.addView(previewMute, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 28)));
+        LinearLayout.LayoutParams pbrlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        pbrlp.topMargin = Ui.dp(this, 8);
+        previewCol.addView(previewBtnRow, pbrlp);
         TextView previewHint = Ui.text(this,
                 "Press same channel again for fullscreen.",
                 10.5f, Ui.FAINT, false);
@@ -4271,9 +4466,25 @@ public class MainActivity extends Activity {
         int idPreview = View.generateViewId();
         previewBox.setId(idPreview);
         previewListFocusId = idItemList;
-        if (previewSwitchBtn != null)
+        if (previewSwitchBtn != null) {
             previewSwitchBtn.setNextFocusLeftId(idItemList);
+            previewSwitchBtn.setNextFocusUpId(idPreview);
+            previewSwitchBtn.setNextFocusDownId(
+                    previewFull.getId());
+            previewSwitchBtn.setNextFocusRightId(
+                    previewMute.getId());
+        }
         previewBox.setNextFocusLeftId(idItemList);
+        previewBox.setNextFocusDownId(previewFull.getId());
+        previewBox.setNextFocusRightId(previewMute.getId());
+        previewFull.setNextFocusUpId(idPreview);
+        previewFull.setNextFocusLeftId(idItemList);
+        // Bottom row ends: Down/Right stay put instead of
+        // focus-search jumping into the list (audit).
+        previewFull.setNextFocusDownId(previewFull.getId());
+        previewMute.setNextFocusUpId(idPreview);
+        previewMute.setNextFocusDownId(previewMute.getId());
+        previewMute.setNextFocusRightId(previewMute.getId());
         itemList.setNextFocusRightId(idPreview);
         itemGrid.setNextFocusRightId(idPreview);
         posterMode = store.setting("poster_mode", "Idle");
@@ -5027,11 +5238,12 @@ public class MainActivity extends Activity {
                 long upd = db.lastRefresh(a.id);
                 String[] meta = db.meta(a.id);
                 if (sb.length() > 0) sb.append("\n\n");
-                sb.append(a.name).append(a.isM3u() ? "  (M3U)" : "  " + Servers.mask(a.base()));
+                String label = Api.accountLabel(meta);
+                sb.append(a.name)
+                  .append(label.isEmpty() ? "" : "  " + label)
+                  .append(a.isM3u() ? "  (M3U)" : "  " + Servers.mask(a.base()));
                 sb.append("\nLists: ").append(upd > 0 ? "updated " + ageText(upd) : "never updated");
                 if (!meta[0].isEmpty()) sb.append("  ·  Expires: ").append(meta[0]);
-                String warn = Api.expiryWarning(meta[0]);
-                if (!warn.isEmpty()) sb.append("\n⚠ ").append(warn);
                 if (!meta[1].isEmpty()) sb.append("  ·  Connections: ").append(meta[1]);
             }
             String info = sb.toString();
@@ -5094,6 +5306,25 @@ public class MainActivity extends Activity {
         } catch (Exception e) { return ""; }
     }
 
+    /** Probe truth into meta + label cache, every surface.
+     *  A successful probe clears stale Expired even when the
+     *  panel omits status; a failed probe with no status is
+     *  transient/unknown and touches nothing (audit
+     *  2026-12-20). Multi-URL scans call this once, with the
+     *  fastest success or the status-bearing failure, never
+     *  per URL: the last URL probed used to win over the
+     *  connected one. */
+    private void noteProbe(Account a, Servers.Probe pr) {
+        if (pr == null || db == null) return;
+        if (pr.ms < 0 && pr.status.isEmpty()) return;
+        db.saveAccountMeta(a.id, pr.expiry, pr.status);
+        String label = StartLogic.accountStatusLabel(
+                pr.status, pr.expiry);
+        if (label.isEmpty()) acctLabels.remove(a.id);
+        else acctLabels.put(a.id, label);
+        if (pr.ms < 0) store.setSetting("resp_" + a.id, "0");
+    }
+
     private boolean switcherProbing;
     private AlertDialog switcherDialog;
     private java.util.List<Account> switcherList;
@@ -5124,9 +5355,11 @@ public class MainActivity extends Activity {
             for (Account a : list) {
                 if (a.isM3u()) continue;
                 fs.add(pool.submit(() -> {
-                    long ms = Servers.probe(a.base(), a.user, a.pass);
-                    if (ms >= 0) store.setSetting(
-                            "resp_" + a.id, String.valueOf(ms));
+                    Servers.Probe pr = Servers.probeInfo(
+                            a.base(), a.user, a.pass);
+                    noteProbe(a, pr);
+                    if (pr.ms >= 0) store.setSetting(
+                            "resp_" + a.id, String.valueOf(pr.ms));
                     ui.post(() -> updateSwitcherRow(a.id));
                 }));
             }
@@ -5157,15 +5390,18 @@ public class MainActivity extends Activity {
     private String accountRowLabel(Account a, int i) {
         long upd = db.lastRefresh(a.id);
         String[] meta = db.meta(a.id);
+        String label = Api.accountLabel(meta);
+        // Label right after the name: at the end of this
+        // long one-line row it ellipsised away, and Expired
+        // was never seen (Ahmed 2026-12-20).
         return (!allMode && acct != null && a.id.equals(acct.id)
                 ? "● " : "")
                 + (i + 1) + ". " + a.name
+                + (label.isEmpty() ? "" : "  " + label)
                 + "  ·  " + Servers.mask(a.isM3u() ? a.m3u : a.server)
                 + respText(a.id)
                 + (upd > 0 ? "  ·  " + ageText(upd) : "")
                 + (!meta[0].isEmpty() ? "  ·  exp " + meta[0] : "")
-                + (!Api.expiryWarning(meta[0]).isEmpty()
-                        ? "  ⚠ " + Api.expiryWarning(meta[0]) : "")
                 + (!meta[1].isEmpty() ? "  ·  conn " + meta[1] : "");
     }
 
@@ -5485,8 +5721,11 @@ public class MainActivity extends Activity {
         }
         final Account a = found; final int at = pos;
         final int count = list.size();
+        String menuLb = Api.accountLabel(db.meta(a.id));
         Ui.showCyclic(Ui.dialog(this)
-                .setTitle(a.name + "  \u00b7  "
+                .setTitle(a.name
+                        + (menuLb.isEmpty() ? "" : "  " + menuLb)
+                        + "  \u00b7  "
                         + ScrollLogic.serverPositionLabel(at, count))
                 .setItems(ScrollLogic.serverMenuItems(), (d, w) -> {
                     if (w == 0) { // Open
@@ -5528,7 +5767,12 @@ public class MainActivity extends Activity {
 
     private void removeAccountDialog(java.util.List<Account> list) {
         String[] labels = new String[list.size()];
-        for (int i = 0; i < list.size(); i++) labels[i] = list.get(i).name;
+        for (int i = 0; i < list.size(); i++) {
+            String lb = Api.accountLabel(
+                    db.meta(list.get(i).id));
+            labels[i] = list.get(i).name
+                    + (lb.isEmpty() ? "" : "  " + lb);
+        }
         Ui.dialog(this).setTitle("Remove which account?")
                 .setItems(labels, (d, w) -> {
                     Account victim = list.get(w);
@@ -5565,6 +5809,7 @@ public class MainActivity extends Activity {
         serverFormats.remove(victim.id);
         synchronized (failedAccts) { failedAccts.remove(victim.id); }
         acctNames.remove(victim.id);
+        acctLabels.remove(victim.id);
         synchronized (serverProgress) { serverProgress.remove(victim.id); }
         acct = store.account();
         allMode = "all".equals(store.activeId())
@@ -5612,7 +5857,7 @@ public class MainActivity extends Activity {
         lastTotals = new long[3];
         lastPerServer = new java.util.HashMap<>();
         lastPerServerTab = -1; lastUpdatedAt = 0;
-        expiry = ""; connections = "";
+        expiry = ""; connections = ""; acctStatus = "";
     }
 
     /** Account changed: clear filters, show DB lists NOW, refresh if stale. */
@@ -5791,7 +6036,10 @@ public class MainActivity extends Activity {
                 try {
                     Servers.Group g = Servers.groupFor(this, a);
                     if (g == null) return;
-                    long curMs = Servers.probe(a.base(), a.user, a.pass);
+                    Servers.Probe curPr = Servers.probeInfo(
+                            a.base(), a.user, a.pass);
+                    noteProbe(a, curPr);
+                    long curMs = curPr.ms;
                     if (curMs >= 0) {
                         java.util.Map<String, String> kv =
                                 new java.util.HashMap<>();
@@ -5992,6 +6240,7 @@ public class MainActivity extends Activity {
             boolean yieldToStream) {
         String best = null;
         long bestMs = Long.MAX_VALUE;
+        Servers.Probe bestPr = null, statusPr = null;
         // Speeds batched: one prefs apply per scan, not one
         // whole-file rewrite per probed URL (up to ~110).
         java.util.Map<String, String> speeds =
@@ -6012,14 +6261,20 @@ public class MainActivity extends Activity {
             // Rescue scan: current URL just failed, do not
             // spend another probe timeout on it first.
             if (!yieldToStream && url.equals(a.server)) continue;
-            long ms = Servers.probe(url, a.user, a.pass);
+            Servers.Probe pr = Servers.probeInfo(url, a.user, a.pass);
+            if (!pr.status.isEmpty()) statusPr = pr;
+            long ms = pr.ms;
             if (ms >= 0) {
                 speeds.put("urlspeed_"
                         + Integer.toHexString(url.hashCode()),
                         String.valueOf(ms));
-                if (ms < bestMs) { bestMs = ms; best = url; }
+                if (ms < bestMs) {
+                    bestMs = ms; best = url; bestPr = pr;
+                }
             }
         }
+        // One truth: fastest success, else status failure.
+        noteProbe(a, bestPr != null ? bestPr : statusPr);
         if (best != null && bestMs != Long.MAX_VALUE)
             speeds.put("resp_" + a.id, String.valueOf(bestMs));
         store.setSettings(speeds);
@@ -6116,6 +6371,10 @@ public class MainActivity extends Activity {
                     w.commit();
                     serverFormats.remove(a.id); // fresh auth formats
                 } catch (Exception e) {
+                    // Expired/inactive auth truth must survive
+                    // the catalogue rollback, or no surface
+                    // can ever say Expired.
+                    if (!refreshStale(a, acctGen)) w.persistMetaOnly();
                     w.rollback();
                     throw e;
                 }
@@ -6141,8 +6400,11 @@ public class MainActivity extends Activity {
             setProgress(a, STAGE_NAMES[kind] + " failed");
             // Permanent failures (inactive account, bad login) will
             // fail every stage: don't waste the queue on them. Other
-            // failures still try the remaining stages.
-            if (msg.contains("Account status")
+            // failures still try the remaining stages. Raw cause,
+            // not msg: friendly() rewrites "Account status: X"
+            // to "Account expired/banned" (audit 2026-12-20).
+            String raw = e.getMessage() == null ? "" : e.getMessage();
+            if (raw.contains("Account status")
                     || msg.contains("HTTP 401") || msg.contains("HTTP 403"))
                 skipRest.add(a.id);
             publishCurrent(t0, a.name + ": " + STAGE_NAMES[kind]
@@ -6178,7 +6440,7 @@ public class MainActivity extends Activity {
                         }
                     }
                 }
-                @Override public void meta(String e, String c, String f) { writer.meta(e, c, f); }
+                @Override public void meta(String e, String c, String f, String s) { writer.meta(e, c, f, s); }
             });
             if (refreshStale(a, acctGen)) {
                 w.rollback(); return "superseded";
@@ -6424,20 +6686,27 @@ public class MainActivity extends Activity {
                 Long n = lastPerServer.get(a.id);
                 if (n != null) {
                     if (sb.length() > 0) sb.append("  ·  ");
-                    sb.append(a.name).append(' ')
+                    sb.append(a.name);
+                    String lb = acctLabels.get(a.id);
+                    if (lb != null) sb.append(' ').append(lb);
+                    sb.append(' ')
                       .append(ScrollLogic.formatGrouped(n));
                 }
             }
         } else if (!allMode && acct != null) {
             sb.append(acct.name);
+            String lb = StartLogic.accountStatusLabel(
+                    acctStatus, expiry);
+            if (!lb.isEmpty()) sb.append("  ").append(lb);
         }
         if (lastUpdatedAt > 0) {
             if (sb.length() > 0) sb.append("  ·  ");
             sb.append("updated ").append(ageText(lastUpdatedAt));
         }
-        if (!expiry.isEmpty()) {
+        if (!expiry.isEmpty() && !allMode) {
             if (sb.length() > 0) sb.append("  ·  ");
-            sb.append("expires ").append(expiry);
+            sb.append(StartLogic.accountExpired(acctStatus, expiry)
+                    ? "expired " : "expires ").append(expiry);
         }
         if (note != null && !note.isEmpty()) {
             if (sb.length() > 0) sb.append("  ·  ");
@@ -6516,11 +6785,17 @@ public class MainActivity extends Activity {
         }
         final long updatedAt = oldest == Long.MAX_VALUE ? 0 : oldest;
         String[] meta = db.meta(ids.get(0));
+        for (String id : ids) {
+            String lb = Api.accountLabel(db.meta(id));
+            if (lb.isEmpty()) acctLabels.remove(id);
+            else acctLabels.put(id, lb);
+        }
         long ms = (System.nanoTime() - t0) / 1_000_000;
         ui.post(() -> {
             if (seq != publishSeq) return; // a newer publish owns UI
             if (screen != SCR_HOME || status == null) return;
             expiry = meta[0]; connections = meta[1];
+            acctStatus = meta.length > 3 ? meta[3] : "";
             lastTotals = t; lastPerServer = perServer;
             lastPerServerTab = pubTab; lastUpdatedAt = updatedAt;
             String progress = progressSummary();
@@ -6608,6 +6883,12 @@ public class MainActivity extends Activity {
     private static String friendly(Exception e) {
         String m = e.getMessage();
         if (m == null) m = e.getClass().getSimpleName();
+        if (m.contains("Account status:")) {
+            String st = m.substring(m.indexOf(':') + 1).trim();
+            return StartLogic.accountExpired(st, "")
+                    ? "Account expired"
+                    : "Account " + st.toLowerCase(java.util.Locale.US);
+        }
         if (m.contains("Unable to resolve host")) return "Cannot find the server. Check the address and your internet.";
         if (m.contains("timed out") || m.contains("Timeout"))
             return "The server took too long to answer.";
@@ -7697,6 +7978,8 @@ public class MainActivity extends Activity {
             previewBox.setNextFocusLeftId(active.getId());
         if (previewSwitchBtn != null)
             previewSwitchBtn.setNextFocusLeftId(active.getId());
+        if (previewFull != null)
+            previewFull.setNextFocusLeftId(active.getId());
         ArrayAdapter<Item> adapter = grid ? gridAdapter() : itemAdapter();
         if (active.getAdapter() != adapter)
             active.setAdapter(adapter); // setAdapter rebinds
@@ -8316,8 +8599,8 @@ public class MainActivity extends Activity {
                     h.name.setTextDirection(
                             View.TEXT_DIRECTION_FIRST_STRONG);
                     h.row.addView(h.count);
-                    h.row.setPadding(Ui.dp(getContext(), 14), Ui.dp(getContext(), 3),
-                            Ui.dp(getContext(), 12), Ui.dp(getContext(), 3));
+                    h.row.setPadding(Ui.dp(getContext(), 14), Ui.dp(getContext(), 2),
+                            Ui.dp(getContext(), 12), Ui.dp(getContext(), 2));
                     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             scaledDp(ScrollLogic.catRowDp()));
@@ -8429,8 +8712,8 @@ public class MainActivity extends Activity {
                     h.row.setOrientation(LinearLayout.HORIZONTAL);
                     h.row.setGravity(Gravity.CENTER_VERTICAL);
                     h.row.setBackground(Ui.focusBg(getContext()));
-                    h.row.setPadding(Ui.dp(getContext(), 10), Ui.dp(getContext(), 4),
-                            Ui.dp(getContext(), 12), Ui.dp(getContext(), 4));
+                    h.row.setPadding(Ui.dp(getContext(), 10), Ui.dp(getContext(), 2),
+                            Ui.dp(getContext(), 12), Ui.dp(getContext(), 2));
                     h.thumb = new android.widget.FrameLayout(getContext());
                     h.thumb.setBackground(Ui.round(getContext(), Ui.SURF2, 0, 10));
                     h.thumb.setClipToOutline(true);
@@ -8471,6 +8754,9 @@ public class MainActivity extends Activity {
                     h.meta = new TextView(getContext());
                     h.meta.setTextColor(Ui.DIM);
                     h.meta.setSingleLine(true);
+                    // Same as title/grid meta: font padding in
+                    // a 22dp row only clips (audit 2026-12-20).
+                    h.meta.setIncludeFontPadding(false);
                     h.meta.setEllipsize(android.text.TextUtils.TruncateAt.END);
                     h.texts.addView(h.title,
                             new LinearLayout.LayoutParams(0,
@@ -8498,6 +8784,8 @@ public class MainActivity extends Activity {
                     h.row.addView(h.mark, mkLp);
                     h.star = new TextView(getContext());
                     h.star.setTextColor(Ui.GOLD); h.star.setTextSize(16);
+                    h.star.setIncludeFontPadding(false);
+                    h.star.setSingleLine(true);
                     h.row.addView(h.star);
                     h.row.setTag(h);
                     // Listeners wired once; they read holder.current.
@@ -8522,22 +8810,20 @@ public class MainActivity extends Activity {
                 float sc = uiScale();
                 if (h.appliedScale != sc) {
                     h.appliedScale = sc;
-                    // Compact rows (v0.9.11 density pass): 34dp at
-                    // M (S~28, L~41) + 2dp gap => ~10-12 channels
-                    // at Size L on 1080p, more at M/S. Title
-                    // 12.5sp at M (L~15sp), still couch-readable.
+                    // Compact rows: 22dp at M + 1dp gap (Ahmed
+                    // 2026-12-20, more rows). Title 12sp at M.
                     LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             scaledDp(ScrollLogic.listRowDp()));
                     rlp.bottomMargin = Ui.dp(getContext(), 1);
                     h.row.setLayoutParams(rlp);
                     h.thumb.setLayoutParams(new LinearLayout.LayoutParams(
-                            scaledDp(20), scaledDp(20)));
+                            scaledDp(18), scaledDp(18)));
                     h.title.setTextSize(ScrollLogic.listTitleSp() * sc);
                     h.meta.setTextSize(ScrollLogic.listMetaSp() * sc);
                     h.badge.setTextSize(ScrollLogic.listMetaSp() * sc);
                     h.mark.setTextSize(ScrollLogic.listMetaSp() * sc);
-                    h.initial.setTextSize(13 * sc);
+                    h.initial.setTextSize(12 * sc);
                 }
                 String num = tab == 0 && !searchActive
                         ? (baseOffset + pos + 1) + "  " : "";
@@ -8995,7 +9281,12 @@ public class MainActivity extends Activity {
             lv.setScrollingCacheEnabled(false);
             lv.setBackgroundColor(0);
             lv.setPadding(0, Ui.dp(this, 2), 0, Ui.dp(this, 8));
-            lv.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
+            // NO choice mode: AbsListView overwrites the
+            // adapter's manual setChecked(applied) with its
+            // own empty check states after getView, so the
+            // current season / playing episode fill never
+            // painted. Checked is applied state here.
+            lv.setChoiceMode(ListView.CHOICE_MODE_NONE);
             Ui.smoothList(lv);
         }
         seasonList.setPadding(0, Ui.dp(this, 2), Ui.dp(this, 12),
@@ -9034,6 +9325,7 @@ public class MainActivity extends Activity {
                         + "  ·  " + list.size()
                         + (watched > 0 ? "  ·  ✓ " + watched : ""));
                 row.setChecked(sn == currentSeason[0]);
+                Ui.setApplied(row, sn == currentSeason[0]);
                 final int spos = pos;
                 row.setOnClickListener(v -> {
                     currentSeason[0] = seasons.get(spos);
@@ -9081,6 +9373,7 @@ public class MainActivity extends Activity {
                                 ? "  \u00b7  continue"
                                 : "  \u00b7  last played") : ""));
                 row.setChecked(playing);
+                Ui.setApplied(row, playing);
                 final int epos = pos;
                 row.setOnClickListener(v ->
                         openEpisode(dialogRef[0], shownEps, all, epos));
@@ -9466,7 +9759,7 @@ public class MainActivity extends Activity {
         String curLabel = currentSelectionLabel();
         String catFallback = curLabel == null || curLabel.isEmpty()
                 ? "All" : curLabel;
-        ArrayList<String> urls = new ArrayList<>(), names = new ArrayList<>(), keys = new ArrayList<>(), cats = new ArrayList<>(), servers = new ArrayList<>();
+        ArrayList<String> urls = new ArrayList<>(), names = new ArrayList<>(), keys = new ArrayList<>(), cats = new ArrayList<>(), catIds = new ArrayList<>(), servers = new ArrayList<>();
         int start = -1;
         List<Item> all = siblings == null ? new ArrayList<>() : siblings;
         for (Item s : all) {
@@ -9485,6 +9778,11 @@ public class MainActivity extends Activity {
                     ? NameLogic.seasonLabel(s.name, s.cat) : "";
             cats.add(season.length() > 0 ? season
                     : catLabelFor(s, catLabels, catFallback));
+            // Exact category identity (acctId|rawCat from Db)
+            // for the Channels dialog highlight; episodes
+            // carry seasons, not catalogue categories.
+            catIds.add(s.kind != 3 && s.cat != null
+                    && s.cat.contains("|") ? s.cat : "");
             servers.add(a == null ? "" : a.name);
         }
         if (start < 0) { // clicked item must always be playable
@@ -9501,6 +9799,8 @@ public class MainActivity extends Activity {
                     ? NameLogic.seasonLabel(it.name, it.cat) : "";
             cats.add(0, season0.length() > 0 ? season0
                     : catLabelFor(it, catLabels, catFallback));
+            catIds.add(0, it.kind != 3 && it.cat != null
+                    && it.cat.contains("|") ? it.cat : "");
             servers.add(0, a == null ? "" : a.name);
             start = 0;
         }
@@ -9509,6 +9809,7 @@ public class MainActivity extends Activity {
         i.putStringArrayListExtra("names", names);
         i.putStringArrayListExtra("keys", keys);
         i.putStringArrayListExtra("cats", cats);
+        i.putStringArrayListExtra("catIds", catIds);
         i.putStringArrayListExtra("servers", servers);
         i.putExtra("start", start);
         i.putExtra("live", it.kind == 0);
@@ -10994,8 +11295,13 @@ public class MainActivity extends Activity {
         Ui.showCyclic(Ui.dialog(this).setTitle("Players per content type")
                 .setItems(opts, (d, w) -> {
                     if (w == 3) { pickCustomPlayer(this::settingsDialog); return; }
+                    String[] vals0 = {"Internal", "External", "Custom"};
+                    int checked = 0;
+                    for (int i = 0; i < vals0.length; i++)
+                        if (vals0[i].equals(playerChoiceFor(w)))
+                            checked = i;
                     Ui.showCyclic(Ui.dialog(this).setTitle(opts[w])
-                            .setItems(new String[]{"Internal", "External", "Custom"},
+                            .setSingleChoiceItems(vals0, checked,
                                     (d2, w2) -> {
                                         String[] vals = {"Internal", "External", "Custom"};
                                         store.setSetting(keys[w], vals[w2]);
@@ -11396,16 +11702,21 @@ public class MainActivity extends Activity {
             return;
         }
         String[] labels = new String[apps.size()];
-        for (int i = 0; i < apps.size(); i++)
+        int checked = -1;
+        String curPkg = store.setting("ext_player_pkg", "");
+        for (int i = 0; i < apps.size(); i++) {
             labels[i] = apps.get(i).loadLabel(getPackageManager()).toString();
-        Ui.dialog(this).setTitle("Custom external player")
-                .setItems(labels, (d, w) -> {
+            if (apps.get(i).activityInfo.packageName.equals(curPkg))
+                checked = i;
+        }
+        Ui.showCyclic(Ui.dialog(this).setTitle("Custom external player")
+                .setSingleChoiceItems(labels, checked, (d, w) -> {
                     store.setSetting("ext_player_pkg", apps.get(w).activityInfo.packageName);
                     store.setSetting("ext_player_label", labels[w]);
                     Toast.makeText(this, "Custom player: " + labels[w],
                             Toast.LENGTH_SHORT).show();
                     if (after != null) after.run();
-                }).show();
+                }));
     }
 
 
@@ -11432,6 +11743,10 @@ public class MainActivity extends Activity {
         i.putStringArrayListExtra("urls", new ArrayList<>(java.util.Collections.singletonList(url)));
         i.putStringArrayListExtra("names", new ArrayList<>(java.util.Collections.singletonList(it.name)));
         i.putStringArrayListExtra("keys", new ArrayList<>(java.util.Collections.singletonList(it.key())));
+        i.putStringArrayListExtra("cats", new ArrayList<>(java.util.Collections.singletonList(
+                catLabelFor(it, catLabelMap(), currentSelectionLabel()))));
+        i.putStringArrayListExtra("catIds", new ArrayList<>(java.util.Collections.singletonList(
+                it.cat != null && it.cat.contains("|") ? it.cat : "")));
         i.putExtra("start", 0);
         i.putExtra("live", false);
         i.putExtra("kind", it.kind);
@@ -11545,6 +11860,7 @@ public class MainActivity extends Activity {
         if (previewCol != null) previewCol.setVisibility(View.GONE);
         if (previewBox != null) previewBox.setVisibility(View.GONE);
         if (previewMute != null) previewMute.setVisibility(View.GONE);
+        if (previewFull != null) previewFull.setVisibility(View.GONE);
         LinearLayout root = col();
         Ui.contextClick(root, this::handleBack);
         final int idCatSearch = View.generateViewId();

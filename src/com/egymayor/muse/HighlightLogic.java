@@ -105,6 +105,43 @@ final class HighlightLogic {
     }
 
     /**
+     * Which category entry is the playing item's category?
+     * Exact identity (acctId|rawCat) first: category NAMES
+     * repeat across servers, so name matching highlighted
+     * the first same-named category of another server.
+     * Name fallback only when no id was handed over
+     * (catch-up/Quran/old launch), trimmed and allowing
+     * the "X · " server prefix on either side. -1 = none
+     * (All/Favourites list, unknown category).
+     */
+    static int currentCatEntry(java.util.List<String> ids,
+            String curId, java.util.List<String> labels,
+            String curLabel) {
+        if (curId != null && !curId.isEmpty()) {
+            // Identity known: exact only, never name, or a
+            // same-named category elsewhere wins by order.
+            if (ids != null)
+                for (int i = 0; i < ids.size(); i++)
+                    if (curId.equals(ids.get(i))) return i;
+            return -1;
+        }
+        if (curLabel == null || labels == null) return -1;
+        String cur = curLabel.trim();
+        if (cur.isEmpty() || cur.equals("All")) return -1;
+        for (int i = 0; i < labels.size(); i++) {
+            String name = labels.get(i) == null ? ""
+                    : labels.get(i).trim();
+            // Strip the trailing "  ·  count" the dialog adds.
+            int dot = name.lastIndexOf("  ·  ");
+            if (dot > 0) name = name.substring(0, dot).trim();
+            if (name.equals(cur)
+                    || cur.endsWith(" · " + name)
+                    || name.endsWith(" · " + cur)) return i;
+        }
+        return -1;
+    }
+
+    /**
      * Count visible highlights for a screen state, for tests:
      * selected fill paints iff selectionMayPaint, focus outline
      * paints iff focus is owner, hover outline iff hover is owner.

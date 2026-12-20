@@ -180,15 +180,29 @@ final class Servers {
     }
 
     /** Fastest URL in group, probed one by one (Ahmed:
-     *  never parallel). Returns {url, ms} or null. */
+     *  never parallel). {url, ms, status, expiry}; url null when none accepted,
+     *  status/expiry from the last parsed auth (Expired must
+     *  be sayable at login, not "check username/password"). */
     static String[] fastest(Group g, String user, String pass) {
         String best = null; long bestMs = Long.MAX_VALUE;
+        String status = "", expiry = "";
         for (String u : g.urls) {
-            long ms = probe(u, user, pass);
-            if (ms >= 0 && ms < bestMs) { bestMs = ms; best = u; }
+            Probe pr = probeInfo(u, user, pass);
+            if (!pr.status.isEmpty()) {
+                status = pr.status; expiry = pr.expiry;
+            }
+            if (pr.ms >= 0 && pr.ms < bestMs) {
+                bestMs = pr.ms; best = u;
+            }
         }
-        return best == null ? null
-                : new String[]{best, String.valueOf(bestMs)};
+        return new String[]{best,
+                best == null ? "-1" : String.valueOf(bestMs),
+                status, expiry};
+    }
+
+    static final class Probe {
+        long ms = -1;
+        String status = "", expiry = "";
     }
 
     /** Auth probe one URL; ms if login active, else -1 (-2 =
@@ -198,13 +212,19 @@ final class Servers {
      *  0s later, and re-probing it doubles the wait (and can
      *  trip provider rate limits) for every dead URL. */
     static long probe(String base, String user, String pass) {
-        long ms = probeOnce(base, user, pass);
-        if (ms == -1) ms = probeOnce(base, user, pass);
-        return ms == -3 ? -1 : ms; // -3 = permanent, internal
+        return probeInfo(base, user, pass).ms;
+    }
+
+    static Probe probeInfo(String base, String user, String pass) {
+        Probe pr = probeOnce(base, user, pass);
+        if (pr.ms == -1) pr = probeOnce(base, user, pass);
+        if (pr.ms == -3) pr.ms = -1; // permanent, internal
+        return pr;
     }
 
     /** ms, -1 transient (retry), -2 inactive, -3 permanent. */
-    private static long probeOnce(String base, String user, String pass) {
+    private static Probe probeOnce(String base, String user, String pass) {
+        Probe pr = new Probe();
         long t0 = System.currentTimeMillis();
         HttpURLConnection c = null;
         try {
@@ -219,11 +239,13 @@ final class Servers {
             c.setInstanceFollowRedirects(true);
             c.setRequestProperty("User-Agent", "EgyMayorStreamMuse/0.1 (Android)");
             int code = c.getResponseCode();
-            if (code != 200)
+            if (code != 200) {
                 // 401/403 (and other 4xx) are final; 408/429/5xx
                 // may pass on the one retry.
-                return code == 408 || code == 429 || code >= 500
+                pr.ms = code == 408 || code == 429 || code >= 500
                         ? -1 : -3;
+                return pr;
+            }
             StringBuilder sb = new StringBuilder();
             try (BufferedReader r = new BufferedReader(
                     new InputStreamReader(c.getInputStream(),
@@ -238,15 +260,26 @@ final class Servers {
             // (No user_info at all may be a transient error page.)
             if (ui != null && ui.optInt("auth", 0) != 1
                     && !"1".equals(ui.optString("auth", "")))
-                return -3;
-            if (ui == null) return -1;
-            String st = ui.optString("status", "");
-            if (!st.isEmpty() && !"Active".equalsIgnoreCase(st)) return -2;
-            return System.currentTimeMillis() - t0;
+                { pr.ms = -3; return pr; }
+            if (ui == null) { pr.ms = -1; return pr; }
+            pr.status = ui.optString("status", "");
+            String exp = ui.optString("exp_date", "");
+            try {
+                long ts = Long.parseLong(exp) * 1000L;
+                if (ts > 0) pr.expiry = new java.text.SimpleDateFormat(
+                        "yyyy-MM-dd", java.util.Locale.US)
+                        .format(new java.util.Date(ts));
+            } catch (Exception ignored) { }
+            if (!pr.status.isEmpty()
+                    && !"Active".equalsIgnoreCase(pr.status)) {
+                pr.ms = -2; return pr;
+            }
+            pr.ms = System.currentTimeMillis() - t0;
+            return pr;
         } catch (java.net.MalformedURLException
                 | IllegalArgumentException e) {
-            return -3; // bad URL will not fix itself on retry
-        } catch (Exception e) { return -1; }
+            pr.ms = -3; return pr; // bad URL, no retry
+        } catch (Exception e) { pr.ms = -1; return pr; }
         finally { if (c != null) c.disconnect(); }
     }
 

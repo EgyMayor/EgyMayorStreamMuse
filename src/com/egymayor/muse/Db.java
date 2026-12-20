@@ -226,7 +226,7 @@ final class Db extends SQLiteOpenHelper {
         db.execSQL("CREATE TABLE cats(acctId TEXT,kind INT,id TEXT,name TEXT,count INT,seq INT,parent TEXT)");
         db.execSQL("CREATE TABLE meta(acctId TEXT PRIMARY KEY,expiry TEXT,"
                 + "connections TEXT,updatedAt INT DEFAULT 0,"
-                + "formats TEXT DEFAULT '')");
+                + "formats TEXT DEFAULT '',status TEXT DEFAULT '')");
         createIndexes(db);
         createStaging(db);
     }
@@ -310,11 +310,18 @@ final class Db extends SQLiteOpenHelper {
             db.execSQL("CREATE TABLE IF NOT EXISTS meta"
                     + "(acctId TEXT PRIMARY KEY,expiry TEXT,"
                     + "connections TEXT,updatedAt INT DEFAULT 0,"
-                    + "formats TEXT DEFAULT '')");
+                    + "formats TEXT DEFAULT '',status TEXT DEFAULT '')");
             // Existing installs: server formats column.
             if (!hasCols(db, "meta", "formats"))
                 try { db.execSQL("ALTER TABLE meta ADD COLUMN"
                         + " formats TEXT DEFAULT ''"); }
+                catch (Exception ignored) { }
+            // Panel status (Active/Expired/Banned): parsed
+            // then thrown away before, so expired accounts
+            // never said Expired anywhere.
+            if (!hasCols(db, "meta", "status"))
+                try { db.execSQL("ALTER TABLE meta ADD COLUMN"
+                        + " status TEXT DEFAULT ''"); }
                 catch (Exception ignored) { }
             boolean items = tableExists(db, "items");
             boolean itemsNew = tableExists(db, "items_new");
@@ -738,7 +745,7 @@ final class Db extends SQLiteOpenHelper {
                 new java.util.HashMap<>();
         private int seq;
         private boolean closed;
-        String expiry = "", connections = "";
+        String expiry = "", connections = "", status = "";
         // null = no successful auth this stage (movies/
         // series/M3U stage, or auth failed while streams
         // loaded): commit must NOT touch stored formats.
@@ -798,9 +805,10 @@ final class Db extends SQLiteOpenHelper {
         }
 
         @Override public synchronized void meta(String expiry,
-                String connections, String formats) {
+                String connections, String formats, String status) {
             this.expiry = expiry == null ? "" : expiry;
             this.connections = connections == null ? "" : connections;
+            this.status = status == null ? "" : status;
             // Successful auth (Api contract): authoritative
             // even when empty/null.
             this.formats = StartLogic.formatsAfterAuth(
@@ -919,17 +927,27 @@ final class Db extends SQLiteOpenHelper {
                     // Never wipe known expiry/connections with an
                     // empty auth result (auth may fail while streams
                     // succeed); only overwrite fields we actually got.
+                    // But a parsed auth (formats != null) is
+                    // authoritative for expiry too: exp_date 0 /
+                    // omitted = no expiry, and keeping the old
+                    // past date labelled a renewed Active account
+                    // Expired (audit 2026-12-20).
                     db.execSQL("INSERT OR IGNORE INTO meta"
                             + "(acctId,expiry,connections,updatedAt)"
                             + " VALUES(?,'','',0)",
                             new String[]{acctId});
-                    if (!expiry.isEmpty())
+                    if (formats != null || !expiry.isEmpty())
                         db.execSQL("UPDATE meta SET expiry=? WHERE acctId=?",
                                 new String[]{expiry, acctId});
                     if (!connections.isEmpty())
                         db.execSQL("UPDATE meta SET connections=?"
                                 + " WHERE acctId=?",
                                 new String[]{connections, acctId});
+                    if (formats != null)
+                        try { db.execSQL("UPDATE meta SET status=?"
+                                + " WHERE acctId=?",
+                                new String[]{status, acctId});
+                        } catch (Exception ignored) { }
                     // Successful auth overwrites formats even
                     // when empty (stale ts/m3u8 must clear);
                     // formats==null (no/failed auth) leaves
@@ -947,6 +965,41 @@ final class Db extends SQLiteOpenHelper {
             }
             invalidateTotals();
             reclaim(db); // staging + old rows freed a whole stage
+        }
+
+        /** Auth truth survives a failed stage: Expired
+         *  fails loadStage and rollback discarded expiry/
+         *  status with staging, so nothing said Expired.
+         *  Rows still roll back; only meta is kept. */
+        synchronized void persistMetaOnly() {
+            if (formats == null) return;
+            synchronized (WRITE_LOCK) {
+                try {
+                    SQLiteDatabase db = getWritableDatabase();
+                    db.execSQL("INSERT OR IGNORE INTO meta"
+                            + "(acctId,expiry,connections,updatedAt)"
+                            + " VALUES(?,'','',0)",
+                            new String[]{acctId});
+                    // Parsed auth: expiry authoritative even
+                    // when empty (no-expiry renewal must clear
+                    // the old past date, audit 2026-12-20).
+                    db.execSQL("UPDATE meta SET expiry=?"
+                            + " WHERE acctId=?",
+                            new String[]{expiry, acctId});
+                    if (!connections.isEmpty())
+                        db.execSQL("UPDATE meta SET connections=?"
+                                + " WHERE acctId=?",
+                                new String[]{connections, acctId});
+                    try { db.execSQL("UPDATE meta SET status=?"
+                            + " WHERE acctId=?",
+                            new String[]{status, acctId});
+                    } catch (Exception ignored) { }
+                    try { db.execSQL("UPDATE meta SET formats=?"
+                            + " WHERE acctId=?",
+                            new String[]{formats, acctId});
+                    } catch (Exception ignored) { }
+                } catch (Exception ignored) { }
+            }
         }
 
         synchronized void rollback() {
@@ -1201,26 +1254,51 @@ final class Db extends SQLiteOpenHelper {
         return out;
     }
 
-    /** {expiry, connections, serverFormatsCsv}. */
+    /** {expiry, connections, serverFormatsCsv, status}. */
     String[] meta(String acctId) {
+        String[] out = {"", "", "", ""};
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT expiry,connections,formats,status FROM meta"
+                + " WHERE acctId=?",
+                new String[]{codeFor(acctId)})) {
+            if (c.moveToFirst())
+                for (int i = 0; i < 4; i++)
+                    out[i] = c.getString(i) == null ? "" : c.getString(i);
+            return out;
+        } catch (Exception ignored) { }
         try (Cursor c = getReadableDatabase().rawQuery(
                 "SELECT expiry,connections,formats FROM meta"
                 + " WHERE acctId=?",
                 new String[]{codeFor(acctId)})) {
-            if (c.moveToFirst()) return new String[]{
-                    c.getString(0) == null ? "" : c.getString(0),
-                    c.getString(1) == null ? "" : c.getString(1),
-                    c.getString(2) == null ? "" : c.getString(2)};
-        } catch (Exception ignored) {
-            // Pre-formats DB shape: expiry/connections only.
-            try (Cursor c = getReadableDatabase().rawQuery(
-                    "SELECT expiry,connections FROM meta WHERE acctId=?",
-                    new String[]{codeFor(acctId)})) {
-                if (c.moveToFirst()) return new String[]{
-                        c.getString(0), c.getString(1), ""};
-            } catch (Exception ignored2) { }
+            if (c.moveToFirst())
+                for (int i = 0; i < 3; i++)
+                    out[i] = c.getString(i) == null ? "" : c.getString(i);
+        } catch (Exception ignored) { }
+        return out;
+    }
+
+    /** Probe-learned status/expiry: same meta row auth
+     *  writes, one truth for every surface. */
+    void saveAccountMeta(String acctId, String expiry, String status) {
+        if (status == null) return;
+        synchronized (WRITE_LOCK) {
+            try {
+                SQLiteDatabase db = getWritableDatabase();
+                String code = codeFor(acctId);
+                db.execSQL("INSERT OR IGNORE INTO meta"
+                        + "(acctId,expiry,connections,updatedAt)"
+                        + " VALUES(?,'','',0)", new String[]{code});
+                // Expiry authoritative with the status: an
+                // Active/no-expiry probe must clear the old
+                // past date, not resurrect Expired from it.
+                db.execSQL("UPDATE meta SET expiry=?"
+                        + " WHERE acctId=?",
+                        new String[]{expiry == null ? "" : expiry,
+                                code});
+                db.execSQL("UPDATE meta SET status=? WHERE acctId=?",
+                        new String[]{status, code});
+            } catch (Exception ignored) { }
         }
-        return new String[]{"", "", ""};
     }
 
     List<Cat> cats(List<String> acctIds, int kind, boolean prefixNames,

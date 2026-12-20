@@ -14,6 +14,95 @@ package com.egymayor.muse;
 final class StartLogic {
     private StartLogic() { }
 
+    /** Account label from panel status + expiry date. Panel
+     *  status wins: an Expired account may carry a future or
+     *  missing exp_date, and status was never stored, so rows
+     *  showed only a date and never said Expired (Ahmed
+     *  2026-12-20). "" = active / comfortably far expiry. */
+    static String accountStatusLabel(String status, String expiryYmd) {
+        return accountStatusLabel(status, expiryYmd,
+                System.currentTimeMillis());
+    }
+
+    static String accountStatusLabel(String status, String expiryYmd,
+            long nowMs) {
+        String st = status == null ? "" : status.trim();
+        if (!st.isEmpty() && !st.equalsIgnoreCase("Active")) {
+            if (st.toLowerCase(java.util.Locale.US).contains("expir"))
+                return "\u26a0 Expired";
+            return "\u26a0 " + Character.toUpperCase(st.charAt(0))
+                    + st.substring(1);
+        }
+        if (expiryYmd == null || expiryYmd.trim().isEmpty()) return "";
+        try {
+            java.text.SimpleDateFormat fmt =
+                    new java.text.SimpleDateFormat("yyyy-MM-dd",
+                            java.util.Locale.US);
+            fmt.setLenient(false);
+            long exp = fmt.parse(expiryYmd.trim()).getTime();
+            java.util.Calendar today = java.util.Calendar.getInstance();
+            today.setTimeInMillis(nowMs);
+            today.set(java.util.Calendar.HOUR_OF_DAY, 0);
+            today.set(java.util.Calendar.MINUTE, 0);
+            today.set(java.util.Calendar.SECOND, 0);
+            today.set(java.util.Calendar.MILLISECOND, 0);
+            long days = Math.round(
+                    (exp - today.getTimeInMillis()) / 86400000.0);
+            if (days < 0) return "\u26a0 Expired";
+            if (days == 0) return "\u26a0 Expires today";
+            if (days == 1) return "\u26a0 Expires tomorrow";
+            if (days <= 14) return "\u26a0 Expires in " + days + " days";
+            return "";
+        } catch (Exception e) { return ""; }
+    }
+
+    static boolean accountExpired(String status, String expiryYmd) {
+        return accountStatusLabel(status, expiryYmd)
+                .contains("Expired");
+    }
+
+    /** Same server endpoint, ignoring scheme spelling, a
+     *  trailing slash/path and an explicit default port. Port
+     *  still matters: a group may carry the same host on 80
+     *  and on another port as different URLs. */
+    static boolean sameServerUrl(String a, String b) {
+        if (a == null || b == null) return false;
+        String x = a.trim(), y = b.trim();
+        if (x.isEmpty() || y.isEmpty()) return false;
+        try {
+            java.net.URI ux = new java.net.URI(
+                    x.contains("://") ? x : "http://" + x);
+            java.net.URI uy = new java.net.URI(
+                    y.contains("://") ? y : "http://" + y);
+            if (ux.getHost() == null || uy.getHost() == null)
+                return x.equalsIgnoreCase(y);
+            return ux.getHost().equalsIgnoreCase(uy.getHost())
+                    && effectivePort(ux) == effectivePort(uy);
+        } catch (Exception e) {
+            return x.equalsIgnoreCase(y);
+        }
+    }
+
+    private static int effectivePort(java.net.URI u) {
+        if (u.getPort() > 0) return u.getPort();
+        return "https".equalsIgnoreCase(u.getScheme()) ? 443 : 80;
+    }
+
+    /** Change-connected-URL row marker. Connected is the URL
+     *  the saved account uses now; Selected is only a pending
+     *  pick in this dialog, not connected until Save. */
+    static String urlRowPrefix(boolean connected, boolean selected) {
+        if (connected) return "\u25cf ";
+        if (selected) return "\u2713 ";
+        return "";
+    }
+
+    static String urlRowSuffix(boolean connected, boolean selected) {
+        if (connected) return "  \u00b7  Connected";
+        if (selected) return "  \u00b7  Selected";
+        return "";
+    }
+
     // ---- cyclic menus / values -------------------------------------
     /** Playback speeds, in cycle order. Pressing Speed wraps 2 -> 0.75. */
     static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f};

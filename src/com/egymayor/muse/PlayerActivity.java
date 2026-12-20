@@ -162,6 +162,10 @@ public class PlayerActivity extends Activity {
     private Db formatsDb;
     private String lastFormatsAcct, lastFormats; // zap cache
     private ArrayList<String> urls, names, keys, cats, servers, altUrls;
+    // Exact category identity per item (acctId|rawCat), so the
+    // Channels dialog highlights the playing category itself,
+    // not a same-named category of another server.
+    private ArrayList<String> catIds;
     private int idx, prevIdx = -1, uaIdx, defaultUaIdx, fmtIdx;
     private boolean live, fill = true, readyOnce, renderedFrame, userPaused, gaveUp;
     private boolean reconnectPending; // counted retry waiting out backoff
@@ -275,6 +279,7 @@ public class PlayerActivity extends Activity {
             if (volFade != null) volFade.setVisibility(View.GONE);
         }
     };
+    private int sleepMins; // current sleep-timer pick, 0 = Off
     private final Runnable sleepRun = () -> { savePos(); finish(); };
     private final Runnable digitCommit = this::commitDigits;
     private long lastTickAt;
@@ -330,6 +335,7 @@ public class PlayerActivity extends Activity {
         names = getIntent().getStringArrayListExtra("names");
         keys = getIntent().getStringArrayListExtra("keys");
         cats = getIntent().getStringArrayListExtra("cats");
+        catIds = getIntent().getStringArrayListExtra("catIds");
         servers = getIntent().getStringArrayListExtra("servers");
         idx = getIntent().getIntExtra("start", 0);
         live = getIntent().getBooleanExtra("live", false);
@@ -4852,10 +4858,12 @@ public class PlayerActivity extends Activity {
         labels.add(type == C.TRACK_TYPE_TEXT ? "Off" : "Auto");
         overrides.add(null);
         langs.add(type == C.TRACK_TYPE_TEXT ? "off" : "");
+        int checked = 0; // Off/Auto until a playing track is found
         for (Tracks.Group g : tracks.getGroups()) {
             if (g.getType() != type) continue;
             for (int i = 0; i < g.length; i++) {
                 if (!g.isTrackSupported(i)) continue;
+                if (g.isTrackSelected(i)) checked = labels.size();
                 androidx.media3.common.Format f = g.getTrackFormat(i);
                 String s = (f.label != null ? f.label : "")
                         + (f.language != null ? " " + f.language : "")
@@ -4872,7 +4880,8 @@ public class PlayerActivity extends Activity {
             return;
         }
         Ui.showCyclic(Ui.dialog(this).setTitle(label)
-                .setItems(labels.toArray(new String[0]), (d, w) -> {
+                .setSingleChoiceItems(labels.toArray(new String[0]),
+                        checked, (d, w) -> {
                     if (!(player.getTrackSelector() instanceof DefaultTrackSelector)) return;
                     DefaultTrackSelector ts = (DefaultTrackSelector) player.getTrackSelector();
                     DefaultTrackSelector.Parameters.Builder b = ts.buildUponParameters();
@@ -4924,8 +4933,19 @@ public class PlayerActivity extends Activity {
                     + " tracks in this stream", Toast.LENGTH_SHORT).show();
             return;
         }
+        int checked = -1;
+        try {
+            int sel = mp.getSelectedTrack(type == C.TRACK_TYPE_AUDIO
+                    ? MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO
+                    : MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_SUBTITLE);
+            if (sel < 0 && type != C.TRACK_TYPE_AUDIO)
+                sel = mp.getSelectedTrack(
+                        MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT);
+            checked = trackIdx.indexOf(sel);
+        } catch (Exception ignored) { }
         Ui.showCyclic(Ui.dialog(this).setTitle(label)
-                .setItems(labels.toArray(new String[0]), (d, w) -> {
+                .setSingleChoiceItems(labels.toArray(new String[0]),
+                        checked, (d, w) -> {
                     try { mp.selectTrack(trackIdx.get(w)); }
                     catch (Exception ignored) { }
                     rememberTrackChoice(type, langs.get(w));
@@ -5318,9 +5338,11 @@ public class PlayerActivity extends Activity {
         final ArrayList<String> dNames = new ArrayList<>(names);
         final ArrayList<String> dKeys = new ArrayList<>(keys);
         final ArrayList<String> dCats = new ArrayList<>();
+        final ArrayList<String> dCatIds = new ArrayList<>();
         final ArrayList<String> dServers = new ArrayList<>();
         for (int i = 0; i < names.size(); i++) {
             dCats.add(catOf(i));
+            dCatIds.add(catIdOf(i));
             dServers.add(servers != null && i < servers.size()
                     ? servers.get(i) : "");
         }
@@ -5419,8 +5441,16 @@ public class PlayerActivity extends Activity {
             lv.setVerticalScrollBarEnabled(false);
             lv.setCacheColorHint(Ui.SURF);
             lv.setBackgroundColor(0);
+            // NO choice mode: AbsListView.obtainView overwrites
+            // the adapter's manual setChecked(applied) with its
+            // own empty check states after getView, so the
+            // current category / playing channel checked fill
+            // never painted (Ahmed photo: category placed in
+            // view, no highlight). Checked here is applied
+            // state painted by the adapter, not list choice;
+            // D-pad selection is separate and unchanged.
             lv.setChoiceMode(
-                    android.widget.ListView.CHOICE_MODE_SINGLE);
+                    android.widget.ListView.CHOICE_MODE_NONE);
             lv.setItemsCanFocus(false);
             lv.setPadding(0, 0, 0, Ui.dp(this, 12));
             lv.setClipToPadding(false);
@@ -5491,9 +5521,11 @@ public class PlayerActivity extends Activity {
                     dUrls.clear(); dUrls.addAll(urls);
                     dNames.clear(); dNames.addAll(names);
                     dKeys.clear(); dKeys.addAll(keys);
-                    dCats.clear(); dServers.clear();
+                    dCats.clear(); dCatIds.clear();
+                    dServers.clear();
                     for (int i = 0; i < names.size(); i++) {
                         dCats.add(catOf(i));
+                        dCatIds.add(catIdOf(i));
                         dServers.add(servers != null
                                 && i < servers.size()
                                 ? servers.get(i) : "");
@@ -5507,6 +5539,7 @@ public class PlayerActivity extends Activity {
                 dUrls.clear(); dUrls.add("");
                 dKeys.clear(); dKeys.add("");
                 dCats.clear(); dCats.add("");
+                dCatIds.clear(); dCatIds.add("");
                 dServers.clear(); dServers.add("");
                 dIsCurrent[0] = false;
                 rebuildCats[0].run(); rebuildChans[0].run();
@@ -5514,7 +5547,8 @@ public class PlayerActivity extends Activity {
                 new Thread(() -> {
                     ArrayList<String> u = new ArrayList<>(),
                             n = new ArrayList<>(), k = new ArrayList<>(),
-                            c = new ArrayList<>(), sv = new ArrayList<>();
+                            c = new ArrayList<>(), ci = new ArrayList<>(),
+                            sv = new ArrayList<>();
                     try {
                         int bar = wantId.indexOf('|');
                         String acctId = wantId.substring(0, bar);
@@ -5548,7 +5582,7 @@ public class PlayerActivity extends Activity {
                                     : new Api(a).streamUrl(it);
                             if (url == null || url.isEmpty()) continue;
                             u.add(url); n.add(it.name); k.add(it.key());
-                            c.add(label);
+                            c.add(label); ci.add(wantId);
                             sv.add(a == null ? "" : a.name);
                         }
                         db.close();
@@ -5558,12 +5592,14 @@ public class PlayerActivity extends Activity {
                                 || !wantId.equals(selCatId[0])) return;
                         if (n.isEmpty()) {
                             n.add("Nothing in this category");
-                            u.add(""); k.add(""); c.add(""); sv.add("");
+                            u.add(""); k.add(""); c.add("");
+                            ci.add(""); sv.add("");
                         }
                         dUrls.clear(); dUrls.addAll(u);
                         dNames.clear(); dNames.addAll(n);
                         dKeys.clear(); dKeys.addAll(k);
                         dCats.clear(); dCats.addAll(c);
+                        dCatIds.clear(); dCatIds.addAll(ci);
                         dServers.clear(); dServers.addAll(sv);
                         rebuildChans[0].run();
                         chanList.setSelectionFromTop(0, 0);
@@ -5584,10 +5620,16 @@ public class PlayerActivity extends Activity {
                         ? "Nothing matches — clear search"
                         : catLabels.get(entry));
                 String id = entry < 0 ? "" : catIds.get(entry);
-                row.setChecked(entry >= 0 && (selIsCurrentCat[0]
+                boolean appliedCat = entry >= 0
+                        && (selIsCurrentCat[0]
                         ? id != null && id.equals(selCatId[0])
                         : (id == null && selCatId[0] == null)
-                        || (id != null && id.equals(selCatId[0]))));
+                        || (id != null && id.equals(selCatId[0])));
+                row.setChecked(appliedCat);
+                // Explicit applied fill, like the previewing
+                // row: paints while focus/selection outline
+                // is in the channel list (both lists at once).
+                Ui.setApplied(row, appliedCat);
                 row.setContentDescription(String.valueOf(entry));
                 row.setOnClickListener(v -> {
                     if (entry >= 0) pickCat.run(entry);
@@ -5622,6 +5664,8 @@ public class PlayerActivity extends Activity {
             names = new ArrayList<>(dNames);
             keys = new ArrayList<>(dKeys);
             cats = new ArrayList<>(dCats);
+            PlayerActivity.this.catIds =
+                    new ArrayList<>(dCatIds);
             servers = new ArrayList<>(dServers);
             altUrls = null;
             prevIdx = -1;
@@ -5651,6 +5695,7 @@ public class PlayerActivity extends Activity {
                         + (needs.isEmpty() ? ""
                                 : "  ·  " + needs));
                 row.setChecked(cur);
+                Ui.setApplied(row, cur);
                 row.setOnClickListener(v -> zapDialog.run(i));
                 row.setContentDescription(String.valueOf(i));
                 guaranteedRowPress(row, key -> {
@@ -5807,6 +5852,7 @@ public class PlayerActivity extends Activity {
                 java.util.List<String> ids =
                         new java.util.ArrayList<>();
                 String curCatLabel = catOf(idx);
+                String curCatId = catIdOf(idx);
                 String matchId = null;
                 try {
                     java.util.List<Account> accts = store.accounts();
@@ -5824,12 +5870,18 @@ public class PlayerActivity extends Activity {
                                 store.hiddenCats();
                         for (Cat c : db.cats(acctIds, kind,
                                 accts.size() > 1, acctNames)) {
-                            boolean isCur = c.name != null
-                                    && (c.name.equals(curCatLabel)
-                                    || curCatLabel.endsWith(
-                                            " · " + c.name)
-                                    || c.name.endsWith(
-                                            " · " + curCatLabel));
+                            // Exact identity first; name match
+                            // only with no id handed over, so a
+                            // same-named category on another
+                            // server never takes the highlight.
+                            boolean isCur = HighlightLogic
+                                    .currentCatEntry(
+                                        java.util.Collections
+                                                .singletonList(c.id),
+                                        curCatId,
+                                        java.util.Collections
+                                                .singletonList(c.name),
+                                        curCatLabel) == 0;
                             if (!isCur && hidden.contains(c.id))
                                 continue;
                             if (isCur && matchId == null)
@@ -5876,6 +5928,11 @@ public class PlayerActivity extends Activity {
                 && cats.get(i) != null && !cats.get(i).isEmpty())
             return cats.get(i);
         return listLabel();
+    }
+
+    private String catIdOf(int i) {
+        return catIds != null && i >= 0 && i < catIds.size()
+                && catIds.get(i) != null ? catIds.get(i) : "";
     }
 
     /** Themed dialog row with direct listener set by caller. */
@@ -6258,13 +6315,17 @@ public class PlayerActivity extends Activity {
 
     private void sleepTimer() {
         String[] opts = {"Off", "15 minutes", "30 minutes", "60 minutes", "90 minutes"};
+        int[] mins = {0, 15, 30, 60, 90};
+        int checked = 0;
+        for (int i = 0; i < mins.length; i++)
+            if (mins[i] == sleepMins) checked = i;
         Ui.showCyclic(Ui.dialog(this).setTitle("Sleep timer")
-                .setItems(opts, (d, w) -> {
+                .setSingleChoiceItems(opts, checked, (d, w) -> {
                     ui.removeCallbacks(sleepRun);
+                    sleepMins = mins[w];
                     if (w > 0) {
-                        int mins = new int[]{0, 15, 30, 60, 90}[w];
-                        ui.postDelayed(sleepRun, mins * 60000L);
-                        Toast.makeText(this, "Sleep in " + mins + " minutes",
+                        ui.postDelayed(sleepRun, sleepMins * 60000L);
+                        Toast.makeText(this, "Sleep in " + sleepMins + " minutes",
                                 Toast.LENGTH_SHORT).show();
                     } else Toast.makeText(this, "Sleep timer off", Toast.LENGTH_SHORT).show();
                 }));
