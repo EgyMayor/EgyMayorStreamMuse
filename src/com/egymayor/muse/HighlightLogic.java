@@ -84,6 +84,17 @@ final class HighlightLogic {
          *  to another pill; a plain row selection paints only
          *  as the navigation outline owner. */
         boolean selectionMayPaint(int selectedId, int kind) {
+            return selectionMayPaint(selectedId, kind, false);
+        }
+        /** Applied row (previewing/playing item): explicit
+         *  state, like applied category/episode. It paints
+         *  even while another view owns the navigation
+         *  outline and even in touch/mouse mode, where
+         *  AbsListView never sets state_selected on the
+         *  clicked row (preview played, no row highlight). */
+        boolean selectionMayPaint(int selectedId, int kind,
+                boolean applied) {
+            if (applied) return true;
             if (owner < 0 || owner == selectedId) return true;
             if (kind == KIND_CAT || kind == KIND_DIALOG)
                 return true;

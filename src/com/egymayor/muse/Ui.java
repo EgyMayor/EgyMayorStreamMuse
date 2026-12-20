@@ -259,6 +259,7 @@ final class Ui {
                 new android.graphics.Paint(
                         android.graphics.Paint.ANTI_ALIAS_FLAG);
         private boolean focused, checked, pressed, listSel;
+        private boolean applied; // previewing/playing row
         private boolean activeClaim; // focus/press/list-sel now
         private static java.lang.ref.WeakReference<HighlightDrawable>
                 ownerRef;
@@ -288,6 +289,13 @@ final class Ui {
                 d.syncText();
                 d.invalidateSelf();
             }
+        }
+
+        void setApplied(boolean app) {
+            if (applied == app) return;
+            applied = app;
+            track(SELECTED, this, isSelected());
+            invalidateSelf();
         }
 
         void setSelected(boolean sel) {
@@ -459,7 +467,8 @@ final class Ui {
                     track(SELECTED, d, false); // stale entry
                     continue;
                 }
-                boolean repaint = d.kind == PILL ? pillToggle
+                boolean repaint = d.applied ? false
+                        : d.kind == PILL ? pillToggle
                         : d.kind == CAT || d.kind == DIALOG
                                 ? false : rowToggle;
                 if (repaint) {
@@ -525,7 +534,8 @@ final class Ui {
         }
 
         private boolean isSelected() {
-            return kind == DIALOG ? checked : (selected || listSel);
+            return applied || (kind == DIALOG ? checked
+                    : (selected || listSel));
         }
 
         /** Selected pill text must follow its fill: dark on-accent
@@ -559,7 +569,7 @@ final class Ui {
             boolean mine = ARBITER.isHighlighted(id);
             boolean sel = isSelected();
             boolean selPaints = sel
-                    && ARBITER.selectionMayPaint(id, kind);
+                    && ARBITER.selectionMayPaint(id, kind, applied);
             int fill, stroke;
             if (mine && kind == PILL && sel) {
                 fill = ACCENT; stroke = ACCENT;
@@ -655,6 +665,22 @@ final class Ui {
     /** Reuse the view's HighlightDrawable (same arbiter id):
      *  replacing it on every paint/bind orphaned the owner id,
      *  leaving selected fill + focus outline = two highlights. */
+    /** Applied (previewing/playing) row fill: explicit, so
+     *  mouse/touch selection shows without AbsListView
+     *  state_selected and while focus is elsewhere. */
+    static void setApplied(View v, boolean applied) {
+        if (v == null) return;
+        android.graphics.drawable.Drawable bg = v.getBackground();
+        if (bg instanceof HighlightDrawable)
+            ((HighlightDrawable) bg).setApplied(applied);
+        else if (applied) {
+            HighlightDrawable d = new HighlightDrawable(
+                    v.getContext(), HighlightDrawable.ROW, false);
+            d.setApplied(true);
+            v.setBackground(d);
+        }
+    }
+
     static void setBg(View v, int kind, boolean selected) {
         android.graphics.drawable.Drawable bg = v.getBackground();
         if (bg instanceof HighlightDrawable

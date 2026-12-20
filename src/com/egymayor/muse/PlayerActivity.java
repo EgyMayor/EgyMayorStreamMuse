@@ -132,7 +132,7 @@ public class PlayerActivity extends Activity {
     private View dimView, volFade, brightFade, edgeL, edgeR;
     private EdgeSlider volumeBar, brightnessBar;
     private Button engineBtn, boostBtn, speedBtn, playBtn, aspectBtn;
-    private Button bufferBtn;
+    private Button bufferBtn, favBtn;
     private long seekAccumMs;
     // User seek in flight (any input, both engines): watchdog
     // stall patience + no rebuffer-grow + fast resume apply
@@ -862,12 +862,30 @@ public class PlayerActivity extends Activity {
         titleCol.addView(infoTv);
         topBar.addView(titleCol, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        // Favourite star (Ahmed): channels/movies/series in
+        // the top bar, filled = favourite. Quran keeps its
+        // own header/menu favourite, so no star there.
+        favBtn = Ui.button(this, StartLogic.favouriteStar(false));
+        favBtn.setOnClickListener(v -> toggleFavourite());
+        compactTopButton(favBtn);
+        favBtn.setTextSize(18);
+        favBtn.setMinWidth(Ui.dp(this, 40));
+        favBtn.setMinimumWidth(Ui.dp(this, 40));
+        LinearLayout.LayoutParams favLp =
+                new LinearLayout.LayoutParams(
+                Ui.dp(this, 40), Ui.dp(this, 32));
+        favLp.leftMargin = Ui.dp(this, 6);
+        topBar.addView(favBtn, favLp);
+        updateFavBtn();
         Button infoBtn = Ui.button(this, StartLogic.INFO_LABEL);
         infoBtn.setContentDescription("Stream info");
         infoBtn.setOnClickListener(v -> diagnostics());
         compactTopButton(infoBtn);
-        topBar.addView(infoBtn, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 32)));
+        LinearLayout.LayoutParams infoLp =
+                new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 32));
+        infoLp.leftMargin = Ui.dp(this, 6);
+        topBar.addView(infoBtn, infoLp);
         // Buffer size in the top bar. No format button:
         // stream format is automatic (Ahmed 2026-12-18).
         bufferBtn = Ui.button(this, "Buffer");
@@ -1196,6 +1214,7 @@ public class PlayerActivity extends Activity {
     // ------------------------------------------------------------------
     private void resetOpenState(int i) {
         idx = i;
+        updateFavBtn(); // zap/next/auto-next: star follows item
         attemptsThisItem = 0;
         if (zapAnchorArmed) {
             zapAnchorArmed = false;
@@ -5920,11 +5939,70 @@ public class PlayerActivity extends Activity {
         return row;
     }
 
+    /** Canonical favourite key for the current item:
+     *  episode -> its series parent when linked. */
+    private String favouriteKey() {
+        if (keys == null || idx < 0 || idx >= keys.size())
+            return "";
+        String key = keys.get(idx);
+        return StartLogic.favouriteKey(contentKind, key,
+                contentKind == 3
+                        ? store.seriesKeyForEpisode(key) : "");
+    }
+
+    /** Filled when the canonical key is favourited, or a
+     *  legacy episode-key favourite from before the series
+     *  link existed (star must not lie either way). */
+    private boolean isFavourite() {
+        if (keys == null || idx < 0 || idx >= keys.size())
+            return false;
+        return store.favs.contains(favouriteKey())
+                || store.favs.contains(keys.get(idx));
+    }
+
+    private void updateFavBtn() {
+        if (favBtn == null) return;
+        boolean show = !quran;
+        favBtn.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (!show) return;
+        boolean fav = isFavourite();
+        String star = StartLogic.favouriteStar(fav);
+        if (!star.equals(favBtn.getText().toString()))
+            favBtn.setText(star);
+        favBtn.setTextColor(fav ? Ui.GOLD : Ui.TXT);
+        favBtn.setContentDescription(fav
+                ? "Remove from favourites"
+                : "Add to favourites");
+    }
+
+    /** Top-bar star + MENU share this: one toggle, star
+     *  repaints at once, playback untouched. Removing also
+     *  clears a legacy episode-key favourite so Series
+     *  Favourites cannot keep a duplicate row. */
+    private void toggleFavourite() {
+        // Quran: no top-bar star, but MENU favourite is
+        // this same toggle and must keep working there.
+        if (keys == null || idx < 0
+                || idx >= keys.size()) return;
+        boolean now = !isFavourite();
+        if (now) {
+            store.setFav(favouriteKey(), true);
+        } else {
+            store.setFav(favouriteKey(), false);
+            store.setFav(keys.get(idx), false);
+        }
+        updateFavBtn();
+        Toast.makeText(this, now ? "\u2605 Favourite"
+                : "Removed favourite",
+                Toast.LENGTH_SHORT).show();
+        showBar();
+    }
+
     /** MENU: secondary actions in one cyclic list. */
     private void actionMenu() {
         // Auto resume default; start over here for VOD/Quran.
         java.util.List<String> menu = new ArrayList<>();
-        menu.add(store.favs.contains(keys.get(idx))
+        menu.add(isFavourite()
                 ? "★ Remove favourite" : "☆ Add favourite");
         if (!live) menu.add("↺ Play from start");
         menu.add(StartLogic.repeatLabel(repeatMode));
@@ -5968,10 +6046,7 @@ public class PlayerActivity extends Activity {
                     // Index shift when Play from start is present.
                     if (!live && w > 0) w--;
                     switch (w) {
-                        case 0: Toast.makeText(this,
-                                store.toggleFav(keys.get(idx))
-                                        ? "★ Favourite" : "Removed favourite",
-                                Toast.LENGTH_SHORT).show(); break;
+                        case 0: toggleFavourite(); break;
                         case 1:
                             repeatMode = StartLogic
                                     .nextRepeatMode(repeatMode);

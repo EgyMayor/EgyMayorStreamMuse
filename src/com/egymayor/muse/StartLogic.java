@@ -3613,6 +3613,22 @@ final class StartLogic {
     // ---- player Info (top bar button + info box) ---------------------
     static final String INFO_LABEL = "Info";
 
+    /** Favourite identity for the playing item. An episode
+     *  favourites its SERIES (kind 2 parent) when the link is
+     *  known, matching the Series list; unknown link keeps
+     *  the episode key so the star still works. Live/movie/
+     *  series (incl. M3U series file) use their own key. */
+    static String favouriteKey(int kind, String key,
+            String seriesKey) {
+        if (kind == 3 && seriesKey != null
+                && !seriesKey.isEmpty()) return seriesKey;
+        return key == null ? "" : key;
+    }
+
+    static String favouriteStar(boolean favourite) {
+        return favourite ? "\u2605" : "\u2606";
+    }
+
     /** 8000000 -> "8.0 Mb/s", 192000 -> "192 kb/s", <=0 -> "—". */
     static String formatBitrate(long bps) {
         if (bps <= 0) return "\u2014";

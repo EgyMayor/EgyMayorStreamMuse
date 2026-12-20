@@ -61,6 +61,11 @@ final class Store {
             java.util.Collections.synchronizedSet(
                     new java.util.LinkedHashSet<>());
     private static boolean setsLoaded;
+    // Bumped on every favourites mutation (shared static):
+    // Main compares on resume so a star toggled in the
+    // player refreshes Favourites count/rows on Back,
+    // instead of showing the removed item until refresh.
+    private static volatile int favVersion;
     final Set<String> favs = FAVS;
     final Set<String> watched = WATCHED;
 
@@ -164,9 +169,23 @@ final class Store {
     boolean toggleFav(String key) {
         boolean now = !favs.contains(key);
         if (now) favs.add(key); else favs.remove(key);
+        favVersion++;
         saveSet("favs", favs);
         return now;
     }
+
+    /** Set one favourite state; no-op (no write/version
+     *  bump) when already in that state. */
+    void setFav(String key, boolean favourite) {
+        if (key == null || key.isEmpty()) return;
+        boolean changed = favourite
+                ? favs.add(key) : favs.remove(key);
+        if (!changed) return;
+        favVersion++;
+        saveSet("favs", favs);
+    }
+
+    int favVersion() { return favVersion; }
 
     long resume(String key) { return sp.getLong("pos_" + key, 0); }
 
@@ -618,7 +637,8 @@ final class Store {
     }
 
     void mergeFavsWatched(java.util.Set<String> f, java.util.Set<String> w) {
-        favs.addAll(f); watched.addAll(w);
+        if (favs.addAll(f)) favVersion++;
+        watched.addAll(w);
         saveSet("favs", favs); saveSet("watched", watched);
     }
 
@@ -664,7 +684,10 @@ final class Store {
         watched.clear();
         saveSet("watched", watched);
     }
-    void clearFavs() { favs.clear(); saveSet("favs", favs); }
+    void clearFavs() {
+        if (!favs.isEmpty()) favVersion++;
+        favs.clear(); saveSet("favs", favs);
+    }
 
     /**
      * Privacy fingerprint for history/favourites backup: identifies

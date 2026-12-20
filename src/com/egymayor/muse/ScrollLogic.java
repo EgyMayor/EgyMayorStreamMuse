@@ -152,6 +152,18 @@ public final class ScrollLogic {
                 && sel >= first && sel <= last;
     }
 
+    /** Row a notify must re-anchor at its exact offset:
+     *  the selected row when it is in the visible window
+     *  (notify sync-layout otherwise moves it up), else
+     *  the first visible row (wheel-scrolled away). */
+    public static int notifyAnchor(int first, int last,
+            int selected, int count) {
+        if (count <= 0) return -1;
+        if (selInWindow(first, last, selected)
+                && selected < count) return selected;
+        return restoreFirst(first, count);
+    }
+
     /** First-visible row to restore, clamped into the new data. */
     public static int restoreFirst(int first, int count) {
         if (count <= 0) return 0;
@@ -234,14 +246,14 @@ public final class ScrollLogic {
      *  or not, on home AND Quran screens. Was: home tabs
      *  repainted 13sp, Quran tab left at header 12.5sp bold. */
     public static float tabSp() { return 13f; }
-    public static float listTitleSp() { return 12.5f; }
+    public static float listTitleSp() { return 12f; }
     public static float listMetaSp() { return 10f; }
-    public static float catNameSp() { return 11.5f; }
+    public static float catNameSp() { return 11f; }
     public static float catCountSp() { return 10f; }
     public static float statusSp() { return 12f; }
     public static float countSp() { return 13f; }
-    public static int catRowDp() { return 29; }
-    public static int listRowDp() { return 28; }
+    public static int catRowDp() { return 26; }
+    public static int listRowDp() { return 25; }
     /** Grid title/meta by column count, same on every tab. */
     public static float gridTitleSp(int cols) {
         return cols >= 7 ? 10f : cols >= 6 ? 10.5f : 12f;

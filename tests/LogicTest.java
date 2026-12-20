@@ -938,6 +938,16 @@ public final class LogicTest {
                 && !ScrollLogic.selInWindow(10, 21, 4)
                 && !ScrollLogic.selInWindow(10, 21, 22)
                 && !ScrollLogic.selInWindow(10, 21, -1));
+        // Notify anchor: selected category/channel/episode in
+        // window re-anchors itself (stay place, never moved
+        // up); wheel-scrolled away anchors first visible.
+        check("notify anchor selected in window",
+                ScrollLogic.notifyAnchor(0, 11, 8, 97789) == 8
+                && ScrollLogic.notifyAnchor(76, 87, 80, 245) == 80);
+        check("notify anchor wheel away first visible",
+                ScrollLogic.notifyAnchor(76, 87, 0, 245) == 76
+                && ScrollLogic.notifyAnchor(0, 11, -1, 245) == 0
+                && ScrollLogic.notifyAnchor(0, 11, 8, 0) == -1);
         check("restore clamps when list shrank",
                 ScrollLogic.restoreFirst(240, 114) == 113
                 && ScrollLogic.restoreFirst(-5, 114) == 0);
@@ -1092,8 +1102,8 @@ public final class LogicTest {
                         && ScrollLogic.gridTitleSp(5) < 14f);
         check("quran density = other tabs (cat/list row heights)",
                 ScrollLogic.quranRowMinDp(false) == 34
-                        && ScrollLogic.listRowDp() == 28
-                && ScrollLogic.catRowDp() == 29
+                        && ScrollLogic.listRowDp() == 25
+                && ScrollLogic.catRowDp() == 26
                 && ScrollLogic.quranRowsPerScreen(460, false) >= 10);
         check("only one highlight: tab focus selects tab",
                 ScrollLogic.tabFocusSelects(1, 0)
@@ -1226,6 +1236,15 @@ public final class LogicTest {
                 !both.selectionMayPaint(0, HighlightLogic.KIND_PILL)
                 && both.selectionMayPaint(10,
                         HighlightLogic.KIND_CAT));
+        // Previewing channel row (Ahmed photo 2026-12-20):
+        // applied fill paints while categories/focus own the
+        // outline; plain row selection still yields.
+        both.claim(40, HighlightLogic.KIND_CAT);
+        check("previewing row applied fill stays",
+                both.selectionMayPaint(41,
+                        HighlightLogic.KIND_ROW, true)
+                && !both.selectionMayPaint(42,
+                        HighlightLogic.KIND_ROW, false));
         both.clearStale(-1, -1); // owner vanished (dialog/hidden)
         check("stale owner cleared, fills return",
                 both.owner() < 0
@@ -3106,6 +3125,20 @@ public final class LogicTest {
                 && StartLogic.externalMimeForUrl("http://h/a",
                         false, ".mpd")
                         .equals("application/dash+xml"));
+
+        check("player star: episode favourites series parent",
+                StartLogic.favouriteKey(3, "a:3:9", "a:2:7")
+                        .equals("a:2:7")
+                && StartLogic.favouriteKey(3, "a:3:9", "")
+                        .equals("a:3:9")
+                && StartLogic.favouriteKey(0, "a:0:1", "a:2:7")
+                        .equals("a:0:1")
+                && StartLogic.favouriteKey(1, "a:1:2", "")
+                        .equals("a:1:2")
+                && StartLogic.favouriteKey(2, "a:2:7", "")
+                        .equals("a:2:7")
+                && StartLogic.favouriteStar(true).equals("\u2605")
+                && StartLogic.favouriteStar(false).equals("\u2606"));
 
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");

@@ -131,6 +131,7 @@ public class MainActivity extends Activity {
         cachedQuranCols = -1;
     }
     private int cachedFavCount, cachedContCount;
+    private int lastFavVersion = -1; // player star sync
     // Categories cache per (accounts|tab|allMode): shown instantly on
     // tab/account switch, then refreshed in background.
     private final java.util.Map<String, List<Cat>> catsCache =
@@ -372,6 +373,7 @@ public class MainActivity extends Activity {
         Crash.noteStart(this);
         boolean recover = Crash.shouldRecover(this);
         store = new Store(this);
+        lastFavVersion = store.favVersion();
         Ui.applyTheme(store.setting("theme_colour", "Red"));
         db = new Db(this);
         Posters.init(this);
@@ -804,6 +806,9 @@ public class MainActivity extends Activity {
         View child = lv.getChildAt(0);
         int top = child == null ? 0
                 : child.getTop() - lv.getPaddingTop();
+        View selChild = lv.getChildAt(sel - first);
+        int selTop = selChild == null ? top
+                : selChild.getTop() - lv.getPaddingTop();
         adapter.notifyDataSetChanged();
         int count = adapter.getCount();
         if (explicitFirst >= 0) {
@@ -813,10 +818,24 @@ public class MainActivity extends Activity {
                 if (restoreSelection != null) restoreSelection.run();
                 else lv.setSelectionFromTop(target, explicitTop);
             }
-        } else if (ScrollLogic.needsRestore(first, last, sel, count)) {
-            int target = ScrollLogic.restoreFirst(first, count);
+        } else if (count > 0 && (ScrollLogic.selInWindow(
+                first, last, sel)
+                || ScrollLogic.needsRestore(first, last, sel,
+                        count))) {
+            // Anchor the SELECTED row at its exact offset on
+            // every notify (publish while updating moved the
+            // selected category/channel up: sync-layout from
+            // selection with no offset). Wheel-scrolled away:
+            // anchor the first visible row instead. Category
+            // lists restore through their echo-suppressed
+            // runnable, which reads the same anchor.
             if (restoreSelection != null) restoreSelection.run();
-            else lv.setSelectionFromTop(target, top);
+            else {
+                int anchor = ScrollLogic.notifyAnchor(first,
+                        last, sel, count);
+                lv.setSelectionFromTop(anchor,
+                        anchor == sel ? selTop : top);
+            }
         }
     }
 
@@ -825,13 +844,23 @@ public class MainActivity extends Activity {
         if (catAdapterInst == null) return;
         final int first = catList == null ? 0
                 : catList.getFirstVisiblePosition();
+        final int last = catList == null ? -1
+                : catList.getLastVisiblePosition();
+        final int sel = catList == null ? -1
+                : catList.getSelectedItemPosition();
         View child = catList == null ? null : catList.getChildAt(0);
         final int top = child == null ? 0
                 : child.getTop() - catList.getPaddingTop();
-        notifyPreserving(catList, catAdapterInst, -1, 0,
-                () -> programmaticCatSelection(
-                        ScrollLogic.restoreFirst(first,
-                                catAdapterInst.getCount()), true, top));
+        View selChild = catList == null ? null
+                : catList.getChildAt(sel - first);
+        final int selTop = selChild == null ? top
+                : selChild.getTop() - catList.getPaddingTop();
+        notifyPreserving(catList, catAdapterInst, -1, 0, () -> {
+            int anchor = ScrollLogic.notifyAnchor(first, last,
+                    sel, catAdapterInst.getCount());
+            if (anchor >= 0) programmaticCatSelection(anchor,
+                    true, anchor == sel ? selTop : top);
+        });
     }
 
     /** Quran category-list notify: same, Quran echo suppression. */
@@ -839,16 +868,26 @@ public class MainActivity extends Activity {
         if (quranCatAdapter == null) return;
         final int first = quranCatList == null ? 0
                 : quranCatList.getFirstVisiblePosition();
+        final int last = quranCatList == null ? -1
+                : quranCatList.getLastVisiblePosition();
+        final int sel = quranCatList == null ? -1
+                : quranCatList.getSelectedItemPosition();
         View child = quranCatList == null ? null
                 : quranCatList.getChildAt(0);
         final int top = child == null ? 0
                 : child.getTop() - quranCatList.getPaddingTop();
+        View selChild = quranCatList == null ? null
+                : quranCatList.getChildAt(sel - first);
+        final int selTop = selChild == null ? top
+                : selChild.getTop() - quranCatList.getPaddingTop();
         notifyPreserving(quranCatList, quranCatAdapter, -1, 0, () -> {
-            int target = ScrollLogic.restoreFirst(first,
-                    quranCatAdapter.getCount());
+            int target = ScrollLogic.notifyAnchor(first, last,
+                    sel, quranCatAdapter.getCount());
+            if (target < 0) return;
             quranSuppressPos = target;
             quranSuppressAt = System.currentTimeMillis();
-            quranCatList.setSelectionFromTop(target, top);
+            quranCatList.setSelectionFromTop(target,
+                    target == sel ? selTop : top);
         });
     }
 
@@ -1235,6 +1274,39 @@ public class MainActivity extends Activity {
                 false);
     }
 
+    /** Row that must show selection: the previewing (or
+     *  scheduled/clicked) channel. Explicit applied fill,
+     *  because mouse/touch click never sets AbsListView
+     *  state_selected and focus may sit in categories. */
+    private String appliedItemKey() {
+        if (!previewKey.isEmpty()) return previewKey;
+        if (!previewScheduledKey.isEmpty())
+            return previewScheduledKey;
+        return previewClickKey;
+    }
+
+    /** Repaint applied fill on visible rows only: no notify,
+     *  no scroll/selection move, publish-skip safe. */
+    private void refreshAppliedRows() {
+        String key = appliedItemKey();
+        for (android.widget.AbsListView lv
+                : new android.widget.AbsListView[]{
+                        itemList, itemGrid}) {
+            if (lv == null) continue;
+            for (int i = 0; i < lv.getChildCount(); i++) {
+                View ch = lv.getChildAt(i);
+                Object tag = ch == null ? null : ch.getTag();
+                Item cur = tag instanceof ItemHolder
+                        ? ((ItemHolder) tag).current
+                        : tag instanceof GridHolder
+                                ? ((GridHolder) tag).current
+                                : null;
+                if (cur != null) Ui.setApplied(ch,
+                        !key.isEmpty() && key.equals(cur.key()));
+            }
+        }
+    }
+
     private void schedulePreview(Item it) {
         if (!previewEnabled() || screen != SCR_HOME || tab != 0
                 || it == null || it.kind != 0) return;
@@ -1258,6 +1330,7 @@ public class MainActivity extends Activity {
                 && !it.key().equals(previewZapKey))
             resetPreviewZap(it.key()); // waiting incl. settle
         previewScheduledKey = it.key();
+        refreshAppliedRows();
         ui.removeCallbacks(previewStart);
         ui.postDelayed(previewStart, StartLogic.PREVIEW_DELAY_MS); // warm focused channel fast, still anti zap-storm
     }
@@ -1305,6 +1378,7 @@ public class MainActivity extends Activity {
         previewItem = it;
         previewKey = it.key();
         previewScheduledKey = "";
+        refreshAppliedRows();
         // Same learned form fullscreen would start with (0/1/2);
         // the list-type setting itself is applied in playPreviewUrl.
         String lf = StartLogic.AUTO_FORMAT;
@@ -2837,6 +2911,7 @@ public class MainActivity extends Activity {
         previewHealthySince = 0;
         previewScheduledKey = "";
         previewKey = "";
+        refreshAppliedRows();
         previewUrl = "";
         previewRendered = false;
         previewStartedAtMs = 0; previewStartPosMs = 0;
@@ -3019,10 +3094,23 @@ public class MainActivity extends Activity {
         evictStaleSeriesProgress();
         if (screen == SCR_HOME) {
             // Favourite/resume/continue may have changed in player.
-            // Only the visible surface rebinds (external report:
-            // redraw on return from player) - hidden list/grid and
-            // categories rebind when next shown/refreshed.
-            if (isGrid()) notifyPreserving(itemGrid, gridAdapterInst);
+            // Star toggled there: Favourites count + rows must
+            // match on Back (removed item must not stay listed).
+            boolean favChanged = store.favVersion()
+                    != lastFavVersion;
+            lastFavVersion = store.favVersion();
+            if (favChanged) {
+                cachedFavCount = favCountFor(tab);
+                applyCatFilter();
+            }
+            if (favChanged && selSpecial == 1) {
+                preserveNextBind = true;
+                String q = search == null ? ""
+                        : search.getText().toString().trim();
+                if (q.isEmpty()) refreshKeyItems();
+                else doSearch(q);
+            } else if (isGrid())
+                notifyPreserving(itemGrid, gridAdapterInst);
             else notifyPreserving(itemList, itemAdapterInst);
             refreshStatusLine(null, progressSummary());
         } else if (screen == SCR_QURAN && quranStatus != null) {
@@ -3236,11 +3324,22 @@ public class MainActivity extends Activity {
                                 int tp = ch == null ? 0
                                         : ch.getTop()
                                         - lv.getPaddingTop();
+                                View sch2 = lv == null ? null
+                                        : lv.getChildAt(s - f);
+                                int sTp = sch2 == null ? tp
+                                        : sch2.getTop()
+                                        - lv.getPaddingTop();
                                 ad.notifyDataSetChanged();
-                                if (lv != null && ScrollLogic
-                                        .needsRestore(f, l, s,
-                                                opts.length))
-                                    lv.setSelectionFromTop(f, tp);
+                                if (lv != null) {
+                                    int anchor = ScrollLogic
+                                            .notifyAnchor(f, l, s,
+                                                    opts.length);
+                                    if (anchor >= 0)
+                                        lv.setSelectionFromTop(
+                                                anchor,
+                                                anchor == s
+                                                        ? sTp : tp);
+                                }
                             }
                         });
                     }
@@ -4255,7 +4354,11 @@ public class MainActivity extends Activity {
                     // a visible flicker at every scroll stop.
                     // Wheel scroll only looks: no selection sync,
                     // no preview (a connection!) from scrolling.
-                    if (!wheelSettling()) {
+                    if (!wheelSettling()
+                            && previewClickKey.isEmpty()) {
+                        // Clicked previewing channel keeps its
+                        // selection place; scroll-idle sync to
+                        // the first visible row moved it up.
                         syncSelectionToVisible(itemList);
                         int sel = itemList.getSelectedItemPosition();
                         if (tab == 0 && sel >= 0 && sel < shown.size())
@@ -4282,7 +4385,11 @@ public class MainActivity extends Activity {
                         && st != SCROLL_STATE_IDLE);
                 itemFlinging = st == SCROLL_STATE_FLING;
                 if (st == SCROLL_STATE_IDLE) {
-                    if (!wheelSettling()) {
+                    if (!wheelSettling()
+                            && previewClickKey.isEmpty()) {
+                        // Clicked previewing channel keeps its
+                        // selection place; scroll-idle sync to
+                        // the first visible row moved it up.
                         syncSelectionToVisible(itemGrid);
                         int sel = itemGrid.getSelectedItemPosition();
                         if (tab == 0 && sel >= 0 && sel < shown.size())
@@ -6648,6 +6755,10 @@ public class MainActivity extends Activity {
             // sel stays -1: do NOT move selection to "All" — the old
             // code did, and the async onItemSelected echo then
             // re-selected All and reverted the user's category.
+            View selChild0 = catList.getChildAt(
+                    catList.getSelectedItemPosition() - first);
+            int selTop0 = selChild0 == null ? top
+                    : selChild0.getTop() - catList.getPaddingTop();
             int sel = -1;
             if (selSpecial != 0) sel = selSpecial - 1;
             else if (selCat != null) {
@@ -6675,7 +6786,7 @@ public class MainActivity extends Activity {
                             ScrollLogic.restoreSelOffset(first, top,
                                     sel, scaledDp(
                                             ScrollLogic.catRowDp())
-                                            + Ui.dp(this, 2),
+                                            + Ui.dp(this, 1),
                                     catList.getHeight()));
                 } else if (restore && first > 0) {
                     // Applied category was outside the saved
@@ -6699,8 +6810,17 @@ public class MainActivity extends Activity {
                     if (catList.getSelectedItemPosition() != sel)
                         programmaticCatSelection(sel, false, 0);
                 } else if (first > 0) {
-                    // Not focused: preserve scroll position only.
-                    programmaticCatSelection(
+                    // Not focused (mouse/touch publish): keep
+                    // the selected category in its exact place.
+                    // Reselecting the first visible row moved
+                    // the selection up on every update.
+                    if (ScrollLogic.selInWindow(first,
+                            catList.getLastVisiblePosition(), sel)
+                            && catList.getSelectedItemPosition()
+                                    == sel)
+                        programmaticCatSelection(sel, true,
+                                selTop0);
+                    else programmaticCatSelection(
                             Math.min(first, count - 1), true, top);
                 }
             }
@@ -7749,6 +7869,8 @@ public class MainActivity extends Activity {
                 Item it = getItem(pos);
                 h.current = it;
                 h.pos = pos;
+                Ui.setApplied(h.cell,
+                        it.key().equals(appliedItemKey()));
                 float sc = uiScale();
                 int cols = gridCols();
                 int parentW = parent.getWidth();
@@ -8194,12 +8316,12 @@ public class MainActivity extends Activity {
                     h.name.setTextDirection(
                             View.TEXT_DIRECTION_FIRST_STRONG);
                     h.row.addView(h.count);
-                    h.row.setPadding(Ui.dp(getContext(), 14), Ui.dp(getContext(), 6),
-                            Ui.dp(getContext(), 12), Ui.dp(getContext(), 6));
+                    h.row.setPadding(Ui.dp(getContext(), 14), Ui.dp(getContext(), 3),
+                            Ui.dp(getContext(), 12), Ui.dp(getContext(), 3));
                     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             scaledDp(ScrollLogic.catRowDp()));
-                    lp.bottomMargin = Ui.dp(getContext(), 2);
+                    lp.bottomMargin = Ui.dp(getContext(), 1);
                     h.row.setLayoutParams(lp);
                     h.row.setTag(h);
                     // Direct click on the row: mouse/touch activation
@@ -8251,7 +8373,7 @@ public class MainActivity extends Activity {
                     h.count.setTextSize(ScrollLogic.catCountSp() * sc);
                     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT, scaledDp(ScrollLogic.catRowDp()));
-                    lp.bottomMargin = Ui.dp(getContext(), 2);
+                    lp.bottomMargin = Ui.dp(getContext(), 1);
                     h.row.setLayoutParams(lp);
                 }
                 boolean selected = "__fav".equals(c.id) ? selSpecial == 1
@@ -8395,6 +8517,8 @@ public class MainActivity extends Activity {
                 Item it = getItem(pos);
                 h.current = it;
                 h.pos = pos;
+                Ui.setApplied(h.row,
+                        it.key().equals(appliedItemKey()));
                 float sc = uiScale();
                 if (h.appliedScale != sc) {
                     h.appliedScale = sc;
@@ -8405,10 +8529,10 @@ public class MainActivity extends Activity {
                     LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             scaledDp(ScrollLogic.listRowDp()));
-                    rlp.bottomMargin = Ui.dp(getContext(), 2);
+                    rlp.bottomMargin = Ui.dp(getContext(), 1);
                     h.row.setLayoutParams(rlp);
                     h.thumb.setLayoutParams(new LinearLayout.LayoutParams(
-                            scaledDp(22), scaledDp(22)));
+                            scaledDp(20), scaledDp(20)));
                     h.title.setTextSize(ScrollLogic.listTitleSp() * sc);
                     h.meta.setTextSize(ScrollLogic.listMetaSp() * sc);
                     h.badge.setTextSize(ScrollLogic.listMetaSp() * sc);
@@ -8522,6 +8646,7 @@ public class MainActivity extends Activity {
             } else {
                 ui.removeCallbacks(previewStart);
                 previewClickKey = it.key();
+                refreshAppliedRows();
                 if (status != null) setTextIfChanged(status,
                         "Previewing " + it.name
                         + " \u2014 press again for fullscreen");
@@ -9007,20 +9132,36 @@ public class MainActivity extends Activity {
 
         Runnable[] bindEpisodes = bindEpisodesRef;
         final boolean[] firstBind = {true};
+        final int[] boundSeason = {Integer.MIN_VALUE};
         bindEpisodes[0] = () -> {
             pressGen++; // episode rows change meaning
             int sn = currentSeason[0];
+            boolean sameSeason = sn == boundSeason[0];
+            // Capture exact places BEFORE notify: notify alone
+            // sync-layouts from stale selection and moved the
+            // selected season/episode up.
+            int sFirst = seasonList.getFirstVisiblePosition();
+            int sPos = seasons.indexOf(sn);
+            View sChild = seasonList.getChildAt(sPos - sFirst);
+            int sTop = sChild == null ? -1
+                    : sChild.getTop() - seasonList.getPaddingTop();
+            int eFirst = episodeList.getFirstVisiblePosition();
+            int eSel = episodeList.getSelectedItemPosition();
+            View eChild = episodeList.getChildAt(eSel - eFirst);
+            int eTop = eChild == null ? -1
+                    : eChild.getTop() - episodeList.getPaddingTop();
             List<Item> list = dedupePage(bySeason.get(sn) == null
                     ? new ArrayList<>() : bySeason.get(sn));
             shownEps.clear();
             shownEps.addAll(list);
             episodeAdapter.notifyDataSetChanged();
             seasonAdapter.notifyDataSetChanged();
-            // Clicked/highlighted season stays where it is:
-            // notify alone sync-layouts from the stale initial
-            // selection and jumped the clicked season to top.
-            Ui.selectInPlace(seasonList,
-                    Math.max(0, seasons.indexOf(currentSeason[0])));
+            boundSeason[0] = sn;
+            // Clicked/highlighted season stays where it is.
+            if (sPos >= 0 && sTop >= 0)
+                seasonList.setSelectionFromTop(sPos, sTop);
+            else Ui.selectInPlace(seasonList,
+                    Math.max(0, sPos));
             counts.setText(seasons.size() + " season(s)  ·  "
                     + all.size() + " episode(s)  ·  ✓ "
                     + watchedTotal + " watched     "
@@ -9028,19 +9169,39 @@ public class MainActivity extends Activity {
                     + "  ·  " + list.size() + " episode(s)");
             // Auto-select the continue/last-played episode on
             // open (Ahmed), kept in context: two rows above it
-            // stay visible, never clipped at the top. Manual
-            // season switches open at the top as before.
+            // stay visible, never clipped at the top. Same-
+            // season rebind keeps the selected episode at its
+            // exact offset; switching to the playing episode's
+            // season lands it in place/context, never top.
+            // Only a season with no playing episode opens top.
             int sel = 0;
-            if (firstBind[0] && target != null)
+            boolean targetHere = false;
+            if (target != null)
                 for (int i = 0; i < shownEps.size(); i++)
-                    if (shownEps.get(i).key().equals(target.key()))
-                        sel = i;
+                    if (shownEps.get(i).key().equals(target.key())) {
+                        sel = i; targetHere = true;
+                    }
+            boolean first = firstBind[0];
             firstBind[0] = false;
-            final int selPos = sel;
-            final int selOff = selPos == 0 ? 0 : Ui.dp(this, 88);
-            episodeList.setSelectionFromTop(selPos, selOff);
-            episodeList.post(() -> episodeList
-                    .setSelectionFromTop(selPos, selOff));
+            if (!first && sameSeason && eSel >= 0
+                    && eSel < shownEps.size() && eTop >= 0) {
+                final int keepPos = eSel;
+                final int keepTop = eTop;
+                episodeList.setSelectionFromTop(keepPos, keepTop);
+                episodeList.post(() -> episodeList
+                        .setSelectionFromTop(keepPos, keepTop));
+            } else if (targetHere) {
+                final int selPos = sel;
+                final int selOff = selPos == 0 ? 0
+                        : Ui.dp(this, 88);
+                episodeList.setSelectionFromTop(selPos, selOff);
+                episodeList.post(() -> episodeList
+                        .setSelectionFromTop(selPos, selOff));
+            } else {
+                episodeList.setSelectionFromTop(0, 0);
+                episodeList.post(() -> episodeList
+                        .setSelectionFromTop(0, 0));
+            }
         };
         seasonList.setOnItemClickListener((p, v, pos, id) -> {
             currentSeason[0] = seasons.get(pos);
