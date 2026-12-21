@@ -1909,7 +1909,16 @@ public class MainActivity extends Activity {
                         ? previewPlayer.getCurrentPosition()
                         : previewMp != null && previewMpPrepared
                         ? previewMp.getCurrentPosition() : -1;
-                if (pos >= 0)
+                if (pos >= 0
+                        && pos - previewStartPosMs < -2000)
+                    // Position reset/wrap (server reconnect,
+                    // HLS window slide): staleBehindMs clamps
+                    // negative advance to 0, so drift read as
+                    // the whole elapsed watch and restarted a
+                    // healthy preview. Re-anchor, as
+                    // fullscreen liveDriftNow already does.
+                    stampPreviewAnchor(pos);
+                else if (pos >= 0)
                     behind = Math.max(behind,
                             StartLogic.staleBehindMs(
                                     System.currentTimeMillis()
@@ -1932,6 +1941,12 @@ public class MainActivity extends Activity {
                     ? previewPlayer.getCurrentPosition()
                     : previewMp != null && previewMpPrepared
                     ? previewMp.getCurrentPosition() : -1;
+            if (pos >= 0 && pos - previewStartPosMs < -2000) {
+                // Position reset/wrap: re-anchor (see
+                // previewBehindMs), never drift = elapsed.
+                stampPreviewAnchor(pos);
+                return 0;
+            }
             if (pos >= 0)
                 return StartLogic.staleBehindMs(
                         System.currentTimeMillis()

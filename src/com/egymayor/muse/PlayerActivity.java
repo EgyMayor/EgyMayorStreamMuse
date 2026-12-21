@@ -240,6 +240,7 @@ public class PlayerActivity extends Activity {
     private long traceHeldFullMs, traceMaxBehindMs;
     private long traceMinNetBps, traceMaxStreamBps;
     private long traceLastSampleAtMs, traceLastStreamBps;
+    private long traceLastBitrateNoteAtMs, traceLastNetNoteAtMs;
     private int traceLastCushionMs = -1, builtinBufferPct = -1;
     private boolean traceLowBuffer;
     // Old-scene drift anchor: wall vs position since ready.
@@ -1348,6 +1349,7 @@ public class PlayerActivity extends Activity {
         traceHeldFullMs = traceMaxBehindMs = 0;
         traceMinNetBps = traceMaxStreamBps = 0;
         traceLastSampleAtMs = 0; traceLastStreamBps = 0;
+        traceLastBitrateNoteAtMs = traceLastNetNoteAtMs = 0;
         traceLastCushionMs = cushionMs; builtinBufferPct = -1;
         traceLowBuffer = false;
         liveAnchorAtMs = liveAnchorPosMs = 0;
@@ -1948,6 +1950,15 @@ public class PlayerActivity extends Activity {
         if (act == StartLogic.EDGE_SEEK && player != null) {
             try {
                 player.seekToDefaultPosition(); // live edge
+                // Seek buffering is not a rebuffer: without
+                // seekPending the BUFFERING entry counted a
+                // rebuffer and grew the cushion on every
+                // HLS live-edge seek (drift/resume/re-pick).
+                // READY / tick landing clears it, as for a
+                // user seek; restart fallback clears it in
+                // startEngineInner (seekDone).
+                seekPending = true;
+                seekTargetMs = player.getCurrentPosition();
                 player.play();
                 msg.setText("");
                 return true;
@@ -3394,6 +3405,10 @@ public class PlayerActivity extends Activity {
         ladderSnapContainer = containerBad;
         ladderSnapValid = true;
         String cleanWhy = why == null ? "" : why;
+        // Episode ends at the ladder decision: closing it
+        // only in startEngineInner counted the retry
+        // backoff wait as rebuffer time in the trace.
+        traceRebufferEnd();
         trace((kind == KIND_STALL ? "stall" : "error")
                 + ": " + shortWhy(cleanWhy)
                 + (lastHttpCode > 0
@@ -3936,6 +3951,11 @@ public class PlayerActivity extends Activity {
     }
 
     private void exhausted(String why) {
+        // Close the episode at death: left open, the Info
+        // rebuffer total kept growing on the dead screen
+        // and a manual Retry/switch counted the dead wait
+        // as rebuffer time in startEngineInner.
+        traceRebufferEnd();
         trace("dead: " + shortWhy(why == null ? "" : why));
         if (!gaveUp)
             logError("Dead after " + StartLogic.MAX_RECONNECTS
@@ -4037,6 +4057,12 @@ public class PlayerActivity extends Activity {
                     trace("low buffer");
                 } else if (ahead >= 4000)
                     traceLowBuffer = false;
+                // Seek buffering is not watch buffering:
+                // net<stream / byte-cap / behind aggregates
+                // counted every VOD seek (and live-edge
+                // seek) as network falling behind, same
+                // fault the min-ahead gate above fixed.
+                if (!seekPending) {
                 long net = bandwidthMeter != null
                         ? bandwidthMeter.getBitrateEstimate() : 0;
                 long stream = streamBitrateBps();
@@ -4052,13 +4078,24 @@ public class PlayerActivity extends Activity {
                             && Math.abs(stream
                                     - traceLastStreamBps)
                                     > traceLastStreamBps / 4) {
-                        trace("stream bitrate "
-                                + StartLogic.formatBitrate(
-                                        traceLastStreamBps)
-                                + " -> "
-                                + StartLogic.formatBitrate(
-                                        stream));
-                        traceLastStreamBps = stream;
+                        // Throttled like dropped frames:
+                        // ABR oscillation traced every
+                        // variant switch and evicted the
+                        // rebuffer events from the 40 ring.
+                        // Last value kept while throttled,
+                        // so the next note shows the net
+                        // change, not each switch.
+                        if (now - traceLastBitrateNoteAtMs
+                                > 30000) {
+                            traceLastBitrateNoteAtMs = now;
+                            trace("stream bitrate "
+                                    + StartLogic.formatBitrate(
+                                            traceLastStreamBps)
+                                    + " -> "
+                                    + StartLogic.formatBitrate(
+                                            stream));
+                            traceLastStreamBps = stream;
+                        }
                     } else if (traceLastStreamBps == 0)
                         traceLastStreamBps = stream;
                 }
@@ -4070,6 +4107,7 @@ public class PlayerActivity extends Activity {
                 }
                 if (tickBehindMs > traceMaxBehindMs)
                     traceMaxBehindMs = tickBehindMs;
+                }
             }
         }
         // Old-scene drift return: rebuffer/stall time is
@@ -4089,7 +4127,15 @@ public class PlayerActivity extends Activity {
                 traceMaxBehindMs = drift;
             boolean dynamic = tickDynamic;
             long behind = tickBehindMs;
-            int act = StartLogic.liveDriftAction(live, quran,
+            // Frozen drift past the line (cooldown held the
+            // return, then he picked 1.50x to catch up or
+            // 0.50x slow motion) must not restart against
+            // his own speed pick: act only at 1.00x, the
+            // freeze stamp above still runs.
+            int act = StartLogic.effectiveSpeed(speed,
+                    runtimeSpeedReset) != 1f
+                    ? StartLogic.EDGE_NONE
+                    : StartLogic.liveDriftAction(live, quran,
                     drift, behind, dynamic,
                     lastLiveEdgeAtMs == 0
                             || now - lastLiveEdgeAtMs > 30000);
@@ -6918,7 +6964,12 @@ public class PlayerActivity extends Activity {
         if (live && !quran)
             sb.append(" \u00b7 drift ")
                     .append(StartLogic.formatSeconds(
-                            liveDriftNow(curPosMs())));
+                            // Paused: wall-vs-position counts
+                            // the pause itself, so Info showed
+                            // drift growing while paused and
+                            // overwrote the frozen value.
+                            userPaused ? liveDriftMs
+                                    : liveDriftNow(curPosMs())));
         // Behind live only when the player really reports it
         // (dynamic HLS); TS reports 0 = unknown, never fake it.
         if (media3 && live && player != null) {
@@ -7552,8 +7603,17 @@ public class PlayerActivity extends Activity {
                 @Override public void onLost(
                         android.net.Network n) {
                     ui.post(() -> {
-                        if (readyOnce && !userPaused)
+                        // Throttled like dropped frames:
+                        // a flapping network traced every
+                        // loss and evicted the rebuffer
+                        // events from the 40 ring.
+                        long nowMs = System.currentTimeMillis();
+                        if (readyOnce && !userPaused
+                                && nowMs - traceLastNetNoteAtMs
+                                        > 30000) {
+                            traceLastNetNoteAtMs = nowMs;
                             trace("network lost");
+                        }
                     });
                 }
                 @Override public void onAvailable(
