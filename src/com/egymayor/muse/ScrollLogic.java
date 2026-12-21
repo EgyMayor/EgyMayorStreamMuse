@@ -274,9 +274,18 @@ public final class ScrollLogic {
      *  third line comes from smaller title/meta type and
      *  tight line spacing, not a taller card. */
     public static int gridTitleLines() { return 3; }
+    /** Ahmed 2026-12-20: decrease card height. The poster is
+     *  the tall part, so it takes 80% of the cell width
+     *  (centred, same 2:3 shape, no extra crop) and its
+     *  height cap drops 300 -> 240dp for 1-2 column grids. */
+    public static int gridPosterWidthPct() { return 80; }
+    public static int gridPosterMaxDp() { return 240; }
     /** Card height below the poster (dp, unscaled): padding,
-     *  resume bar, gridTitleLines title lines, meta line. */
-    public static int gridBelowPosterDp() { return 71; }
+     *  resume bar, gridTitleLines title lines, meta line.
+     *  71 -> 64 with 4dp cell padding; title/meta sizes and
+     *  the 3 reserved lines are unchanged, so full names
+     *  still fit. */
+    public static int gridBelowPosterDp() { return 64; }
     /** Quran row base size: title span is 1.0x of this, sub span
      *  is meta/title, so rendered sizes equal the home list /
      *  grid title+meta exactly. */
@@ -291,7 +300,10 @@ public final class ScrollLogic {
     /** Quran row height (dp, unscaled): same minimum as the
      *  home list row; wrap-content grows for Arabic metrics. */
     public static int quranRowDp(boolean grid) {
-        return grid ? 46 : 34;
+        // Grid card minimum 46 -> 42 (Ahmed 2026-12-20,
+        // shorter cards); wrap-content still grows for
+        // Arabic metrics, so nothing clips.
+        return grid ? 42 : 34;
     }
     public static int quranTitleDp() { return 17; }
     public static int quranSubDp() { return 14; }

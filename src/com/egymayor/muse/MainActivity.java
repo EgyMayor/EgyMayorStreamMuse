@@ -4377,8 +4377,8 @@ public class MainActivity extends Activity {
         itemGrid.setCacheColorHint(Ui.BG);
         itemGrid.setScrollingCacheEnabled(false);
         itemGrid.setAnimationCacheEnabled(false);
-        itemGrid.setHorizontalSpacing(Ui.dp(this, 10));
-        itemGrid.setVerticalSpacing(Ui.dp(this, 10));
+        itemGrid.setHorizontalSpacing(Ui.dp(this, 8));
+        itemGrid.setVerticalSpacing(Ui.dp(this, 6));
         itemGrid.setSelector(new android.graphics.drawable.ColorDrawable(0));
         itemGrid.setVerticalScrollBarEnabled(false);
         itemGrid.setVisibility(View.GONE);
@@ -7817,7 +7817,8 @@ public class MainActivity extends Activity {
         android.widget.ImageView img;
         TextView initial, title, meta, badge, mark; BarHolder bar;
         String appliedBadge, appliedMark;
-        Item current; int appliedW = -1, appliedH = -1, appliedLogo = -1; int pos;
+        Item current; int appliedW = -1, appliedH = -1, appliedBelow = -1;
+        int appliedLogo = -1; int pos;
         float appliedScale = -1; int appliedCols = -1;
     }
     private static final class CatHolder {
@@ -8069,7 +8070,7 @@ public class MainActivity extends Activity {
                     h.cell = new LinearLayout(getContext());
                     h.cell.setOrientation(LinearLayout.VERTICAL);
                     h.cell.setBackground(Ui.focusBg(getContext()));
-                    int pad = Ui.dp(getContext(), 6);
+                    int pad = Ui.dp(getContext(), 4);
                     h.cell.setPadding(pad, pad, pad, pad);
                     h.frame = new android.widget.FrameLayout(getContext());
                     h.frame.setBackground(Ui.round(getContext(), Ui.SURF2, 0, 10));
@@ -8159,21 +8160,24 @@ public class MainActivity extends Activity {
                 int parentW = parent.getWidth();
                 if (parentW <= 0) parentW = getContext().getResources()
                         .getDisplayMetrics().widthPixels - Ui.dp(getContext(), 328);
-                int cellW = (parentW - Ui.dp(getContext(), 10) * (cols - 1)) / cols;
-                int posterW = Math.max(Ui.dp(getContext(), 52),
-                        cellW - Ui.dp(getContext(), 16));
+                int cellW = (parentW - Ui.dp(getContext(), 8) * (cols - 1)) / cols;
+                int posterW = Math.max(Ui.dp(getContext(), 40),
+                        (cellW - Ui.dp(getContext(), 8))
+                                * ScrollLogic.gridPosterWidthPct() / 100);
                 int posterH = posterW * 3 / 2;
-                int maxH = scaledDp(300);
+                int maxH = scaledDp(ScrollLogic.gridPosterMaxDp());
                 if (posterH > maxH) { posterH = maxH; posterW = posterH * 2 / 3; }
                 // Layout params / text sizes ONLY when geometry or
                 // scale actually changed: resetting them per bind
                 // forced a relayout of every recycled cell per frame.
-                if (h.appliedW != posterW || h.appliedH != posterH) {
+                int belowH = scaledDp(ScrollLogic.gridBelowPosterDp());
+                if (h.appliedW != posterW || h.appliedH != posterH
+                        || h.appliedBelow != belowH) {
                     h.appliedW = posterW; h.appliedH = posterH;
+                    h.appliedBelow = belowH;
                     h.cell.setLayoutParams(new android.widget.AbsListView.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
-                            posterH + scaledDp(
-                                    ScrollLogic.gridBelowPosterDp())));
+                            posterH + belowH));
                     LinearLayout.LayoutParams frlp =
                             new LinearLayout.LayoutParams(posterW, posterH);
                     frlp.gravity = Gravity.CENTER_HORIZONTAL;
@@ -12105,8 +12109,8 @@ public class MainActivity extends Activity {
         quranGrid.setCacheColorHint(Ui.BG);
         quranGrid.setScrollingCacheEnabled(false);
         quranGrid.setAnimationCacheEnabled(false);
-        quranGrid.setHorizontalSpacing(Ui.dp(this, 10));
-        quranGrid.setVerticalSpacing(Ui.dp(this, 10));
+        quranGrid.setHorizontalSpacing(Ui.dp(this, 8));
+        quranGrid.setVerticalSpacing(Ui.dp(this, 6));
         quranGrid.setSelector(new android.graphics.drawable.ColorDrawable(0));
         quranGrid.setVerticalScrollBarEnabled(false);
         quranGrid.setPadding(0, Ui.dp(this, 2), 0, Ui.dp(this, 8));

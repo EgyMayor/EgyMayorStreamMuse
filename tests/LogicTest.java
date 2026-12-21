@@ -1095,9 +1095,12 @@ public final class LogicTest {
                 typeSame);
         check("quran tab font = other tabs (13sp selected or not)",
                 ScrollLogic.tabSp() == 13f);
-        check("grid title 3 lines, card stays short (71dp)",
+        check("grid title 3 lines, card shorter (64dp below)",
                 ScrollLogic.gridTitleLines() == 3
-                        && ScrollLogic.gridBelowPosterDp() == 71
+                        && ScrollLogic.gridBelowPosterDp() == 64
+                        && ScrollLogic.gridPosterWidthPct() == 80
+                        && ScrollLogic.gridPosterMaxDp() == 240
+                        && ScrollLogic.quranRowDp(true) == 42
                         && ScrollLogic.gridTitleSp(6) < 12f
                         && ScrollLogic.gridTitleSp(5) < 14f);
         check("quran density = other tabs (cat/list row heights)",
