@@ -3985,6 +3985,53 @@ final class StartLogic {
                 && sinceReadyMs > noPictureLimitMs(live);
     }
 
+    /** Built-in video track to select explicitly on prepared,
+     *  or -1 when one is already selected / none exists.
+     *  selectBuiltInTracks only ever selected audio/subtitle
+     *  by language: on vendor stagefright a multi-audio HEVC
+     *  TS can prepare with NO video track selected, so audio
+     *  plays and picture never starts, while Media3 (same
+     *  channel, hardware HEVC, dropped 0) and other apps
+     *  select the video track and play (Ahmed 2026-12-22).
+     *  Already-selected returns -1: re-selecting the playing
+     *  track reconfigures the decoder for nothing. */
+    static int builtInVideoTrackToSelect(boolean[] isVideo,
+            int selectedVideo) {
+        if (isVideo == null || selectedVideo >= 0) return -1;
+        for (int i = 0; i < isVideo.length; i++)
+            if (isVideo[i]) return i;
+        return -1;
+    }
+
+    /** Built-in prepared with NO video track at all on
+     *  content that is video by definition: stagefright's TS
+     *  extractor dropped the HEVC track (stream_type 0x24)
+     *  instead of exposing it, so hasVideo was false and the
+     *  no-picture watchdog exempted exactly this audio-only
+     *  channel forever. Movies/series/episodes are always
+     *  video; live only when name/category carries a video
+     *  quality tag (HD/FHD/4K/8K/UHD/1080/2160), so a
+     *  genuine live radio channel (no tag, or named radio)
+     *  keeps playing audio and is never laddered to dead.
+     *  Suspect = no-picture: form escape (TS -> HLS, whose
+     *  extractor path differs) inside the same 3 retries,
+     *  fresh Built-in instance per retry, then dead + the
+     *  one-tap Media3 line. Never an auto-switch. */
+    static boolean builtInAudioOnlyNoPicture(boolean builtIn,
+            boolean quran, boolean live, int contentKind,
+            String name, String category) {
+        if (!builtIn || quran) return false;
+        if (!live || contentKind > 0) return true;
+        String n = ((name == null ? "" : name) + " "
+                + (category == null ? "" : category))
+                .toUpperCase(java.util.Locale.US);
+        if (n.contains("RADIO") || n.contains("\u0625\u0630\u0627\u0639\u0629")
+                || n.contains("\u0631\u0627\u062f\u064a\u0648"))
+            return false;
+        return cushionForName(n) > 0 || n.contains("8K")
+                || n.contains("UHD");
+    }
+
     /** An attempt is only "good" (learn engine/form/UA, clear dead)
      *  once a frame actually rendered; ready+advancing audio over a
      *  black screen must never be learned as the winning combo.

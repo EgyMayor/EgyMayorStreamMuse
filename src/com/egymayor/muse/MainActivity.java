@@ -2144,6 +2144,18 @@ public class MainActivity extends Activity {
             } else if (what == android.media.MediaPlayer
                     .MEDIA_INFO_BUFFERING_END) {
                 previewMpBuffering = false;
+            } else if (what == 803) { // VIDEO_NOT_PLAYING
+                // Audio-only Built-in preview (HEVC track
+                // unselected/dropped): counted same-engine
+                // retry now instead of waiting out the black
+                // preview timeout; form escape TS -> HLS and
+                // fresh instance are in previewFailed.
+                if (!previewRendered && previewMp != null) {
+                    previewLastError = "preview black (video not playing) · "
+                            + Ui.builtInTrackSummary(p);
+                    ui.removeCallbacks(previewTimeout);
+                    previewFailed();
+                }
             } else if (what == 804) { // AUDIO_NOT_PLAYING
                 String line = Ui.builtInAudioNeedsMedia3(p);
                 showPreviewAudioLine(line != null && line.length() > 0

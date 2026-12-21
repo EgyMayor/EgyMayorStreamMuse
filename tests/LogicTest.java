@@ -1353,6 +1353,30 @@ public final class LogicTest {
                 StartLogic.noPictureLimitMs(false) == 5000
                 && StartLogic.shouldFailNoPicture(true, false, true, false,
                         true, false, true, 5001, false));
+        check("built-in explicit video track select",
+                StartLogic.builtInVideoTrackToSelect(
+                        new boolean[]{false, true, false}, -1) == 1
+                && StartLogic.builtInVideoTrackToSelect(
+                        new boolean[]{true, false}, 0) == -1
+                && StartLogic.builtInVideoTrackToSelect(
+                        new boolean[]{false, false}, -1) == -1
+                && StartLogic.builtInVideoTrackToSelect(
+                        null, -1) == -1);
+        check("built-in audio-only HEVC suspect, radio exempt",
+                StartLogic.builtInAudioOnlyNoPicture(true, false,
+                        true, 0, "beIN SPORTS 1 8K", "")
+                && StartLogic.builtInAudioOnlyNoPicture(true,
+                        false, true, 0, "Channel", "Sports FHD")
+                && StartLogic.builtInAudioOnlyNoPicture(true,
+                        false, false, 1, "Movie", "")
+                && !StartLogic.builtInAudioOnlyNoPicture(true,
+                        false, true, 0, "Quran Radio HD", "")
+                && !StartLogic.builtInAudioOnlyNoPicture(true,
+                        false, true, 0, "Radio Station", "")
+                && !StartLogic.builtInAudioOnlyNoPicture(false,
+                        false, true, 0, "beIN SPORTS 1 8K", "")
+                && !StartLogic.builtInAudioOnlyNoPicture(true,
+                        true, true, 0, "Radio", ""));
         check("only rendered frame (or Quran) proves picture",
                 StartLogic.pictureProven(true, false)
                 && !StartLogic.pictureProven(false, false)

@@ -565,8 +565,12 @@ public class PlayerActivity extends Activity {
             // a stream that had already played in preview.
             readyOnce = true;
             readyAt = System.currentTimeMillis();
-            renderedFrame = carriedRendered
-                    || (player.isPlaying() && videoW > 0);
+            // Size known is NOT picture proven: an audio-only
+            // attempt can report 1920x1080 and render nothing,
+            // and marking it rendered exempted it from the
+            // no-picture watchdog forever. Carried rendered
+            // flag only; readyAt above gives the grace.
+            renderedFrame = carriedRendered;
             msg.setText("");
         } else {
             msg.setText("Loading…");
@@ -675,11 +679,13 @@ public class PlayerActivity extends Activity {
             // audio-only / size-late channel stayed not-ready
             // and the start-timeout ladder reconnected a stream
             // that was playing (Media3 adopt already did this).
-            // renderedFrame still needs a real size, so the
-            // no-picture check keeps guarding black video.
+            // renderedFrame is the carried rendered flag only:
+            // videoW > 0 with audio-only playback (HEVC track
+            // unselected/dropped by stagefright) marked picture
+            // proven and exempted the no-picture watchdog.
             readyOnce = true;
             readyAt = System.currentTimeMillis();
-            renderedFrame = carriedRendered || videoW > 0;
+            renderedFrame = carriedRendered;
             msg.setText("");
         } else {
             // Rendered in preview, buffering/paused at press:
@@ -2885,6 +2891,7 @@ public class PlayerActivity extends Activity {
             matchDisplayMode(false);
             onReadyCommon();
             selectLearnedBuiltInTracks();
+            trace(Ui.builtInTrackSummary(p));
             if (!live && pendingSeekMs > 0
                     && (p.getDuration() <= 0
                         || p.getDuration() > pendingSeekMs)) {
@@ -2949,6 +2956,24 @@ public class PlayerActivity extends Activity {
                 if (readyOnce) msg.setText("");
                 checkBuiltInAudio(); // tracks may populate late
                 refreshBuiltInDecoders();
+            } else if (what == 803) { // VIDEO_NOT_PLAYING (API 26+)
+                // Platform says video is not playing (no decoder
+                // / unselected HEVC track): audio-only picture
+                // that never errors. Same no-picture ladder:
+                // form escape TS -> HLS, fresh instance, exact
+                // 3 retries, then dead + one-tap Media3. Never
+                // auto-switch. Guards: a surface teardown /
+                // pause / already-rendered frame is not this.
+                if (!quran && !renderedFrame && !userPaused
+                        && resumed && surfaceReady && mpPrepared
+                        && Learn.ENGINE_BUILTIN.equals(engine)
+                        && !gaveUp && !reconnectPending) {
+                    trace("video not playing (803) · "
+                            + Ui.builtInTrackSummary(p));
+                    msg.setText("No picture — reconnecting same player…");
+                    ladder("no picture (video not playing)",
+                            KIND_NOPICTURE);
+                }
             } else if (what == 804) { // AUDIO_NOT_PLAYING (API 26+)
                 // Picture playing, audio not: one-tap line, keep
                 // playing. Codec name if the track check knows it.
@@ -4343,7 +4368,16 @@ public class PlayerActivity extends Activity {
         // not-playing while buffering a black picture, and that
         // exempted exactly the black channels from reconnect.
         if (!quran && StartLogic.shouldFailNoPicture(readyOnce,
-                renderedFrame, hasVideoTrack(), userPaused, playing,
+                renderedFrame, hasVideoTrack()
+                        || StartLogic.builtInAudioOnlyNoPicture(
+                                Learn.ENGINE_BUILTIN.equals(engine),
+                                quran, live, contentKind,
+                                idx >= 0 && idx < names.size()
+                                        ? names.get(idx) : "",
+                                cats != null && idx >= 0
+                                        && idx < cats.size()
+                                        ? cats.get(idx) : ""),
+                userPaused, playing,
                 buffering, advancingMs > 0, now - readyAt, live)) {
             if (!quran && Learn.ENGINE_MEDIA3.equals(engine)
                     && StartLogic.hardwareDecoderName(videoDecoder))

@@ -1777,6 +1777,23 @@ final class Ui {
         try {
             android.media.MediaPlayer.TrackInfo[] infos =
                     mp.getTrackInfo();
+            // Video first, explicitly: vendor stagefright can
+            // prepare a multi-audio HEVC TS with no video
+            // track selected (audio only, no picture ever),
+            // while Media3/other apps select it and play.
+            // Called on prepared before start (preview +
+            // fullscreen); already-selected is left alone.
+            boolean[] isVideo = new boolean[infos.length];
+            for (int i = 0; i < infos.length; i++)
+                isVideo[i] = infos[i].getTrackType()
+                        == android.media.MediaPlayer.TrackInfo
+                                .MEDIA_TRACK_TYPE_VIDEO;
+            int selVideo = android.os.Build.VERSION.SDK_INT >= 26
+                    ? mp.getSelectedTrack(android.media.MediaPlayer
+                            .TrackInfo.MEDIA_TRACK_TYPE_VIDEO) : -1;
+            int pickVideo = StartLogic.builtInVideoTrackToSelect(
+                    isVideo, selVideo);
+            if (pickVideo >= 0) mp.selectTrack(pickVideo);
             for (int i = 0; i < infos.length; i++) {
                 String lang = infos[i].getLanguage();
                 if (lang == null) continue;
@@ -1795,6 +1812,45 @@ final class Ui {
                     mp.selectTrack(i);
             }
         } catch (Exception ignored) { }
+    }
+
+    /** Prepared Built-in track state for the trace/Error log:
+     *  proves from one Info photo whether stagefright exposed
+     *  a video track at all and whether it is selected (the
+     *  HEVC audio-only channel: Media3 hardware picture,
+     *  Built-in sound only). No name/URL/credentials. */
+    static String builtInTrackSummary(
+            android.media.MediaPlayer mp) {
+        if (mp == null) return "built-in tracks unknown";
+        try {
+            int video = 0, audio = 0;
+            String vMime = "";
+            for (android.media.MediaPlayer.TrackInfo t
+                    : mp.getTrackInfo()) {
+                if (t.getTrackType() == android.media.MediaPlayer
+                        .TrackInfo.MEDIA_TRACK_TYPE_VIDEO) {
+                    video++;
+                    if (android.os.Build.VERSION.SDK_INT >= 26
+                            && t.getFormat() != null) {
+                        String m = t.getFormat().getString(
+                                android.media.MediaFormat.KEY_MIME);
+                        if (m != null) vMime = m;
+                    }
+                } else if (t.getTrackType()
+                        == android.media.MediaPlayer.TrackInfo
+                                .MEDIA_TRACK_TYPE_AUDIO) audio++;
+            }
+            int sel = android.os.Build.VERSION.SDK_INT >= 26
+                    ? mp.getSelectedTrack(android.media.MediaPlayer
+                            .TrackInfo.MEDIA_TRACK_TYPE_VIDEO) : -2;
+            return "built-in tracks video " + video
+                    + (vMime.isEmpty() ? "" : " " + vMime)
+                    + " selected " + sel + " · audio " + audio
+                    + " · " + mp.getVideoWidth() + "x"
+                    + mp.getVideoHeight();
+        } catch (Exception e) {
+            return "built-in tracks unknown";
+        }
     }
 
     /**
