@@ -1352,6 +1352,7 @@ public class PlayerActivity extends Activity {
         traceLowBuffer = false;
         liveAnchorAtMs = liveAnchorPosMs = 0;
         liveDriftMs = 0;
+        lastLiveEdgeAtMs = 0; // cooldown is per item, not zap
         // Platform audio first, FFmpeg fallback for AC3/DTS the
         // platform cannot decode; FFmpeg-first only if picked.
         swAudio = StartLogic.swAudioFor(quran,
@@ -1573,6 +1574,14 @@ public class PlayerActivity extends Activity {
         restorePreMuteIfOurs();
         reconnectPending = false;
         playerCleared = false;
+        // Close any rebuffer episode the failed attempt left
+        // open: Built-in BUFFERING_END may never fire on the
+        // new attempt, leaving inRebuffer stuck true forever
+        // (drift return blocked, trace total growing, count
+        // frozen). One funnel: retry/switch/seek/live-edge.
+        traceRebufferEnd();
+        builtinBufferPct = -1;
+        traceLowBuffer = false;
         builtinHealthy = false;
         mpPrepared = false; // new attempt: preparing again
         ladderSnapValid = false;
@@ -1903,6 +1912,15 @@ public class PlayerActivity extends Activity {
 
     private long liveDriftNow(long posMs) {
         if (!live || quran || liveAnchorAtMs <= 0) return 0;
+        // User speed != 1.00x on live (0.50x slow motion):
+        // position advances slower than wall by choice, not
+        // by buffering. Freeze drift at its 1.00x value;
+        // the tick re-bases the anchor while speed != 1 so
+        // returning to 1.00x resumes from the frozen drift,
+        // never a restart loop against his own speed pick.
+        if (StartLogic.effectiveSpeed(speed, runtimeSpeedReset)
+                != 1f)
+            return liveDriftMs;
         long advance = posMs - liveAnchorPosMs;
         if (advance < -2000) { // position reset/wrap: re-anchor
             stampLiveAnchor(posMs, 0);
@@ -1920,10 +1938,16 @@ public class PlayerActivity extends Activity {
         lastLiveEdgeAtMs = System.currentTimeMillis();
         readyAt = startAt = lastAdvanceAt = System.currentTimeMillis();
         lastPos = -1;
+        // Anchor invalid until playing at the new edge: the
+        // pre-seek position stamped here made the seek jump
+        // count as position advance, hiding the next drift
+        // for as long as the jump itself. Tick re-stamps
+        // once playing; restart re-stamps on ready.
+        liveAnchorAtMs = 0;
+        liveDriftMs = 0;
         if (act == StartLogic.EDGE_SEEK && player != null) {
             try {
                 player.seekToDefaultPosition(); // live edge
-                stampLiveAnchor(player.getCurrentPosition(), 0);
                 player.play();
                 msg.setText("");
                 return true;
@@ -2011,7 +2035,12 @@ public class PlayerActivity extends Activity {
     private String infoTraceText(int maxEvents) {
         StringBuilder sb = new StringBuilder(traceSummaryText());
         int total = traceEvents.size();
-        if (total > 0) {
+        if (total > 0 && maxEvents <= 0) {
+            // Small-screen fit fallback: summary only, the
+            // events stay whole in the Error log.
+            sb.append("\nTrace events ").append(total)
+                    .append(" in Error log");
+        } else if (total > 0) {
             int show = Math.min(total, Math.max(1, maxEvents));
             sb.append("\nTrace events latest ").append(show)
                     .append(" of ").append(total)
@@ -2310,11 +2339,15 @@ public class PlayerActivity extends Activity {
             // dropped frames = pacing/decoder trouble, distinct
             // from buffering. Throttled, counts only.
             droppedFramesTotal += droppedFrames;
-            if (droppedFrames >= 30)
+            long now = System.currentTimeMillis();
+            // Throttled like the note below: on a struggling
+            // decoder this fires ~1x/s and flooded the 40
+            // event ring, evicting the rebuffer trace.
+            if (droppedFrames >= 30
+                    && now - lastDroppedNoteAt > 30000)
                 trace("dropped " + droppedFrames
                         + " frames (total "
                         + droppedFramesTotal + ")");
-            long now = System.currentTimeMillis();
             if (now - lastDroppedNoteAt > 30000) {
                 lastDroppedNoteAt = now;
                 BugReport.note("dropped frames total="
@@ -3957,10 +3990,22 @@ public class PlayerActivity extends Activity {
         long now = System.currentTimeMillis();
         boolean playing = isPlayingNow();
         long pos = curPosMs();
+        // One ahead/behind read per tick, shared by the peak,
+        // the trace sample and the drift check below.
+        long tickAheadMs = -1, tickBehindMs = 0;
+        boolean tickDynamic = false;
         if (player != null && Learn.ENGINE_MEDIA3.equals(engine)) {
-            long ahead = bufferedAheadMs();
-            if (ahead > peakBufferedAheadMs)
-                peakBufferedAheadMs = ahead;
+            tickAheadMs = bufferedAheadMs();
+            if (tickAheadMs > peakBufferedAheadMs)
+                peakBufferedAheadMs = tickAheadMs;
+            if (live && !quran) {
+                try {
+                    tickDynamic = player.isCurrentMediaItemLive()
+                            && player.isCurrentMediaItemDynamic();
+                    tickBehindMs = tickDynamic
+                            ? player.getCurrentLiveOffset() : 0;
+                } catch (Exception ignored) { }
+            }
         }
         // Buffer-trace sample (~1s tick): aggregates over
         // the whole watch, so a buffer minutes in still
@@ -3975,11 +4020,17 @@ public class PlayerActivity extends Activity {
             traceLastSampleAtMs = now;
             if (Learn.ENGINE_MEDIA3.equals(engine)
                     && player != null) {
-                long ahead = bufferedAheadMs();
-                if (traceMinAheadMs < 0
-                        || ahead < traceMinAheadMs)
-                    traceMinAheadMs = ahead;
-                if (ahead < 2000) traceLowAheadMs += dt;
+                long ahead = tickAheadMs;
+                // Min/low ahead only while actually playing:
+                // seek/initial/rebuffer buffering sits at ~0
+                // by construction and pinned min ahead to 0
+                // on every watch, hiding the real drain.
+                if (playing && !inRebuffer && !seekPending) {
+                    if (traceMinAheadMs < 0
+                            || ahead < traceMinAheadMs)
+                        traceMinAheadMs = ahead;
+                    if (ahead < 2000) traceLowAheadMs += dt;
+                }
                 if (playing && !inRebuffer && ahead < 2000
                         && !traceLowBuffer) {
                     traceLowBuffer = true;
@@ -4017,18 +4068,8 @@ public class PlayerActivity extends Activity {
                     if (cap > 0 && held >= cap * 95 / 100)
                         traceHeldFullMs += dt;
                 }
-                if (live && !quran) {
-                    try {
-                        long behind = player
-                                .isCurrentMediaItemLive()
-                                && player
-                                        .isCurrentMediaItemDynamic()
-                                ? player.getCurrentLiveOffset()
-                                : 0;
-                        if (behind > traceMaxBehindMs)
-                            traceMaxBehindMs = behind;
-                    } catch (Exception ignored) { }
-                }
+                if (tickBehindMs > traceMaxBehindMs)
+                    traceMaxBehindMs = tickBehindMs;
             }
         }
         // Old-scene drift return: rebuffer/stall time is
@@ -4038,21 +4079,16 @@ public class PlayerActivity extends Activity {
         if (live && !quran && readyOnce && playing
                 && !userPaused && !inRebuffer && !mpBuffering
                 && !reconnectPending && !gaveUp) {
+            if (liveAnchorAtMs <= 0)
+                stampLiveAnchor(pos, 0); // playing at new edge
+            else if (StartLogic.effectiveSpeed(speed,
+                    runtimeSpeedReset) != 1f)
+                stampLiveAnchor(pos, liveDriftMs); // freeze
             long drift = liveDriftNow(pos);
             if (drift > traceMaxBehindMs)
                 traceMaxBehindMs = drift;
-            boolean dynamic = false;
-            long behind = 0;
-            if (player != null
-                    && Learn.ENGINE_MEDIA3.equals(engine)) {
-                try {
-                    dynamic = player.isCurrentMediaItemLive()
-                            && player
-                                    .isCurrentMediaItemDynamic();
-                    behind = dynamic
-                            ? player.getCurrentLiveOffset() : 0;
-                } catch (Exception ignored) { }
-            }
+            boolean dynamic = tickDynamic;
+            long behind = tickBehindMs;
             int act = StartLogic.liveDriftAction(live, quran,
                     drift, behind, dynamic,
                     lastLiveEdgeAtMs == 0
@@ -6950,7 +6986,10 @@ public class PlayerActivity extends Activity {
         float heightDp = dm.heightPixels / dm.density;
         float fontScale = dm.density > 0
                 ? dm.scaledDensity / dm.density : 1f;
-        boolean twoCol = widthDp >= 640;
+        // Two columns from 480dp wide (small landscape):
+        // stacking there overflowed the box with a long
+        // last error and clipped instead of fitting.
+        boolean twoCol = widthDp >= 480;
         float colW = twoCol ? (widthDp * 0.96f - 48) / 2
                 : widthDp * 0.96f - 32;
         float availH = heightDp * 0.96f - 112;
@@ -6958,11 +6997,14 @@ public class PlayerActivity extends Activity {
         String mainText = StartLogic.divideInfoLines(
                 sb.toString(), maxChars);
         float[] sizes = {11f, 10.5f, 10f, 9.5f, 9f, 8.5f,
-                8f, 7.5f};
-        int[] eventCounts = {18, 16, 14, 12, 10, 8, 6};
-        float chosenSize = 7.5f;
+                8f, 7.5f, 7f};
+        // Down to summary-only: a long last error on a
+        // small/portrait screen must shrink the trace,
+        // never clip the box (full ring in Error log).
+        int[] eventCounts = {18, 16, 14, 12, 10, 8, 6, 3, 1, 0};
+        float chosenSize = 7f;
         String traceDivided = StartLogic.divideInfoLines(
-                infoTraceText(6), maxChars);
+                infoTraceText(0), maxChars);
         boolean fitted = false;
         for (int pass = 0; pass < 3 && !fitted; pass++) {
             for (float size : sizes) {
@@ -7509,7 +7551,10 @@ public class PlayerActivity extends Activity {
             netCb = new android.net.ConnectivityManager.NetworkCallback() {
                 @Override public void onLost(
                         android.net.Network n) {
-                    ui.post(() -> trace("network lost"));
+                    ui.post(() -> {
+                        if (readyOnce && !userPaused)
+                            trace("network lost");
+                    });
                 }
                 @Override public void onAvailable(
                         android.net.Network n) {

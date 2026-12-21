@@ -1866,8 +1866,13 @@ final class StartLogic {
      *  live edge at 1.00x forever (no catch-up speed), so
      *  a channel that buffered after a while then plays an
      *  old scene. Drift = wall elapsed minus position
-     *  advanced since ready (staleBehindMs), or HLS live
-     *  offset. Past the stale line, return to the edge:
+     *  advanced since ready (staleBehindMs) ONLY: HLS live
+     *  offset (behindMs, kept for the trace) sawtooths past
+     *  12s on long-segment panels while playing perfectly,
+     *  and seek-to-default lands at the same offset, so
+     *  triggering on it seek-glitch-looped every cooldown
+     *  on a healthy channel. A real rebuffer always shows
+     *  in drift. Past the stale line, return to the edge:
      *  HLS seeks same connection, TS/Built-in restarts
      *  same engine. Cooldown stops a slow server looping
      *  restart -> drift -> restart. */
@@ -1875,8 +1880,7 @@ final class StartLogic {
             long driftMs, long behindMs,
             boolean dynamicWindow, boolean cooldownOk) {
         if (!live || quran || !cooldownOk) return EDGE_NONE;
-        if (Math.max(driftMs, behindMs)
-                <= LIVE_STALE_BEHIND_MS) return EDGE_NONE;
+        if (driftMs <= LIVE_STALE_BEHIND_MS) return EDGE_NONE;
         return dynamicWindow ? EDGE_SEEK : EDGE_RESTART;
     }
 

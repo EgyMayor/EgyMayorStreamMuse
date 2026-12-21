@@ -1431,8 +1431,13 @@ public final class LogicTest {
                         13000, 0, false, true)
                         == StartLogic.EDGE_RESTART
                 && StartLogic.liveDriftAction(true, false,
-                        0, 13000, true, true)
+                        13000, 30000, true, true)
                         == StartLogic.EDGE_SEEK
+                // Healthy long-segment HLS: live offset past
+                // 12s with zero drift must never seek-loop.
+                && StartLogic.liveDriftAction(true, false,
+                        0, 30000, true, true)
+                        == StartLogic.EDGE_NONE
                 && StartLogic.liveDriftAction(true, false,
                         12000, 12000, true, true)
                         == StartLogic.EDGE_NONE

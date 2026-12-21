@@ -1204,7 +1204,7 @@ public class MainActivity extends Activity {
             // owns a frozen stream.
             if (previewRendered && previewPlaying()
                     && !previewInRebuffer && !previewMpBuffering
-                    && previewBehindMs()
+                    && previewDriftMs()
                             > StartLogic.LIVE_STALE_BEHIND_MS
                     && (previewLastLiveEdgeAtMs == 0
                             || now - previewLastLiveEdgeAtMs
@@ -1212,7 +1212,7 @@ public class MainActivity extends Activity {
                 previewLastLiveEdgeAtMs = now;
                 BugReport.note("preview old scene drift "
                         + StartLogic.formatSeconds(
-                                previewBehindMs())
+                                previewDriftMs())
                         + " -> live edge restart");
                 startPreview(previewItem);
                 return;
@@ -1376,6 +1376,7 @@ public class MainActivity extends Activity {
         if (!it.key().equals(previewKey)) {
             if (!it.key().equals(previewZapKey))
                 resetPreviewZap(it.key());
+            previewLastLiveEdgeAtMs = 0; // cooldown per channel
             previewRetries = 0;
             previewUaIdx = initialPreviewUa(it);
             previewUaRotations = 0;
@@ -1630,6 +1631,7 @@ public class MainActivity extends Activity {
             Learn.releaseCarry(); // never a second connection
             return true;
         }
+        previewLastLiveEdgeAtMs = 0; // Back carry: fresh cooldown
         if (Learn.hasCarryMp(it.key())) {
             String carriedUrl = Learn.carryUrl();
             boolean carriedPrepared = Learn.carryMpPrepared();
@@ -1916,6 +1918,27 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) { }
         }
         return behind;
+    }
+
+    /** Drift only (wall vs position), no HLS live offset:
+     *  the offset sawtooths past 12s on long-segment panels
+     *  while playing perfectly, so the continuous drift
+     *  restart and the fullscreen carry seed must not use
+     *  previewBehindMs (return/re-pick decisions keep it). */
+    private long previewDriftMs() {
+        if (previewStartedAtMs <= 0) return 0;
+        try { // preview always 1.00x
+            long pos = previewPlayer != null
+                    ? previewPlayer.getCurrentPosition()
+                    : previewMp != null && previewMpPrepared
+                    ? previewMp.getCurrentPosition() : -1;
+            if (pos >= 0)
+                return StartLogic.staleBehindMs(
+                        System.currentTimeMillis()
+                                - previewStartedAtMs,
+                        pos - previewStartPosMs);
+        } catch (Exception ignored) { }
+        return 0;
     }
 
     private void stampPreviewAnchor(long posMs) {
@@ -9870,7 +9893,7 @@ public class MainActivity extends Activity {
                     previewZapPictureMs,
                     previewRendered && previewZapPictureMs < 0
                             ? 0 : previewZapOpenAtNano);
-            Learn.setCarryDrift(previewBehindMs());
+            Learn.setCarryDrift(previewDriftMs());
             i.putExtra("carryKey", it.key());
             previewPlayerGen++; // preview listener goes inert
             previewPlayer = null; previewLoadControl = null;
@@ -9908,7 +9931,7 @@ public class MainActivity extends Activity {
                     previewZapPictureMs,
                     previewRendered && previewZapPictureMs < 0
                             ? 0 : previewZapOpenAtNano);
-            Learn.setCarryDrift(previewBehindMs());
+            Learn.setCarryDrift(previewDriftMs());
             i.putExtra("carryKey", it.key());
             previewMp = null;
             previewKey = "";
