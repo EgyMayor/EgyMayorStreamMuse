@@ -1128,6 +1128,7 @@ public class MainActivity extends Activity {
     private boolean previewMpBuffering;
     private boolean previewMpPrepared; // onPrepared fired
     private boolean previewMpLive; // preparing/playing, not reset/error/dead
+    private boolean previewMpFreshNext; // counted retry: fresh MediaPlayer
     private long previewLastPosMs = -1;
     private long previewLastAdvanceAt;
     // Zap timings carried into fullscreen Info (same stream):
@@ -2379,6 +2380,18 @@ public class MainActivity extends Activity {
                             : "SmoothStreaming needs Media3 player");
                     return;
                 }
+                if (previewMpFreshNext && previewMp != null) {
+                    // Counted retry: fresh instance, not the
+                    // wedged pooled one (fullscreen rule).
+                    previewMpFreshNext = false;
+                    try { previewMp.setOnPreparedListener(null); } catch (Throwable ignored) { }
+                    try { previewMp.setOnErrorListener(null); } catch (Throwable ignored) { }
+                    try { previewMp.setOnInfoListener(null); } catch (Throwable ignored) { }
+                    try { previewMp.setSurface(null); } catch (Throwable ignored) { }
+                    try { previewMp.release(); } catch (Throwable ignored) { }
+                    previewMp = new android.media.MediaPlayer();
+                }
+                previewMpFreshNext = false;
                 if (previewMp == null)
                     previewMp = Ui.acquireBuiltIn();
                 previewMpPrepared = false;
@@ -2692,6 +2705,9 @@ public class MainActivity extends Activity {
         ui.removeCallbacks(previewTimeout);
         if (previewItem == null
                 || !previewItem.key().equals(previewKey)) return;
+        if (StartLogic.freshBuiltInOnRetry(
+                Learn.ENGINE_BUILTIN.equals(previewEngine), true))
+            previewMpFreshNext = true;
         BugReport.error(previewRetries >= StartLogic.MAX_RECONNECTS
                 ? "Preview dead after "
                         + StartLogic.MAX_RECONNECTS + " retries"

@@ -3563,6 +3563,40 @@ final class StartLogic {
         return 2;
     }
 
+    /** Try order for video decoders at init: hardware first
+     *  in Auto/Hardware even when Media3's declared-capability
+     *  check (profile/level, size/rate) demotes the vendor
+     *  decoder below software. Vendor caps under-declare on
+     *  real boxes: HEVC Main L4.1 HDR channel, hardware
+     *  decoder filtered out before init, c2.android software
+     *  HEVC picked, 580 frames dropped with 21s buffered and
+     *  audio fine (Ahmed photo 2026-12-22); other apps try
+     *  the hardware decoder and play it. Init failure still
+     *  falls back to software in the same renderer, decode
+     *  failure/black still flips software in the ladder, so
+     *  hardware-first can only cost the init attempt.
+     *  Software pick / per-file software fallback: software
+     *  first, unchanged. */
+    static int decoderTryRank(String name, boolean softwareOnly,
+            boolean hardwareAccelerated, boolean vendor,
+            boolean softwareFirst) {
+        return videoDecoderRank(name, softwareOnly,
+                hardwareAccelerated, vendor, softwareFirst);
+    }
+
+    /** Built-in retry opens a FRESH MediaPlayer instance:
+     *  the pooled instance reset() after a wedged HEVC
+     *  decoder/extractor can fail every retry identically
+     *  (same instance, same -38/hang on TS and HLS), while
+     *  a fresh instance in another app opens the channel.
+     *  First attempt keeps the pool (fast start, no
+     *  recreate hang); only a counted retry pays recreate,
+     *  inside backoff, same engine/form/UA ladder. */
+    static boolean freshBuiltInOnRetry(boolean builtIn,
+            boolean countedRetry) {
+        return builtIn && countedRetry;
+    }
+
     /** Hardware decoder name already initialised (black-screen /
      *  start-timeout suspect), not a software one. */
     static boolean hardwareDecoderName(String name) {

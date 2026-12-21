@@ -172,6 +172,7 @@ public class PlayerActivity extends Activity {
     private boolean playerCleared; // backoff stop+clear/reset: play() alone cannot resume
     private boolean builtinHealthy; // preparing/playing/buffering, not error/completed/paused
     private boolean mpPrepared; // onPrepared fired: state calls allowed
+    private boolean builtinFreshNext; // counted retry: fresh MediaPlayer, not pooled
     private boolean quran;
     private int repeatMode = StartLogic.REPEAT_OFF;
     private Button repeatBtn;
@@ -2337,6 +2338,11 @@ public class PlayerActivity extends Activity {
         @Override public void onVideoDecoderInitialized(EventTime t, String name,
                                                         long initMs, long totalMs) {
             videoDecoder = name;
+            // Which decoder actually initialised, in the
+            // trace photo: software HEVC dropping frames
+            // vs hardware is the whole diagnosis.
+            trace("video decoder " + name + " ("
+                    + StartLogic.decoderKind(name) + ")");
             updateInfoLine();
         }
         @Override public void onAudioDecoderInitialized(EventTime t, String name,
@@ -2490,6 +2496,42 @@ public class PlayerActivity extends Activity {
                                                 .ENCODING_PCM_16BIT},
                                         2))
                         .build());
+            }
+
+            // Same hardware-first decoder try order as the
+            // full player: the stock renderer demotes the
+            // vendor decoder below software on declared
+            // caps and safe mode dropped frames the same
+            // way (HEVC software, Ahmed 2026-12-22).
+            @Override protected void buildVideoRenderers(
+                    android.content.Context c, int extensionMode,
+                    androidx.media3.exoplayer.mediacodec
+                            .MediaCodecSelector selector,
+                    boolean decoderFallback,
+                    android.os.Handler handler,
+                    androidx.media3.exoplayer.video
+                            .VideoRendererEventListener listener,
+                    long allowedJoiningMs,
+                    java.util.ArrayList<androidx.media3
+                            .exoplayer.Renderer> out) {
+                int before = out.size();
+                super.buildVideoRenderers(c, extensionMode,
+                        selector, decoderFallback, handler,
+                        listener, allowedJoiningMs, out);
+                for (int i = before; i < out.size(); i++) {
+                    if (out.get(i) instanceof androidx.media3
+                            .exoplayer.video
+                            .MediaCodecVideoRenderer) {
+                        out.set(i, new Ui.FieldRateVideoRenderer(
+                                c, getCodecAdapterFactory(),
+                                selector, allowedJoiningMs,
+                                decoderFallback, handler, listener,
+                                DefaultRenderersFactory
+                                        .MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY,
+                                videoSwFallback));
+                        break;
+                    }
+                }
             }
         };
         renderers.setExtensionRendererMode(
@@ -2794,6 +2836,25 @@ public class PlayerActivity extends Activity {
     // Built-in (platform MediaPlayer) engine
     // ------------------------------------------------------------------
     private void ensureMp() {
+        if (builtinFreshNext && mp != null) {
+            // Counted retry after a Built-in failure: release
+            // the wedged pooled instance, open on a fresh
+            // MediaPlayer like another app would (HEVC
+            // channel failing TS+HLS on the same reset
+            // instance, Ahmed 2026-12-22). Backoff already
+            // waited, so recreate cannot hit the old slot.
+            builtinFreshNext = false;
+            try { mp.setOnPreparedListener(null); } catch (Throwable ignored) { }
+            try { mp.setOnErrorListener(null); } catch (Throwable ignored) { }
+            try { mp.setOnInfoListener(null); } catch (Throwable ignored) { }
+            try { mp.setSurface(null); } catch (Throwable ignored) { }
+            try { mp.release(); } catch (Throwable ignored) { }
+            mp = new android.media.MediaPlayer();
+            Ui.configureBuiltIn(this, mp);
+            attachMpListeners();
+            return;
+        }
+        builtinFreshNext = false;
         if (mp != null) {
             // Carried dead/reset instance arrives with its
             // preview listeners stripped; attaching only on
@@ -3362,6 +3423,9 @@ public class PlayerActivity extends Activity {
      *  reconnectPending blocks duplicate error/watchdog claims
      *  for the same failure while waiting. */
     private void scheduleRetryStart(boolean releaseConnection) {
+        if (StartLogic.freshBuiltInOnRetry(
+                Learn.ENGINE_BUILTIN.equals(engine), true))
+            builtinFreshNext = true;
         if (releaseConnection) {
             playerCleared = true;
             if (player != null) {

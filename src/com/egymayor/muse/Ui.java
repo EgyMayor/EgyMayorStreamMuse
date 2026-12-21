@@ -844,6 +844,8 @@ final class Ui {
      *  (runtime-check recovery removes our suspects). */
     static final class FieldRateVideoRenderer extends
             androidx.media3.exoplayer.video.MediaCodecVideoRenderer {
+        private final boolean softwareFirst;
+
         FieldRateVideoRenderer(Context c,
                 androidx.media3.exoplayer.mediacodec
                         .MediaCodecAdapter.Factory adapterFactory,
@@ -853,10 +855,50 @@ final class Ui {
                 android.os.Handler handler,
                 androidx.media3.exoplayer.video
                         .VideoRendererEventListener listener,
-                int maxDroppedToNotify) {
+                int maxDroppedToNotify, boolean softwareFirst) {
             super(c, adapterFactory, selector, allowedJoiningMs,
                     decoderFallback, handler, listener,
                     maxDroppedToNotify);
+            this.softwareFirst = softwareFirst;
+        }
+
+        /** Hardware first at init, bypassing Media3's
+         *  declared-capability demotion (see
+         *  StartLogic.decoderTryRank): super sorts by
+         *  isFormatSupported, which put c2.android software
+         *  HEVC ahead of the vendor hardware decoder on a
+         *  Main L4.1 HDR channel and dropped 580 frames.
+         *  Same list, reordered only; decoder fallback to
+         *  software on init failure stays. Software pick /
+         *  per-file fallback keeps super's order. */
+        @Override protected java.util.List<androidx.media3
+                .exoplayer.mediacodec.MediaCodecInfo>
+                getDecoderInfos(
+                        androidx.media3.exoplayer.mediacodec
+                                .MediaCodecSelector selector,
+                        androidx.media3.common.Format format,
+                        boolean requiresSecureDecoder)
+                throws androidx.media3.exoplayer.mediacodec
+                        .MediaCodecUtil.DecoderQueryException {
+            java.util.List<androidx.media3.exoplayer
+                    .mediacodec.MediaCodecInfo> infos =
+                    super.getDecoderInfos(selector, format,
+                            requiresSecureDecoder);
+            if (softwareFirst || infos.size() < 2) return infos;
+            java.util.List<androidx.media3.exoplayer
+                    .mediacodec.MediaCodecInfo> sorted =
+                    new java.util.ArrayList<>(infos);
+            java.util.Collections.sort(sorted, (a, b) ->
+                    Integer.compare(
+                            StartLogic.decoderTryRank(a.name,
+                                    a.softwareOnly,
+                                    a.hardwareAccelerated,
+                                    a.vendor, false),
+                            StartLogic.decoderTryRank(b.name,
+                                    b.softwareOnly,
+                                    b.hardwareAccelerated,
+                                    b.vendor, false)));
+            return sorted;
         }
 
         @Override protected float getCodecOperatingRateV23(
@@ -1305,7 +1347,8 @@ final class Ui {
                                 handler, listener,
                                 androidx.media3.exoplayer
                                         .DefaultRenderersFactory
-                                        .MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY));
+                                        .MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY,
+                                videoSw));
                         break;
                     }
                 }

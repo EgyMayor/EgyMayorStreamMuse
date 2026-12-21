@@ -2375,6 +2375,22 @@ public final class LogicTest {
                 && !StartLogic.hardwareDecoderName(
                         "c2.android.avc.decoder")
                 && !StartLogic.hardwareDecoderName(""));
+        check("decoder try order hardware first, fresh built-in retry",
+                StartLogic.decoderTryRank(
+                        "OMX.allwinner.video.decoder.hevc",
+                        false, true, true, false)
+                    < StartLogic.decoderTryRank(
+                        "c2.android.hevc.decoder",
+                        true, false, false, false)
+                && StartLogic.decoderTryRank(
+                        "c2.android.hevc.decoder",
+                        true, false, false, true)
+                    < StartLogic.decoderTryRank(
+                        "OMX.allwinner.video.decoder.hevc",
+                        false, true, true, true)
+                && StartLogic.freshBuiltInOnRetry(true, true)
+                && !StartLogic.freshBuiltInOnRetry(true, false)
+                && !StartLogic.freshBuiltInOnRetry(false, true));
         check("decoder info label hardware/software actual",
                 "Hardware".equals(StartLogic.decoderKind(
                         "OMX.allwinner.video.decoder.avc"))
