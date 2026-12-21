@@ -1121,6 +1121,7 @@ public class MainActivity extends Activity {
     private boolean previewFormBad; // alt form malformed, never again
     private boolean previewReady; // READY but no frame = black suspect
     private long previewStartedAtMs; // old-scene drift anchor
+    private long previewLastLiveEdgeAtMs;
     private long previewStartPosMs;
     private int previewCushionMs; // grows on preview rebuffer
     private boolean previewInRebuffer;
@@ -1196,6 +1197,26 @@ public class MainActivity extends Activity {
                 previewLastAdvanceAt = now;
             }
             if (pos >= 0) previewLastPosMs = pos;
+            // Old-scene drift return (preview): rebuffer time
+            // is never made up at 1.00x. Past the stale line
+            // while playing, restart preview at live edge,
+            // 30s cooldown. Buffering excluded: stall ladder
+            // owns a frozen stream.
+            if (previewRendered && previewPlaying()
+                    && !previewInRebuffer && !previewMpBuffering
+                    && previewBehindMs()
+                            > StartLogic.LIVE_STALE_BEHIND_MS
+                    && (previewLastLiveEdgeAtMs == 0
+                            || now - previewLastLiveEdgeAtMs
+                                    > 30000)) {
+                previewLastLiveEdgeAtMs = now;
+                BugReport.note("preview old scene drift "
+                        + StartLogic.formatSeconds(
+                                previewBehindMs())
+                        + " -> live edge restart");
+                startPreview(previewItem);
+                return;
+            }
             if (!previewRetryPending && previewLastAdvanceAt > 0
                     && StartLogic.previewStalled(previewRendered, active,
                             now - previewLastAdvanceAt,
@@ -1615,6 +1636,7 @@ public class MainActivity extends Activity {
             boolean carriedLive = Learn.carryMpLive();
             boolean carriedRendered = Learn.carryRendered();
             long[] carriedZap = Learn.carryZap();
+            long carriedDrift = Learn.carryDrift();
             android.media.MediaPlayer backMp = Learn.adoptMp(it.key());
             if (backMp == null) return true;
             stopPreview(true); // any stale preview player goes first
@@ -1687,6 +1709,7 @@ public class MainActivity extends Activity {
             Learn.setPreviewActive(true);
             if (carriedPrepared) try {
                 stampPreviewAnchor(backMp.getCurrentPosition());
+                previewStartedAtMs -= carriedDrift;
             } catch (Exception ignored) { }
             attachPreviewMpListeners(backMp);
             if (carriedPrepared) selectPreviewBuiltInTracks(backMp);
@@ -1735,6 +1758,7 @@ public class MainActivity extends Activity {
         String backAMime = Learn.carryAudioMime();
         boolean backRendered = Learn.carryRendered();
         long[] backZap = Learn.carryZap();
+        long backDrift = Learn.carryDrift();
         androidx.media3.exoplayer.ExoPlayer back = Learn.adopt(key);
         if (back == null) return true;
         stopPreview(true); // any stale preview player goes first
@@ -1761,6 +1785,7 @@ public class MainActivity extends Activity {
                 StartLogic.previewBufferDurationsMs(pc),
                 StartLogic.targetBufferBytesFor(pc, 0, true));
         stampPreviewAnchor(back.getCurrentPosition());
+        previewStartedAtMs -= backDrift;
         previewEngine = Learn.ENGINE_MEDIA3;
         // Runtime change in fullscreen, same channel: preview
         // retries keep it; next channel defaults again.
@@ -9845,6 +9870,7 @@ public class MainActivity extends Activity {
                     previewZapPictureMs,
                     previewRendered && previewZapPictureMs < 0
                             ? 0 : previewZapOpenAtNano);
+            Learn.setCarryDrift(previewBehindMs());
             i.putExtra("carryKey", it.key());
             previewPlayerGen++; // preview listener goes inert
             previewPlayer = null; previewLoadControl = null;
@@ -9882,6 +9908,7 @@ public class MainActivity extends Activity {
                     previewZapPictureMs,
                     previewRendered && previewZapPictureMs < 0
                             ? 0 : previewZapOpenAtNano);
+            Learn.setCarryDrift(previewBehindMs());
             i.putExtra("carryKey", it.key());
             previewMp = null;
             previewKey = "";

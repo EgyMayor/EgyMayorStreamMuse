@@ -780,6 +780,78 @@ final class StartLogic {
         return hint.trim().replaceAll("https?://\\S+", "[url]");
     }
 
+    /** Divide long Stream-info lines into short lines
+     *  (Ahmed 2026-12-21: long lines divide to multiple,
+     *  no scroll). Split at the " \u00b7 " separators the
+     *  info rows are built from, so each fact stays whole;
+     *  a single fact longer than the limit word-wraps,
+     *  and one word longer than the limit hard-cuts.
+     *  Continuation lines indent two spaces. No text is
+     *  dropped or ellipsised. */
+    static String divideInfoLines(String text, int maxChars) {
+        if (text == null) return "";
+        int max = Math.max(16, maxChars);
+        StringBuilder out = new StringBuilder();
+        for (String raw : text.split("\n", -1)) {
+            String line = raw.trim();
+            if (line.isEmpty()) continue;
+            if (out.length() > 0) out.append("\n");
+            if (line.length() <= max) {
+                out.append(line);
+                continue;
+            }
+            String cur = "";
+            for (String seg : line.split(" \u00b7 ", -1)) {
+                String cand = cur.isEmpty() ? seg
+                        : cur + " \u00b7 " + seg;
+                if (cand.length() <= max) {
+                    cur = cand;
+                    continue;
+                }
+                if (!cur.isEmpty()) {
+                    appendInfoChunk(out, cur, max);
+                    cur = "  " + seg;
+                } else {
+                    cur = seg;
+                }
+                while (cur.length() > max) {
+                    int cut = cur.lastIndexOf(' ', max);
+                    if (cut < 8) cut = max;
+                    out.append(cur.substring(0, cut).trim())
+                            .append("\n");
+                    cur = "  " + cur.substring(cut).trim();
+                }
+            }
+            if (!cur.trim().isEmpty())
+                appendInfoChunk(out, cur, max);
+        }
+        return out.toString().replace("\n\n", "\n").trim();
+    }
+
+    private static void appendInfoChunk(StringBuilder out,
+            String chunk, int max) {
+        String cur = chunk;
+        while (cur.length() > max) {
+            int cut = cur.lastIndexOf(' ', max);
+            if (cut < 8) cut = max;
+            out.append(cur.substring(0, cut).trim()).append("\n");
+            cur = "  " + cur.substring(cut).trim();
+        }
+        out.append(cur).append("\n");
+    }
+
+    /** Wrapped line count estimate for the no-scroll Info
+     *  fit: each divided line wraps again if the column
+     *  holds fewer characters than the divide limit. */
+    static int infoLineCount(String text, int charsPerLine) {
+        if (text == null || text.isEmpty()) return 0;
+        int cpl = Math.max(8, charsPerLine);
+        int n = 0;
+        for (String line : text.split("\n", -1))
+            n += Math.max(1, (line.length() + cpl - 1) / cpl);
+        return n;
+    }
+
     // AudioTrack init hold: Media3 retries a rejected
     // AudioTrack for only 200ms, then throws. On Ahmed's
     // Allwinner box a plain stereo PCM16 track (44100,12,2)
@@ -1787,6 +1859,25 @@ final class StartLogic {
         if (!live || quran || !dynamicWindow) return EDGE_NONE;
         return behindMs > LIVE_STALE_BEHIND_MS
                 ? EDGE_SEEK : EDGE_NONE;
+    }
+
+    /** Old-scene drift during continuous watching: every
+     *  rebuffer/stall leaves position that far behind the
+     *  live edge at 1.00x forever (no catch-up speed), so
+     *  a channel that buffered after a while then plays an
+     *  old scene. Drift = wall elapsed minus position
+     *  advanced since ready (staleBehindMs), or HLS live
+     *  offset. Past the stale line, return to the edge:
+     *  HLS seeks same connection, TS/Built-in restarts
+     *  same engine. Cooldown stops a slow server looping
+     *  restart -> drift -> restart. */
+    static int liveDriftAction(boolean live, boolean quran,
+            long driftMs, long behindMs,
+            boolean dynamicWindow, boolean cooldownOk) {
+        if (!live || quran || !cooldownOk) return EDGE_NONE;
+        if (Math.max(driftMs, behindMs)
+                <= LIVE_STALE_BEHIND_MS) return EDGE_NONE;
+        return dynamicWindow ? EDGE_SEEK : EDGE_RESTART;
     }
 
     /** Behind-live estimate for engines with no live offset
@@ -3766,6 +3857,65 @@ final class StartLogic {
         if (capBytes > 0 && heldBytes >= capBytes * 95 / 100)
             return "byte limit";
         return "filling";
+    }
+
+    /** Elapsed watch clock for buffer trace: "0:07",
+     *  "12:34", "1:02:03". Seconds, never raw ms. */
+    static String traceClock(long ms) {
+        long sec = Math.max(0, ms) / 1000;
+        long h = sec / 3600, m = (sec % 3600) / 60, r = sec % 60;
+        return h > 0 ? String.format(java.util.Locale.US,
+                "%d:%02d:%02d", h, m, r)
+                : String.format(java.util.Locale.US,
+                        "%d:%02d", m, r);
+    }
+
+    /** One buffer-trace event (Info, Ahmed 2026-12-21:
+     *  stream buffers after a while, trace it). Snapshot
+     *  alone cannot show whether network fell below the
+     *  stream, buffer drained first, cushion shrank, or
+     *  the byte cap stopped loading, so every event
+     *  carries elapsed + ahead + network + stream +
+     *  cushion. Unknown = dash, never faked (Built-in
+     *  hides ahead/network). No media/category name. */
+    static String traceEvent(long elapsedMs, String event,
+            long aheadMs, long netBps, long streamBps,
+            int cushionMs) {
+        return "+" + traceClock(elapsedMs) + " " + event
+                + " \u00b7 ahead " + (aheadMs < 0 ? "\u2014"
+                        : formatSeconds(aheadMs))
+                + " \u00b7 net " + formatBitrate(netBps)
+                + " \u00b7 stream " + formatBitrate(streamBps)
+                + " \u00b7 cushion " + formatSeconds(cushionMs);
+    }
+
+    /** Buffer-trace aggregates since open: the pattern
+     *  behind "buffers after a while" in two lines.
+     *  minAhead/lastRebufferAt -1 = never measured/none. */
+    static String traceSummary(long watchMs, int rebuffers,
+            long rebufferTotalMs, long longestMs,
+            long lastAtMs, long minAheadMs, long lowAheadMs,
+            long minNetBps, long maxStreamBps,
+            long netBelowMs, long heldFullMs,
+            long maxBehindMs) {
+        return "Trace watch " + traceClock(watchMs)
+                + " \u00b7 rebuffers " + rebuffers + " ("
+                + formatSeconds(rebufferTotalMs)
+                + ", longest " + formatSeconds(longestMs)
+                + ", last " + (lastAtMs < 0 ? "never"
+                        : "at +" + traceClock(lastAtMs)) + ")"
+                + "\nTrace min ahead " + (minAheadMs < 0
+                        ? "\u2014" : formatSeconds(minAheadMs))
+                + " \u00b7 ahead<2s " + formatSeconds(lowAheadMs)
+                + " \u00b7 net min " + formatBitrate(minNetBps)
+                + " \u00b7 stream max "
+                + formatBitrate(maxStreamBps)
+                + " \u00b7 net<stream "
+                + formatSeconds(netBelowMs)
+                + " \u00b7 byte-cap full "
+                + formatSeconds(heldFullMs)
+                + (maxBehindMs > 0 ? " \u00b7 behind live max "
+                        + formatSeconds(maxBehindMs) : "");
     }
 
     /** Network headroom ratio label: "2.5x", unknown -> "\u2014". */

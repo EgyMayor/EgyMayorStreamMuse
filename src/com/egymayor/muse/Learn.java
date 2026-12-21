@@ -607,6 +607,11 @@ final class Learn {
     // preview-carried channel. openAtNano is process-wide
     // nanoTime, valid across the two activities. -1 unknown.
     private static long[] carryZap = { -1, -1, -1, -1, 0 };
+    // Old-scene drift of the carried stream (wall minus
+    // position advance): preview/fullscreen carry must
+    // not forgive drift accumulated on the other side,
+    // or press-fullscreen/Back kept the old scene.
+    private static long carryDriftMs;
 
     static synchronized void handOver(ExoPlayer player, String key, String url) {
         handOver(player, null, key, url);
@@ -771,6 +776,15 @@ final class Learn {
     /** Set AFTER handOver/handOverMp: handing over a
      *  different player releases (and clears) the old
      *  holder first, which would wipe timings set before. */
+    static synchronized long carryDrift() {
+        return carryDriftMs;
+    }
+
+    /** Set AFTER handOver/handOverMp, like setCarryZap. */
+    static synchronized void setCarryDrift(long driftMs) {
+        carryDriftMs = Math.max(0, driftMs);
+    }
+
     static synchronized void setCarryZap(long waitingMs,
             long connectMs, long readyMs, long pictureMs,
             long openAtNano) {
@@ -808,6 +822,7 @@ final class Learn {
         carryAudioDecoder = "";
         carryAudioMime = "";
         carryZap = new long[] { -1, -1, -1, -1, 0 };
+        carryDriftMs = 0;
         return p;
     }
 
@@ -839,6 +854,7 @@ final class Learn {
         carryAudioDecoder = "";
         carryAudioMime = "";
         carryZap = new long[] { -1, -1, -1, -1, 0 };
+        carryDriftMs = 0;
         return p;
     }
 
@@ -868,5 +884,6 @@ final class Learn {
         carryAudioDecoder = "";
         carryAudioMime = "";
         carryZap = new long[] { -1, -1, -1, -1, 0 };
+        carryDriftMs = 0;
     }
 }

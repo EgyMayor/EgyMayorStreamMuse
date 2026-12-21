@@ -1426,6 +1426,73 @@ public final class LogicTest {
                 && StartLogic.screenLabel(1280, 720, 0f)
                         .equals("SCREEN 1280x720"
                                 + " @1.0dpi-scale 1280x720 dp"));
+        check("old scene drift returns to live edge",
+                StartLogic.liveDriftAction(true, false,
+                        13000, 0, false, true)
+                        == StartLogic.EDGE_RESTART
+                && StartLogic.liveDriftAction(true, false,
+                        0, 13000, true, true)
+                        == StartLogic.EDGE_SEEK
+                && StartLogic.liveDriftAction(true, false,
+                        12000, 12000, true, true)
+                        == StartLogic.EDGE_NONE
+                && StartLogic.liveDriftAction(true, false,
+                        60000, 0, false, false)
+                        == StartLogic.EDGE_NONE
+                && StartLogic.liveDriftAction(false, false,
+                        60000, 60000, true, true)
+                        == StartLogic.EDGE_NONE
+                && StartLogic.liveDriftAction(true, true,
+                        60000, 60000, true, true)
+                        == StartLogic.EDGE_NONE);
+        check("buffer trace clock/event/summary, unknown dash",
+                StartLogic.traceClock(7000).equals("0:07")
+                && StartLogic.traceClock(754000).equals("12:34")
+                && StartLogic.traceClock(3723000)
+                        .equals("1:02:03")
+                && StartLogic.traceEvent(754000,
+                        "rebuffer start", 400, 3200000,
+                        8000000, 15000).equals(
+                        "+12:34 rebuffer start \u00b7 ahead 0.4s"
+                        + " \u00b7 net 3.2 Mb/s"
+                        + " \u00b7 stream 8.0 Mb/s"
+                        + " \u00b7 cushion 15.0s")
+                && StartLogic.traceEvent(60000,
+                        "rebuffer start", -1, 0, 0, 8000)
+                        .contains("ahead \u2014 \u00b7 net \u2014")
+                && StartLogic.traceSummary(754000, 2, 9000,
+                        6000, 754000, 0, 12000, 3200000,
+                        8000000, 30000, 0, 0).contains(
+                        "rebuffers 2 (9.0s, longest 6.0s,"
+                        + " last at +12:34)")
+                && StartLogic.traceSummary(60000, 0, 0, 0,
+                        -1, -1, 0, 0, 0, 0, 0, 0)
+                        .contains("last never")
+                && StartLogic.traceSummary(60000, 0, 0, 0,
+                        -1, -1, 0, 0, 0, 0, 0, 0)
+                        .contains("min ahead \u2014"));
+        check("info long lines divide, no text lost",
+                StartLogic.divideInfoLines(
+                        "Player: Built-in \u00b7 Format: Auto"
+                        + " \u00b7 server formats TS, HLS"
+                        + " \u00b7 Stream: TS"
+                        + " \u00b7 detected TS (bytes)",
+                        40).equals(
+                        "Player: Built-in \u00b7 Format: Auto\n"
+                        + "  server formats TS, HLS"
+                        + " \u00b7 Stream: TS\n"
+                        + "  detected TS (bytes)")
+                && StartLogic.divideInfoLines(
+                        "short line", 40).equals("short line")
+                && StartLogic.divideInfoLines(
+                        "Last error: averyverylongsingleword"
+                        + "thatkeepsgoingandgoing", 24)
+                        .replace("\n", "").replace(" ", "")
+                        .contains("averyverylongsingleword"
+                                + "thatkeepsgoingandgoing")
+                && StartLogic.infoLineCount(
+                        "1234567890\n12345", 5) == 3
+                && StartLogic.infoLineCount("", 5) == 0);
         check("headroom format + unknown",
                 StartLogic.formatHeadroom(20000000, 8000000).equals("2.5x")
                 && StartLogic.formatHeadroom(0, 8000000).equals("\u2014")

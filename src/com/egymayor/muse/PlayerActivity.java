@@ -226,6 +226,25 @@ public class PlayerActivity extends Activity {
     private boolean inRebuffer;
     private int rebufferCount;
     private long rebufferTotalMs, peakBufferedAheadMs;
+    // Buffer trace (Ahmed 2026-12-21: buffers after a
+    // while): event ring + aggregates since open, shown
+    // in Stream info. Snapshot numbers alone could not
+    // show network dropping below stream, buffer draining
+    // first, cushion shrinking, or byte cap stopping the
+    // loader. Events carry no media/category name.
+    private final java.util.ArrayList<String> traceEvents =
+            new java.util.ArrayList<>();
+    private long traceOpenAtMs, traceLastRebufferAtMs = -1;
+    private long traceLongestRebufferMs, traceMinAheadMs = -1;
+    private long traceLowAheadMs, traceNetBelowMs;
+    private long traceHeldFullMs, traceMaxBehindMs;
+    private long traceMinNetBps, traceMaxStreamBps;
+    private long traceLastSampleAtMs, traceLastStreamBps;
+    private int traceLastCushionMs = -1, builtinBufferPct = -1;
+    private boolean traceLowBuffer;
+    // Old-scene drift anchor: wall vs position since ready.
+    private long liveAnchorAtMs, liveAnchorPosMs;
+    private long liveDriftMs, lastLiveEdgeAtMs;
     private boolean swAudio = true;
     private String curAudioLang = "", curTextLang = "";
 
@@ -400,6 +419,7 @@ public class PlayerActivity extends Activity {
             boolean carriedMpLive = Learn.carryMpLive();
             boolean carriedRendered = Learn.carryRendered();
             long[] carriedZap = Learn.carryZap();
+            long carriedDrift = Learn.carryDrift();
             ExoPlayer carried = carryKey != null && carryKey.equals(keys.get(idx))
                     ? Learn.adopt(carryKey) : null;
             android.media.MediaPlayer carriedMp = carried == null
@@ -413,11 +433,12 @@ public class PlayerActivity extends Activity {
                     carriedVDec, carriedADec, carriedAMime,
                     carriedTunnelingOff, carriedPassthroughOff,
                     carriedForceStereo, carriedRendered,
-                    carriedZap);
+                    carriedZap, carriedDrift);
             else if (carriedMp != null)
                 adoptCarriedMp(carriedMp, carriedUrl,
                         carriedMpPrepared, carriedMpLive,
-                        carriedRendered, carriedZap);
+                        carriedRendered, carriedZap,
+                        carriedDrift);
             else startFresh(idx);
             // Playback/prepare is already running (or the
             // carried player adopted, same connection):
@@ -456,7 +477,7 @@ public class PlayerActivity extends Activity {
             String carriedAMime, boolean carriedTunnelingOff,
             boolean carriedPassthroughOff,
             boolean carriedForceStereo, boolean carriedRendered,
-            long[] carriedZap) {
+            long[] carriedZap, long carriedDrift) {
         resetOpenState(idx);
         seedCarriedZap(carriedZap, carriedRendered,
                 carried.getPlaybackState()
@@ -484,6 +505,12 @@ public class PlayerActivity extends Activity {
         engine = Learn.ENGINE_MEDIA3;
         adopted = true;
         player = carried;
+        trace("carried from preview (same connection)"
+                + (carriedDrift > 0 ? ", drift "
+                        + StartLogic.formatSeconds(carriedDrift)
+                        : ""));
+        stampLiveAnchor(carried.getCurrentPosition(),
+                carriedDrift);
         // Actual audio-decoder mode baked into the carried
         // player, not the setting: fingerprint must not lie.
         swAudio = carriedSwAudio;
@@ -580,7 +607,7 @@ public class PlayerActivity extends Activity {
     private void adoptCarriedMp(android.media.MediaPlayer carried,
             String carriedUrl, boolean carriedPrepared,
             boolean carriedLive, boolean carriedRendered,
-            long[] carriedZap) {
+            long[] carriedZap, long carriedDrift) {
         resetOpenState(idx);
         seedCarriedZap(carriedZap, carriedRendered,
                 carriedPrepared);
@@ -592,6 +619,10 @@ public class PlayerActivity extends Activity {
         engine = Learn.ENGINE_BUILTIN;
         adopted = true;
         mp = carried;
+        trace("carried from preview (same connection)"
+                + (carriedDrift > 0 ? ", drift "
+                        + StartLogic.formatSeconds(carriedDrift)
+                        : ""));
         if (!carriedLive) {
             // Preview dead/reset/retry-backoff player:
             // prepared=false here is NOT preparing, no
@@ -604,6 +635,12 @@ public class PlayerActivity extends Activity {
         }
         builtinHealthy = true; // carried preparing/playing
         mpPrepared = carriedPrepared;
+        if (mpPrepared) {
+            long pos = 0;
+            try { pos = mp.getCurrentPosition(); }
+            catch (Exception ignored) { }
+            stampLiveAnchor(pos, carriedDrift);
+        }
         attachMpListeners();
         pendingBuiltIn = false;
         if (surfaceReady) try {
@@ -1303,6 +1340,18 @@ public class PlayerActivity extends Activity {
         lastAdaptAt = 0; rebufferSinceMs = 0; inRebuffer = false;
         rebufferCount = 0;
         rebufferTotalMs = 0; peakBufferedAheadMs = 0;
+        traceEvents.clear();
+        traceOpenAtMs = System.currentTimeMillis();
+        traceLastRebufferAtMs = -1;
+        traceLongestRebufferMs = 0; traceMinAheadMs = -1;
+        traceLowAheadMs = traceNetBelowMs = 0;
+        traceHeldFullMs = traceMaxBehindMs = 0;
+        traceMinNetBps = traceMaxStreamBps = 0;
+        traceLastSampleAtMs = 0; traceLastStreamBps = 0;
+        traceLastCushionMs = cushionMs; builtinBufferPct = -1;
+        traceLowBuffer = false;
+        liveAnchorAtMs = liveAnchorPosMs = 0;
+        liveDriftMs = 0;
         // Platform audio first, FFmpeg fallback for AC3/DTS the
         // platform cannot decode; FFmpeg-first only if picked.
         swAudio = StartLogic.swAudioFor(quran,
@@ -1536,6 +1585,8 @@ public class PlayerActivity extends Activity {
             engine = Learn.ENGINE_BUILTIN; // old Android player
         attemptGen++;
         attemptsThisItem++;
+        trace("attempt " + attemptsThisItem + " " + engine
+                + " " + formLabel() + " UA " + UAS[uaIdx]);
         // Resume/retry/seek initial position on an invented
         // TS/MPEG form cannot land: no index, Range ignored,
         // extractor discards from the start (buffer 0) or
@@ -1742,6 +1793,16 @@ public class PlayerActivity extends Activity {
             cushionMs = manual;
             remember = false;
         }
+        if (traceOpenAtMs > 0
+                && cushionMs != traceLastCushionMs) {
+            trace("cushion "
+                    + StartLogic.formatSeconds(
+                            traceLastCushionMs)
+                    + " -> " + StartLogic.formatSeconds(
+                            cushionMs)
+                    + (manual > 0 ? " (manual)" : " (auto)"));
+            traceLastCushionMs = cushionMs;
+        }
         if (loadControl != null)
             loadControl.update(
                     StartLogic.adaptiveDurationsMs(cushionMs, live,
@@ -1815,14 +1876,54 @@ public class PlayerActivity extends Activity {
                         behind, dynamic)
                 : StartLogic.liveEdgeAction(live, quran, pausedMs,
                         behind, dynamic, explicit, cushionCoverMs);
+        if (live && !quran && (explicit || pausedMs > 0
+                || behind > 0 || adoptedCarry))
+            trace("live edge check paused "
+                    + StartLogic.formatSeconds(pausedMs)
+                    + " behind "
+                    + StartLogic.formatSeconds(behind)
+                    + " drift "
+                    + StartLogic.formatSeconds(liveDriftMs)
+                    + (explicit ? " re-pick" : "")
+                    + " -> " + (act == StartLogic.EDGE_SEEK
+                            ? "seek edge"
+                            : act == StartLogic.EDGE_RESTART
+                                    ? "restart edge" : "keep"));
         if (act == StartLogic.EDGE_NONE) return false;
+        return executeLiveEdge(act);
+    }
+
+    private void stampLiveAnchor(long posMs, long driftSeedMs) {
+        if (!live || quran) return;
+        liveAnchorPosMs = Math.max(0, posMs);
+        liveAnchorAtMs = System.currentTimeMillis()
+                - Math.max(0, driftSeedMs);
+        liveDriftMs = Math.max(0, driftSeedMs);
+    }
+
+    private long liveDriftNow(long posMs) {
+        if (!live || quran || liveAnchorAtMs <= 0) return 0;
+        long advance = posMs - liveAnchorPosMs;
+        if (advance < -2000) { // position reset/wrap: re-anchor
+            stampLiveAnchor(posMs, 0);
+            return 0;
+        }
+        liveDriftMs = StartLogic.staleBehindMs(
+                System.currentTimeMillis() - liveAnchorAtMs,
+                advance);
+        return liveDriftMs;
+    }
+
+    private boolean executeLiveEdge(int act) {
         userPaused = false;
         pausedAtMs = 0;
+        lastLiveEdgeAtMs = System.currentTimeMillis();
         readyAt = startAt = lastAdvanceAt = System.currentTimeMillis();
         lastPos = -1;
         if (act == StartLogic.EDGE_SEEK && player != null) {
             try {
                 player.seekToDefaultPosition(); // live edge
+                stampLiveAnchor(player.getCurrentPosition(), 0);
                 player.play();
                 msg.setText("");
                 return true;
@@ -1857,6 +1958,97 @@ public class PlayerActivity extends Activity {
         return t;
     }
 
+    private long traceElapsedMs() {
+        return traceOpenAtMs > 0
+                ? Math.max(0, System.currentTimeMillis()
+                        - traceOpenAtMs) : 0;
+    }
+
+    /** Record one trace event with the numbers that
+     *  decide a late buffer. Ring keeps the latest 40;
+     *  aggregates keep the whole watch. Main thread only
+     *  (player callbacks/tick), no allocation while steady
+     *  playing except the 1s aggregate sample. */
+    private void trace(String event) {
+        boolean media3 = Learn.ENGINE_MEDIA3.equals(engine);
+        long ahead = media3 && player != null
+                ? bufferedAheadMs() : -1;
+        long net = media3 && bandwidthMeter != null
+                ? bandwidthMeter.getBitrateEstimate() : 0;
+        long stream = media3 ? streamBitrateBps() : 0;
+        traceEvents.add(StartLogic.traceEvent(
+                traceElapsedMs(), event, ahead, net, stream,
+                cushionMs));
+        while (traceEvents.size() > 40)
+            traceEvents.remove(0);
+    }
+
+    private String traceSummaryText() {
+        return StartLogic.traceSummary(traceElapsedMs(),
+                rebufferCount, rebufferTotalNowMs(),
+                traceLongestRebufferMs,
+                traceLastRebufferAtMs, traceMinAheadMs,
+                traceLowAheadMs, traceMinNetBps,
+                traceMaxStreamBps, traceNetBelowMs,
+                traceHeldFullMs, traceMaxBehindMs);
+    }
+
+    /** Full trace (Error log): summary + all ring events. */
+    private String traceText() {
+        StringBuilder sb = new StringBuilder(traceSummaryText());
+        if (!traceEvents.isEmpty()) {
+            sb.append("\nTrace events (oldest first):");
+            for (String e : traceEvents)
+                sb.append("\n").append(e);
+        }
+        return sb.toString();
+    }
+
+    /** Info trace: summary (whole watch) + latest events
+     *  only, so the box fits one screen with no scroll
+     *  (Ahmed 2026-12-21). The full ring stays in the
+     *  Error log; the header says when it is cut. */
+    private String infoTraceText(int maxEvents) {
+        StringBuilder sb = new StringBuilder(traceSummaryText());
+        int total = traceEvents.size();
+        if (total > 0) {
+            int show = Math.min(total, Math.max(1, maxEvents));
+            sb.append("\nTrace events latest ").append(show)
+                    .append(" of ").append(total)
+                    .append(show < total
+                            ? " (full trace in Error log)" : "")
+                    .append(":");
+            for (int i = total - show; i < total; i++)
+                sb.append("\n").append(traceEvents.get(i));
+        }
+        return sb.toString();
+    }
+
+    /** Rebuffer episode start/end, BOTH engines: Built-in
+     *  (Live default) buffering was never counted, so Info
+     *  said rebuffers 0 on the exact channels Ahmed saw
+     *  buffer. Seek buffering excluded by callers. */
+    private void traceRebufferStart() {
+        if (inRebuffer) return;
+        inRebuffer = true;
+        rebufferSinceMs = System.currentTimeMillis();
+        rebufferCount++;
+        traceLastRebufferAtMs = traceElapsedMs();
+        cleanSinceMs = rebufferSinceMs;
+        trace("rebuffer start");
+    }
+
+    private void traceRebufferEnd() {
+        if (!inRebuffer) return;
+        inRebuffer = false;
+        long dur = Math.max(0, System.currentTimeMillis()
+                - rebufferSinceMs);
+        rebufferTotalMs += dur;
+        if (dur > traceLongestRebufferMs)
+            traceLongestRebufferMs = dur;
+        trace("rebuffer end " + StartLogic.formatSeconds(dur));
+    }
+
     private long bufferedAheadMs() {
         if (player == null) return 0;
         try {
@@ -1866,7 +2058,12 @@ public class PlayerActivity extends Activity {
     }
 
     private void onReadyCommon() {
+        boolean firstReady = !readyOnce;
         readyOnce = true;
+        if (firstReady) {
+            trace("ready");
+            stampLiveAnchor(curPosMs(), 0);
+        }
         lastHttpCode = 0;
         readyAt = System.currentTimeMillis();
         if (readyMs < 0 && zapOpenAtNano > 0)
@@ -1887,7 +2084,9 @@ public class PlayerActivity extends Activity {
 
     /** A frame really rendered: only now is this combo a winner. */
     private void onFirstFrame() {
+        boolean firstPicture = !renderedFrame;
         renderedFrame = true;
+        if (firstPicture && !quran) trace("picture");
         if (firstFrameMs < 0 && zapOpenAtNano > 0) {
             firstFrameMs = (System.nanoTime() - zapOpenAtNano)
                     / 1_000_000;
@@ -1938,10 +2137,7 @@ public class PlayerActivity extends Activity {
             // no cushion grow (the cushion did not fail).
             if (readyOnce && !userPaused && !gaveUp && !seekPending
                     && state == Player.STATE_BUFFERING && !inRebuffer) {
-                inRebuffer = true;
-                rebufferSinceMs = System.currentTimeMillis();
-                rebufferCount++;
-                cleanSinceMs = rebufferSinceMs;
+                traceRebufferStart();
                 // Grow NOW, in place: growing only on exit left
                 // the loader capped at the old cushion during
                 // the whole episode, resuming with the cushion
@@ -1954,9 +2150,8 @@ public class PlayerActivity extends Activity {
                 }
                 applyCushion(true);
             } else if (state == Player.STATE_READY && inRebuffer) {
-                inRebuffer = false;
                 long dur = System.currentTimeMillis() - rebufferSinceMs;
-                rebufferTotalMs += Math.max(0, dur);
+                traceRebufferEnd();
                 if (dur > 3000
                         && Learn.manualBufferMs(store) <= 0) {
                     cushionMs = StartLogic
@@ -2115,6 +2310,10 @@ public class PlayerActivity extends Activity {
             // dropped frames = pacing/decoder trouble, distinct
             // from buffering. Throttled, counts only.
             droppedFramesTotal += droppedFrames;
+            if (droppedFrames >= 30)
+                trace("dropped " + droppedFrames
+                        + " frames (total "
+                        + droppedFramesTotal + ")");
             long now = System.currentTimeMillis();
             if (now - lastDroppedNoteAt > 30000) {
                 lastDroppedNoteAt = now;
@@ -2659,6 +2858,7 @@ public class PlayerActivity extends Activity {
                 // Seek buffering is not a cushion failure.
                 if (!mpBuffering && readyOnce && !userPaused
                         && !seekPending) {
+                    traceRebufferStart();
                     // Built-in buffer is platform-owned, but the
                     // learned cushion is ours: grow+remember it
                     // so Media3/preview on this channel start
@@ -2674,6 +2874,8 @@ public class PlayerActivity extends Activity {
                 mpBuffering = true;
                 if (readyOnce) msg.setText("Buffering…");
             } else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_END) {
+                traceRebufferEnd();
+                builtinBufferPct = -1;
                 mpBuffering = false;
                 if (readyOnce) msg.setText("");
             }
@@ -2718,6 +2920,7 @@ public class PlayerActivity extends Activity {
             return true;
         });
         mp.setOnBufferingUpdateListener((p, percent) -> {
+            builtinBufferPct = percent;
             if (readyOnce && mpBuffering && percent > 0 && percent < 100)
                 msg.setText("Buffering… " + percent + "%");
         });
@@ -3036,7 +3239,17 @@ public class PlayerActivity extends Activity {
                   .append(") \u00b7 dropped ")
                   .append(droppedFramesTotal);
             }
+            if (!Learn.ENGINE_MEDIA3.equals(engine))
+                sb.append("\nbuffer platform"
+                        + (builtinBufferPct >= 0
+                                ? " " + builtinBufferPct + "%" : "")
+                        + " \u00b7 rebuffers ")
+                  .append(rebufferCount).append(" (")
+                  .append(StartLogic.formatSeconds(
+                          rebufferTotalNowMs()))
+                  .append(")");
             sb.append("\n").append(zapLabelNow());
+            sb.append("\n").append(traceText());
             sb.append("\nattempt ").append(attemptsThisItem)
               .append(" · retries used ").append(reconnects)
               .append("/").append(StartLogic.MAX_RECONNECTS)
@@ -3148,6 +3361,10 @@ public class PlayerActivity extends Activity {
         ladderSnapContainer = containerBad;
         ladderSnapValid = true;
         String cleanWhy = why == null ? "" : why;
+        trace((kind == KIND_STALL ? "stall" : "error")
+                + ": " + shortWhy(cleanWhy)
+                + (lastHttpCode > 0
+                        ? " HTTP " + lastHttpCode : ""));
         logError(kind == KIND_STALL ? "Playback stall"
                 : kind == KIND_SILENT ? "No sound"
                 : kind == KIND_NOPICTURE ? "No picture"
@@ -3686,6 +3903,7 @@ public class PlayerActivity extends Activity {
     }
 
     private void exhausted(String why) {
+        trace("dead: " + shortWhy(why == null ? "" : why));
         if (!gaveUp)
             logError("Dead after " + StartLogic.MAX_RECONNECTS
                     + " retries", why);
@@ -3743,6 +3961,113 @@ public class PlayerActivity extends Activity {
             long ahead = bufferedAheadMs();
             if (ahead > peakBufferedAheadMs)
                 peakBufferedAheadMs = ahead;
+        }
+        // Buffer-trace sample (~1s tick): aggregates over
+        // the whole watch, so a buffer minutes in still
+        // shows whether net fell below stream / ahead
+        // drained / byte cap filled before it. Media3
+        // numbers only; Built-in hides them (dash in Info,
+        // its rebuffer episodes are still traced/counted).
+        if (readyOnce && !userPaused && traceOpenAtMs > 0) {
+            long dt = traceLastSampleAtMs > 0
+                    ? Math.min(2000, Math.max(0,
+                            now - traceLastSampleAtMs)) : 0;
+            traceLastSampleAtMs = now;
+            if (Learn.ENGINE_MEDIA3.equals(engine)
+                    && player != null) {
+                long ahead = bufferedAheadMs();
+                if (traceMinAheadMs < 0
+                        || ahead < traceMinAheadMs)
+                    traceMinAheadMs = ahead;
+                if (ahead < 2000) traceLowAheadMs += dt;
+                if (playing && !inRebuffer && ahead < 2000
+                        && !traceLowBuffer) {
+                    traceLowBuffer = true;
+                    trace("low buffer");
+                } else if (ahead >= 4000)
+                    traceLowBuffer = false;
+                long net = bandwidthMeter != null
+                        ? bandwidthMeter.getBitrateEstimate() : 0;
+                long stream = streamBitrateBps();
+                if (net > 0 && (traceMinNetBps == 0
+                        || net < traceMinNetBps))
+                    traceMinNetBps = net;
+                if (stream > traceMaxStreamBps)
+                    traceMaxStreamBps = stream;
+                if (net > 0 && stream > 0 && net < stream)
+                    traceNetBelowMs += dt;
+                if (stream > 0) {
+                    if (traceLastStreamBps > 0
+                            && Math.abs(stream
+                                    - traceLastStreamBps)
+                                    > traceLastStreamBps / 4) {
+                        trace("stream bitrate "
+                                + StartLogic.formatBitrate(
+                                        traceLastStreamBps)
+                                + " -> "
+                                + StartLogic.formatBitrate(
+                                        stream));
+                        traceLastStreamBps = stream;
+                    } else if (traceLastStreamBps == 0)
+                        traceLastStreamBps = stream;
+                }
+                if (loadControl != null && !safePlayer) {
+                    long held = loadControl.heldBytes();
+                    long cap = loadControl.byteCap();
+                    if (cap > 0 && held >= cap * 95 / 100)
+                        traceHeldFullMs += dt;
+                }
+                if (live && !quran) {
+                    try {
+                        long behind = player
+                                .isCurrentMediaItemLive()
+                                && player
+                                        .isCurrentMediaItemDynamic()
+                                ? player.getCurrentLiveOffset()
+                                : 0;
+                        if (behind > traceMaxBehindMs)
+                            traceMaxBehindMs = behind;
+                    } catch (Exception ignored) { }
+                }
+            }
+        }
+        // Old-scene drift return: rebuffer/stall time is
+        // never made up at 1.00x, so past the stale line
+        // jump to the live edge (HLS seek same connection,
+        // TS/Built-in restart same engine), 30s cooldown.
+        if (live && !quran && readyOnce && playing
+                && !userPaused && !inRebuffer && !mpBuffering
+                && !reconnectPending && !gaveUp) {
+            long drift = liveDriftNow(pos);
+            if (drift > traceMaxBehindMs)
+                traceMaxBehindMs = drift;
+            boolean dynamic = false;
+            long behind = 0;
+            if (player != null
+                    && Learn.ENGINE_MEDIA3.equals(engine)) {
+                try {
+                    dynamic = player.isCurrentMediaItemLive()
+                            && player
+                                    .isCurrentMediaItemDynamic();
+                    behind = dynamic
+                            ? player.getCurrentLiveOffset() : 0;
+                } catch (Exception ignored) { }
+            }
+            int act = StartLogic.liveDriftAction(live, quran,
+                    drift, behind, dynamic,
+                    lastLiveEdgeAtMs == 0
+                            || now - lastLiveEdgeAtMs > 30000);
+            if (act != StartLogic.EDGE_NONE) {
+                trace("old scene drift "
+                        + StartLogic.formatSeconds(drift)
+                        + " behind "
+                        + StartLogic.formatSeconds(behind)
+                        + " -> live edge "
+                        + (act == StartLogic.EDGE_SEEK
+                                ? "seek" : "restart"));
+                executeLiveEdge(act);
+                return;
+            }
         }
         // Periodic resume save: position was only saved on
         // pause/Back/zap, so a crash/kill/power loss lost the
@@ -4007,6 +4332,7 @@ public class PlayerActivity extends Activity {
         // position. Cleared when the seek lands (READY /
         // onSeekComplete / advancing at target in tick).
         pendingSeekMs = target;
+        trace("seek to " + fmtTime(target));
         lastPos = -1;
         lastAdvanceAt = System.currentTimeMillis();
         if (inRebuffer) rebufferSinceMs = lastAdvanceAt;
@@ -4283,6 +4609,7 @@ public class PlayerActivity extends Activity {
                     showBar();
                     return;
                 }
+                stampLiveAnchor(curPosMs(), 0);
                 // Fresh watcher clocks: a long pause must not look like
                 // no-picture/silent/stall the moment playback resumes.
                 readyAt = startAt = lastAdvanceAt = System.currentTimeMillis();
@@ -6361,10 +6688,11 @@ public class PlayerActivity extends Activity {
     }
 
     /**
-     * Stream info (top-bar Info button + MENU \u2192 Info): ONE
-     * page, important lines only, no scroll (Ahmed
-     * 2026-12-16). List type + actual form near the top --
-     * it was buried at the bottom of a long scrolling box.
+     * Stream info (top-bar Info button + MENU \u2192 Info):
+     * long lines divided into short lines, two columns
+     * (stream facts | buffer trace), NO scroll -- the
+     * whole box fits one screen (Ahmed 2026-12-21).
+     * No media/category name. Format near the top.
      * Server/account name and host only -- never the full
      * URL, username or password.
      */
@@ -6427,9 +6755,10 @@ public class PlayerActivity extends Activity {
             audioLine = emptyDash(audioMime);
         }
         StringBuilder sb = new StringBuilder();
-        sb.append(idx + 1).append(". ").append(names.get(idx)).append("\n");
-        sb.append(type).append(" \u00b7 ").append(catOf(idx))
-                .append(" \u00b7 ")
+        // No media name, no category name in Info (Ahmed
+        // 2026-12-21): a photo of this box must not show
+        // what is playing. Type/server/host only.
+        sb.append(type).append(" \u00b7 ")
                 .append(serverName != null && serverName.length() > 0
                         ? serverName : quran ? "mp3quran.net" : "\u2014")
                 .append(" \u00b7 ").append(emptyDash(host)).append("\n");
@@ -6523,7 +6852,9 @@ public class PlayerActivity extends Activity {
                                         aheadMs, effMax,
                                         heldBytes, capBytes)
                                 + ")"
-                        : "platform")
+                        : "platform" + (builtinBufferPct >= 0
+                                ? " " + builtinBufferPct + "%"
+                                : ""))
                 .append(media3 && capBytes > 0
                         ? " \u00b7 held "
                                 + StartLogic.formatMb(heldBytes)
@@ -6548,6 +6879,10 @@ public class PlayerActivity extends Activity {
                                 + StartLogic.formatSeconds(
                                         durations[3])
                         : "");
+        if (live && !quran)
+            sb.append(" \u00b7 drift ")
+                    .append(StartLogic.formatSeconds(
+                            liveDriftNow(curPosMs())));
         // Behind live only when the player really reports it
         // (dynamic HLS); TS reports 0 = unknown, never fake it.
         if (media3 && live && player != null) {
@@ -6603,19 +6938,104 @@ public class PlayerActivity extends Activity {
             // error full -- shortWhy cut it at 90 chars).
             sb.append("\nLast error: ")
                     .append(StartLogic.infoErrorText(lastErrorHint));
-        // One page: plain text view, no ScrollView. Lines wrap
-        // on narrow/portrait screens instead of scrolling;
-        // long full error shrinks the text so it still fits.
-        String info = sb.toString();
-        TextView body = Ui.text(this, info,
-                info.length() > 850 ? 12 : 14, Ui.TXT, false);
-        body.setSingleLine(false);
-        body.setEllipsize(null);
-        body.setPadding(Ui.dp(this, 20), Ui.dp(this, 12),
-                Ui.dp(this, 20), Ui.dp(this, 12));
-        body.setTextIsSelectable(true);
-        Ui.dialog(this).setTitle("Stream info").setView(body)
+        // No scroll (Ahmed 2026-12-21): long lines divided
+        // into short lines, stream facts left and buffer
+        // trace right, text size + latest-event count
+        // chosen to fit the screen height. Whole-watch
+        // trace summary always shows; the full event ring
+        // stays in the Error log. Narrow screens stack the
+        // two blocks and shrink further instead of
+        // scrolling.
+        float widthDp = dm.widthPixels / dm.density;
+        float heightDp = dm.heightPixels / dm.density;
+        float fontScale = dm.density > 0
+                ? dm.scaledDensity / dm.density : 1f;
+        boolean twoCol = widthDp >= 640;
+        float colW = twoCol ? (widthDp * 0.96f - 48) / 2
+                : widthDp * 0.96f - 32;
+        float availH = heightDp * 0.96f - 112;
+        int maxChars = twoCol ? 56 : 64;
+        String mainText = StartLogic.divideInfoLines(
+                sb.toString(), maxChars);
+        float[] sizes = {11f, 10.5f, 10f, 9.5f, 9f, 8.5f,
+                8f, 7.5f};
+        int[] eventCounts = {18, 16, 14, 12, 10, 8, 6};
+        float chosenSize = 7.5f;
+        String traceDivided = StartLogic.divideInfoLines(
+                infoTraceText(6), maxChars);
+        boolean fitted = false;
+        for (int pass = 0; pass < 3 && !fitted; pass++) {
+            for (float size : sizes) {
+                if (pass == 0 && size < 9f) continue;
+                if (pass == 1 && size < 8f) continue;
+                int cpl = Math.max(24, (int) (colW
+                        / (size * fontScale * 0.52f)));
+                int mainLines = StartLogic.infoLineCount(
+                        mainText, cpl);
+                for (int events : eventCounts) {
+                    if (pass == 0 && events < 12) continue;
+                    if (pass == 1 && events < 8) continue;
+                    String td = StartLogic.divideInfoLines(
+                            infoTraceText(events), maxChars);
+                    int traceLines = StartLogic.infoLineCount(
+                            td, cpl);
+                    int lines = twoCol
+                            ? Math.max(mainLines, traceLines)
+                            : mainLines + traceLines + 1;
+                    if (lines * size * fontScale * 1.12f
+                            <= availH) {
+                        chosenSize = size;
+                        traceDivided = td;
+                        fitted = true;
+                        break;
+                    }
+                }
+                if (fitted) break;
+            }
+        }
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(twoCol
+                ? LinearLayout.HORIZONTAL
+                : LinearLayout.VERTICAL);
+        root.setPadding(Ui.dp(this, 16), Ui.dp(this, 8),
+                Ui.dp(this, 16), Ui.dp(this, 8));
+        TextView mainTv = infoColumn(mainText, chosenSize);
+        TextView traceTv = infoColumn(traceDivided, chosenSize);
+        if (twoCol) {
+            mainTv.setPadding(0, 0, Ui.dp(this, 12), 0);
+            traceTv.setPadding(Ui.dp(this, 12), 0, 0, 0);
+            root.addView(mainTv, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            root.addView(traceTv, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        } else {
+            traceTv.setPadding(0, Ui.dp(this, 8), 0, 0);
+            root.addView(mainTv, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+            root.addView(traceTv, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        AlertDialog dialog = Ui.dialog(this)
+                .setTitle("Stream info").setView(root)
                 .setPositiveButton("OK", null).show();
+        try {
+            if (dialog.getWindow() != null)
+                dialog.getWindow().setLayout(
+                        (int) (dm.widthPixels * 0.96f),
+                        (int) (dm.heightPixels * 0.96f));
+        } catch (Exception ignored) { }
+    }
+
+    private TextView infoColumn(String text, float sizeSp) {
+        TextView tv = Ui.text(this, text, sizeSp, Ui.TXT, false);
+        tv.setSingleLine(false);
+        tv.setEllipsize(null);
+        tv.setIncludeFontPadding(false);
+        tv.setLineSpacing(0, 0.92f);
+        tv.setGravity(Gravity.TOP | Gravity.START);
+        return tv;
     }
 
     private static String emptyDash(String s) {
@@ -6973,6 +7393,7 @@ public class PlayerActivity extends Activity {
                     ? System.currentTimeMillis() - pausedAtMs : 0;
             pausedAtMs = 0;
             if (!jumpLiveEdge(pausedMs, false)) {
+                stampLiveAnchor(curPosMs(), 0);
                 try {
                     if (Learn.ENGINE_BUILTIN.equals(engine)) {
                         if (mp != null && mpPrepared) {
@@ -7023,6 +7444,7 @@ public class PlayerActivity extends Activity {
             Learn.setCarryZap(zapWaitingMs, zapConnectMs,
                     readyMs, firstFrameMs,
                     zapTotalUnknown ? 0 : zapOpenAtNano);
+            Learn.setCarryDrift(liveDriftNow(curPosMs()));
             handedBack = true;
             player = null;
             loadControl = null;
@@ -7053,6 +7475,7 @@ public class PlayerActivity extends Activity {
             Learn.setCarryZap(zapWaitingMs, zapConnectMs,
                     readyMs, firstFrameMs,
                     zapTotalUnknown ? 0 : zapOpenAtNano);
+            Learn.setCarryDrift(liveDriftNow(curPosMs()));
             handedBack = true;
             mp = null;
         }
@@ -7084,6 +7507,10 @@ public class PlayerActivity extends Activity {
                     getSystemService(CONNECTIVITY_SERVICE);
             if (cm == null) return;
             netCb = new android.net.ConnectivityManager.NetworkCallback() {
+                @Override public void onLost(
+                        android.net.Network n) {
+                    ui.post(() -> trace("network lost"));
+                }
                 @Override public void onAvailable(
                         android.net.Network n) {
                     ui.post(() -> {
@@ -7095,6 +7522,9 @@ public class PlayerActivity extends Activity {
                         // running attempt or reset the count).
                         // After dead: network return is a new
                         // incident, fresh budget + full player.
+                        if (gaveUp || reconnectPending
+                                || inRebuffer)
+                            trace("network back");
                         if (!userPaused && (gaveUp || reconnectPending)) {
                             if (gaveUp) {
                                 reconnects = 0;
