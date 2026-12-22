@@ -1454,6 +1454,47 @@ public final class LogicTest {
                         + "\u00b7 1920x1080")
                 && StartLogic.builtInTrackSummaryLine(0, 1,
                         "", -2, 0, 0).contains("selected ?"));
+        check("tag/radio/ext/cushion audit v0.9.134 follow-up",
+                StartLogic.hasVideoQualityTag("beIN 1080i")
+                && StartLogic.hasVideoQualityTag("Channel 720i")
+                && StartLogic.hasVideoQualityTag("Channel FULLHD")
+                && StartLogic.hasVideoQualityTag("Channel UltraHD")
+                && StartLogic.hasVideoQualityTag("Channel H.265")
+                && StartLogic.hasVideoQualityTag("Channel x265")
+                && !StartLogic.hasVideoQualityTag("1080 AM")
+                && !StartLogic.builtInAudioOnlyNoPicture(true,
+                        false, true, 0, "Webradio HD", "", ".ts")
+                && !StartLogic.builtInAudioOnlyNoPicture(true,
+                        false, true, 0, "Radios HD", "", ".ts")
+                && !StartLogic.builtInAudioOnlyNoPicture(true,
+                        false, true, 0,
+                        "\u0627\u0630\u0627\u0639\u0627\u062a HD",
+                        "", ".ts")
+                && !StartLogic.builtInAudioOnlyNoPicture(true,
+                        false, true, 0,
+                        "\u0627\u0630\u0627\u0639\u0647 HD",
+                        "", ".ts")
+                && StartLogic.builtInAudioOnlyNoPicture(true,
+                        false, true, 0, "Radiology HD", "", ".ts")
+                && !StartLogic.builtInAudioOnlyNoPicture(true,
+                        false, false, 1, "Audiobook", "",
+                        StartLogic.addressExt("http://h/a.m4b"))
+                && !StartLogic.builtInAudioOnlyNoPicture(true,
+                        false, false, 1, "Audiobook", "",
+                        StartLogic.addressExt("http://h/a.3ga"))
+                && StartLogic.externalMimeForUrl(
+                        "http://h/a.wma", false)
+                        .startsWith("audio/")
+                && StartLogic.externalMimeForUrl(
+                        "http://h/a.m4b", false)
+                        .startsWith("audio/")
+                && StartLogic.cushionForName("Al Mahdi") == 0
+                && StartLogic.cushionForName("Thursday") == 0
+                && StartLogic.cushionForName("720 AM") == 0
+                && StartLogic.cushionForName("1080 AM") == 0
+                && StartLogic.cushionForName("Channel 24K") == 0
+                && StartLogic.cushionForName("beIN HD") == 12000
+                && StartLogic.cushionForName("beIN 1080i") == 15000);
         check("only rendered frame (or Quran) proves picture",
                 StartLogic.pictureProven(true, false)
                 && !StartLogic.pictureProven(false, false)

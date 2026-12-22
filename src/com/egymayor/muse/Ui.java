@@ -1779,6 +1779,34 @@ final class Ui {
      *  every preview->fullscreen and Back, reconfiguring
      *  the decoder on a healthy picture. Preview/fullscreen
      *  onPrepared already selected it before the carry. */
+    private static android.media.MediaCodecList codecCache;
+
+    private static android.media.MediaCodecList codecs() {
+        if (codecCache == null) codecCache =
+                new android.media.MediaCodecList(
+                        android.media.MediaCodecList
+                                .REGULAR_CODECS);
+        return codecCache;
+    }
+
+    /** Restore a selection clobbered by selectTrack(video):
+     *  deselected or switched, unless a language pick made
+     *  it; deselect an auto-selected track that was off. */
+    private static void restoreClobbered(
+            android.media.MediaPlayer mp, int type,
+            int before, boolean picked) {
+        if (picked) return;
+        try {
+            int now = mp.getSelectedTrack(type);
+            if (before >= 0 && now != before)
+                mp.selectTrack(before);
+            else if (before < 0 && now >= 0
+                    && type != android.media.MediaPlayer
+                            .TrackInfo.MEDIA_TRACK_TYPE_AUDIO)
+                mp.deselectTrack(now);
+        } catch (Throwable ignored) { }
+    }
+
     static void selectBuiltInTracks(android.media.MediaPlayer mp,
             String audioLang, String textLang) {
         selectBuiltInTracks(mp, audioLang, textLang, false);
@@ -1819,47 +1847,57 @@ final class Ui {
                 selectBuiltInVideoTrack(mp, infos, true);
             } catch (Throwable ignored) { }
         }
+        // First match per type only (last-match-wins picked
+        // the second same-language track), and never
+        // re-select the already-selected track on carry
+        // adopt/hand-back (decoder reconfigure, the fault
+        // the video path already avoids).
+        boolean audioPicked = false, subPicked = false;
+        boolean timedPicked = false;
         for (int i = 0; i < infos.length; i++) {
             try {
                 String lang = infos[i].getLanguage();
                 if (lang == null) continue;
                 int type = infos[i].getTrackType();
-                if (type == android.media.MediaPlayer.TrackInfo
-                        .MEDIA_TRACK_TYPE_AUDIO
-                        && audioLang != null
-                        && lang.equalsIgnoreCase(audioLang))
-                    mp.selectTrack(i);
-                else if ((type == android.media.MediaPlayer
-                        .TrackInfo.MEDIA_TRACK_TYPE_SUBTITLE
-                        || type == android.media.MediaPlayer
-                                .TrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT)
+                boolean audio = type == android.media.MediaPlayer
+                        .TrackInfo.MEDIA_TRACK_TYPE_AUDIO;
+                boolean sub = type == android.media.MediaPlayer
+                        .TrackInfo.MEDIA_TRACK_TYPE_SUBTITLE;
+                boolean timed = type == android.media.MediaPlayer
+                        .TrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT;
+                if (audio && !audioPicked && audioLang != null
+                        && lang.equalsIgnoreCase(audioLang)) {
+                    audioPicked = true;
+                    if (!api26 || mp.getSelectedTrack(type) != i)
+                        mp.selectTrack(i);
+                } else if ((sub && !subPicked
+                        || timed && !timedPicked)
                         && textLang != null
-                        && lang.equalsIgnoreCase(textLang))
-                    mp.selectTrack(i);
+                        && lang.equalsIgnoreCase(textLang)) {
+                    if (sub) subPicked = true;
+                    else timedPicked = true;
+                    if (!api26 || mp.getSelectedTrack(type) != i)
+                        mp.selectTrack(i);
+                }
             } catch (Throwable ignored) { }
         }
         if (selectVideo && api26) {
-            // Vendor selectTrack(video) clobbering the audio/
-            // subtitle selection: restore what was selected
-            // if the language picks above left none selected.
-            try {
-                if (selAudioBefore >= 0 && mp.getSelectedTrack(
-                        android.media.MediaPlayer.TrackInfo
-                                .MEDIA_TRACK_TYPE_AUDIO) < 0)
-                    mp.selectTrack(selAudioBefore);
-            } catch (Throwable ignored) { }
-            try {
-                if (selTextBefore >= 0 && mp.getSelectedTrack(
-                        android.media.MediaPlayer.TrackInfo
-                                .MEDIA_TRACK_TYPE_SUBTITLE) < 0)
-                    mp.selectTrack(selTextBefore);
-            } catch (Throwable ignored) { }
-            try {
-                if (selTimedBefore >= 0 && mp.getSelectedTrack(
-                        android.media.MediaPlayer.TrackInfo
-                                .MEDIA_TRACK_TYPE_TIMEDTEXT) < 0)
-                    mp.selectTrack(selTimedBefore);
-            } catch (Throwable ignored) { }
+            // Vendor selectTrack(video) clobbering audio/
+            // subtitle: restore deselected AND switched
+            // selections the language picks did not make,
+            // deselect a subtitle it auto-selected, and
+            // recheck video (language picks can clobber it).
+            restoreClobbered(mp, android.media.MediaPlayer
+                    .TrackInfo.MEDIA_TRACK_TYPE_AUDIO,
+                    selAudioBefore, audioPicked);
+            restoreClobbered(mp, android.media.MediaPlayer
+                    .TrackInfo.MEDIA_TRACK_TYPE_SUBTITLE,
+                    selTextBefore, subPicked);
+            restoreClobbered(mp, android.media.MediaPlayer
+                    .TrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT,
+                    selTimedBefore, timedPicked);
+            try { selectBuiltInVideoTrack(mp, infos, false); }
+            catch (Throwable ignored) { }
         }
     }
 
@@ -1887,23 +1925,13 @@ final class Ui {
         boolean api26 = android.os.Build.VERSION.SDK_INT >= 26;
         if (!api26 && !allowUnknown) return false;
         boolean[] isVideo = new boolean[infos.length];
-        boolean[] supported = api26
-                ? new boolean[infos.length] : null;
-        android.media.MediaCodecList codecs = null;
+        int videoCount = 0;
         for (int i = 0; i < infos.length; i++) {
             try {
                 isVideo[i] = infos[i].getTrackType()
                         == android.media.MediaPlayer.TrackInfo
                                 .MEDIA_TRACK_TYPE_VIDEO;
-                if (!isVideo[i] || !api26) continue;
-                android.media.MediaFormat f = infos[i].getFormat();
-                if (f == null) continue;
-                if (codecs == null) codecs =
-                        new android.media.MediaCodecList(
-                                android.media.MediaCodecList
-                                        .REGULAR_CODECS);
-                supported[i] =
-                        codecs.findDecoderForFormat(f) != null;
+                if (isVideo[i]) videoCount++;
             } catch (Throwable ignored) { }
         }
         int selVideo = -1;
@@ -1911,6 +1939,24 @@ final class Ui {
             selVideo = mp.getSelectedTrack(android.media
                     .MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_VIDEO);
         } catch (Throwable ignored) { selVideo = -1; }
+        // Already selected: no codec lookup at all (it ran
+        // on every prepared/metadata update, main thread).
+        // Support only matters choosing among >1 video.
+        boolean[] supported = null;
+        if (api26 && videoCount > 1
+                && !(selVideo >= 0 && selVideo < isVideo.length
+                        && isVideo[selVideo])) {
+            supported = new boolean[infos.length];
+            for (int i = 0; i < infos.length; i++) {
+                if (!isVideo[i]) continue;
+                try {
+                    android.media.MediaFormat f =
+                            infos[i].getFormat();
+                    if (f != null) supported[i] = codecs()
+                            .findDecoderForFormat(f) != null;
+                } catch (Throwable ignored) { }
+            }
+        }
         int pick = StartLogic.builtInVideoTrackToSelect(
                 isVideo, selVideo, supported);
         if (pick < 0) return false;
@@ -1934,11 +1980,7 @@ final class Ui {
             mp.selectTrack(pick);
         } catch (Throwable ignored) { return false; }
         if (api26) for (int k = 0; k < types.length; k++)
-            try {
-                if (before[k] >= 0
-                        && mp.getSelectedTrack(types[k]) < 0)
-                    mp.selectTrack(before[k]);
-            } catch (Throwable ignored) { }
+            restoreClobbered(mp, types[k], before[k], false);
         return true;
     }
 
@@ -2042,8 +2084,7 @@ final class Ui {
                         android.media.MediaFormat.KEY_MIME);
                 boolean hasDecoder = false;
                 try {
-                    hasDecoder = new android.media.MediaCodecList(
-                            android.media.MediaCodecList.REGULAR_CODECS)
+                    hasDecoder = codecs()
                             .findDecoderForFormat(f) != null;
                 } catch (Exception ignored) { }
                 if (i == selected && hasDecoder)

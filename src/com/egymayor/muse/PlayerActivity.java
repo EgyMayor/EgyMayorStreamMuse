@@ -162,6 +162,7 @@ public class PlayerActivity extends Activity {
     private Db formatsDb;
     private String lastFormatsAcct, lastFormats; // zap cache
     private ArrayList<String> urls, names, keys, cats, servers, altUrls;
+    private ArrayList<String> suspectCats; // own label or ""
     // Exact category identity per item (acctId|rawCat), so the
     // Channels dialog highlights the playing category itself,
     // not a same-named category of another server.
@@ -360,6 +361,8 @@ public class PlayerActivity extends Activity {
         names = getIntent().getStringArrayListExtra("names");
         keys = getIntent().getStringArrayListExtra("keys");
         cats = getIntent().getStringArrayListExtra("cats");
+        suspectCats = getIntent()
+                .getStringArrayListExtra("suspectCats");
         catIds = getIntent().getStringArrayListExtra("catIds");
         servers = getIntent().getStringArrayListExtra("servers");
         idx = getIntent().getIntExtra("start", 0);
@@ -733,6 +736,12 @@ public class PlayerActivity extends Activity {
         surface.getHolder().addCallback(new SurfaceHolder.Callback() {
             @Override public void surfaceCreated(SurfaceHolder h) {
                 surfaceReady = true;
+                // Surface teardown time is not stall/no-picture
+                // time: re-anchor the watchdog clocks.
+                long nowMs = System.currentTimeMillis();
+                lastAdvanceAt = nowMs;
+                if (readyOnce) readyAt = nowMs;
+                else startAt = nowMs;
                 if (Learn.ENGINE_BUILTIN.equals(engine)) {
                     if (pendingBuiltIn) { pendingBuiltIn = false; startBuiltIn(); }
                     else if (mp != null) try { mp.setSurface(h.getSurface()); }
@@ -1349,8 +1358,8 @@ public class PlayerActivity extends Activity {
         audioOnlySuspect = StartLogic.builtInAudioOnlyNoPicture(
                 true, quran, formLive(), contentKind,
                 names.get(idx),
-                cats != null && idx < cats.size()
-                        ? cats.get(idx) : "",
+                suspectCats != null && idx < suspectCats.size()
+                        ? suspectCats.get(idx) : "",
                 StartLogic.addressExt(urls.get(idx)));
         cushionGrown = false;
         pausedAtMs = 0;
@@ -2987,9 +2996,9 @@ public class PlayerActivity extends Activity {
                 // flight and a stale player are not this.
                 if (!quran && !renderedFrame && !userPaused
                         && resumed && surfaceReady && mpPrepared
-                        && p == mp && !seekPending
+                        && readyOnce && p == mp && !seekPending
                         && Learn.ENGINE_BUILTIN.equals(engine)
-                        && (hasVideoTrack() || audioOnlySuspect)
+                        && (audioOnlySuspect || hasVideoTrack())
                         && !gaveUp && !reconnectPending) {
                     trace("video not playing (803) · "
                             + Ui.builtInTrackSummary(p));
@@ -3000,10 +3009,26 @@ public class PlayerActivity extends Activity {
             } else if (what == 804) { // AUDIO_NOT_PLAYING (API 26+)
                 // Picture playing, audio not: one-tap line, keep
                 // playing. Codec name if the track check knows it.
-                if (p != mp) return true; // stale player
+                // Same state guards as 803: a queued 804 from
+                // the previous item (zap reuses this instance)
+                // marked the new/paused item "needs Media3".
+                if (p != mp || userPaused || !resumed
+                        || !mpPrepared || gaveUp
+                        || reconnectPending
+                        || !Learn.ENGINE_BUILTIN.equals(engine))
+                    return true;
                 String line = Ui.builtInAudioNeedsMedia3(mp);
-                showAudioLine(line != null && line.length() > 0
-                        ? line : StartLogic.audioNeedsMedia3Line(""));
+                // Empty = selected track decodes/unknown: no
+                // line, no mark. Fallback line only below
+                // API 26, where the track check cannot run
+                // and 804 itself is the only evidence.
+                if (line != null && line.length() > 0)
+                    showAudioLine(line);
+                else if (line != null
+                        && android.os.Build.VERSION.SDK_INT < 26)
+                    showAudioLine(
+                            StartLogic.audioNeedsMedia3Line(""));
+                else hideAudioLine();
             } else if (what == MediaPlayer.MEDIA_INFO_METADATA_UPDATE) {
                 // Tracks populated late with video unselected:
                 // select it now (known-unselected only, API
@@ -4326,7 +4351,18 @@ public class PlayerActivity extends Activity {
             // cleared a dead mark, never learned its form/UA.
             // hasVideoTrack allocates (getTrackInfo): only
             // at the two healthy thresholds, never per tick.
-            boolean healthyProof = StartLogic.pictureProven(
+            // Near-zero peak with bytes flowing proves the
+            // tap is in-path and sound absent: that attempt
+            // must not reset the retry budget at 5s, or the
+            // 12s silent ladder loops forever, never dead.
+            boolean silentSuspect = probeInstalled
+                    && probeBytes > 0 && probePeak < 32
+                    && ((!learnedDone && advancingMs >= 5000)
+                            || (!healthDone
+                                    && advancingMs >= 16000))
+                    && audioTrackSelected();
+            boolean healthyProof = !silentSuspect
+                    && (StartLogic.pictureProven(
                     renderedFrame, quran)
                     || (readyOnce && !audioOnlySuspect
                             && ((!learnedDone
@@ -4334,7 +4370,7 @@ public class PlayerActivity extends Activity {
                                     || (!healthDone
                                             && advancingMs
                                                     >= 16000))
-                            && !hasVideoTrack());
+                            && !hasVideoTrack()));
             if (advancingMs >= 5000 && !learnedDone
                     && healthyProof) {
                 learnedDone = true;
@@ -4397,7 +4433,7 @@ public class PlayerActivity extends Activity {
                 && Learn.ENGINE_MEDIA3.equals(engine)
                 && player.getPlayWhenReady()
                 && player.getPlaybackState() == Player.STATE_BUFFERING);
-        if (readyOnce && (playing || buffering)
+        if (surfaceReady && readyOnce && (playing || buffering)
                 && now - lastAdvanceAt > (seekPending
                         ? StartLogic.seekStallLimitMs(live)
                         : StartLogic.stallLimitMs(live, buffering,
@@ -4407,7 +4443,7 @@ public class PlayerActivity extends Activity {
             return;
         }
         // Never became ready.
-        if (!readyOnce && now - startAt
+        if (surfaceReady && !readyOnce && now - startAt
                 > StartLogic.startTimeoutMs(live, attemptsThisItem,
                         quran)) {
             // Decoder started, no frame, never ready: hardware
@@ -4428,9 +4464,11 @@ public class PlayerActivity extends Activity {
         // fullscreen gated the suspect to Built-in, so the
         // same item played black audio-only forever there.
         // Radio/audio-file stay exempt via the suspect.
-        if (!quran && StartLogic.shouldFailNoPicture(readyOnce,
-                renderedFrame, hasVideoTrack()
-                        || audioOnlySuspect,
+        if (!quran && surfaceReady && readyOnce
+                && !renderedFrame
+                && StartLogic.shouldFailNoPicture(readyOnce,
+                renderedFrame, audioOnlySuspect
+                        || hasVideoTrack(),
                 userPaused, playing,
                 buffering, advancingMs > 0, now - readyAt, live)) {
             if (!quran && Learn.ENGINE_MEDIA3.equals(engine)
@@ -4476,8 +4514,11 @@ public class PlayerActivity extends Activity {
     private boolean hasVideoTrack() {
         if (Learn.ENGINE_BUILTIN.equals(engine)) return builtInHasVideo();
         if (player == null) return false;
+        // Any video group, selected or not (preview rule):
+        // a present-but-unselected video track is black
+        // picture, not genuine radio.
         for (Tracks.Group g : player.getCurrentTracks().getGroups())
-            if (g.getType() == C.TRACK_TYPE_VIDEO && g.isSelected()) return true;
+            if (g.getType() == C.TRACK_TYPE_VIDEO) return true;
         return false;
     }
 
@@ -5496,6 +5537,11 @@ public class PlayerActivity extends Activity {
         }
         int checked = -1;
         try {
+            // getSelectedTrack is API 26+; unguarded it threw
+            // NoSuchMethodError (not Exception) and crashed
+            // the track menu on Android 5-7 (Built-in forced).
+            if (android.os.Build.VERSION.SDK_INT < 26)
+                throw new IllegalStateException("old Android");
             int sel = mp.getSelectedTrack(type == C.TRACK_TYPE_AUDIO
                     ? MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO
                     : MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_SUBTITLE);
@@ -5503,7 +5549,7 @@ public class PlayerActivity extends Activity {
                 sel = mp.getSelectedTrack(
                         MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT);
             checked = trackIdx.indexOf(sel);
-        } catch (Exception ignored) { }
+        } catch (Throwable ignored) { }
         Ui.showCyclic(Ui.dialog(this).setTitle(label)
                 .setSingleChoiceItems(labels.toArray(new String[0]),
                         checked, (d, w) -> {
@@ -6225,6 +6271,7 @@ public class PlayerActivity extends Activity {
             names = new ArrayList<>(dNames);
             keys = new ArrayList<>(dKeys);
             cats = new ArrayList<>(dCats);
+            suspectCats = new ArrayList<>(dCats);
             PlayerActivity.this.catIds =
                     new ArrayList<>(dCatIds);
             servers = new ArrayList<>(dServers);

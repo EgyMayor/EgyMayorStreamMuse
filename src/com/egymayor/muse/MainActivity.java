@@ -1385,6 +1385,11 @@ public class MainActivity extends Activity {
             ui.removeCallbacks(previewStart);
             previewScheduledKey = "";
             previewItem = it;
+            // Browsing away set previewItem=B: the stall
+            // chain died on the key mismatch and the black
+            // timeout was consumed. Rearm both on return,
+            // or this preview plays unguarded forever.
+            rearmPreviewWatchdogs();
             if (previewBehindMs() > StartLogic.LIVE_STALE_BEHIND_MS)
                 startPreview(it);
             return;
@@ -1442,6 +1447,19 @@ public class MainActivity extends Activity {
                         .TRACK_TYPE_VIDEO) return true;
         } catch (Exception ignored) { }
         return false;
+    }
+
+    /** Stall + black-timeout watchdogs, rearmed when a
+     *  browse-away/back left them dead/consumed. Radio
+     *  stays exempt: timeout checks audio-only at fire. */
+    private void rearmPreviewWatchdogs() {
+        ui.removeCallbacks(previewStallCheck);
+        ui.postDelayed(previewStallCheck, 2000);
+        if (!previewRendered) {
+            ui.removeCallbacks(previewTimeout);
+            ui.postDelayed(previewTimeout,
+                    StartLogic.PREVIEW_TIMEOUT_MS);
+        }
     }
 
     private void startPreview(Item it) {
@@ -1511,6 +1529,12 @@ public class MainActivity extends Activity {
         previewDetectedSource = StartLogic.directUnrewritten(
                 url0(it), lf, previewFmt, true, allowed)
                 ? "address" : srcOut[0];
+        // A manual/zap start supersedes a pending counted
+        // retry: its timer restarting the same channel was
+        // an extra uncounted attempt, and pending=true
+        // swallowed the new channel's first failure.
+        previewRetryGen++;
+        previewRetryPending = false;
         updatePreviewColumn();
         if (previewTitle != null)
             previewTitle.setText(it.name + "  ·  preview"
@@ -4546,6 +4570,8 @@ public class MainActivity extends Activity {
             previewRetries = 0;
             previewUaRotations = 0;
             previewHealthySince = 0;
+            previewRetryGen++; // supersede pending retry
+            previewRetryPending = false;
             hidePreviewAudioLine();
             playPreviewUrl(previewItem);
         });
@@ -7147,6 +7173,8 @@ public class MainActivity extends Activity {
             long catTotalFinal;
             List<Cat> processed;
             int favN, contN;
+            final java.util.Map<String, String> hiddenLabels =
+                    new java.util.HashMap<>();
             try {
                 cats = db.cats(ids, t, all, acctNameMap());
                 // "All" count = real item total (Db caches totals;
@@ -7160,7 +7188,9 @@ public class MainActivity extends Activity {
                 // "categories take long to show" stall.
                 java.util.Set<String> hidden = store.hiddenCats();
                 List<Cat> visible = new ArrayList<>();
-                for (Cat c : cats) if (!hidden.contains(c.id)) visible.add(c);
+                for (Cat c : cats)
+                    if (!hidden.contains(c.id)) visible.add(c);
+                    else hiddenLabels.put(t + "|" + c.id, c.name);
                 java.util.Map<String, List<Cat>> children =
                         new java.util.HashMap<>();
                 java.util.Set<String> idsPresent = new java.util.HashSet<>();
@@ -7200,6 +7230,7 @@ public class MainActivity extends Activity {
                 catTotal = total;
                 cachedFavCount = favN; cachedContCount = contN;
                 allCats = result;
+                hiddenCatLabels.putAll(hiddenLabels);
                 catsCache.put(cacheKey, new ArrayList<>(result));
                 catsTotalCache.put(cacheKey, total);
                 catsLoadedKey = cacheKey;
@@ -9150,16 +9181,49 @@ public class MainActivity extends Activity {
                         "Previewing " + it.name
                         + " \u2014 press again for fullscreen");
                 // Already previewing from hover/focus: keep it
-                // playing, do not restart the stream.
+                // playing, do not restart the stream. Dead
+                // preview keeps its stopped instance (v0.9.134
+                // stop), so existence is not alive: a click on
+                // it must restart, not repaint "preview".
+                boolean previewAlive = previewRetryPending
+                        || (previewMp != null && previewMpLive)
+                        || (previewPlayer != null
+                                && previewPlayer.getPlayerError()
+                                        == null
+                                && (previewPlayer
+                                        .getPlaybackState()
+                                        == androidx.media3.common
+                                                .Player.STATE_BUFFERING
+                                        || previewPlayer
+                                                .getPlaybackState()
+                                                == androidx.media3.common
+                                                .Player.STATE_READY
+                                        // IDLE = preparing, unless
+                                        // dead (budget exhausted).
+                                        || (previewPlayer
+                                                .getPlaybackState()
+                                                == androidx.media3.common
+                                                .Player.STATE_IDLE
+                                                && !previewReady
+                                                && previewRetries
+                                                < StartLogic
+                                                .MAX_RECONNECTS)));
                 boolean already = it.key().equals(previewKey)
-                        && (previewPlayer != null || previewMp != null)
+                        && previewAlive
                         && previewBehindMs()
                                 <= StartLogic.LIVE_STALE_BEHIND_MS;
                 if (!already) startPreview(it);
-                else if (previewTitle != null) previewTitle.setText(
+                else {
+                    // Browse-away left previewItem/scheduled on
+                    // another channel and killed the watchdogs.
+                    previewItem = it;
+                    previewScheduledKey = "";
+                    rearmPreviewWatchdogs();
+                    if (previewTitle != null) previewTitle.setText(
                         it.name + "  \u00b7  preview"
                         + (previewMuted ? " (muted)" : "")
                         + "  \u00b7  press again for fullscreen");
+                }
             }
             return;
         }
@@ -9929,6 +9993,12 @@ public class MainActivity extends Activity {
     /** Category labels built ONCE per launch. The old per-sibling
      *  scan walked every cached category list for each of ~300
      *  siblings on the click path — pure press-to-picture latency. */
+    // Hidden-category labels (kind|id): hidden rows leave
+    // allCats/catsCache, but an item in a hidden HD/radio
+    // category still needs its own label for the suspect.
+    private final java.util.Map<String, String>
+            hiddenCatLabels = new java.util.HashMap<>();
+
     private java.util.Map<String, String> catLabelMap() {
         // Cached across presses; invalidateCatLabels() runs at
         // every catsCache write/clear/get and whenever the
@@ -9936,10 +10006,21 @@ public class MainActivity extends Activity {
         // map (incl. duplicate-id overwrite order) is exactly
         // what a rebuild would produce.
         if (catLabelCache != null) return catLabelCache;
+        // Kind-keyed: category ids repeat across tabs, and
+        // an unkeyed map let a same-id Movies/Series label
+        // win for a Live item (radio suspect / HD exempt)
+        // exactly when category search filtered Live out.
         java.util.Map<String, String> map = new java.util.HashMap<>();
-        for (List<Cat> list : catsCache.values())
-            for (Cat c : list) map.put(c.id, c.name);
-        for (Cat c : shownCats) map.put(c.id, c.name);
+        map.putAll(hiddenCatLabels);
+        for (java.util.Map.Entry<String, List<Cat>> e
+                : catsCache.entrySet()) {
+            // cacheKey = ids|tab|allMode
+            String[] kp = e.getKey().split("\\|", -1);
+            String kind = kp.length >= 2 ? kp[kp.length - 2] : "";
+            for (Cat c : e.getValue())
+                map.put(kind + "|" + c.id, c.name);
+        }
+        for (Cat c : shownCats) map.put(tab + "|" + c.id, c.name);
         catLabelCache = map;
         return map;
     }
@@ -9947,7 +10028,9 @@ public class MainActivity extends Activity {
     private String catLabelFor(Item it,
             java.util.Map<String, String> labels, String fallback) {
         if (it != null && it.cat != null && !it.cat.isEmpty()) {
-            String name = labels.get(it.cat);
+            // Episodes carry their series category (kind 2).
+            String name = labels.get(
+                    (it.kind == 3 ? 2 : it.kind) + "|" + it.cat);
             if (name != null) return name;
         }
         return fallback;
@@ -9972,7 +10055,7 @@ public class MainActivity extends Activity {
         String curLabel = currentSelectionLabel();
         String catFallback = curLabel == null || curLabel.isEmpty()
                 ? "All" : curLabel;
-        ArrayList<String> urls = new ArrayList<>(), names = new ArrayList<>(), keys = new ArrayList<>(), cats = new ArrayList<>(), catIds = new ArrayList<>(), servers = new ArrayList<>();
+        ArrayList<String> urls = new ArrayList<>(), names = new ArrayList<>(), keys = new ArrayList<>(), cats = new ArrayList<>(), catIds = new ArrayList<>(), servers = new ArrayList<>(), suspectCats = new ArrayList<>();
         int start = -1;
         List<Item> all = siblings == null ? new ArrayList<>() : siblings;
         for (Item s : all) {
@@ -9991,6 +10074,10 @@ public class MainActivity extends Activity {
                     ? NameLogic.seasonLabel(s.name, s.cat) : "";
             cats.add(season.length() > 0 ? season
                     : catLabelFor(s, catLabels, catFallback));
+            // Suspect label: own category or "", never the
+            // selection-label fallback (Favourites radio
+            // behind an HD category is not an HD channel).
+            suspectCats.add(catLabelFor(s, catLabels, ""));
             // Exact category identity (acctId|rawCat from Db)
             // for the Channels dialog highlight; episodes
             // carry seasons, not catalogue categories.
@@ -10012,6 +10099,7 @@ public class MainActivity extends Activity {
                     ? NameLogic.seasonLabel(it.name, it.cat) : "";
             cats.add(0, season0.length() > 0 ? season0
                     : catLabelFor(it, catLabels, catFallback));
+            suspectCats.add(0, catLabelFor(it, catLabels, ""));
             catIds.add(0, it.kind != 3 && it.cat != null
                     && it.cat.contains("|") ? it.cat : "");
             servers.add(0, a == null ? "" : a.name);
@@ -10022,6 +10110,7 @@ public class MainActivity extends Activity {
         i.putStringArrayListExtra("names", names);
         i.putStringArrayListExtra("keys", keys);
         i.putStringArrayListExtra("cats", cats);
+        i.putStringArrayListExtra("suspectCats", suspectCats);
         i.putStringArrayListExtra("catIds", catIds);
         i.putStringArrayListExtra("servers", servers);
         i.putExtra("start", start);
@@ -11960,6 +12049,8 @@ public class MainActivity extends Activity {
         i.putStringArrayListExtra("keys", new ArrayList<>(java.util.Collections.singletonList(it.key())));
         i.putStringArrayListExtra("cats", new ArrayList<>(java.util.Collections.singletonList(
                 catLabelFor(it, catLabelMap(), currentSelectionLabel()))));
+        i.putStringArrayListExtra("suspectCats", new ArrayList<>(java.util.Collections.singletonList(
+                catLabelFor(it, catLabelMap(), ""))));
         i.putStringArrayListExtra("catIds", new ArrayList<>(java.util.Collections.singletonList(
                 it.cat != null && it.cat.contains("|") ? it.cat : "")));
         i.putExtra("start", 0);

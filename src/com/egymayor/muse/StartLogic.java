@@ -1382,16 +1382,33 @@ final class StartLogic {
      *  arrives. Order matters: FHD contains HD. 0 = unknown. */
     static int cushionForName(String name) {
         if (name == null) return 0;
-        String n = name.toUpperCase(java.util.Locale.US);
-        if (n.contains("4K") || n.contains("UHD")
-                || n.contains("2160")) return CUSHION_4K_MS;
-        if (n.contains("FHD") || n.contains("1080"))
+        // Token tiers, same boundary rule as the suspect
+        // tag: substring seeded "Al Mahdi" HD, "Thursday"
+        // SD, "720 AM" radio HD, "24K" 4K.
+        String n = upper(name);
+        if (hasTagToken(n, "4K") || hasTagToken(n, "8K")
+                || hasTagToken(n, "UHD")
+                || hasTagToken(n, "ULTRAHD")
+                || hasWordToken(n, "2160P")
+                || hasWordToken(n, "2160I"))
+            return CUSHION_4K_MS;
+        if (hasTagToken(n, "FHD") || hasTagToken(n, "FULLHD")
+                || hasWordToken(n, "1080P")
+                || hasWordToken(n, "1080I"))
             return CUSHION_FHD_MS;
-        if (n.contains("HD") || n.contains("720"))
+        if (hasTagToken(n, "HD") || hasWordToken(n, "720P")
+                || hasWordToken(n, "720I"))
             return CUSHION_HD_MS;
-        if (n.contains("SD") || n.contains("576")
-                || n.contains("480")) return CUSHION_SD_MS;
+        if (hasTagToken(n, "SD") || hasWordToken(n, "576P")
+                || hasWordToken(n, "576I")
+                || hasWordToken(n, "480P")
+                || hasWordToken(n, "480I"))
+            return CUSHION_SD_MS;
         return 0;
+    }
+
+    private static String upper(String s) {
+        return s.toUpperCase(java.util.Locale.US);
     }
 
     /** Best tier known: real height > real bitrate > name. */
@@ -2476,6 +2493,12 @@ final class StartLogic {
         if (".flac".equals(e)) return "audio/flac";
         if (".wav".equals(e)) return "audio/wav";
         if (".opus".equals(e)) return "audio/opus";
+        if (".wma".equals(e)) return "audio/x-ms-wma";
+        if (".amr".equals(e) || ".3ga".equals(e))
+            return "audio/amr";
+        if (".mp2".equals(e)) return "audio/mpeg";
+        if (".mka".equals(e)) return "audio/x-matroska";
+        if (".m4b".equals(e)) return "audio/mp4";
         if (".rtsp".equals(e)) return "application/x-rtsp";
         return audioOnly ? "audio/*" : "video/*";
     }
@@ -2615,7 +2638,7 @@ final class StartLogic {
                 ".flv", ".mov", ".webm", ".wmv", ".mp3",
                 ".aac", ".m4a", ".ogg", ".oga", ".flac",
                 ".wav", ".opus", ".wma", ".amr", ".mp2",
-                ".mka"};
+                ".mka", ".3ga", ".m4b"};
         for (String e : exts)
             if (endsWithIc(base, e))
                 return e.equals(".mpg") ? ".mpeg"
@@ -4034,7 +4057,9 @@ final class StartLogic {
         while ((at = upper.indexOf(word, at)) >= 0) {
             int after = at + word.length();
             if ((at == 0
-                    || !Character.isLetter(upper.charAt(at - 1)))
+                    || !Character.isLetter(upper.charAt(at - 1))
+                    && !(Character.isDigit(upper.charAt(at - 1))
+                            && Character.isDigit(word.charAt(0))))
                     && (after >= upper.length()
                             || !Character.isLetter(
                                     upper.charAt(after))))
@@ -4044,36 +4069,43 @@ final class StartLogic {
         return false;
     }
 
+    /** One quality tag as a token in an upper-case name. */
+    static boolean hasTagToken(String n, String tag) {
+        int at = 0;
+        while ((at = n.indexOf(tag, at)) >= 0) {
+            boolean beforeOk = at == 0
+                    || !Character.isLetter(n.charAt(at - 1))
+                    && !(Character.isDigit(n.charAt(at - 1))
+                            && (tag.equals("4K")
+                                    || tag.equals("8K")));
+            int after = at + tag.length();
+            // HDTV / 4KTV are quality tags; HDMI / Mahdi
+            // are not (letter suffix other than TV).
+            boolean afterOk = after >= n.length()
+                    || !Character.isLetter(n.charAt(after))
+                    || (n.startsWith("TV", after)
+                            && (after + 2 >= n.length()
+                                    || !Character.isLetter(
+                                            n.charAt(after + 2))));
+            if (beforeOk && afterOk) return true;
+            at++;
+        }
+        return false;
+    }
+
     static boolean hasVideoQualityTag(String name) {
         if (name == null) return false;
         String n = name.toUpperCase(java.util.Locale.US);
-        for (String tag : new String[]{"FHD", "UHD", "HDR",
-                "HEVC", "H264", "H265", "HD",
-                "SD", "4K", "8K"}) {
-            int at = 0;
-            while ((at = n.indexOf(tag, at)) >= 0) {
-                boolean beforeOk = at == 0
-                        || !Character.isLetter(n.charAt(at - 1))
-                        && !(Character.isDigit(n.charAt(at - 1))
-                                && (tag.equals("4K")
-                                        || tag.equals("8K")));
-                int after = at + tag.length();
-                // HDTV / 4KTV are quality tags; HDMI / Mahdi
-                // are not (letter suffix other than TV).
-                boolean afterOk = after >= n.length()
-                        || !Character.isLetter(n.charAt(after))
-                        || (n.startsWith("TV", after)
-                                && (after + 2 >= n.length()
-                                        || !Character.isLetter(
-                                                n.charAt(after + 2))));
-                if (beforeOk && afterOk) return true;
-                at++;
-            }
-        }
+        for (String tag : new String[]{"FULLHD", "ULTRAHD",
+                "FHD", "UHD", "HDR", "HEVC", "H264", "H265",
+                "H.264", "H.265", "X264", "X265", "HD",
+                "SD", "4K", "8K"})
+            if (hasTagToken(n, tag)) return true;
         // Resolution as a token too: "1720P" contains
         // "720P" but is not a 720p tag.
         for (String res : new String[]{"2160P", "1440P",
-                "1080P", "720P", "576P", "480P", "360P"}) {
+                "1080P", "1080I", "720P", "720I", "576P",
+                "576I", "480P", "480I", "360P"}) {
             int at = 0;
             while ((at = n.indexOf(res, at)) >= 0) {
                 int after = at + res.length();
@@ -4097,7 +4129,8 @@ final class StartLogic {
                 || e.equals(".wav") || e.equals(".opus")
                 || e.equals(".m4a") || e.equals(".wma")
                 || e.equals(".amr") || e.equals(".mp2")
-                || e.equals(".mka");
+                || e.equals(".mka") || e.equals(".3ga")
+                || e.equals(".m4b");
     }
 
     /** Built-in prepared with NO video track at all on
@@ -4137,11 +4170,12 @@ final class StartLogic {
         // RADIO as a word: "Radiology HD" is a video
         // channel, substring exempted it forever.
         if (hasWordToken(u, "RADIO")
-                || u.contains("\u0625\u0630\u0627\u0639\u0629")
-                || u.contains("\u0627\u0630\u0627\u0639\u0629")
-                || u.contains("\u0625\u0630\u0627\u0639\u0647")
-                || u.contains("\u0625\u0630\u0627\u0639\u064a")
-                || u.contains("\u0627\u0630\u0627\u0639\u064a")
+                || hasWordToken(u, "RADIOS")
+                || hasWordToken(u, "WEBRADIO")
+                // Stem covers \u0625\u0630\u0627\u0639\u0629/\u0625\u0630\u0627\u0639\u0627\u062a/
+                // \u0625\u0630\u0627\u0639\u064a/\u0627\u0630\u0627\u0639\u0647 (plural category too).
+                || u.contains("\u0625\u0630\u0627\u0639")
+                || u.contains("\u0627\u0630\u0627\u0639")
                 || u.contains("\u0631\u0627\u062f\u064a\u0648"))
             return false;
         return hasVideoQualityTag(n);
