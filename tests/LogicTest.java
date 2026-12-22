@@ -1420,6 +1420,32 @@ public final class LogicTest {
                 // movie named Radio is still a movie
                 && StartLogic.builtInAudioOnlyNoPicture(true,
                         false, false, 1, "Radio", "", ".mp4"));
+        check("tag/radio tokens: HDR, codec, Radiology, 1720P",
+                StartLogic.hasVideoQualityTag("beIN HDR")
+                && StartLogic.hasVideoQualityTag("Channel HEVC")
+                && StartLogic.hasVideoQualityTag("Channel H265")
+                && !StartLogic.hasVideoQualityTag("Channel 1720P")
+                && StartLogic.hasVideoQualityTag("Channel 720p60")
+                // Radiology is not radio: HD suspect stands
+                && StartLogic.builtInAudioOnlyNoPicture(true,
+                        false, true, 0, "Radiology HD", "", ".ts")
+                && !StartLogic.builtInAudioOnlyNoPicture(true,
+                        false, true, 0, "FM-Radio HD", "", ".ts")
+                && !StartLogic.builtInAudioOnlyNoPicture(true,
+                        false, true, 0,
+                        "\u0625\u0630\u0627\u0639\u064a HD",
+                        "", ".ts"));
+        check("audio ext reachable via addressExt",
+                ".wma".equals(StartLogic.addressExt(
+                        "http://h/a.wma?x=1"))
+                && ".amr".equals(StartLogic.addressExt(
+                        "http://h/a.amr"))
+                && !StartLogic.builtInAudioOnlyNoPicture(true,
+                        false, false, 1, "Audiobook", "",
+                        StartLogic.addressExt("http://h/a.wma"))
+                && !StartLogic.builtInAudioOnlyNoPicture(true,
+                        false, false, 1, "Audiobook", "",
+                        StartLogic.addressExt("http://h/a.mp2")));
         check("built-in track summary line, old Android ?",
                 StartLogic.builtInTrackSummaryLine(1, 2,
                         "video/hevc", 0, 1920, 1080).equals(

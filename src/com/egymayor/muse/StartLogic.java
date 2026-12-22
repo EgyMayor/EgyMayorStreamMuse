@@ -2614,7 +2614,8 @@ final class StartLogic {
                 ".mpg", ".ts", ".mp4", ".m4v", ".mkv", ".avi",
                 ".flv", ".mov", ".webm", ".wmv", ".mp3",
                 ".aac", ".m4a", ".ogg", ".oga", ".flac",
-                ".wav", ".opus"};
+                ".wav", ".opus", ".wma", ".amr", ".mp2",
+                ".mka"};
         for (String e : exts)
             if (endsWithIc(base, e))
                 return e.equals(".mpg") ? ".mpeg"
@@ -4028,10 +4029,26 @@ final class StartLogic {
      *  radio to dead (and marked it dead). Tags: HD/FHD/
      *  UHD/SD/4K/8K as a word (HD1080 / HD+ allowed), or a
      *  resolution with its p (720p/1080p/2160p...). */
+    static boolean hasWordToken(String upper, String word) {
+        int at = 0;
+        while ((at = upper.indexOf(word, at)) >= 0) {
+            int after = at + word.length();
+            if ((at == 0
+                    || !Character.isLetter(upper.charAt(at - 1)))
+                    && (after >= upper.length()
+                            || !Character.isLetter(
+                                    upper.charAt(after))))
+                return true;
+            at++;
+        }
+        return false;
+    }
+
     static boolean hasVideoQualityTag(String name) {
         if (name == null) return false;
         String n = name.toUpperCase(java.util.Locale.US);
-        for (String tag : new String[]{"FHD", "UHD", "HD",
+        for (String tag : new String[]{"FHD", "UHD", "HDR",
+                "HEVC", "H264", "H265", "HD",
                 "SD", "4K", "8K"}) {
             int at = 0;
             while ((at = n.indexOf(tag, at)) >= 0) {
@@ -4053,9 +4070,22 @@ final class StartLogic {
                 at++;
             }
         }
+        // Resolution as a token too: "1720P" contains
+        // "720P" but is not a 720p tag.
         for (String res : new String[]{"2160P", "1440P",
-                "1080P", "720P", "576P", "480P", "360P"})
-            if (n.contains(res)) return true;
+                "1080P", "720P", "576P", "480P", "360P"}) {
+            int at = 0;
+            while ((at = n.indexOf(res, at)) >= 0) {
+                int after = at + res.length();
+                if ((at == 0
+                        || !Character.isDigit(n.charAt(at - 1)))
+                        && (after >= n.length()
+                                || !Character.isLetter(
+                                        n.charAt(after))))
+                    return true;
+                at++;
+            }
+        }
         return false;
     }
 
@@ -4066,7 +4096,8 @@ final class StartLogic {
                 || e.equals(".ogg") || e.equals(".flac")
                 || e.equals(".wav") || e.equals(".opus")
                 || e.equals(".m4a") || e.equals(".wma")
-                || e.equals(".amr");
+                || e.equals(".amr") || e.equals(".mp2")
+                || e.equals(".mka");
     }
 
     /** Built-in prepared with NO video track at all on
@@ -4103,9 +4134,14 @@ final class StartLogic {
         String n = (name == null ? "" : name) + " "
                 + (category == null ? "" : category);
         String u = n.toUpperCase(java.util.Locale.US);
-        if (u.contains("RADIO") || u.contains("\u0625\u0630\u0627\u0639\u0629")
+        // RADIO as a word: "Radiology HD" is a video
+        // channel, substring exempted it forever.
+        if (hasWordToken(u, "RADIO")
+                || u.contains("\u0625\u0630\u0627\u0639\u0629")
                 || u.contains("\u0627\u0630\u0627\u0639\u0629")
                 || u.contains("\u0625\u0630\u0627\u0639\u0647")
+                || u.contains("\u0625\u0630\u0627\u0639\u064a")
+                || u.contains("\u0627\u0630\u0627\u0639\u064a")
                 || u.contains("\u0631\u0627\u062f\u064a\u0648"))
             return false;
         return hasVideoQualityTag(n);

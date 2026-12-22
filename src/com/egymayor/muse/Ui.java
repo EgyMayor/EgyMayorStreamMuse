@@ -1795,6 +1795,7 @@ final class Ui {
         if (infos == null) return;
         boolean api26 = android.os.Build.VERSION.SDK_INT >= 26;
         int selAudioBefore = -1, selTextBefore = -1;
+        int selTimedBefore = -1;
         if (selectVideo) {
             // Video first, explicitly: vendor stagefright can
             // prepare a multi-audio HEVC TS with no video
@@ -1811,6 +1812,9 @@ final class Ui {
                     selTextBefore = mp.getSelectedTrack(
                             android.media.MediaPlayer.TrackInfo
                                     .MEDIA_TRACK_TYPE_SUBTITLE);
+                    selTimedBefore = mp.getSelectedTrack(
+                            android.media.MediaPlayer.TrackInfo
+                                    .MEDIA_TRACK_TYPE_TIMEDTEXT);
                 }
                 selectBuiltInVideoTrack(mp, infos, true);
             } catch (Throwable ignored) { }
@@ -1849,6 +1853,12 @@ final class Ui {
                         android.media.MediaPlayer.TrackInfo
                                 .MEDIA_TRACK_TYPE_SUBTITLE) < 0)
                     mp.selectTrack(selTextBefore);
+            } catch (Throwable ignored) { }
+            try {
+                if (selTimedBefore >= 0 && mp.getSelectedTrack(
+                        android.media.MediaPlayer.TrackInfo
+                                .MEDIA_TRACK_TYPE_TIMEDTEXT) < 0)
+                    mp.selectTrack(selTimedBefore);
             } catch (Throwable ignored) { }
         }
     }
@@ -1904,10 +1914,32 @@ final class Ui {
         int pick = StartLogic.builtInVideoTrackToSelect(
                 isVideo, selVideo, supported);
         if (pick < 0) return false;
+        // Vendor selectTrack(video) can clobber the audio/
+        // subtitle/timedtext selection. The onPrepared path
+        // restores after its language picks, but the late-
+        // track (metadata) path had no restore at all:
+        // picture arrived, sound/subtitles vanished.
+        int[] before = new int[]{-1, -1, -1};
+        int[] types = new int[]{
+                android.media.MediaPlayer.TrackInfo
+                        .MEDIA_TRACK_TYPE_AUDIO,
+                android.media.MediaPlayer.TrackInfo
+                        .MEDIA_TRACK_TYPE_SUBTITLE,
+                android.media.MediaPlayer.TrackInfo
+                        .MEDIA_TRACK_TYPE_TIMEDTEXT};
+        if (api26) for (int k = 0; k < types.length; k++)
+            try { before[k] = mp.getSelectedTrack(types[k]); }
+            catch (Throwable ignored) { }
         try {
             mp.selectTrack(pick);
-            return true;
         } catch (Throwable ignored) { return false; }
+        if (api26) for (int k = 0; k < types.length; k++)
+            try {
+                if (before[k] >= 0
+                        && mp.getSelectedTrack(types[k]) < 0)
+                    mp.selectTrack(before[k]);
+            } catch (Throwable ignored) { }
+        return true;
     }
 
     /** Prepared Built-in exposes a video track at all. */
@@ -1962,8 +1994,13 @@ final class Ui {
                         == android.media.MediaPlayer.TrackInfo
                                 .MEDIA_TRACK_TYPE_AUDIO) audio++;
             }
+            // Selected index stale/non-video with no mime of
+            // its own: showing the FIRST track's mime beside
+            // it misleads the photo. Fallback only when no
+            // selection is known (sel < 0, incl. API < 26).
             return StartLogic.builtInTrackSummaryLine(video,
-                    audio, vMime.isEmpty() ? firstMime : vMime,
+                    audio, vMime.isEmpty() && sel < 0
+                            ? firstMime : vMime,
                     sel, mp.getVideoWidth(), mp.getVideoHeight());
         } catch (Throwable e) {
             return "built-in tracks unknown";

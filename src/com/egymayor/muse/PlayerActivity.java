@@ -3000,6 +3000,7 @@ public class PlayerActivity extends Activity {
             } else if (what == 804) { // AUDIO_NOT_PLAYING (API 26+)
                 // Picture playing, audio not: one-tap line, keep
                 // playing. Codec name if the track check knows it.
+                if (p != mp) return true; // stale player
                 String line = Ui.builtInAudioNeedsMedia3(mp);
                 showAudioLine(line != null && line.length() > 0
                         ? line : StartLogic.audioNeedsMedia3Line(""));
@@ -3007,7 +3008,7 @@ public class PlayerActivity extends Activity {
                 // Tracks populated late with video unselected:
                 // select it now (known-unselected only, API
                 // 26+; a playing track is never re-selected).
-                if (!renderedFrame && mpPrepared
+                if (p == mp && !renderedFrame && mpPrepared
                         && Ui.selectBuiltInVideoTrack(p, false))
                     trace(Ui.builtInTrackSummary(p));
                 checkBuiltInAudio();
@@ -4317,10 +4318,27 @@ public class PlayerActivity extends Activity {
             advancingMs += tickDelta;
             lastAdvanceAt = now;
             // Learn decoder only with picture proven. Engine is
-            // per-type manual/default, never learned.
+            // per-type manual/default, never learned. Genuine
+            // audio-only (radio / audio file: ready, advancing,
+            // no video track, not suspect) is proven the same
+            // way Quran is; requiring a rendered frame meant
+            // radio never earned a fresh retry budget, never
+            // cleared a dead mark, never learned its form/UA.
+            // hasVideoTrack allocates (getTrackInfo): only
+            // at the two healthy thresholds, never per tick.
+            boolean healthyProof = StartLogic.pictureProven(
+                    renderedFrame, quran)
+                    || (readyOnce && !audioOnlySuspect
+                            && ((!learnedDone
+                                    && advancingMs >= 5000)
+                                    || (!healthDone
+                                            && advancingMs
+                                                    >= 16000))
+                            && !hasVideoTrack());
             if (advancingMs >= 5000 && !learnedDone
-                    && StartLogic.pictureProven(renderedFrame, quran)) {
+                    && healthyProof) {
                 learnedDone = true;
+                if (!renderedFrame && !quran) learnFormUa();
                 reconnects = 0; // healthy: next incident gets 3 retries
                 attemptsThisItem = 1; // Attempts = this incident only
                 if (audioMime.length() > 0
@@ -4329,7 +4347,7 @@ public class PlayerActivity extends Activity {
                     Learn.rememberAmode(store, audioMime, swAudio);
             }
             if (advancingMs >= 16000 && !healthDone
-                    && StartLogic.pictureProven(renderedFrame, quran)) {
+                    && healthyProof) {
                 healthDone = true;
                 Learn.clearDead(store, keys.get(idx)); // healthy again
                 // Confirm/clear needs-engine candidate; never
@@ -4405,10 +4423,14 @@ public class PlayerActivity extends Activity {
         // Checked BEFORE the playing gate: Built-in reports
         // not-playing while buffering a black picture, and that
         // exempted exactly the black channels from reconnect.
+        // Suspect both engines: preview ladders a Media3
+        // HD/movie item whose video track was dropped, but
+        // fullscreen gated the suspect to Built-in, so the
+        // same item played black audio-only forever there.
+        // Radio/audio-file stay exempt via the suspect.
         if (!quran && StartLogic.shouldFailNoPicture(readyOnce,
                 renderedFrame, hasVideoTrack()
-                        || (Learn.ENGINE_BUILTIN.equals(engine)
-                                && audioOnlySuspect),
+                        || audioOnlySuspect,
                 userPaused, playing,
                 buffering, advancingMs > 0, now - readyAt, live)) {
             if (!quran && Learn.ENGINE_MEDIA3.equals(engine)

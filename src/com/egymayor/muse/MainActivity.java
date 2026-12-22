@@ -1182,8 +1182,9 @@ public class MainActivity extends Activity {
                 if (previewHealthySince == 0
                         || now - previewLastAdvanceAt > 4000)
                     previewHealthySince = now;
-                else if (previewRendered
-                        && now - previewHealthySince >= 10_000) {
+                else if (now - previewHealthySince >= 10_000
+                        && (previewRendered
+                                || previewAudioOnlyPlaying())) {
                     previewRetries = 0;
                     previewUaRotations = 0;
                     // Healthy on this engine: confirm/clear a
@@ -1197,6 +1198,25 @@ public class MainActivity extends Activity {
                                 + "|" + previewEngine;
                         Learn.confirmNeedsOnHealthy(store,
                                 previewItem.key(), previewEngine);
+                        if (!previewRendered
+                                && previewUaIdx >= 0) {
+                            // Radio proven by advancing audio:
+                            // learn form/UA like a rendered
+                            // frame does, or every open repeats
+                            // the form ladder that won here.
+                            Learn.rememberUa(store, Learn.hostOf(
+                                    url0(previewItem)),
+                                    previewUaIdx);
+                            Learn.rememberSuccessFmt(store,
+                                    previewItem.key(),
+                                    previewItem.acctId,
+                                    url0(previewItem),
+                                    StartLogic.AUTO_FORMAT,
+                                    previewFmt, true,
+                                    allowedFormats(
+                                            previewItem.acctId),
+                                    previewEngine);
+                        }
                     }
                 }
                 previewLastAdvanceAt = now;
@@ -1223,7 +1243,10 @@ public class MainActivity extends Activity {
                 return;
             }
             if (!previewRetryPending && previewLastAdvanceAt > 0
-                    && StartLogic.previewStalled(previewRendered, active,
+                    && StartLogic.previewStalled(
+                            previewRendered
+                                    || previewAudioOnlyPlaying(),
+                            active,
                             now - previewLastAdvanceAt,
                             previewMp != null)) {
                 previewLastAdvanceAt = now;
@@ -1254,9 +1277,7 @@ public class MainActivity extends Activity {
         // genuine radio preview playing audio. The timeout
         // laddered it through 3 retries to dead preview;
         // keep it playing (stall/error still guard it).
-        if (previewReady && !previewRendered
-                && !previewAudioOnlySuspect
-                && !previewHasVideo()) return;
+        if (previewAudioOnlyPlaying()) return;
         if ((previewPlayer != null || previewMp != null)
                 && previewItem != null
                 && previewItem.key().equals(previewKey)
@@ -1379,19 +1400,32 @@ public class MainActivity extends Activity {
     }
 
     /** Cache the audio-only suspect for a preview item:
-     *  category label from the shown categories (item.cat is
+     *  category label from the label map (item.cat is
      *  an id). No selection-label fallback: a Favourites radio
      *  previewed while an HD category sits selected behind
      *  it is not an HD channel. Name-only when unknown. */
     private void cachePreviewSuspect(Item it) {
-        String cat = "";
-        if (it != null && it.cat != null && !it.cat.isEmpty())
-            for (Cat c : shownCats)
-                if (it.cat.equals(c.id)) { cat = c.name; break; }
+        // Full label map, not shownCats: a category search
+        // filters shownCats, and the item's own HD/radio
+        // category vanished from the suspect with it.
+        String cat = catLabelFor(it, catLabelMap(), "");
         previewAudioOnlySuspect = it != null
                 && StartLogic.builtInAudioOnlyNoPicture(true,
                         false, true, it.kind, it.name, cat,
                         StartLogic.addressExt(url0(it)));
+    }
+
+    /** Ready, no picture, no video track, not suspect:
+     *  genuine audio-only (radio) preview. Exempt from the
+     *  black timeout, but stall/healthy rules must still
+     *  see it: previewStalled and the healthy-budget reset
+     *  both required a rendered frame, so a frozen radio
+     *  preview held its connection forever and a healthy
+     *  one never earned a fresh budget or learned form/UA. */
+    private boolean previewAudioOnlyPlaying() {
+        return previewReady && !previewRendered
+                && !previewAudioOnlySuspect
+                && !previewHasVideo();
     }
 
     /** Preview actually has a video track/size (either
@@ -1417,7 +1451,16 @@ public class MainActivity extends Activity {
         // fullscreen; muted preview (default) claims
         // nothing and ducks nothing.
         if (!previewMuted) Ui.requestAudioFocus(this);
-        if (!it.key().equals(previewKey)) {
+        // Dead preview re-selected (hover/focus back on it):
+        // v0.9.133 stops the dead player, so this restart
+        // is a manual fresh attempt; keeping the exhausted
+        // budget killed it again on the first error with
+        // zero retries. Retry runnables use playPreviewUrl
+        // directly and never reach here.
+        if (!it.key().equals(previewKey)
+                || (previewRetries >= StartLogic.MAX_RECONNECTS
+                        && !previewRetryPending
+                        && !previewPlaying())) {
             if (!it.key().equals(previewZapKey))
                 resetPreviewZap(it.key());
             previewLastLiveEdgeAtMs = 0; // cooldown per channel
@@ -2228,7 +2271,8 @@ public class MainActivity extends Activity {
                         ? line : StartLogic.audioNeedsMedia3Line(""));
             } else if (what == android.media.MediaPlayer
                     .MEDIA_INFO_METADATA_UPDATE) {
-                if (!previewRendered && previewMpPrepared)
+                if (p == previewMp && !previewRendered
+                        && previewMpPrepared)
                     Ui.selectBuiltInVideoTrack(p, false);
                 checkPreviewBuiltInAudio();
             }
