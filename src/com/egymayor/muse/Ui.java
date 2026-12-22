@@ -1768,33 +1768,55 @@ final class Ui {
      *  shared by preview and fullscreen: fullscreen selected
      *  them on prepared, preview never did, so preview could
      *  play a different (or silent) audio track than the same
-     *  channel in fullscreen. */
-    /** Prepared players only: getTrackInfo/selectTrack
-     *  before onPrepared are invalid-state calls. */
+     *  channel in fullscreen. Prepared players only:
+     *  getTrackInfo/selectTrack before onPrepared are
+     *  invalid-state calls.
+     *  selectVideo: ONLY on the onPrepared path, before
+     *  start. Carry adopt / hand-back of an already playing
+     *  player must not re-select video: on Android 5-7 the
+     *  selected track is unknowable (getSelectedTrack is
+     *  API 26+), so it re-selected the playing track on
+     *  every preview->fullscreen and Back, reconfiguring
+     *  the decoder on a healthy picture. Preview/fullscreen
+     *  onPrepared already selected it before the carry. */
     static void selectBuiltInTracks(android.media.MediaPlayer mp,
             String audioLang, String textLang) {
+        selectBuiltInTracks(mp, audioLang, textLang, false);
+    }
+
+    static void selectBuiltInTracks(android.media.MediaPlayer mp,
+            String audioLang, String textLang,
+            boolean selectVideo) {
         if (mp == null) return;
+        android.media.MediaPlayer.TrackInfo[] infos;
         try {
-            android.media.MediaPlayer.TrackInfo[] infos =
-                    mp.getTrackInfo();
+            infos = mp.getTrackInfo();
+        } catch (Throwable ignored) { return; }
+        if (infos == null) return;
+        boolean api26 = android.os.Build.VERSION.SDK_INT >= 26;
+        int selAudioBefore = -1, selTextBefore = -1;
+        if (selectVideo) {
             // Video first, explicitly: vendor stagefright can
             // prepare a multi-audio HEVC TS with no video
             // track selected (audio only, no picture ever),
             // while Media3/other apps select it and play.
-            // Called on prepared before start (preview +
-            // fullscreen); already-selected is left alone.
-            boolean[] isVideo = new boolean[infos.length];
-            for (int i = 0; i < infos.length; i++)
-                isVideo[i] = infos[i].getTrackType()
-                        == android.media.MediaPlayer.TrackInfo
-                                .MEDIA_TRACK_TYPE_VIDEO;
-            int selVideo = android.os.Build.VERSION.SDK_INT >= 26
-                    ? mp.getSelectedTrack(android.media.MediaPlayer
-                            .TrackInfo.MEDIA_TRACK_TYPE_VIDEO) : -1;
-            int pickVideo = StartLogic.builtInVideoTrackToSelect(
-                    isVideo, selVideo);
-            if (pickVideo >= 0) mp.selectTrack(pickVideo);
-            for (int i = 0; i < infos.length; i++) {
+            // Isolated: a vendor selectTrack throw must not
+            // block the audio/subtitle selection below (it
+            // did: one try around everything).
+            try {
+                if (api26) {
+                    selAudioBefore = mp.getSelectedTrack(
+                            android.media.MediaPlayer.TrackInfo
+                                    .MEDIA_TRACK_TYPE_AUDIO);
+                    selTextBefore = mp.getSelectedTrack(
+                            android.media.MediaPlayer.TrackInfo
+                                    .MEDIA_TRACK_TYPE_SUBTITLE);
+                }
+                selectBuiltInVideoTrack(mp, infos, true);
+            } catch (Throwable ignored) { }
+        }
+        for (int i = 0; i < infos.length; i++) {
+            try {
                 String lang = infos[i].getLanguage();
                 if (lang == null) continue;
                 int type = infos[i].getTrackType();
@@ -1806,49 +1828,144 @@ final class Ui {
                 else if ((type == android.media.MediaPlayer
                         .TrackInfo.MEDIA_TRACK_TYPE_SUBTITLE
                         || type == android.media.MediaPlayer
-                        .TrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT)
+                                .TrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT)
                         && textLang != null
                         && lang.equalsIgnoreCase(textLang))
                     mp.selectTrack(i);
-            }
-        } catch (Exception ignored) { }
+            } catch (Throwable ignored) { }
+        }
+        if (selectVideo && api26) {
+            // Vendor selectTrack(video) clobbering the audio/
+            // subtitle selection: restore what was selected
+            // if the language picks above left none selected.
+            try {
+                if (selAudioBefore >= 0 && mp.getSelectedTrack(
+                        android.media.MediaPlayer.TrackInfo
+                                .MEDIA_TRACK_TYPE_AUDIO) < 0)
+                    mp.selectTrack(selAudioBefore);
+            } catch (Throwable ignored) { }
+            try {
+                if (selTextBefore >= 0 && mp.getSelectedTrack(
+                        android.media.MediaPlayer.TrackInfo
+                                .MEDIA_TRACK_TYPE_SUBTITLE) < 0)
+                    mp.selectTrack(selTextBefore);
+            } catch (Throwable ignored) { }
+        }
+    }
+
+    /** Select the video track when none is selected.
+     *  allowUnknown: onPrepared before start, where old
+     *  Android cannot report the selection; late-track
+     *  (metadata update, already playing) passes false, so
+     *  only a KNOWN unselected video track (API 26+) is
+     *  selected mid-playback, never a playing one.
+     *  Returns true when a track was selected. */
+    static boolean selectBuiltInVideoTrack(
+            android.media.MediaPlayer mp, boolean allowUnknown) {
+        if (mp == null) return false;
+        try {
+            return selectBuiltInVideoTrack(mp, mp.getTrackInfo(),
+                    allowUnknown);
+        } catch (Throwable ignored) { return false; }
+    }
+
+    private static boolean selectBuiltInVideoTrack(
+            android.media.MediaPlayer mp,
+            android.media.MediaPlayer.TrackInfo[] infos,
+            boolean allowUnknown) {
+        if (mp == null || infos == null) return false;
+        boolean api26 = android.os.Build.VERSION.SDK_INT >= 26;
+        if (!api26 && !allowUnknown) return false;
+        boolean[] isVideo = new boolean[infos.length];
+        boolean[] supported = api26
+                ? new boolean[infos.length] : null;
+        android.media.MediaCodecList codecs = null;
+        for (int i = 0; i < infos.length; i++) {
+            try {
+                isVideo[i] = infos[i].getTrackType()
+                        == android.media.MediaPlayer.TrackInfo
+                                .MEDIA_TRACK_TYPE_VIDEO;
+                if (!isVideo[i] || !api26) continue;
+                android.media.MediaFormat f = infos[i].getFormat();
+                if (f == null) continue;
+                if (codecs == null) codecs =
+                        new android.media.MediaCodecList(
+                                android.media.MediaCodecList
+                                        .REGULAR_CODECS);
+                supported[i] =
+                        codecs.findDecoderForFormat(f) != null;
+            } catch (Throwable ignored) { }
+        }
+        int selVideo = -1;
+        if (api26) try {
+            selVideo = mp.getSelectedTrack(android.media
+                    .MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_VIDEO);
+        } catch (Throwable ignored) { selVideo = -1; }
+        int pick = StartLogic.builtInVideoTrackToSelect(
+                isVideo, selVideo, supported);
+        if (pick < 0) return false;
+        try {
+            mp.selectTrack(pick);
+            return true;
+        } catch (Throwable ignored) { return false; }
+    }
+
+    /** Prepared Built-in exposes a video track at all. */
+    static boolean builtInHasVideoTrack(
+            android.media.MediaPlayer mp) {
+        if (mp == null) return false;
+        try {
+            for (android.media.MediaPlayer.TrackInfo t
+                    : mp.getTrackInfo())
+                if (t.getTrackType() == android.media.MediaPlayer
+                        .TrackInfo.MEDIA_TRACK_TYPE_VIDEO)
+                    return true;
+        } catch (Throwable ignored) { }
+        return false;
     }
 
     /** Prepared Built-in track state for the trace/Error log:
      *  proves from one Info photo whether stagefright exposed
      *  a video track at all and whether it is selected (the
      *  HEVC audio-only channel: Media3 hardware picture,
-     *  Built-in sound only). No name/URL/credentials. */
+     *  Built-in sound only). Mime is the SELECTED video
+     *  track's (the last track's mime misled multi-video).
+     *  No name/URL/credentials. */
     static String builtInTrackSummary(
             android.media.MediaPlayer mp) {
         if (mp == null) return "built-in tracks unknown";
         try {
+            boolean api26 =
+                    android.os.Build.VERSION.SDK_INT >= 26;
+            int sel = api26 ? mp.getSelectedTrack(
+                    android.media.MediaPlayer.TrackInfo
+                            .MEDIA_TRACK_TYPE_VIDEO) : -2;
             int video = 0, audio = 0;
-            String vMime = "";
-            for (android.media.MediaPlayer.TrackInfo t
-                    : mp.getTrackInfo()) {
+            String vMime = "", firstMime = "";
+            android.media.MediaPlayer.TrackInfo[] infos =
+                    mp.getTrackInfo();
+            for (int i = 0; i < infos.length; i++) {
+                android.media.MediaPlayer.TrackInfo t = infos[i];
                 if (t.getTrackType() == android.media.MediaPlayer
                         .TrackInfo.MEDIA_TRACK_TYPE_VIDEO) {
                     video++;
-                    if (android.os.Build.VERSION.SDK_INT >= 26
-                            && t.getFormat() != null) {
+                    if (api26 && t.getFormat() != null) {
                         String m = t.getFormat().getString(
                                 android.media.MediaFormat.KEY_MIME);
-                        if (m != null) vMime = m;
+                        if (m != null) {
+                            if (firstMime.isEmpty())
+                                firstMime = m;
+                            if (i == sel) vMime = m;
+                        }
                     }
                 } else if (t.getTrackType()
                         == android.media.MediaPlayer.TrackInfo
                                 .MEDIA_TRACK_TYPE_AUDIO) audio++;
             }
-            int sel = android.os.Build.VERSION.SDK_INT >= 26
-                    ? mp.getSelectedTrack(android.media.MediaPlayer
-                            .TrackInfo.MEDIA_TRACK_TYPE_VIDEO) : -2;
-            return "built-in tracks video " + video
-                    + (vMime.isEmpty() ? "" : " " + vMime)
-                    + " selected " + sel + " · audio " + audio
-                    + " · " + mp.getVideoWidth() + "x"
-                    + mp.getVideoHeight();
-        } catch (Exception e) {
+            return StartLogic.builtInTrackSummaryLine(video,
+                    audio, vMime.isEmpty() ? firstMime : vMime,
+                    sel, mp.getVideoWidth(), mp.getVideoHeight());
+        } catch (Throwable e) {
             return "built-in tracks unknown";
         }
     }

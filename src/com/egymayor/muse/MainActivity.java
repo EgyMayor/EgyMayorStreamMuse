@@ -1129,6 +1129,10 @@ public class MainActivity extends Activity {
     private boolean previewMpPrepared; // onPrepared fired
     private boolean previewMpLive; // preparing/playing, not reset/error/dead
     private boolean previewMpFreshNext; // counted retry: fresh MediaPlayer
+    // Audio-only no-picture suspect for the preview item,
+    // cached at startPreview/adopt (name + category label):
+    // 803/timeout must not ladder genuine radio to dead.
+    private boolean previewAudioOnlySuspect;
     private long previewLastPosMs = -1;
     private long previewLastAdvanceAt;
     // Zap timings carried into fullscreen Info (same stream):
@@ -1246,6 +1250,13 @@ public class MainActivity extends Activity {
         // previewFailed keep a stale timer off a newer channel.
         // Ready is not picture: a black preview (ready, no frame)
         // fails over too instead of freezing black in the pane.
+        // Ready, no picture, no video track, not suspect:
+        // genuine radio preview playing audio. The timeout
+        // laddered it through 3 retries to dead preview;
+        // keep it playing (stall/error still guard it).
+        if (previewReady && !previewRendered
+                && !previewAudioOnlySuspect
+                && !previewHasVideo()) return;
         if ((previewPlayer != null || previewMp != null)
                 && previewItem != null
                 && previewItem.key().equals(previewKey)
@@ -1367,6 +1378,38 @@ public class MainActivity extends Activity {
         ui.postDelayed(previewStart, StartLogic.PREVIEW_DELAY_MS); // warm focused channel fast, still anti zap-storm
     }
 
+    /** Cache the audio-only suspect for a preview item:
+     *  category label from the shown categories (item.cat is
+     *  an id). No selection-label fallback: a Favourites radio
+     *  previewed while an HD category sits selected behind
+     *  it is not an HD channel. Name-only when unknown. */
+    private void cachePreviewSuspect(Item it) {
+        String cat = "";
+        if (it != null && it.cat != null && !it.cat.isEmpty())
+            for (Cat c : shownCats)
+                if (it.cat.equals(c.id)) { cat = c.name; break; }
+        previewAudioOnlySuspect = it != null
+                && StartLogic.builtInAudioOnlyNoPicture(true,
+                        false, true, it.kind, it.name, cat,
+                        StartLogic.addressExt(url0(it)));
+    }
+
+    /** Preview actually has a video track/size (either
+     *  engine): ready + none + not suspect = genuine
+     *  audio-only (radio), never a black-picture failure. */
+    private boolean previewHasVideo() {
+        if (previewVideoW > 0) return true;
+        if (previewMp != null)
+            return Ui.builtInHasVideoTrack(previewMp);
+        if (previewPlayer != null) try {
+            for (androidx.media3.common.Tracks.Group g
+                    : previewPlayer.getCurrentTracks().getGroups())
+                if (g.getType() == androidx.media3.common.C
+                        .TRACK_TYPE_VIDEO) return true;
+        } catch (Exception ignored) { }
+        return false;
+    }
+
     private void startPreview(Item it) {
         if (!previewEnabled() || screen != SCR_HOME || tab != 0
                 || previewBox == null) return;
@@ -1410,6 +1453,7 @@ public class MainActivity extends Activity {
         }
         previewItem = it;
         previewKey = it.key();
+        cachePreviewSuspect(it);
         previewScheduledKey = "";
         refreshAppliedRows();
         // Same learned form fullscreen would start with (0/1/2);
@@ -1675,6 +1719,7 @@ public class MainActivity extends Activity {
             previewDetectedSource = "address";
             previewItem = it;
             previewKey = key;
+            cachePreviewSuspect(it);
             previewUrl = carriedUrl;
             previewClickKey = key;
             previewScheduledKey = "";
@@ -1701,8 +1746,12 @@ public class MainActivity extends Activity {
             boolean playing = false;
             try { playing = carriedPrepared && backMp.isPlaying(); }
             catch (Exception ignored) { }
-            previewRendered = carriedRendered
-                    || (playing && previewVideoW > 0);
+            // Carried rendered flag only: playing + size>0
+            // marked an audio-only attempt picture-proven,
+            // exempting preview timeout and the next
+            // fullscreen carry from no-picture forever
+            // (fullscreen adopt fixed, this surface was not).
+            previewRendered = carriedRendered;
             previewCushionMs = Learn.learnedCushionMs(store, key,
                     it.acctId);
             previewLastPosMs = -1;
@@ -1830,6 +1879,7 @@ public class MainActivity extends Activity {
         previewTunnelingOff = backTunnelingOff;
         previewItem = it;
         previewKey = key;
+        cachePreviewSuspect(it);
         previewUrl = url;
         previewClickKey = key; // press again = fullscreen
         previewScheduledKey = "";
@@ -1840,10 +1890,7 @@ public class MainActivity extends Activity {
         previewHealthySince = 0;
         androidx.media3.common.VideoSize vs = back.getVideoSize();
         previewVideoW = vs.width; previewVideoH = vs.height;
-        previewRendered = backRendered
-                || (back.getPlaybackState()
-                == androidx.media3.common.Player.STATE_READY
-                && vs.width > 0);
+        previewRendered = backRendered; // size is not picture
         // State callbacks fired in fullscreen never refire for
         // the returned player: seed ready/rebuffer, else the
         // timeout black-suspect and rebuffer cushion grow
@@ -2057,6 +2104,14 @@ public class MainActivity extends Activity {
     /** Same learned/preferred tracks fullscreen selects. */
     private void selectPreviewBuiltInTracks(
             android.media.MediaPlayer mp) {
+        selectPreviewBuiltInTracks(mp, false);
+    }
+
+    /** selectVideo only from preview onPrepared before
+     *  start; hand-back of a playing player passes false
+     *  (old Android re-selected the playing video track). */
+    private void selectPreviewBuiltInTracks(
+            android.media.MediaPlayer mp, boolean selectVideo) {
         String tracks = previewItem == null ? ""
                 : Learn.learnedTracks(store, previewItem.key());
         String[] parts = tracks.split("\\|", -1);
@@ -2066,7 +2121,8 @@ public class MainActivity extends Activity {
                         : store.setting("audio_lang", "ar"),
                 parts.length > 1 && parts[1].length() > 0
                         ? parts[1]
-                        : store.setting("text_lang", "ar"));
+                        : store.setting("text_lang", "ar"),
+                selectVideo);
     }
 
     /** Built-in preview listeners, generation-guarded so a stopped
@@ -2087,7 +2143,7 @@ public class MainActivity extends Activity {
             float v = previewMuted ? 0f : 1f;
             try { p.setVolume(v, v); } catch (Exception ignored) { }
             applyPreviewMpSpeed(p);
-            selectPreviewBuiltInTracks(p);
+            selectPreviewBuiltInTracks(p, true);
             // Same normalize as fullscreen (one player/session
             // carries over); no-op while setting off.
             try {
@@ -2150,8 +2206,18 @@ public class MainActivity extends Activity {
                 // retry now instead of waiting out the black
                 // preview timeout; form escape TS -> HLS and
                 // fresh instance are in previewFailed.
-                if (!previewRendered && previewMp != null) {
-                    previewLastError = "preview black (video not playing) · "
+                // Radio guard + prepared/identity: 803 is
+                // true for genuine audio-only radio; only a
+                // video track/size or the suspect is
+                // no-picture. "no picture" wording: the dead
+                // line's engine-specific check never matched
+                // "preview black", so no Media3 hint showed.
+                if (!previewRendered && previewMp != null
+                        && p == previewMp && previewMpPrepared
+                        && !previewRetryPending
+                        && (previewHasVideo()
+                                || previewAudioOnlySuspect)) {
+                    previewLastError = "preview no picture (video not playing) · "
                             + Ui.builtInTrackSummary(p);
                     ui.removeCallbacks(previewTimeout);
                     previewFailed();
@@ -2162,6 +2228,8 @@ public class MainActivity extends Activity {
                         ? line : StartLogic.audioNeedsMedia3Line(""));
             } else if (what == android.media.MediaPlayer
                     .MEDIA_INFO_METADATA_UPDATE) {
+                if (!previewRendered && previewMpPrepared)
+                    Ui.selectBuiltInVideoTrack(p, false);
                 checkPreviewBuiltInAudio();
             }
             return true;
@@ -2763,6 +2831,12 @@ public class MainActivity extends Activity {
         String raw = url0(previewItem);
         if (previewRetries >= StartLogic.MAX_RECONNECTS) {
             Learn.setPreviewActive(false); // dead: stream idle
+            // Actually stop it: dead branch left the player
+            // connected/playing audio beside the fullscreen
+            // open (1-connection kick) and repeat 803s kept
+            // re-entering here, flooding the Error log.
+            stopPreviewMp(false);
+            stopPreviewExo(false);
             // Engine-specific death: name both engines at
             // once (fullscreen already does), no spinner
             // pretending. Server-side death keeps plain text.

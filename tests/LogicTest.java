@@ -1377,6 +1377,57 @@ public final class LogicTest {
                         false, true, 0, "beIN SPORTS 1 8K", "")
                 && !StartLogic.builtInAudioOnlyNoPicture(true,
                         true, true, 0, "Radio", ""));
+        check("video track select: stale index, supported first",
+                StartLogic.builtInVideoTrackToSelect(
+                        new boolean[]{false, true}, 7) == 1
+                && StartLogic.builtInVideoTrackToSelect(
+                        new boolean[]{false, true}, 0) == 1
+                && StartLogic.builtInVideoTrackToSelect(
+                        new boolean[]{true, true}, -1,
+                        new boolean[]{false, true}) == 1
+                && StartLogic.builtInVideoTrackToSelect(
+                        new boolean[]{true, true}, -1,
+                        new boolean[]{false, false}) == 0);
+        check("quality tag is a token, not substring/frequency",
+                StartLogic.hasVideoQualityTag("beIN SPORTS 1 HD")
+                && StartLogic.hasVideoQualityTag("[FHD] Channel")
+                && StartLogic.hasVideoQualityTag("Channel 1080p")
+                && StartLogic.hasVideoQualityTag("Channel HDTV")
+                && StartLogic.hasVideoQualityTag("Channel 4KTV")
+                && !StartLogic.hasVideoQualityTag("Al Mahdi")
+                && !StartLogic.hasVideoQualityTag("720 AM")
+                && !StartLogic.hasVideoQualityTag("1080 AM")
+                && !StartLogic.hasVideoQualityTag("HDMI Channel")
+                && !StartLogic.hasVideoQualityTag("Channel 24K"));
+        check("audio-only suspect: catch-up, radio, audio file",
+                // catch-up HD (liveFamily, kind 0) suspect,
+                // catch-up radio exempt, Arabic radio exempt
+                StartLogic.builtInAudioOnlyNoPicture(true, false,
+                        true, 0, "beIN HD", "", ".ts")
+                && !StartLogic.builtInAudioOnlyNoPicture(true,
+                        false, true, 0, "Quran Radio", "HD", ".ts")
+                && !StartLogic.builtInAudioOnlyNoPicture(true,
+                        false, true, 0,
+                        "\u0627\u0630\u0627\u0639\u0629 HD",
+                        "", ".ts")
+                && !StartLogic.builtInAudioOnlyNoPicture(true,
+                        false, true, 0, "Al Mahdi", "", ".ts")
+                // audio file in movie catalogue: never suspect
+                && !StartLogic.builtInAudioOnlyNoPicture(true,
+                        false, false, 1, "Audiobook", "", ".mp3")
+                && StartLogic.builtInAudioOnlyNoPicture(true,
+                        false, false, 1, "Movie", "", ".mkv")
+                // movie named Radio is still a movie
+                && StartLogic.builtInAudioOnlyNoPicture(true,
+                        false, false, 1, "Radio", "", ".mp4"));
+        check("built-in track summary line, old Android ?",
+                StartLogic.builtInTrackSummaryLine(1, 2,
+                        "video/hevc", 0, 1920, 1080).equals(
+                        "built-in tracks video 1 video/hevc "
+                        + "selected 0 \u00b7 audio 2 "
+                        + "\u00b7 1920x1080")
+                && StartLogic.builtInTrackSummaryLine(0, 1,
+                        "", -2, 0, 0).contains("selected ?"));
         check("only rendered frame (or Quran) proves picture",
                 StartLogic.pictureProven(true, false)
                 && !StartLogic.pictureProven(false, false)

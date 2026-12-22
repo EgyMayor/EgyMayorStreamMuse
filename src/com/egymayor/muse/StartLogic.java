@@ -3994,13 +3994,79 @@ final class StartLogic {
      *  channel, hardware HEVC, dropped 0) and other apps
      *  select the video track and play (Ahmed 2026-12-22).
      *  Already-selected returns -1: re-selecting the playing
-     *  track reconfigures the decoder for nothing. */
+     *  track reconfigures the decoder for nothing. A stale /
+     *  vendor selected index outside the track list, or
+     *  pointing at a non-video track, is NOT a selection.
+     *  Multi-video: first track with a platform decoder
+     *  wins over an undecodable first track; unknown
+     *  support (old Android) keeps the first. */
     static int builtInVideoTrackToSelect(boolean[] isVideo,
             int selectedVideo) {
-        if (isVideo == null || selectedVideo >= 0) return -1;
-        for (int i = 0; i < isVideo.length; i++)
-            if (isVideo[i]) return i;
-        return -1;
+        return builtInVideoTrackToSelect(isVideo, selectedVideo,
+                null);
+    }
+
+    static int builtInVideoTrackToSelect(boolean[] isVideo,
+            int selectedVideo, boolean[] supported) {
+        if (isVideo == null) return -1;
+        if (selectedVideo >= 0 && selectedVideo < isVideo.length
+                && isVideo[selectedVideo]) return -1;
+        int first = -1;
+        for (int i = 0; i < isVideo.length; i++) {
+            if (!isVideo[i]) continue;
+            if (first < 0) first = i;
+            if (supported != null && i < supported.length
+                    && supported[i]) return i;
+        }
+        return first;
+    }
+
+    /** Video quality tag as a token, not a substring:
+     *  cushionForName("Al Mahdi") contains "HD" and a radio
+     *  frequency "720 AM" / "1080 AM" is not a resolution,
+     *  yet substring matching laddered genuine audio-only
+     *  radio to dead (and marked it dead). Tags: HD/FHD/
+     *  UHD/SD/4K/8K as a word (HD1080 / HD+ allowed), or a
+     *  resolution with its p (720p/1080p/2160p...). */
+    static boolean hasVideoQualityTag(String name) {
+        if (name == null) return false;
+        String n = name.toUpperCase(java.util.Locale.US);
+        for (String tag : new String[]{"FHD", "UHD", "HD",
+                "SD", "4K", "8K"}) {
+            int at = 0;
+            while ((at = n.indexOf(tag, at)) >= 0) {
+                boolean beforeOk = at == 0
+                        || !Character.isLetter(n.charAt(at - 1))
+                        && !(Character.isDigit(n.charAt(at - 1))
+                                && (tag.equals("4K")
+                                        || tag.equals("8K")));
+                int after = at + tag.length();
+                // HDTV / 4KTV are quality tags; HDMI / Mahdi
+                // are not (letter suffix other than TV).
+                boolean afterOk = after >= n.length()
+                        || !Character.isLetter(n.charAt(after))
+                        || (n.startsWith("TV", after)
+                                && (after + 2 >= n.length()
+                                        || !Character.isLetter(
+                                                n.charAt(after + 2))));
+                if (beforeOk && afterOk) return true;
+                at++;
+            }
+        }
+        for (String res : new String[]{"2160P", "1440P",
+                "1080P", "720P", "576P", "480P", "360P"})
+            if (n.contains(res)) return true;
+        return false;
+    }
+
+    static boolean audioOnlyExt(String ext) {
+        if (ext == null) return false;
+        String e = ext.toLowerCase(java.util.Locale.US);
+        return e.equals(".mp3") || e.equals(".aac")
+                || e.equals(".ogg") || e.equals(".flac")
+                || e.equals(".wav") || e.equals(".opus")
+                || e.equals(".m4a") || e.equals(".wma")
+                || e.equals(".amr");
     }
 
     /** Built-in prepared with NO video track at all on
@@ -4009,27 +4075,54 @@ final class StartLogic {
      *  instead of exposing it, so hasVideo was false and the
      *  no-picture watchdog exempted exactly this audio-only
      *  channel forever. Movies/series/episodes are always
-     *  video; live only when name/category carries a video
-     *  quality tag (HD/FHD/4K/8K/UHD/1080/2160), so a
-     *  genuine live radio channel (no tag, or named radio)
+     *  video; live (incl. catch-up of a live channel:
+     *  liveFamily, live=false there) only when name/category
+     *  carries a video quality tag, so a genuine radio
+     *  channel (no tag, or named radio, Arabic included)
      *  keeps playing audio and is never laddered to dead.
-     *  Suspect = no-picture: form escape (TS -> HLS, whose
-     *  extractor path differs) inside the same 3 retries,
-     *  fresh Built-in instance per retry, then dead + the
-     *  one-tap Media3 line. Never an auto-switch. */
+     *  An audio file in a movie catalogue (.mp3/.aac/...)
+     *  is audio by definition, never a suspect. Suspect =
+     *  no-picture: form escape (TS -> HLS, whose extractor
+     *  path differs) inside the same 3 retries, fresh
+     *  Built-in instance per retry, then dead + the one-tap
+     *  Media3 line. Never an auto-switch. Cached per item
+     *  by callers: never computed on the watchdog tick. */
     static boolean builtInAudioOnlyNoPicture(boolean builtIn,
-            boolean quran, boolean live, int contentKind,
+            boolean quran, boolean liveFamily, int contentKind,
             String name, String category) {
-        if (!builtIn || quran) return false;
-        if (!live || contentKind > 0) return true;
-        String n = ((name == null ? "" : name) + " "
-                + (category == null ? "" : category))
-                .toUpperCase(java.util.Locale.US);
-        if (n.contains("RADIO") || n.contains("\u0625\u0630\u0627\u0639\u0629")
-                || n.contains("\u0631\u0627\u062f\u064a\u0648"))
+        return builtInAudioOnlyNoPicture(builtIn, quran,
+                liveFamily, contentKind, name, category, "");
+    }
+
+    static boolean builtInAudioOnlyNoPicture(boolean builtIn,
+            boolean quran, boolean liveFamily, int contentKind,
+            String name, String category, String ext) {
+        if (!builtIn || quran || audioOnlyExt(ext)) return false;
+        if (contentKind > 0) return true;
+        if (!liveFamily) return true; // VOD, kind unknown
+        String n = (name == null ? "" : name) + " "
+                + (category == null ? "" : category);
+        String u = n.toUpperCase(java.util.Locale.US);
+        if (u.contains("RADIO") || u.contains("\u0625\u0630\u0627\u0639\u0629")
+                || u.contains("\u0627\u0630\u0627\u0639\u0629")
+                || u.contains("\u0625\u0630\u0627\u0639\u0647")
+                || u.contains("\u0631\u0627\u062f\u064a\u0648"))
             return false;
-        return cushionForName(n) > 0 || n.contains("8K")
-                || n.contains("UHD");
+        return hasVideoQualityTag(n);
+    }
+
+    /** One short trace line for prepared Built-in tracks.
+     *  selected -2 = API < 26, selection unknowable there;
+     *  shown as ?, never as a fake index. No name/URL. */
+    static String builtInTrackSummaryLine(int video, int audio,
+            String mime, int selected, int width, int height) {
+        return "built-in tracks video " + video
+                + (mime == null || mime.isEmpty() ? ""
+                        : " " + mime)
+                + " selected " + (selected == -2 ? "?"
+                        : String.valueOf(selected))
+                + " \u00b7 audio " + audio
+                + " \u00b7 " + width + "x" + height;
     }
 
     /** An attempt is only "good" (learn engine/form/UA, clear dead)

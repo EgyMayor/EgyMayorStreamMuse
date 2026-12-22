@@ -169,6 +169,10 @@ public class PlayerActivity extends Activity {
     private int idx, prevIdx = -1, uaIdx, defaultUaIdx, fmtIdx;
     private boolean live, fill = true, readyOnce, renderedFrame, userPaused, gaveUp;
     private boolean reconnectPending; // counted retry waiting out backoff
+    // Audio-only no-picture suspect for THIS item, cached in
+    // resetOpenState: watchdog tick must not rebuild the
+    // name/category strings every second (radio tick alloc).
+    private boolean audioOnlySuspect;
     private boolean playerCleared; // backoff stop+clear/reset: play() alone cannot resume
     private boolean builtinHealthy; // preparing/playing/buffering, not error/completed/paused
     private boolean mpPrepared; // onPrepared fired: state calls allowed
@@ -1338,6 +1342,16 @@ public class PlayerActivity extends Activity {
         // real height/bitrate refines it in applyQualityCushion.
         cushionTierMs = quran ? 0
                 : StartLogic.cushionForName(names.get(idx));
+        // liveFamily: catch-up (live=false, kind 0, timeshift
+        // URL) is a live channel archive, so a radio catch-up
+        // keeps the radio exemption and an HD catch-up keeps
+        // the suspect; !live alone laddered radio catch-up.
+        audioOnlySuspect = StartLogic.builtInAudioOnlyNoPicture(
+                true, quran, formLive(), contentKind,
+                names.get(idx),
+                cats != null && idx < cats.size()
+                        ? cats.get(idx) : "",
+                StartLogic.addressExt(urls.get(idx)));
         cushionGrown = false;
         pausedAtMs = 0;
         endedIdx = -1;
@@ -2890,7 +2904,7 @@ public class PlayerActivity extends Activity {
             applyAspect();
             matchDisplayMode(false);
             onReadyCommon();
-            selectLearnedBuiltInTracks();
+            selectLearnedBuiltInTracks(true);
             trace(Ui.builtInTrackSummary(p));
             if (!live && pendingSeekMs > 0
                     && (p.getDuration() <= 0
@@ -2964,9 +2978,18 @@ public class PlayerActivity extends Activity {
                 // 3 retries, then dead + one-tap Media3. Never
                 // auto-switch. Guards: a surface teardown /
                 // pause / already-rendered frame is not this.
+                // Radio/audio-file guard: 803 is TRUE for a
+                // genuine audio-only stream (no video track,
+                // no quality tag / radio name / audio ext);
+                // laddering it killed radio to dead + marked
+                // it dead. Only a video track present, or the
+                // audio-only suspect, is no-picture. Seek in
+                // flight and a stale player are not this.
                 if (!quran && !renderedFrame && !userPaused
                         && resumed && surfaceReady && mpPrepared
+                        && p == mp && !seekPending
                         && Learn.ENGINE_BUILTIN.equals(engine)
+                        && (hasVideoTrack() || audioOnlySuspect)
                         && !gaveUp && !reconnectPending) {
                     trace("video not playing (803) · "
                             + Ui.builtInTrackSummary(p));
@@ -2981,6 +3004,12 @@ public class PlayerActivity extends Activity {
                 showAudioLine(line != null && line.length() > 0
                         ? line : StartLogic.audioNeedsMedia3Line(""));
             } else if (what == MediaPlayer.MEDIA_INFO_METADATA_UPDATE) {
+                // Tracks populated late with video unselected:
+                // select it now (known-unselected only, API
+                // 26+; a playing track is never re-selected).
+                if (!renderedFrame && mpPrepared
+                        && Ui.selectBuiltInVideoTrack(p, false))
+                    trace(Ui.builtInTrackSummary(p));
                 checkBuiltInAudio();
                 refreshBuiltInDecoders();
             } else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) {
@@ -3262,7 +3291,16 @@ public class PlayerActivity extends Activity {
     }
 
     private void selectLearnedBuiltInTracks() {
-        Ui.selectBuiltInTracks(mp, curAudioLang, curTextLang);
+        selectLearnedBuiltInTracks(false);
+    }
+
+    /** selectVideo only from onPrepared before start; carry
+     *  adopt of a playing player passes false (old Android
+     *  cannot report the selected track, re-selecting the
+     *  playing video reconfigures its decoder). */
+    private void selectLearnedBuiltInTracks(boolean selectVideo) {
+        Ui.selectBuiltInTracks(mp, curAudioLang, curTextLang,
+                selectVideo);
         refreshBuiltInDecoders();
     }
 
@@ -4369,14 +4407,8 @@ public class PlayerActivity extends Activity {
         // exempted exactly the black channels from reconnect.
         if (!quran && StartLogic.shouldFailNoPicture(readyOnce,
                 renderedFrame, hasVideoTrack()
-                        || StartLogic.builtInAudioOnlyNoPicture(
-                                Learn.ENGINE_BUILTIN.equals(engine),
-                                quran, live, contentKind,
-                                idx >= 0 && idx < names.size()
-                                        ? names.get(idx) : "",
-                                cats != null && idx >= 0
-                                        && idx < cats.size()
-                                        ? cats.get(idx) : ""),
+                        || (Learn.ENGINE_BUILTIN.equals(engine)
+                                && audioOnlySuspect),
                 userPaused, playing,
                 buffering, advancingMs > 0, now - readyAt, live)) {
             if (!quran && Learn.ENGINE_MEDIA3.equals(engine)
