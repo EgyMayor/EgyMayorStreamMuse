@@ -390,6 +390,10 @@ public final class LogicTest {
                 && !StartLogic.shouldReconnect(4, false, false)
                 && !StartLogic.shouldReconnect(0, true, false)
                 && !StartLogic.shouldReconnect(0, false, true));
+        check("automatic retry shows neutral status, no error text",
+                "Loading\u2026".equals(StartLogic.retryStatus(false))
+                && "Reconnecting\u2026".equals(
+                        StartLogic.retryStatus(true)));
         check("http auth/limit waits slot release, 404 form first",
                 StartLogic.httpAuthOrLimit(403)
                 && StartLogic.httpAuthOrLimit(511)
@@ -1696,6 +1700,23 @@ public final class LogicTest {
                 && StartLogic.infoLineCount(
                         "1234567890\n12345", 5) == 3
                 && StartLogic.infoLineCount("", 5) == 0);
+        // Info 2-3 columns, all data (Ahmed 2026-12-26):
+        // wide screen 3 columns, small landscape 2,
+        // portrait 1; balanced breaks keep every line.
+        int[] breaks3 = StartLogic.infoColumnBreaks(
+                new int[]{10, 10, 10, 10, 10, 10}, 3);
+        int[] breaksTall = StartLogic.infoColumnBreaks(
+                new int[]{50, 10, 10, 10, 10, 10}, 2);
+        check("info columns 3/2/1, balanced, none dropped",
+                StartLogic.infoColumnsForWidth(962) == 3
+                && StartLogic.infoColumnsForWidth(640) == 2
+                && StartLogic.infoColumnsForWidth(400) == 1
+                && breaks3.length == 3 && breaks3[0] == 0
+                && breaks3[1] == 2 && breaks3[2] == 4
+                && breaksTall.length == 2
+                && breaksTall[1] == 1
+                && StartLogic.infoColumnBreaks(
+                        new int[]{10}, 3).length == 1);
         check("headroom format + unknown",
                 StartLogic.formatHeadroom(20000000, 8000000).equals("2.5x")
                 && StartLogic.formatHeadroom(0, 8000000).equals("\u2014")

@@ -3162,20 +3162,14 @@ public class MainActivity extends Activity {
         }
         previewRetries++;
         Item it = previewItem;
+        // Neutral status while the automatic preview retry
+        // runs: retry count/cause read as a final error on
+        // channels that then played. Cause stays in the
+        // error log; dead line shows only after 3 retries.
         if (previewTitle != null) previewTitle.setText(
-                it.name + "  \u00b7  preview retry "
-                + previewRetries + "/" + StartLogic.MAX_RECONNECTS
-                + (tunnelingFallback
-                    ? " (without tunneling/passthrough)"
-                    : decoderFallback
-                    ? " (software video decoder)"
-                    : audioFallback
-                        ? " (other audio decoder)"
-                        : uaRotation
-                        ? " (another name)"
-                        : previewHttpCode > 0
-                        ? " (HTTP " + previewHttpCode + ")" : "")
-                + "\u2026");
+                it.name + "  \u00b7  "
+                + StartLogic.retryStatus(previewReady)
+                        .toLowerCase(java.util.Locale.US));
         // Release the old connection during backoff, like
         // fullscreen: retrying beside a slot the server still
         // holds (1-connection account) is refused again.

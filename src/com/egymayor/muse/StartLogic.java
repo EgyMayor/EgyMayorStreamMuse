@@ -852,6 +852,50 @@ final class StartLogic {
         return n;
     }
 
+    /** Info columns for the screen width (Ahmed
+     *  2026-12-26: 2-3 columns, all data, clipped
+     *  before): wide TV/phone landscape gets 3, small
+     *  landscape 2, portrait 1. */
+    static int infoColumnsForWidth(float widthDp) {
+        return widthDp >= 700 ? 3 : widthDp >= 480 ? 2 : 1;
+    }
+
+    /** Start index of each Info column when lines with
+     *  the given measured heights are split into cols
+     *  balanced columns, reading order down each column
+     *  then across. Every line lands in exactly one
+     *  column: nothing is dropped to make it fit. */
+    static int[] infoColumnBreaks(int[] lineHeights, int cols) {
+        int n = lineHeights == null ? 0 : lineHeights.length;
+        int c = Math.max(1, Math.min(cols, Math.max(1, n)));
+        int[] starts = new int[c];
+        if (n == 0) return starts;
+        long total = 0;
+        for (int h : lineHeights) total += Math.max(1, h);
+        int idx = 0;
+        long done = 0;
+        for (int col = 1; col < c; col++) {
+            long target = total * col / c;
+            // Advance while this line still ends at or
+            // before the target, keeping at least one
+            // line for every later column.
+            while (idx < n - (c - col)
+                    && done + Math.max(1, lineHeights[idx])
+                            <= target) {
+                done += Math.max(1, lineHeights[idx]);
+                idx++;
+            }
+            if (idx == starts[col - 1]) idx++;
+            starts[col] = idx;
+            // Recompute done up to the break (the forced
+            // step above may have skipped its height).
+            done = 0;
+            for (int i = 0; i < idx; i++)
+                done += Math.max(1, lineHeights[i]);
+        }
+        return starts;
+    }
+
     // AudioTrack init hold: Media3 retries a rejected
     // AudioTrack for only 200ms, then throws. On Ahmed's
     // Allwinner box a plain stereo PCM16 track (44100,12,2)
@@ -1011,6 +1055,15 @@ final class StartLogic {
         int i = attempt < 1 ? 0 : Math.min(attempt - 1, steps.length - 1);
         long jitter = Math.abs(jitterSeed % 250);
         return steps[i] + jitter;
+    }
+
+    /** Status shown while an automatic retry is still in
+     *  progress. The failure cause stays in Info/Error log;
+     *  on screen it read as a final error on channels that
+     *  then played (Ahmed 2026-12-26). Error text is shown
+     *  only when the retry budget is spent (dead). */
+    static String retryStatus(boolean readyOnce) {
+        return readyOnce ? "Reconnecting\u2026" : "Loading\u2026";
     }
 
     static boolean shouldReconnect(int reconnects, boolean userPaused,

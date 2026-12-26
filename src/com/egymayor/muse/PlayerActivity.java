@@ -2084,10 +2084,10 @@ public class PlayerActivity extends Activity {
         return sb.toString();
     }
 
-    /** Info trace: summary (whole watch) + latest events
-     *  only, so the box fits one screen with no scroll
-     *  (Ahmed 2026-12-21). The full ring stays in the
-     *  Error log; the header says when it is cut. */
+    /** Info trace: summary (whole watch) + events. The
+     *  measured 2-3 column fit asks for the whole ring
+     *  first (Ahmed 2026-12-26: all data); fewer only
+     *  when all cannot fit, header says when cut. */
     private String infoTraceText(int maxEvents) {
         StringBuilder sb = new StringBuilder(traceSummaryText());
         int total = traceEvents.size();
@@ -3035,7 +3035,7 @@ public class PlayerActivity extends Activity {
                         && !gaveUp && !reconnectPending) {
                     trace("video not playing (803) · "
                             + Ui.builtInTrackSummary(p));
-                    msg.setText("No picture — reconnecting same player…");
+                    msg.setText(StartLogic.retryStatus(readyOnce));
                     ladder("no picture (video not playing)",
                             KIND_NOPICTURE);
                 }
@@ -3142,8 +3142,7 @@ public class PlayerActivity extends Activity {
                                 + " (Quran)");
                 if (!claimRetry("Quran player error")) return true;
                 engine = Learn.ENGINE_MEDIA3;
-                msg.setText("Quran plays on Media3 — retry "
-                        + reconnects + "/" + StartLogic.MAX_RECONNECTS + "…");
+                msg.setText(StartLogic.retryStatus(readyOnce));
                 scheduleRetryStart(true); // counted: backoff too
             } else {
                 // Error before ready on a form worth escaping
@@ -3696,21 +3695,12 @@ public class PlayerActivity extends Activity {
                     // device-wide, not per item.
                     if (tunnelingSuspect)
                         Learn.rememberTunnelingBroken(store);
-                    msg.setText("Audio track failed — retry "
-                            + reconnects + "/"
-                            + StartLogic.MAX_RECONNECTS
-                            + " without tunneling/passthrough…");
+                    msg.setText(StartLogic.retryStatus(readyOnce));
                 } else if (step == StartLogic.AUDIO_RESCUE_FLIP) {
                     silentFlipDone = true;
                     swAudio = !swAudio;
                     passthroughOff = true;
-                    msg.setText("Audio decoder failed — retry "
-                            + reconnects + "/"
-                            + StartLogic.MAX_RECONNECTS
-                            + ", trying the "
-                            + (swAudio ? "software (FFmpeg)"
-                                    : "hardware")
-                            + " audio decoder…");
+                    msg.setText(StartLogic.retryStatus(readyOnce));
                 } else if (step
                         == StartLogic.AUDIO_RESCUE_SAFE) {
                     safePlayerDone = true;
@@ -3720,10 +3710,7 @@ public class PlayerActivity extends Activity {
                     passthroughOff = true;
                     swAudio = false;
                     runtimeSpeedReset = speed != 1f;
-                    msg.setText("Audio track failed — retry "
-                            + reconnects + "/"
-                            + StartLogic.MAX_RECONNECTS
-                            + ", trying the plain player…");
+                    msg.setText(StartLogic.retryStatus(readyOnce));
                 } else {
                     // Last audio step, budget permitting:
                     // full player again, stereo track only,
@@ -3739,10 +3726,7 @@ public class PlayerActivity extends Activity {
                     tunnelingOff = true;
                     passthroughOff = true;
                     swAudio = true;
-                    msg.setText("Audio track failed — retry "
-                            + reconnects + "/"
-                            + StartLogic.MAX_RECONNECTS
-                            + ", trying stereo audio…");
+                    msg.setText(StartLogic.retryStatus(readyOnce));
                 }
                 scheduleRetryStart(true);
                 return;
@@ -3771,9 +3755,7 @@ public class PlayerActivity extends Activity {
             if (!claimRetry(cleanWhy)) return;
             tunnelingOff = true;
             if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
-            msg.setText("Tunneling failed — retry " + reconnects
-                    + "/" + StartLogic.MAX_RECONNECTS
-                    + " without tunneling…");
+            msg.setText(StartLogic.retryStatus(readyOnce));
             scheduleRetryStart(true);
             return;
         }
@@ -3791,9 +3773,7 @@ public class PlayerActivity extends Activity {
             videoSwFallback = true;
             Learn.rememberVideoSw(store, keys.get(idx));
             if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
-            msg.setText("Hardware video decoder failed — retry "
-                    + reconnects + "/" + StartLogic.MAX_RECONNECTS
-                    + ", trying software video decoder…");
+            msg.setText(StartLogic.retryStatus(readyOnce));
             scheduleRetryStart(true);
             return;
         }
@@ -3805,7 +3785,7 @@ public class PlayerActivity extends Activity {
             noRangeDone = true;
             Learn.rememberNoRange(store, host);
             if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
-            msg.setText("Server does not support seeking (no Range) — retry " + reconnects + "/" + StartLogic.MAX_RECONNECTS + " in safe mode…");
+            msg.setText(StartLogic.retryStatus(readyOnce));
             scheduleRetryStart(kind != KIND_SILENT);
             return;
         }
@@ -3824,17 +3804,14 @@ public class PlayerActivity extends Activity {
                 // by applyTrackPrefs): isolates speed/tunneling
                 // without losing FFmpeg, buffer or resume place.
                 runtimeSpeedReset = true;
-                msg.setText("Player internal error — trying again "
-                        + "at 1.00x…");
+                msg.setText(StartLogic.retryStatus(readyOnce));
                 scheduleRetryStart(kind != KIND_SILENT);
             } else if (step == StartLogic.RUNTIME_FLIP_DECODER) {
                 if (!claimRetry(cleanWhy)) return;
                 runtimeFlipDone = true;
                 silentFlipDone = true;
                 swAudio = !swAudio;
-                msg.setText("Player internal error — trying the "
-                        + (swAudio ? "software (FFmpeg)" : "hardware")
-                        + " audio decoder…");
+                msg.setText(StartLogic.retryStatus(readyOnce));
                 scheduleRetryStart(kind != KIND_SILENT);
             } else if (step == StartLogic.RUNTIME_SAFE_PLAYER) {
                 if (!claimRetry(cleanWhy)) return;
@@ -3844,14 +3821,12 @@ public class PlayerActivity extends Activity {
                 // Plain player may pass AC3/DTS through encoded;
                 // stored speed != 1 there runtime-checks again.
                 runtimeSpeedReset = speed != 1f;
-                msg.setText("Player internal error — trying the "
-                        + "plain player…");
+                msg.setText(StartLogic.retryStatus(readyOnce));
                 scheduleRetryStart(kind != KIND_SILENT);
             } else if (step == StartLogic.RUNTIME_ALT_URL) {
                 if (!claimRetry(cleanWhy)) return;
                 altUrlDone = true;
-                msg.setText("Player internal error — trying the "
-                        + "other audio quality link…");
+                msg.setText(StartLogic.retryStatus(readyOnce));
                 scheduleRetryStart(kind != KIND_SILENT);
             } else {
                 // Recovery steps done: spend any remaining retry
@@ -3878,9 +3853,7 @@ public class PlayerActivity extends Activity {
                 swAudio = true; // FFmpeg
                 if (!live && pendingSeekMs == 0)
                     pendingSeekMs = curPosMs();
-                msg.setText("No sound \u2014 retry " + reconnects
-                        + "/" + StartLogic.MAX_RECONNECTS
-                        + ", trying stereo audio (FFmpeg)\u2026");
+                msg.setText(StartLogic.retryStatus(readyOnce));
                 scheduleRetryStart(true);
                 return;
             }
@@ -3898,10 +3871,7 @@ public class PlayerActivity extends Activity {
                 } else swAudio = !swAudio;
                 if (!live && pendingSeekMs == 0)
                     pendingSeekMs = curPosMs(); // keep queued seek
-                msg.setText("No sound — retry " + reconnects + "/"
-                        + StartLogic.MAX_RECONNECTS + ", trying the "
-                        + (swAudio ? "software (FFmpeg)" : "hardware")
-                        + " audio decoder…");
+                msg.setText(StartLogic.retryStatus(readyOnce));
                 scheduleRetryStart(kind != KIND_SILENT);
                 return;
             }
@@ -3927,16 +3897,12 @@ public class PlayerActivity extends Activity {
                 if (!claimRetry(cleanWhy)) return;
                 if (!live && pendingSeekMs == 0)
                     pendingSeekMs = curPosMs();
-                msg.setText("No picture — retry " + reconnects
-                        + "/" + StartLogic.MAX_RECONNECTS
-                        + ": trying " + formLabel() + "…");
+                msg.setText(StartLogic.retryStatus(readyOnce));
                 scheduleRetryStart(true);
                 return;
             }
             // Same player reconnect; never auto-switch engine.
-            msg.setText("No picture on " + engine
-                    + " — reconnecting. Switch player in the "
-                    + "Player menu if it stays black.");
+            msg.setText(StartLogic.retryStatus(readyOnce));
             reconnect("no picture");
             return;
         }
@@ -3974,8 +3940,7 @@ public class PlayerActivity extends Activity {
             if (!claimRetry(cleanWhy)) return;
             if (!live && pendingSeekMs == 0)
                 pendingSeekMs = curPosMs();
-            msg.setText("Retry " + reconnects + "/" + StartLogic.MAX_RECONNECTS
-                    + ": trying " + formLabel() + " (" + shortWhy(cleanWhy) + ")…");
+            msg.setText(StartLogic.retryStatus(readyOnce));
             scheduleRetryStart(kind != KIND_SILENT);
             return;
         }
@@ -4094,9 +4059,7 @@ public class PlayerActivity extends Activity {
         if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
         // No UA string in the message: "trying another
         // player name VLC..." read as switching player.
-        msg.setText("Retry " + reconnects + "/" + StartLogic.MAX_RECONNECTS
-                + ": trying another name"
-                + " (" + shortWhy(cleanWhy) + ")…");
+        msg.setText(StartLogic.retryStatus(readyOnce));
         scheduleRetryStart(true);
         return true;
     }
@@ -4158,11 +4121,7 @@ public class PlayerActivity extends Activity {
         // Quran surah resume at the same position, same item.
         pendingSeekMs = StartLogic.reconnectResumeMs(live, curPosMs(),
                 pendingSeekMs);
-        long delay = StartLogic.retryDelayMs(lastHttpCode,
-                reconnects, System.nanoTime());
-        msg.setText("Reconnecting… attempt " + reconnects + "/"
-                + StartLogic.MAX_RECONNECTS + " in "
-                + Math.max(1, delay / 1000) + "s (" + shortWhy(why) + ")");
+        msg.setText(StartLogic.retryStatus(readyOnce));
         showBar();
         scheduleRetryStart(true);
     }
@@ -4538,7 +4497,7 @@ public class PlayerActivity extends Activity {
             if (!quran && Learn.ENGINE_MEDIA3.equals(engine)
                     && StartLogic.hardwareDecoderName(videoDecoder))
                 videoDecoderSuspect = true;
-            msg.setText("Black screen — reconnecting same player…");
+            msg.setText(StartLogic.retryStatus(readyOnce));
             ladder("no picture", KIND_NOPICTURE);
             return;
         }
@@ -7069,9 +7028,9 @@ public class PlayerActivity extends Activity {
 
     /**
      * Stream info (top-bar Info button + MENU \u2192 Info):
-     * long lines divided into short lines, two columns
-     * (stream facts | buffer trace), NO scroll -- the
-     * whole box fits one screen (Ahmed 2026-12-21).
+     * long lines divided into short lines, 2-3 measured
+     * columns with all data, NO scroll -- the whole box
+     * fits one screen (Ahmed 2026-12-21, 2026-12-26).
      * No media/category name. Format near the top.
      * Server/account name and host only -- never the full
      * URL, username or password.
@@ -7323,90 +7282,84 @@ public class PlayerActivity extends Activity {
             // error full -- shortWhy cut it at 90 chars).
             sb.append("\nLast error: ")
                     .append(StartLogic.infoErrorText(lastErrorHint));
-        // No scroll (Ahmed 2026-12-21): long lines divided
-        // into short lines, stream facts left and buffer
-        // trace right, text size + latest-event count
-        // chosen to fit the screen height. Whole-watch
-        // trace summary always shows; the full event ring
-        // stays in the Error log. Narrow screens stack the
-        // two blocks and shrink further instead of
-        // scrolling.
+        // No scroll, ALL data, 2-3 columns (Ahmed
+        // 2026-12-21 divided lines; 2026-12-26: still
+        // clipped, not all info, use 2-3 columns). The
+        // old fit ESTIMATED character width and line
+        // height, so on his box the real text was taller
+        // and wider than the estimate and the box clipped
+        // right and bottom, and only the latest 12-18
+        // trace events ever showed. Now every candidate
+        // is MEASURED with the real paint at the real
+        // column width, facts + trace summary + events
+        // are split into balanced columns (reading down,
+        // then across), and the search prefers ALL trace
+        // events (the whole 40-event ring) before a
+        // bigger text size. Only when all events cannot
+        // fit even small does it show fewer, and the
+        // header then says so. Window is 94%, not 96%,
+        // with width/height reserves for the dialog's own
+        // padding and TV overscan, so nothing sits on the
+        // screen edge.
         float widthDp = dm.widthPixels / dm.density;
-        float heightDp = dm.heightPixels / dm.density;
-        float fontScale = dm.density > 0
-                ? dm.scaledDensity / dm.density : 1f;
-        // Two columns from 480dp wide (small landscape):
-        // stacking there overflowed the box with a long
-        // last error and clipped instead of fitting.
-        boolean twoCol = widthDp >= 480;
-        float colW = twoCol ? (widthDp * 0.96f - 48) / 2
-                : widthDp * 0.96f - 32;
-        float availH = heightDp * 0.96f - 112;
-        int maxChars = twoCol ? 56 : 64;
-        String mainText = StartLogic.divideInfoLines(
-                sb.toString(), maxChars);
+        int maxCols = StartLogic.infoColumnsForWidth(widthDp);
+        int[] colOptions = maxCols == 3 ? new int[]{3, 2}
+                : new int[]{maxCols};
         float[] sizes = {11f, 10.5f, 10f, 9.5f, 9f, 8.5f,
-                8f, 7.5f, 7f};
-        // Down to summary-only: a long last error on a
-        // small/portrait screen must shrink the trace,
-        // never clip the box (full ring in Error log).
-        int[] eventCounts = {18, 16, 14, 12, 10, 8, 6, 3, 1, 0};
-        float chosenSize = 7f;
-        String traceDivided = StartLogic.divideInfoLines(
-                infoTraceText(0), maxChars);
-        boolean fitted = false;
-        for (int pass = 0; pass < 3 && !fitted; pass++) {
+                8f, 7.5f, 7f, 6.5f};
+        int totalEvents = traceEvents.size();
+        int[] eventOptions = {totalEvents, 40, 32, 24, 18,
+                12, 8, 6, 3, 1, 0};
+        // Preference passes: {minEvents, minSize x10}.
+        // All events first, then readable size.
+        int[][] passes = {{40, 80}, {40, 70}, {24, 85},
+                {12, 95}, {12, 80}, {6, 70}, {0, 65}};
+        float chosenSize = 6.5f;
+        int chosenCols = colOptions[0];
+        String[] chosenColumns = null;
+        for (int[] pass : passes) {
+            if (chosenColumns != null) break;
+            int minEvents = Math.min(pass[0], totalEvents);
             for (float size : sizes) {
-                if (pass == 0 && size < 9f) continue;
-                if (pass == 1 && size < 8f) continue;
-                int cpl = Math.max(24, (int) (colW
-                        / (size * fontScale * 0.52f)));
-                int mainLines = StartLogic.infoLineCount(
-                        mainText, cpl);
-                for (int events : eventCounts) {
-                    if (pass == 0 && events < 12) continue;
-                    if (pass == 1 && events < 8) continue;
-                    String td = StartLogic.divideInfoLines(
-                            infoTraceText(events), maxChars);
-                    int traceLines = StartLogic.infoLineCount(
-                            td, cpl);
-                    int lines = twoCol
-                            ? Math.max(mainLines, traceLines)
-                            : mainLines + traceLines + 1;
-                    if (lines * size * fontScale * 1.12f
-                            <= availH) {
-                        chosenSize = size;
-                        traceDivided = td;
-                        fitted = true;
-                        break;
+                if (chosenColumns != null) break;
+                if (size * 10 < pass[1]) continue;
+                for (int cols : colOptions) {
+                    if (chosenColumns != null) break;
+                    for (int events : eventOptions) {
+                        int show = Math.min(events, totalEvents);
+                        if (show < minEvents) continue;
+                        String[] columns = measureInfoColumns(
+                                sb.toString(), show, cols, size, dm);
+                        if (columns != null) {
+                            chosenSize = size;
+                            chosenCols = cols;
+                            chosenColumns = columns;
+                            break;
+                        }
                     }
                 }
-                if (fitted) break;
             }
         }
+        if (chosenColumns == null) {
+            // Nothing measured as fitting (tiny screen,
+            // huge font scale, very long last error):
+            // smallest text, summary only, still measured
+            // columns instead of one clipped block.
+            chosenColumns = buildInfoColumns(sb.toString(), 0,
+                    chosenCols, chosenSize, dm);
+        }
         LinearLayout root = new LinearLayout(this);
-        root.setOrientation(twoCol
-                ? LinearLayout.HORIZONTAL
-                : LinearLayout.VERTICAL);
-        root.setPadding(Ui.dp(this, 16), Ui.dp(this, 8),
-                Ui.dp(this, 16), Ui.dp(this, 8));
-        TextView mainTv = infoColumn(mainText, chosenSize);
-        TextView traceTv = infoColumn(traceDivided, chosenSize);
-        if (twoCol) {
-            mainTv.setPadding(0, 0, Ui.dp(this, 12), 0);
-            traceTv.setPadding(Ui.dp(this, 12), 0, 0, 0);
-            root.addView(mainTv, new LinearLayout.LayoutParams(
+        root.setOrientation(LinearLayout.HORIZONTAL);
+        root.setPadding(Ui.dp(this, 12), Ui.dp(this, 6),
+                Ui.dp(this, 12), Ui.dp(this, 6));
+        for (int i = 0; i < chosenColumns.length; i++) {
+            TextView tv = infoColumn(chosenColumns[i],
+                    chosenSize);
+            tv.setPadding(i == 0 ? 0 : Ui.dp(this, 6), 0,
+                    i == chosenColumns.length - 1
+                            ? 0 : Ui.dp(this, 6), 0);
+            root.addView(tv, new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            root.addView(traceTv, new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        } else {
-            traceTv.setPadding(0, Ui.dp(this, 8), 0, 0);
-            root.addView(mainTv, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT));
-            root.addView(traceTv, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT));
         }
         AlertDialog dialog = Ui.dialog(this)
                 .setTitle("Stream info").setView(root)
@@ -7414,9 +7367,88 @@ public class PlayerActivity extends Activity {
         try {
             if (dialog.getWindow() != null)
                 dialog.getWindow().setLayout(
-                        (int) (dm.widthPixels * 0.96f),
-                        (int) (dm.heightPixels * 0.96f));
+                        (int) (dm.widthPixels * 0.94f),
+                        (int) (dm.heightPixels * 0.94f));
         } catch (Exception ignored) { }
+    }
+
+    /** Measured Info columns for one candidate, or null
+     *  when the tallest column exceeds the height left
+     *  inside the 94% dialog after title, OK button,
+     *  padding and an overscan reserve. */
+    private String[] measureInfoColumns(String mainRaw,
+            int events, int cols, float sizeSp,
+            android.util.DisplayMetrics dm) {
+        String[] columns = buildInfoColumns(mainRaw, events,
+                cols, sizeSp, dm);
+        int colWpx = infoColumnWidthPx(cols, dm);
+        int availHpx = (int) (dm.heightPixels * 0.94f)
+                - Ui.dp(this, 118);
+        android.text.TextPaint paint =
+                new android.text.TextPaint();
+        paint.setTextSize(sizeSp * dm.scaledDensity);
+        for (String column : columns) {
+            int h = new android.text.StaticLayout(column,
+                    paint, colWpx,
+                    android.text.Layout.Alignment.ALIGN_NORMAL,
+                    0.92f, 0f, false).getHeight();
+            if (h > availHpx) return null;
+        }
+        return columns;
+    }
+
+    private int infoColumnWidthPx(int cols,
+            android.util.DisplayMetrics dm) {
+        // 94% window - root padding - column gaps - a
+        // reserve for the dialog frame/overscan that used
+        // to eat the right edge on Ahmed's TV.
+        int usable = (int) (dm.widthPixels * 0.94f)
+                - Ui.dp(this, 24 + 12 * (cols - 1) + 16);
+        return Math.max(Ui.dp(this, 80), usable / cols);
+    }
+
+    /** Facts + trace divided, then split into balanced
+     *  columns by MEASURED line height at this size and
+     *  column width, so no column is the tall one that
+     *  clips while the others end half empty. */
+    private String[] buildInfoColumns(String mainRaw,
+            int events, int cols, float sizeSp,
+            android.util.DisplayMetrics dm) {
+        int colWpx = infoColumnWidthPx(cols, dm);
+        float fontScale = dm.density > 0
+                ? dm.scaledDensity / dm.density : 1f;
+        float colWdp = colWpx / dm.density;
+        int maxChars = Math.max(32, Math.min(72, (int) (colWdp
+                / (sizeSp * fontScale * 0.50f))));
+        String text = StartLogic.divideInfoLines(mainRaw,
+                maxChars) + "\n" + StartLogic.divideInfoLines(
+                infoTraceText(events), maxChars);
+        String[] lines = text.split("\n", -1);
+        android.text.TextPaint paint =
+                new android.text.TextPaint();
+        paint.setTextSize(sizeSp * dm.scaledDensity);
+        int[] heights = new int[lines.length];
+        for (int i = 0; i < lines.length; i++)
+            heights[i] = new android.text.StaticLayout(
+                    lines[i].length() == 0 ? " " : lines[i],
+                    paint, colWpx,
+                    android.text.Layout.Alignment.ALIGN_NORMAL,
+                    0.92f, 0f, false).getHeight();
+        int[] starts = StartLogic.infoColumnBreaks(heights,
+                cols);
+        String[] columns = new String[starts.length];
+        for (int c = 0; c < starts.length; c++) {
+            int from = starts[c];
+            int to = c + 1 < starts.length
+                    ? starts[c + 1] : lines.length;
+            StringBuilder col = new StringBuilder();
+            for (int i = from; i < to; i++) {
+                if (col.length() > 0) col.append("\n");
+                col.append(lines[i]);
+            }
+            columns[c] = col.toString();
+        }
+        return columns;
     }
 
     private TextView infoColumn(String text, float sizeSp) {
@@ -7942,7 +7974,7 @@ public class PlayerActivity extends Activity {
                             }
                             gaveUp = false;
                             armRestartPos();
-                            msg.setText("Network back — reconnecting…");
+                            msg.setText(StartLogic.retryStatus(readyOnce));
                             startEngine();
                         }
                     });
