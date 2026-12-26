@@ -1466,6 +1466,24 @@ final class StartLogic {
         return v < 1200 ? 1200 : v > 2500 ? 2500 : v;
     }
 
+    /** Smooth over fast resume (Ahmed: smooth play
+     *  priority). Resuming on 1.2-2.5s after every
+     *  rebuffer drains straight back into buffering when
+     *  throughput is near bitrate: 10 short waits instead
+     *  of one longer wait. Each repeat rebuffer this open
+     *  raises the resume threshold 1s, capped at half the
+     *  cushion / 6s, so playback restarts with a real
+     *  bank behind it and stays smooth. First rebuffer
+     *  and startup/zap thresholds unchanged; seek resume
+     *  still bypasses this (seekResume). */
+    static int rebufferResumeMs(int cushionMs, int rebuffers) {
+        int base = rebufferMs(cushionMs);
+        if (rebuffers <= 1) return base;
+        int cap = Math.min(clampManualBufferMs(cushionMs) / 2,
+                6000);
+        return Math.min(cap, base + (rebuffers - 1) * 1000);
+    }
+
     /**
      * LoadControl durations {minBufferMs, maxBufferMs,
      * bufferForPlaybackMs, bufferForPlaybackAfterRebufferMs} for a
@@ -3807,6 +3825,41 @@ final class StartLogic {
     static boolean cataloguePaused(long nowMs,
             long yieldUntilMs) {
         return yieldUntilMs > 0 && nowMs < yieldUntilMs;
+    }
+
+    /** Whole-watch pause (photo 2026-12-26 evening: Built-in
+     *  Live 1080p, picture 1.2s but rebuffers 10 totalling
+     *  49.0s in 1:50, cushion 30.0s, network ~6.5 Mb/s).
+     *  The start yield ended 3s after first frame, then a
+     *  catalogue stage already downloading resumed beside
+     *  fullscreen for the whole watch: the stage gate was
+     *  checked only BEFORE the stage. In-progress catalogue
+     *  reads now also pause while fullscreen plays, not
+     *  only while it starts. Preview keeps the start yield
+     *  only, so lists still update while browsing. */
+    static boolean cataloguePaused(long nowMs,
+            long yieldUntilMs, boolean fullscreenActive) {
+        return fullscreenActive
+                || cataloguePaused(nowMs, yieldUntilMs);
+    }
+
+    /** Built-in buffer is platform-owned: the 30.0s cushion
+     *  in Info is learned for Media3, Built-in cannot bank
+     *  it, so growing it on every rebuffer changed nothing
+     *  on the Live default and the channel rebuffered 10
+     *  times. Repeated rebuffers offer the one-tap Media3
+     *  line (real cushion, same item, his tap, never an
+     *  auto-switch, no needs-engine mark: buffering can be
+     *  network, not codec). One or two short hiccups: no
+     *  line. Old Android has no Media3 to offer. */
+    static boolean builtInRebufferSwitchLine(int rebuffers,
+            long rebufferTotalMs, boolean builtin,
+            boolean media3Supported, boolean quran,
+            boolean gaveUp) {
+        if (!builtin || !media3Supported || quran || gaveUp)
+            return false;
+        return rebuffers >= 3
+                || (rebuffers >= 2 && rebufferTotalMs >= 10_000);
     }
 
     /** Preview stall after first frame: position frozen this

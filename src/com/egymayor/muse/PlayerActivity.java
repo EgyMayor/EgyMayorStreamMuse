@@ -232,6 +232,7 @@ public class PlayerActivity extends Activity {
     private boolean inRebuffer;
     private int rebufferCount;
     private long rebufferTotalMs, peakBufferedAheadMs;
+    private boolean rebufferSwitchShown; // one-tap line up
     // Buffer trace (Ahmed 2026-12-21: buffers after a
     // while): event ring + aggregates since open, shown
     // in Stream info. Snapshot numbers alone could not
@@ -1373,6 +1374,7 @@ public class PlayerActivity extends Activity {
         lastAdaptAt = 0; rebufferSinceMs = 0; inRebuffer = false;
         rebufferCount = 0;
         rebufferTotalMs = 0; peakBufferedAheadMs = 0;
+        rebufferSwitchShown = false;
         traceEvents.clear();
         traceOpenAtMs = System.currentTimeMillis();
         traceLastRebufferAtMs = -1;
@@ -1623,6 +1625,7 @@ public class PlayerActivity extends Activity {
         mpPrepared = false; // new attempt: preparing again
         ladderSnapValid = false;
         hideAudioLine(); // stale line never survives an attempt
+        rebufferSwitchShown = false; // re-offer if it recurs
         if (quran && StartLogic.media3Supported(
                 android.os.Build.VERSION.SDK_INT))
             engine = Learn.ENGINE_MEDIA3; // never Built-in (modern)
@@ -1849,13 +1852,20 @@ public class PlayerActivity extends Activity {
                     + (manual > 0 ? " (manual)" : " (auto)"));
             traceLastCushionMs = cushionMs;
         }
-        if (loadControl != null)
-            loadControl.update(
-                    StartLogic.adaptiveDurationsMs(cushionMs, live,
-                            quran, manual > 0),
+        if (loadControl != null) {
+            int[] durations = StartLogic.adaptiveDurationsMs(
+                    cushionMs, live, quran, manual > 0);
+            // Smooth over fast resume: repeat rebuffers
+            // raise the resume threshold in place.
+            if (!quran)
+                durations[3] = Math.max(durations[3],
+                        StartLogic.rebufferResumeMs(cushionMs,
+                                rebufferCount));
+            loadControl.update(durations,
                     StartLogic.targetBufferBytesFor(cushionMs,
                             streamBitrateBps(), live, quran,
                             manual > 0));
+        }
         if (remember && keys != null && idx >= 0 && idx < keys.size())
             Learn.rememberCushionMs(store, keys.get(idx), acctKey, cushionMs);
         updateTopButtons();
@@ -3078,6 +3088,34 @@ public class PlayerActivity extends Activity {
                         cushionGrown = true;
                     }
                     applyCushion(true);
+                    // Growing the cushion does nothing on
+                    // Built-in (platform buffer, photo:
+                    // 30.0s cushion, rebuffers 10 / 49.0s).
+                    // Repeated rebuffers: one-tap Media3
+                    // line with the real cushion. His tap,
+                    // never auto-switch, no row mark.
+                    if (!rebufferSwitchShown
+                            && StartLogic
+                                .builtInRebufferSwitchLine(
+                                    rebufferCount,
+                                    rebufferTotalNowMs(),
+                                    Learn.ENGINE_BUILTIN
+                                        .equals(engine),
+                                    StartLogic.media3Supported(
+                                        android.os.Build
+                                            .VERSION.SDK_INT),
+                                    quran, gaveUp)) {
+                        rebufferSwitchShown = true;
+                        trace("rebuffer switch line offered");
+                        showSwitchLine(
+                            "Built-in keeps buffering \u2014 "
+                            + "its buffer cannot be enlarged. "
+                            + "Switch to Media3 (buffer "
+                            + StartLogic
+                                .formatSeconds(cushionMs)
+                            + ")?",
+                            Learn.ENGINE_MEDIA3, false);
+                    }
                 }
                 mpBuffering = true;
                 if (readyOnce) msg.setText("Buffering…");
@@ -3281,6 +3319,9 @@ public class PlayerActivity extends Activity {
         if (line == null) { // no audio track: Media3 cannot help
             hideAudioLine();
             msg.setText("This stream carries no audio track.");
+        } else if (line.length() == 0 && rebufferSwitchShown) {
+            // Audio fine: keep the rebuffer switch line up,
+            // a metadata update must not hide it.
         } else showAudioLine(line);
     }
 

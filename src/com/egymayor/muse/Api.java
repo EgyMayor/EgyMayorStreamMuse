@@ -42,9 +42,11 @@ final class Api {
     private String status = "", expiry = "", connections = "", formats = "";
     // Catalogue downloads only (loadStage/loadM3uInto):
     // reads pause while a stream starts (Learn yield
-    // deadline). Episodes/speed-test Api instances never
-    // set this: the user asked for those now.
-    private boolean yieldToStreamStart;
+    // deadline) and for the whole fullscreen watch
+    // (in-progress stage resuming beside fullscreen was
+    // a rebuffer cause). Episodes/speed-test Api
+    // instances never set this: user asked for those now.
+    private boolean yieldToPlayback;
 
     Api(Account acct) { this.acct = acct; }
 
@@ -184,7 +186,7 @@ final class Api {
      * the caller rolls back to the previous catalogue, as before.
      */
     void loadStage(int kind, Sink sink) throws Exception {
-        yieldToStreamStart = true;
+        yieldToPlayback = true;
         CountingSink catSink = new CountingSink(sink);
         CountingSink streamSink = new CountingSink(sink);
         Exception catFailure = null, streamFailure = null;
@@ -213,9 +215,8 @@ final class Api {
                 // Overall deadline: per-read timeouts alone let a
                 // trickle server (1 byte inside the timeout) hang
                 // the refresh — and the account claim — forever.
-                cats.get(240, java.util.concurrent.TimeUnit.SECONDS);
-                if (authF != null)
-                    authF.get(60, java.util.concurrent.TimeUnit.SECONDS);
+                awaitStage(cats, 240);
+                if (authF != null) awaitStage(authF, 60);
             } catch (java.util.concurrent.TimeoutException e) {
                 cats.cancel(true);
                 if (authF != null) authF.cancel(true);
@@ -263,6 +264,23 @@ final class Api {
         // simply stay at their previously stored values.
     }
 
+    /** Stage future wait: the deadline must not fire while
+     *  catalogue reads are paused for fullscreen playback
+     *  (a movie would kill the stage at 240s/60s even
+     *  though the download is deliberately parked). */
+    private static void awaitStage(Future<?> f, int seconds)
+            throws Exception {
+        while (true) {
+            try {
+                f.get(seconds,
+                        java.util.concurrent.TimeUnit.SECONDS);
+                return;
+            } catch (java.util.concurrent.TimeoutException e) {
+                if (!Learn.playbackActive()) throw e;
+            }
+        }
+    }
+
     /**
      * M3U is one interleaved file: single pass, caller chunk-commits.
      * Remote playlists retry (3 attempts, backoff) only if the fetch
@@ -270,7 +288,7 @@ final class Api {
      * file will still be missing after a backoff).
      */
     void loadM3uInto(Sink sink) throws Exception {
-        yieldToStreamStart = true;
+        yieldToPlayback = true;
         CountingSink counting = new CountingSink(sink);
         boolean local = isLocalM3u(acct.m3u)
                 || (acct.m3u != null && acct.m3u.trim().startsWith("content://"));
@@ -909,7 +927,7 @@ final class Api {
         InputStream in = new DeadlineInputStream(
                 new java.io.BufferedInputStream(
                         conn.getInputStream(), 65536),
-                yieldToStreamStart);
+                yieldToPlayback);
         String enc = conn.getContentEncoding();
         if ("gzip".equalsIgnoreCase(enc)) in = new GZIPInputStream(in, 65536);
         else if ("deflate".equalsIgnoreCase(enc))
@@ -929,27 +947,31 @@ final class Api {
     private static final class DeadlineInputStream
             extends java.io.FilterInputStream {
         private final long startMs = System.currentTimeMillis();
-        private final boolean yieldToStreamStart;
+        private final boolean yieldToPlayback;
         private long bytes;
         private long pausedMs; // yield time: not server slowness
         DeadlineInputStream(InputStream in,
-                boolean yieldToStreamStart) {
+                boolean yieldToPlayback) {
             super(in);
-            this.yieldToStreamStart = yieldToStreamStart;
+            this.yieldToPlayback = yieldToPlayback;
         }
-        /** Catalogue read pause while a stream starts: hold
-         *  this download (socket stays open, TCP window
-         *  closes) instead of competing with prepare/first
-         *  frame. Bounded by the yield deadline (prepare
-         *  cap 10s, first-frame tail 3s); paused time is
-         *  excluded from the deadline/trickle checks below
-         *  so yielding never fails the stage as "too slow". */
-        private void awaitStreamStart() throws IOException {
-            if (!yieldToStreamStart) return;
+        /** Catalogue read pause: hold this download (socket
+         *  stays open, TCP window closes) while a stream
+         *  starts (yield deadline: prepare cap 10s,
+         *  first-frame tail 3s) and for the whole
+         *  fullscreen watch. Paused time is excluded from
+         *  the deadline/trickle checks below so yielding
+         *  never fails the stage as "too slow". A server
+         *  that drops the idle socket mid-movie fails this
+         *  stage to the cached lists; next refresh redoes
+         *  it. That beats stealing stream bandwidth. */
+        private void awaitPlayback() throws IOException {
+            if (!yieldToPlayback) return;
             long t0 = System.currentTimeMillis();
             while (StartLogic.cataloguePaused(
                     System.currentTimeMillis(),
-                    Learn.streamStartYieldUntilMs())) {
+                    Learn.streamStartYieldUntilMs(),
+                    Learn.playbackActive())) {
                 try { Thread.sleep(100); }
                 catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
@@ -961,14 +983,14 @@ final class Api {
             pausedMs += System.currentTimeMillis() - t0;
         }
         @Override public int read() throws IOException {
-            awaitStreamStart();
+            awaitPlayback();
             int b = super.read();
             if (b >= 0) { bytes++; check(); }
             return b;
         }
         @Override public int read(byte[] buf, int off, int len)
                 throws IOException {
-            awaitStreamStart();
+            awaitPlayback();
             int n = super.read(buf, off, len);
             if (n > 0) { bytes += n; check(); }
             return n;

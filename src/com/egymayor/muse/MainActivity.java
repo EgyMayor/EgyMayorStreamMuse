@@ -6371,6 +6371,11 @@ public class MainActivity extends Activity {
                 try {
                     Servers.Group g = Servers.groupFor(this, a);
                     if (g == null) return;
+                    // Refresh probes are background work: never
+                    // beside fullscreen playback (parallel
+                    // auth probes stole stream bandwidth).
+                    // User-asked speed tests do not wait.
+                    if (!waitWhileFullscreen()) return;
                     Servers.Probe curPr = Servers.probeInfo(
                             a.base(), a.user, a.pass);
                     noteProbe(a, curPr);
@@ -6572,11 +6577,25 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Background refresh work waits out fullscreen
+     *  playback. False = interrupted, caller abandons. */
+    private boolean waitWhileFullscreen() {
+        while (Learn.playbackActive()) {
+            try { Thread.sleep(1000); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return true;
+    }
+
     /** Probe every URL of one group serially (Ahmed rule:
      *  serial within a server), switch to the fastest.
-     *  yieldToStream: wait while preview/fullscreen plays
-     *  before each probe (deferred scan); rescue scans for
-     *  a dead current server do not wait. */
+     *  yieldToStream: also wait while preview plays before
+     *  each probe (deferred scan). Fullscreen always waits,
+     *  rescue scans included: lists resume on Back, the
+     *  playing stream keeps the bandwidth. */
     private void probeFullGroup(Account a, Servers.Group g,
             boolean yieldToStream) {
         String best = null;
@@ -6587,9 +6606,9 @@ public class MainActivity extends Activity {
         java.util.Map<String, String> speeds =
                 new java.util.HashMap<>();
         for (String url : g.urls) {
-            if (yieldToStream) {
+            if (yieldToStream || Learn.playbackActive()) {
                 while (!StartLogic.fullScanAllowed(
-                        Learn.previewActive(),
+                        yieldToStream && Learn.previewActive(),
                         Learn.playbackActive())) {
                     try { Thread.sleep(1000); }
                     catch (InterruptedException e) {

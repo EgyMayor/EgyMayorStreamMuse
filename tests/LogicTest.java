@@ -789,6 +789,44 @@ public final class LogicTest {
                 && !StartLogic.cataloguePaused(7800, 7800)
                 && !StartLogic.cataloguePaused(11000, 11000)
                 && !StartLogic.cataloguePaused(1000, 0));
+        // Evening photo: picture 1.2s, rebuffers 10 / 49.0s.
+        // In-progress catalogue reads pause the whole
+        // fullscreen watch, not only stream start; preview
+        // (fullscreenActive false) keeps the start yield.
+        check("catalogue pauses whole fullscreen watch",
+                StartLogic.cataloguePaused(99999, 0, true)
+                && StartLogic.cataloguePaused(99999, 7800, true)
+                && !StartLogic.cataloguePaused(99999, 0, false)
+                && StartLogic.cataloguePaused(1000, 7800, false));
+        // Built-in cushion is fictional (platform buffer):
+        // repeated rebuffers offer one-tap Media3, never
+        // auto, never on old Android / Quran / dead.
+        check("built-in rebuffer switch line threshold",
+                !StartLogic.builtInRebufferSwitchLine(
+                        1, 9000, true, true, false, false)
+                && !StartLogic.builtInRebufferSwitchLine(
+                        2, 9000, true, true, false, false)
+                && StartLogic.builtInRebufferSwitchLine(
+                        2, 10000, true, true, false, false)
+                && StartLogic.builtInRebufferSwitchLine(
+                        3, 1000, true, true, false, false)
+                && StartLogic.builtInRebufferSwitchLine(
+                        10, 49000, true, true, false, false)
+                && !StartLogic.builtInRebufferSwitchLine(
+                        10, 49000, false, true, false, false)
+                && !StartLogic.builtInRebufferSwitchLine(
+                        10, 49000, true, false, false, false)
+                && !StartLogic.builtInRebufferSwitchLine(
+                        10, 49000, true, true, true, false)
+                && !StartLogic.builtInRebufferSwitchLine(
+                        10, 49000, true, true, false, true));
+        check("repeat rebuffer waits longer, smooth resume",
+                StartLogic.rebufferResumeMs(30000, 0) == 2500
+                && StartLogic.rebufferResumeMs(30000, 1) == 2500
+                && StartLogic.rebufferResumeMs(30000, 2) == 3500
+                && StartLogic.rebufferResumeMs(30000, 3) == 4500
+                && StartLogic.rebufferResumeMs(30000, 10) == 6000
+                && StartLogic.rebufferResumeMs(8000, 10) == 4000);
         check("http timeouts short for live failover",
                 StartLogic.connectTimeoutMs(true) == 3500
                 && StartLogic.readTimeoutMs(true) == 8000
