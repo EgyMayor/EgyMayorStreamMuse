@@ -3779,6 +3779,36 @@ final class StartLogic {
         return !previewActive && !fullscreenActive;
     }
 
+    /** Stream-start yield: catalogue downloads pause while a
+     *  stream is starting. Photo 2026-12-26: Built-in Live,
+     *  waiting 0.1s but ready 3.6s / picture 3.8s, then a
+     *  3.0s rebuffer, stall and attempt 2 at ~4.5 Mb/s.
+     *  Waiting was already fast; prepare starved. The hole:
+     *  posters and the URL scan already yield, Movies/Series
+     *  catalogue stages yield to preview, but the Live stage
+     *  never yielded to preview and a stage already
+     *  downloading kept going into fullscreen (gate was
+     *  checked only before the stage). Up to 4 servers x
+     *  auth+categories+streams in parallel beside the
+     *  starting stream. Pause catalogue reads from prepare
+     *  until first frame + tail; prepare with no frame
+     *  expires at the cap so a dead stream cannot park the
+     *  catalogue. Episodes/speed-test fetches never pause:
+     *  the user asked for those now. */
+    static final int STREAM_START_YIELD_MS = 10_000;
+    static final int STREAM_START_TAIL_MS = 3_000;
+
+    static long catalogueYieldDeadlineMs(long eventMs,
+            boolean firstFrame) {
+        return eventMs + (firstFrame ? STREAM_START_TAIL_MS
+                : STREAM_START_YIELD_MS);
+    }
+
+    static boolean cataloguePaused(long nowMs,
+            long yieldUntilMs) {
+        return yieldUntilMs > 0 && nowMs < yieldUntilMs;
+    }
+
     /** Preview stall after first frame: position frozen this
      *  long while playing/buffering = hung connection, reconnect
      *  same engine (preview had NO watchdog after first frame:

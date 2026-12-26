@@ -1459,6 +1459,9 @@ public class PlayerActivity extends Activity {
     /** Stream request starts now (prepare/prepareAsync):
      *  waiting is measured once, connect per attempt. */
     private void stampZapPrepare() {
+        // Catalogue downloads pause while this attempt starts
+        // (both engines: every prepare stamps here).
+        Learn.markStreamPreparing();
         zapPrepareAtNano = System.nanoTime();
         if (zapWaitingMs < 0 && zapOpenAtNano > 0)
             zapWaitingMs = (zapPrepareAtNano - zapOpenAtNano)
@@ -2156,6 +2159,11 @@ public class PlayerActivity extends Activity {
     private void onFirstFrame() {
         boolean firstPicture = !renderedFrame;
         renderedFrame = true;
+        // Yield tail: catalogue stays paused 3s past the
+        // first frame while the cushion builds (photo:
+        // rebuffer 2s after picture). Repeat rendering-start
+        // after a rebuffer re-arms the same tail.
+        Learn.markStreamFirstFrame();
         if (firstPicture && !quran) trace("picture");
         if (firstFrameMs < 0 && zapOpenAtNano > 0) {
             firstFrameMs = (System.nanoTime() - zapOpenAtNano)
@@ -7741,6 +7749,9 @@ public class PlayerActivity extends Activity {
             Ui.abandonAudioFocus(this);
             resumed = false;
             Learn.setPlaybackActive(false);
+            // Stream-start yield not cleared here: Back may
+            // hand a still-preparing player to preview, and
+            // the deadline is bounded (10s cap / 3s tail).
             Posters.setPlaybackPaused(false);
         }
         savePos();

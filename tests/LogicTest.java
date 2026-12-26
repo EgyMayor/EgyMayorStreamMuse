@@ -775,6 +775,20 @@ public final class LogicTest {
                 && !StartLogic.fullScanAllowed(true, false)
                 && !StartLogic.fullScanAllowed(false, true)
                 && !StartLogic.fullScanAllowed(true, true));
+        // Photo 2026-12-26: waiting 0.1s, ready 3.6s,
+        // picture 3.8s, rebuffer at +5s beside refresh.
+        // Catalogue pauses prepare..first frame + 3s tail;
+        // no frame expires at the 10s cap, never parks.
+        check("catalogue pauses while stream starts",
+                StartLogic.catalogueYieldDeadlineMs(1000, false)
+                        == 11000
+                && StartLogic.catalogueYieldDeadlineMs(4800, true)
+                        == 7800
+                && StartLogic.cataloguePaused(4799, 11000)
+                && StartLogic.cataloguePaused(7799, 7800)
+                && !StartLogic.cataloguePaused(7800, 7800)
+                && !StartLogic.cataloguePaused(11000, 11000)
+                && !StartLogic.cataloguePaused(1000, 0));
         check("http timeouts short for live failover",
                 StartLogic.connectTimeoutMs(true) == 3500
                 && StartLogic.readTimeoutMs(true) == 8000

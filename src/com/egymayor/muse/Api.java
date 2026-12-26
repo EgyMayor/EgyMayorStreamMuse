@@ -40,6 +40,11 @@ final class Api {
     private static final String UA = "EgyMayorStreamMuse/0.1 (Android)";
     private final Account acct;
     private String status = "", expiry = "", connections = "", formats = "";
+    // Catalogue downloads only (loadStage/loadM3uInto):
+    // reads pause while a stream starts (Learn yield
+    // deadline). Episodes/speed-test Api instances never
+    // set this: the user asked for those now.
+    private boolean yieldToStreamStart;
 
     Api(Account acct) { this.acct = acct; }
 
@@ -179,6 +184,7 @@ final class Api {
      * the caller rolls back to the previous catalogue, as before.
      */
     void loadStage(int kind, Sink sink) throws Exception {
+        yieldToStreamStart = true;
         CountingSink catSink = new CountingSink(sink);
         CountingSink streamSink = new CountingSink(sink);
         Exception catFailure = null, streamFailure = null;
@@ -264,6 +270,7 @@ final class Api {
      * file will still be missing after a backoff).
      */
     void loadM3uInto(Sink sink) throws Exception {
+        yieldToStreamStart = true;
         CountingSink counting = new CountingSink(sink);
         boolean local = isLocalM3u(acct.m3u)
                 || (acct.m3u != null && acct.m3u.trim().startsWith("content://"));
@@ -901,7 +908,8 @@ final class Api {
         }
         InputStream in = new DeadlineInputStream(
                 new java.io.BufferedInputStream(
-                        conn.getInputStream(), 65536));
+                        conn.getInputStream(), 65536),
+                yieldToStreamStart);
         String enc = conn.getContentEncoding();
         if ("gzip".equalsIgnoreCase(enc)) in = new GZIPInputStream(in, 65536);
         else if ("deflate".equalsIgnoreCase(enc))
@@ -921,21 +929,53 @@ final class Api {
     private static final class DeadlineInputStream
             extends java.io.FilterInputStream {
         private final long startMs = System.currentTimeMillis();
+        private final boolean yieldToStreamStart;
         private long bytes;
-        DeadlineInputStream(InputStream in) { super(in); }
+        private long pausedMs; // yield time: not server slowness
+        DeadlineInputStream(InputStream in,
+                boolean yieldToStreamStart) {
+            super(in);
+            this.yieldToStreamStart = yieldToStreamStart;
+        }
+        /** Catalogue read pause while a stream starts: hold
+         *  this download (socket stays open, TCP window
+         *  closes) instead of competing with prepare/first
+         *  frame. Bounded by the yield deadline (prepare
+         *  cap 10s, first-frame tail 3s); paused time is
+         *  excluded from the deadline/trickle checks below
+         *  so yielding never fails the stage as "too slow". */
+        private void awaitStreamStart() throws IOException {
+            if (!yieldToStreamStart) return;
+            long t0 = System.currentTimeMillis();
+            while (StartLogic.cataloguePaused(
+                    System.currentTimeMillis(),
+                    Learn.streamStartYieldUntilMs())) {
+                try { Thread.sleep(100); }
+                catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    pausedMs += System.currentTimeMillis() - t0;
+                    throw new java.io.InterruptedIOException(
+                            "Catalogue download interrupted");
+                }
+            }
+            pausedMs += System.currentTimeMillis() - t0;
+        }
         @Override public int read() throws IOException {
+            awaitStreamStart();
             int b = super.read();
             if (b >= 0) { bytes++; check(); }
             return b;
         }
         @Override public int read(byte[] buf, int off, int len)
                 throws IOException {
+            awaitStreamStart();
             int n = super.read(buf, off, len);
             if (n > 0) { bytes += n; check(); }
             return n;
         }
         private void check() throws IOException {
-            long elapsed = System.currentTimeMillis() - startMs;
+            long elapsed = System.currentTimeMillis()
+                    - startMs - pausedMs;
             if (elapsed > 20L * 60 * 1000)
                 throw new IOException(
                         "Server took too long to answer (deadline)");

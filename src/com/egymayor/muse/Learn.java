@@ -564,6 +564,29 @@ final class Learn {
         return playbackActive || previewActive;
     }
 
+    // Stream-start yield deadline (StartLogic): catalogue
+    // reads pause until this time so a starting Built-in /
+    // Media3 stream (preview or fullscreen, every attempt)
+    // does not compete with multi-server catalogue
+    // downloads for bandwidth during prepare + first frame.
+    private static volatile long streamStartYieldUntilMs;
+    static void markStreamPreparing() {
+        streamStartYieldUntilMs = StartLogic
+                .catalogueYieldDeadlineMs(
+                        System.currentTimeMillis(), false);
+    }
+    static void markStreamFirstFrame() {
+        // Tail only: first frame at 3.8s ends the yield at
+        // 6.8s, not at the 10s prepare cap; a late frame
+        // still gets its 3s of quiet to build cushion.
+        streamStartYieldUntilMs = StartLogic
+                .catalogueYieldDeadlineMs(
+                        System.currentTimeMillis(), true);
+    }
+    static long streamStartYieldUntilMs() {
+        return streamStartYieldUntilMs;
+    }
+
     // ---- preview carry-over holder ----------------------------------
     // Main hands a running preview player over; PlayerActivity adopts it
     // when the intent's carryKey matches. Exactly one holder at a time;

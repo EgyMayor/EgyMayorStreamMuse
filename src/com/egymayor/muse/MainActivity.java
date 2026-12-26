@@ -1357,6 +1357,9 @@ public class MainActivity extends Activity {
     }
 
     private void stampPreviewZapPrepare() {
+        // Catalogue downloads pause while preview starts
+        // (both engines stamp here), same as fullscreen.
+        Learn.markStreamPreparing();
         previewZapPrepareAtNano = System.nanoTime();
         if (previewZapWaitingMs < 0
                 && previewZapOpenAtNano > 0)
@@ -1612,6 +1615,7 @@ public class MainActivity extends Activity {
             @Override public void onRenderedFirstFrame() {
                 if (gen == previewPlayerGen) {
                     previewRendered = true;
+                    Learn.markStreamFirstFrame(); // yield tail
                     if (previewZapPictureMs < 0)
                         previewZapPictureMs =
                                 previewZapElapsedMs();
@@ -2273,6 +2277,7 @@ public class MainActivity extends Activity {
             if (what == android.media.MediaPlayer
                     .MEDIA_INFO_VIDEO_RENDERING_START) {
                 previewRendered = true;
+                Learn.markStreamFirstFrame(); // yield tail
                 if (previewZapPictureMs < 0)
                     previewZapPictureMs = previewZapElapsedMs();
                 // No retry-budget reset on first frame:
@@ -6436,7 +6441,13 @@ public class MainActivity extends Activity {
                                 finished = true;
                                 break;
                             }
-                            if (Learn.playbackActive()) waitMin = 0;
+                            // Stages may also be waiting out a
+                            // preview (Live with cache, Movies/
+                            // Series): that wait must not kill
+                            // the phase either.
+                            if (Learn.playbackActive()
+                                    || Learn.previewActive())
+                                waitMin = 0;
                         }
                         if (!finished) {
                             BugReport.note("refresh phase timeout kind="
@@ -6651,9 +6662,14 @@ public class MainActivity extends Activity {
         // Movies/series stages also yield to a starting
         // preview: catalogue downloads beside the preview
         // stream starved its first frame (slow start).
-        // Live stage proceeds: channels are needed now.
+        // Live stage yields to preview too when cached
+        // channels already show (photo 2026-12-26: Built-in
+        // ready 3.6s, rebuffer, stall beside multi-server
+        // refresh; Live was the one stage exempt). No cache
+        // yet: channels are needed now, proceed.
         while (Learn.playbackActive()
-                || (kind > 0 && Learn.previewActive())) {
+                || (Learn.previewActive()
+                    && (kind > 0 || db.hasData(a.id)))) {
             try { Thread.sleep(1000); }
             catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
