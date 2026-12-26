@@ -403,6 +403,26 @@ public final class LogicTest {
                 && StartLogic.retryDelayMs(403, 1, 0) >= 3000
                 && StartLogic.retryDelayMs(404, 1, 0) == 250
                 && StartLogic.retryDelayMs(0, 2, 0) == 750);
+        check("built-in combo covers form x UA in 3 retries",
+                StartLogic.builtInComboAction(0, true, false)
+                        == StartLogic.COMBO_ALT_FORM
+                && StartLogic.builtInComboAction(1, true, false)
+                        == StartLogic.COMBO_START_NEXT_UA
+                && StartLogic.builtInComboAction(2, true, true)
+                        == StartLogic.COMBO_ALT_SAME_UA
+                && StartLogic.builtInComboAction(0, false, false)
+                        == StartLogic.COMBO_NONE
+                && StartLogic.builtInComboAction(1, false, false)
+                        == StartLogic.COMBO_NONE
+                && StartLogic.builtInComboAction(2, true, false)
+                        == StartLogic.COMBO_NONE
+                && StartLogic.builtInComboAction(3, true, true)
+                        == StartLogic.COMBO_NONE);
+        check("built-in pre-ready slot wait from retry 2",
+                StartLogic.retryDelayMs(0, 1, 0, true) == 250
+                && StartLogic.retryDelayMs(0, 2, 0, true) >= 3000
+                && StartLogic.retryDelayMs(0, 3, 0, true) >= 3000
+                && StartLogic.retryDelayMs(0, 2, 0, false) == 750);
         check("transient why never marks dead",
                 StartLogic.isTransientWhy("network connection failed")
                 && StartLogic.isTransientWhy("stream ended")

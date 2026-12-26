@@ -1127,6 +1127,9 @@ public class MainActivity extends Activity {
     // the same rejected player name).
     private int previewUaIdx = -1;
     private int previewUaRotations;
+    // Built-in preview form x UA combo slots (StartLogic),
+    // same incident rule as fullscreen.
+    private int previewComboStartFmt = -1, previewComboAltFmt = -1;
     private long previewHealthySince; // advancing-since stamp
 
     private int initialPreviewUa(Item it) {
@@ -1205,6 +1208,7 @@ public class MainActivity extends Activity {
                                 || previewAudioOnlyPlaying())) {
                     previewRetries = 0;
                     previewUaRotations = 0;
+                    previewComboStartFmt = previewComboAltFmt = -1;
                     // Healthy on this engine: confirm/clear a
                     // needs-engine candidate from a dead other
                     // engine (row mark only, never pre-pick).
@@ -1529,6 +1533,7 @@ public class MainActivity extends Activity {
             previewRetries = 0;
             previewUaIdx = initialPreviewUa(it);
             previewUaRotations = 0;
+            previewComboStartFmt = previewComboAltFmt = -1;
             previewHealthySince = 0;
             previewAttempt = 0;
             previewHttpCode = 0;
@@ -1839,6 +1844,7 @@ public class MainActivity extends Activity {
             previewRetries = 0;
             previewUaIdx = initialPreviewUa(it);
             previewUaRotations = 0;
+            previewComboStartFmt = previewComboAltFmt = -1;
             previewHealthySince = 0;
             previewAttempt = 1;
             // Same reset as the Media3 hand-back: stale form
@@ -2001,6 +2007,7 @@ public class MainActivity extends Activity {
         previewRetries = 0;
         previewUaIdx = initialPreviewUa(it);
         previewUaRotations = 0;
+        previewComboStartFmt = previewComboAltFmt = -1;
         previewHealthySince = 0;
         androidx.media3.common.VideoSize vs = back.getVideoSize();
         previewVideoW = vs.width; previewVideoH = vs.height;
@@ -3046,6 +3053,47 @@ public class MainActivity extends Activity {
                     && StartLogic.forcedFormDiffers(raw, lf,
                             previewFmt, true, allowed));
         previewContainerBad = false;
+        // Built-in preview pre-ready: form x UA combo, same
+        // rule as fullscreen (StartLogic.builtInComboAction).
+        // Preview burned its 3 on alt-form UA rotations and
+        // never tried start-form + new UA; fullscreen Media3
+        // learned the UA and switch-back then worked.
+        boolean comboHandled = false;
+        if (Learn.ENGINE_BUILTIN.equals(previewEngine)
+                && !previewReady && !previewRendered
+                && !skipForm) {
+            int combo = StartLogic.builtInComboAction(
+                    previewRetries,
+                    previewRetries == 0
+                            || previewComboAltFmt >= 0,
+                    previewUaRotations > 0);
+            if (combo == StartLogic.COMBO_ALT_FORM) {
+                int startFmt = previewFmt;
+                int nf = rescueForm && applyPreviewDetectedFmt()
+                        ? previewFmt
+                        : StartLogic.nextBuiltInLiveFmt(raw, lf,
+                                previewFmt, previewFmtTried,
+                                allowed);
+                if (nf >= 0 && nf != startFmt) {
+                    previewComboStartFmt = startFmt;
+                    previewComboAltFmt = nf;
+                    previewFmt = nf;
+                    comboHandled = true;
+                }
+            } else if (combo
+                    == StartLogic.COMBO_START_NEXT_UA) {
+                previewFmt = previewComboStartFmt;
+                previewUaRotations++;
+                if (previewUaIdx < 0) previewUaIdx = 0;
+                previewUaIdx = (previewUaIdx + 1)
+                        % StartLogic.UAS.length;
+                comboHandled = true;
+            } else if (combo
+                    == StartLogic.COMBO_ALT_SAME_UA) {
+                previewFmt = previewComboAltFmt;
+                comboHandled = true;
+            }
+        }
         // Hardware video decoder failed/black on this channel:
         // first retry rebuilds preview on software video decoder
         // (same engine, counts in the 3), remembered per channel
@@ -3105,14 +3153,14 @@ public class MainActivity extends Activity {
         boolean uaRotation = previewUaRotations < 2
                 && StartLogic.httpAuthOrLimit(previewHttpCode)
                 && !decoderFallback && !audioFallback
-                && !tunnelingFallback && !skipForm;
+                && !tunnelingFallback && !skipForm && !comboHandled;
         // TS/HLS/MPEG first: retries try the other forms in
         // order (TS -> HLS -> MPEG -> bare), same engine,
         // only means only. All forms tried: revert to the
         // preferred form for remaining retries instead of
         // reconnecting an alternate that just failed (same
         // trap as fullscreen UA retries, Ahmed 2026-12-16).
-        if (!decoderFallback && !audioFallback && !uaRotation
+        if (!comboHandled && !decoderFallback && !audioFallback && !uaRotation
                 && !tunnelingFallback && !skipForm && !previewFormBad
                 && (StartLogic.liveAltAllowed(lf) || rescueForm)) {
             int nf = rescueForm && applyPreviewDetectedFmt()
@@ -3141,7 +3189,7 @@ public class MainActivity extends Activity {
             }
             // Rescue exhausted under "only": stay on the last
             // rescue form, never revert to the proven-bad one.
-        } else if (!decoderFallback && !audioFallback && !uaRotation
+        } else if (!comboHandled && !decoderFallback && !audioFallback && !uaRotation
                 && !tunnelingFallback && previewFmt != 0
                 && previewFormBad
                 && StartLogic.liveAltAllowed(lf)) {
@@ -3149,7 +3197,7 @@ public class MainActivity extends Activity {
                     previewFmt, previewFmtTried[0]))
                 previewFmt = 0;
             if (previewUaRotations < 2) uaRotation = true;
-        } else if (!decoderFallback && !audioFallback && !uaRotation
+        } else if (!comboHandled && !decoderFallback && !audioFallback && !uaRotation
                 && !tunnelingFallback && previewFormBad
                 && previewUaRotations < 2) {
             uaRotation = true;
@@ -3188,7 +3236,9 @@ public class MainActivity extends Activity {
                     && screen == SCR_HOME && tab == 0)
                 playPreviewUrl(it);
         }, StartLogic.retryDelayMs(previewHttpCode,
-                previewRetries, System.nanoTime()));
+                previewRetries, System.nanoTime(),
+                Learn.ENGINE_BUILTIN.equals(previewEngine)
+                        && !previewReady));
     }
 
     /**
@@ -4648,6 +4698,7 @@ public class MainActivity extends Activity {
             previewEngineOverride = Learn.ENGINE_MEDIA3;
             previewRetries = 0;
             previewUaRotations = 0;
+            previewComboStartFmt = previewComboAltFmt = -1;
             previewHealthySince = 0;
             previewRetryGen++; // supersede pending retry
             previewRetryPending = false;

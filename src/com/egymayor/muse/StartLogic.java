@@ -1089,6 +1089,48 @@ final class StartLogic {
         return httpAuthOrLimit(httpCode) ? Math.max(d, 3000) : d;
     }
 
+    /** Built-in hides the HTTP code (stagefright -38/unknown
+     *  for a 403/511 refusal too), so its pre-ready retries
+     *  never got the auth/limit slot-release wait and burned
+     *  all 3 beside a slot the server still held; a manual
+     *  Media3 switch minutes later worked, and switching
+     *  back to Built-in then worked too (Ahmed 2026-12-26).
+     *  Retry 1 stays fast (form escape), retries 2/3 wait
+     *  the slot-release 3s like a known auth refusal. */
+    static long retryDelayMs(int httpCode, int attempt,
+            long jitterSeed, boolean builtInPreReady) {
+        long d = retryDelayMs(httpCode, attempt, jitterSeed);
+        return builtInPreReady && attempt >= 2
+                ? Math.max(d, 3000) : d;
+    }
+
+    // Built-in live pre-ready form x UA combo (Ahmed
+    // 2026-12-26: Built-in dead, Media3 works, back to
+    // Built-in works). Built-in never sees the HTTP code,
+    // so the auth-first UA rotation never fired for it:
+    // attempts ran start-form/UA, alt-form/UA, alt-form/
+    // UA+1, alt-form/UA+2 -- start-form with a new UA was
+    // NEVER tried. Media3 saw the 403, rotated UA on the
+    // start form, learned it, and switch-back inherited
+    // the learned UA. Cover the 2x2 inside the same 3
+    // retries: alt form, start form + next UA, alt form
+    // + that UA. No extra attempt, no engine switch.
+    static final int COMBO_NONE = 0, COMBO_ALT_FORM = 1,
+            COMBO_START_NEXT_UA = 2, COMBO_ALT_SAME_UA = 3;
+
+    static int builtInComboAction(int retriesUsed,
+            boolean hasAltForm, boolean uaRotated) {
+        if (retriesUsed == 0)
+            return hasAltForm ? COMBO_ALT_FORM : COMBO_NONE;
+        if (retriesUsed == 1)
+            return hasAltForm && !uaRotated
+                    ? COMBO_START_NEXT_UA : COMBO_NONE;
+        if (retriesUsed == 2)
+            return hasAltForm && uaRotated
+                    ? COMBO_ALT_SAME_UA : COMBO_NONE;
+        return COMBO_NONE;
+    }
+
     /** Transient failures must not mark a channel dead. */
     static boolean isTransientWhy(String why) {
         if (why == null) return true;

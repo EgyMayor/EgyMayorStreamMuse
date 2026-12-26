@@ -217,6 +217,9 @@ public class PlayerActivity extends Activity {
     private boolean handedBack; // player lives in Learn holder
     private int contentKind; // 0 live 1 movie 2 series 3 episode
     private int uaRotations, reconnects, stallCount;
+    // Built-in live form x UA combo (StartLogic): start/alt
+    // form slots of this incident, -1 = no combo running.
+    private int builtinComboStartFmt = -1, builtinComboAltFmt = -1;
     private final boolean[] fmtTried = new boolean[StartLogic.FORM_COUNT];
     private String host = "", acctKey = "";
     // Buffer cushion ms: Auto learned, or manual size from the
@@ -1328,6 +1331,7 @@ public class PlayerActivity extends Activity {
         gaveUp = userPaused = false;
         lastHttpCode = 0; lastErrorHint = "";
         uaRotations = reconnects = stallCount = 0;
+        builtinComboStartFmt = builtinComboAltFmt = -1;
         for (int k = 0; k < fmtTried.length; k++) fmtTried[k] = false;
         String lf = StartLogic.AUTO_FORMAT;
         String allowed = allowedFormats();
@@ -1505,6 +1509,7 @@ public class PlayerActivity extends Activity {
      *  external return, network revive and dead-seek. */
     private void resetFormAndUa() {
         uaRotations = 0;
+        builtinComboStartFmt = builtinComboAltFmt = -1;
         manifestMalformed = false;
         containerBad = false;
         lastHttpCode = 0;
@@ -3587,7 +3592,9 @@ public class PlayerActivity extends Activity {
             stopBuiltIn();
         }
         long delay = StartLogic.retryDelayMs(lastHttpCode,
-                reconnects, System.nanoTime());
+                reconnects, System.nanoTime(),
+                Learn.ENGINE_BUILTIN.equals(engine)
+                        && formLive() && !quran && !readyOnce);
         reconnectPending = true;
         final int gen = attemptGen, at = idx;
         ui.postDelayed(() -> {
@@ -3879,6 +3886,50 @@ public class PlayerActivity extends Activity {
             // same engine; only then dead/error + switch hint.
             reconnect(cleanWhy);
             return;
+        }
+        // Built-in live pre-ready: form x UA combo inside
+        // the same 3 retries (StartLogic.builtInComboAction).
+        // Built-in hides the HTTP code, so a UA/slot refusal
+        // looked like a form failure and start-form + new UA
+        // was never tried; Media3 rotated UA, learned it,
+        // and switch-back then worked (Ahmed 2026-12-26).
+        if (!quran && formLive() && !readyOnce && !skipForm
+                && Learn.ENGINE_BUILTIN.equals(engine)
+                && (kind == KIND_ERROR || kind == KIND_NOPICTURE
+                    || kind == KIND_ENDED)) {
+            int combo = StartLogic.builtInComboAction(
+                    reconnects,
+                    reconnects == 0 || builtinComboAltFmt >= 0,
+                    uaRotations > 0);
+            if (combo == StartLogic.COMBO_ALT_FORM) {
+                int startFmt = fmtIdx;
+                if (nextFmt(rescueForm)) {
+                    int altFmt = fmtIdx;
+                    if (!claimRetry(cleanWhy)) return;
+                    builtinComboStartFmt = startFmt;
+                    builtinComboAltFmt = altFmt;
+                    msg.setText(StartLogic.retryStatus(readyOnce));
+                    scheduleRetryStart(true);
+                    return;
+                }
+                // Single form only: generic UA rotation below.
+            } else if (combo
+                    == StartLogic.COMBO_START_NEXT_UA) {
+                if (!claimRetry(cleanWhy)) return;
+                fmtIdx = builtinComboStartFmt;
+                uaRotations++;
+                uaIdx = (uaIdx + 1) % UAS.length;
+                msg.setText(StartLogic.retryStatus(readyOnce));
+                scheduleRetryStart(true);
+                return;
+            } else if (combo
+                    == StartLogic.COMBO_ALT_SAME_UA) {
+                if (!claimRetry(cleanWhy)) return;
+                fmtIdx = builtinComboAltFmt;
+                msg.setText(StartLogic.retryStatus(readyOnce));
+                scheduleRetryStart(true);
+                return;
+            }
         }
         if (kind == KIND_NOPICTURE) {
             // Black, never rendered, on a form worth
