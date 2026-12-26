@@ -25,7 +25,7 @@ import androidx.media3.exoplayer.upstream.DefaultAllocator;
  * Back buffer is 0 for live (nothing to seek back into) and small
  * for VOD, set at construction.
  *
- * Media3 1.11.1 (Android 8+; old Android uses Built-in).
+ * Media3 1.11.2 (Android 8+; old Android uses Built-in).
  * Media3 1.8 trap (root of "player internal error — trying the
  * plain player" on every full/preview Media3 start since the
  * 1.4.1 -> 1.8.1 upgrade, at any speed): LoadControl's new

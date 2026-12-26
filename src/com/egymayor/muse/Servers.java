@@ -44,6 +44,8 @@ final class Servers {
 
     static String decrypt(String b64) throws Exception {
         byte[] raw = Base64.decode(b64.trim(), Base64.DEFAULT);
+        if (raw.length < 32)
+            throw new IllegalArgumentException("servers payload too short");
         byte[] iv = new byte[16];
         System.arraycopy(raw, 0, iv, 0, 16);
         Cipher c = Cipher.getInstance("AES/CBC/PKCS5Padding");

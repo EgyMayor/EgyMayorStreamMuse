@@ -3,3 +3,4 @@ libs/
 *.keystore
 *.idsig
 audio-engine/work/
+*.apk

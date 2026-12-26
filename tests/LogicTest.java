@@ -1179,8 +1179,8 @@ public final class LogicTest {
                 && ScrollLogic.serverPositionLabel(9, 7).equals("7 of 7")
                 && ScrollLogic.serverPositionLabel(0, 0).isEmpty());
         check("server order drives category/item SQL order",
-                ScrollLogic.acctOrderCase(1).equals("acctId")
-                && ScrollLogic.acctOrderCase(0).equals("acctId")
+                ScrollLogic.acctOrderCase(1).equals("0")
+                && ScrollLogic.acctOrderCase(0).equals("0")
                 && ScrollLogic.acctOrderCase(3).equals(
                         "CASE acctId WHEN ? THEN 0 WHEN ? THEN 1"
                         + " WHEN ? THEN 2 ELSE 3 END"));
@@ -3439,6 +3439,22 @@ public final class LogicTest {
                         .contains("Selected")
                 && StartLogic.urlRowSuffix(false, false)
                         .isEmpty());
+
+        check("row tag pill quality/engine, no substring false",
+                ScrollLogic.rowTag("beIN Sports 1 HD", "").equals("HD")
+                && ScrollLogic.rowTag("MBC 1 HEVC", "").equals("HEVC")
+                && ScrollLogic.rowTag("Movie 4K", "Media3 only")
+                        .equals("Media3 only")
+                && ScrollLogic.rowTag("Al Mahdi", "").isEmpty()
+                && ScrollLogic.rowTag("Channel 1080p", "").equals("FHD")
+                && ScrollLogic.rowTag(null, null).isEmpty());
+        check("preview chip player format buffer",
+                ScrollLogic.previewChip("Built-in", "ts", -1)
+                        .equals("Built-in \u00b7 TS \u00b7 buffer auto")
+                && ScrollLogic.previewChip("Media3", "HLS", 8200)
+                        .equals("Media3 \u00b7 HLS \u00b7 buffer 8s")
+                && ScrollLogic.previewChip("", "", 0)
+                        .equals("Preview \u00b7 buffer 0s"));
 
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");

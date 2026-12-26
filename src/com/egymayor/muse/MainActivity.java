@@ -64,7 +64,10 @@ public class MainActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
 
     private TextView status;
-    private TextView countLabel; // section count, search row right
+    private TextView countLabel; // section count, inside search field
+    private android.widget.ProgressBar loadingLine;
+    private android.widget.ProgressBar quranLoadingLine;
+    private TextView previewChip;
     private LinearLayout itemsLoading; // badge over the items area
     private TextView itemsLoadingText;
     // Latest-wins token for every items query (category / search /
@@ -1022,27 +1025,42 @@ public class MainActivity extends Activity {
      *  feedback ("Opening…") and empty lists show instantly —
      *  every press must answer visibly. */
     private void setItemsLoading(boolean on, String label) {
-        if (itemsLoading == null) return;
         int gen = ++itemsLoadingGen;
+        if (loadingLine != null)
+            loadingLine.setContentDescription(label);
         if (!on) {
-            itemsLoading.setVisibility(View.GONE);
+            if (loadingLine != null)
+                loadingLine.setVisibility(View.INVISIBLE);
+            if (itemsLoading != null)
+                itemsLoading.setVisibility(View.GONE);
             return;
         }
-        if (label != null && itemsLoadingText != null)
-            itemsLoadingText.setText(label);
-        boolean instant = shown.isEmpty() || label == null
-                || label.startsWith("Opening")
-                || label.startsWith("Searching all");
-        if (instant) {
-            itemsLoading.setVisibility(View.VISIBLE);
-        } else {
-            ui.postDelayed(() -> {
-                if (gen == itemsLoadingGen && itemsLoading != null)
-                    itemsLoading.setVisibility(View.VISIBLE);
-            }, 350);
+        // Thin line under header (sample): list stays, no
+        // badge over rows. Delay keeps cached binds flash-free;
+        // search/opening labels show at once.
+        boolean immediate = label != null
+                && (label.startsWith("Opening")
+                || label.startsWith("Searching"));
+        if (immediate) {
+            if (loadingLine != null)
+                loadingLine.setVisibility(View.VISIBLE);
+        } else if (loadingLine != null) {
+            loadingLine.postDelayed(() -> {
+                if (gen == itemsLoadingGen && loadingLine != null)
+                    loadingLine.setVisibility(View.VISIBLE);
+            }, 250);
         }
     }
 
+    private android.widget.ProgressBar makeLoadingLine() {
+        android.widget.ProgressBar line = new android.widget.ProgressBar(
+                this, null, android.R.attr.progressBarStyleHorizontal);
+        line.setIndeterminate(true);
+        Ui.tintBar(line);
+        line.setClickable(false); line.setFocusable(false);
+        line.setVisibility(View.INVISIBLE); // reserved: no reflow
+        return line;
+    }
     // ---------- Live channel preview ----------
     private LinearLayout previewCol; // reserved right column (Live only)
     private android.widget.FrameLayout previewBox;
@@ -1222,6 +1240,7 @@ public class MainActivity extends Activity {
                 previewLastAdvanceAt = now;
             }
             if (pos >= 0) previewLastPosMs = pos;
+            updatePreviewChip();
             // Old-scene drift return (preview): rebuffer time
             // is never made up at 1.00x. Past the stale line
             // while playing, restart preview at live edge,
@@ -1257,6 +1276,27 @@ public class MainActivity extends Activity {
             ui.postDelayed(this, 2000);
         }
     };
+    private void updatePreviewChip() {
+        if (previewChip == null) return;
+        if (previewItem == null || previewKey.isEmpty()) {
+            setTextIfChanged(previewChip, "Select a channel");
+            return;
+        }
+        String fmt = previewDetectedExt == null ? ""
+                : previewDetectedExt.replace(".", "");
+        if ("m3u8".equalsIgnoreCase(fmt)) fmt = "HLS";
+        long bufferMs = -1;
+        if (previewPlayer != null) {
+            try {
+                bufferMs = Math.max(0,
+                        previewPlayer.getBufferedPosition()
+                        - previewPlayer.getCurrentPosition());
+            } catch (Exception ignored) { bufferMs = -1; }
+        }
+        setTextIfChanged(previewChip, ScrollLogic.previewChip(
+                previewEngine, fmt, bufferMs));
+    }
+
     private final Runnable previewStart = () -> {
         // Delayed hover/focus preview: an Error here escaped
         // every catch (Exception) and killed the app on a
@@ -1454,7 +1494,8 @@ public class MainActivity extends Activity {
      *  stays exempt: timeout checks audio-only at fire. */
     private void rearmPreviewWatchdogs() {
         ui.removeCallbacks(previewStallCheck);
-        ui.postDelayed(previewStallCheck, 2000);
+        updatePreviewChip();
+            ui.postDelayed(previewStallCheck, 2000);
         if (!previewRendered) {
             ui.removeCallbacks(previewTimeout);
             ui.postDelayed(previewTimeout,
@@ -1862,6 +1903,7 @@ public class MainActivity extends Activity {
                 ui.postDelayed(previewTimeout,
                         StartLogic.PREVIEW_TIMEOUT_MS);
             ui.removeCallbacks(previewStallCheck);
+            updatePreviewChip();
             ui.postDelayed(previewStallCheck, 2000);
             return true;
         }
@@ -1991,7 +2033,8 @@ public class MainActivity extends Activity {
             ui.postDelayed(previewTimeout,
                     StartLogic.PREVIEW_TIMEOUT_MS);
         ui.removeCallbacks(previewStallCheck);
-        ui.postDelayed(previewStallCheck, 2000);
+        updatePreviewChip();
+            ui.postDelayed(previewStallCheck, 2000);
         return true;
     }
 
@@ -2706,6 +2749,7 @@ public class MainActivity extends Activity {
             ui.removeCallbacks(previewTimeout);
             ui.postDelayed(previewTimeout, StartLogic.PREVIEW_TIMEOUT_MS);
             ui.removeCallbacks(previewStallCheck);
+            updatePreviewChip();
             ui.postDelayed(previewStallCheck, 2000);
         } catch (Throwable t) {
             // Throwable, not Exception: FFmpeg link / Media3
@@ -3188,6 +3232,7 @@ public class MainActivity extends Activity {
             previewFull.setVisibility(vis);
         if (previewBox != null && previewBox.getVisibility() != vis)
             previewBox.setVisibility(vis);
+        updatePreviewChip();
     }
 
     @Override protected void onPause() {
@@ -4021,9 +4066,16 @@ public class MainActivity extends Activity {
      *  navigation. */
     private FrameLayout searchFieldBox(final EditText field,
                                        int nextRightId, int nextDownId) {
+        return searchFieldBox(field, nextRightId, nextDownId, null);
+    }
+
+    private FrameLayout searchFieldBox(final EditText field,
+                                       int nextRightId, int nextDownId,
+                                       TextView count) {
         FrameLayout box = new FrameLayout(this);
         field.setPadding(Ui.dp(this, 14), Ui.dp(this, 7),
-                Ui.dp(this, 38), Ui.dp(this, 7)); // room for the ✕
+                Ui.dp(this, count == null ? 38 : 218),
+                Ui.dp(this, 7)); // room for count + ✕
         box.addView(field, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 38)));
         final Button x = new Button(this);
@@ -4048,6 +4100,19 @@ public class MainActivity extends Activity {
                 Gravity.END | Gravity.CENTER_VERTICAL);
         xlp.rightMargin = Ui.dp(this, 4);
         box.addView(x, xlp);
+        if (count != null) {
+            // Count inside field, left of ✕ (sample); gold,
+            // never focusable/clickable, query text stops
+            // before it via field right padding above.
+            count.setTextColor(Ui.GOLD);
+            count.setClickable(false); count.setFocusable(false);
+            FrameLayout.LayoutParams cntLp =
+                    new FrameLayout.LayoutParams(
+                            Ui.dp(this, 176), Ui.dp(this, 38),
+                            Gravity.END | Gravity.CENTER_VERTICAL);
+            cntLp.rightMargin = Ui.dp(this, 38);
+            box.addView(count, cntLp);
+        }
         // D-pad right from the field reaches the ✕ (always shown,
         // per approved sample); right from the ✕ reaches the next
         // control via nextRightId set above.
@@ -4308,6 +4373,9 @@ public class MainActivity extends Activity {
         headerBars.add(bar);
         barScroll.addView(bar);
         root.addView(barScroll);
+        loadingLine = makeLoadingLine();
+        root.addView(loadingLine, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 3)));
 
         // Row 2: SEARCH ONLY. Category search over the 280dp
         // category column, content search over the items area,
@@ -4334,18 +4402,15 @@ public class MainActivity extends Activity {
         if (restore) search.setText(savedSearch);
         // ✕ inside content search; D-pad right from it reaches
         // Sort (row 1 far right, the next control after search).
-        FrameLayout searchBox = searchFieldBox(search, idSort, idItemList);
-        searchRow.addView(searchBox, new LinearLayout.LayoutParams(0,
-                Ui.dp(this, 38), 1f));
-        countLabel = Ui.text(this, "", ScrollLogic.countSp(), Ui.DIM, false);
+        countLabel = Ui.text(this, "", ScrollLogic.countSp(), Ui.GOLD, true);
         countLabel.setSingleLine(true);
         countLabel.setMaxLines(1);
         countLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        countLabel.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38));
-        clp.leftMargin = Ui.dp(this, 12);
-        searchRow.addView(countLabel, clp);
+        countLabel.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        FrameLayout searchBox = searchFieldBox(search, idSort,
+                idItemList, countLabel);
+        searchRow.addView(searchBox, new LinearLayout.LayoutParams(0,
+                Ui.dp(this, 38), 1f));
         // Version clearly visible on the main screen (Ahmed:
         // "I can't see version"): bold label at the right end of
         // the search row, never buried in Settings only.
@@ -4686,6 +4751,21 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         pbrlp.topMargin = Ui.dp(this, 8);
         previewCol.addView(previewBtnRow, pbrlp);
+        previewChip = Ui.text(this, "Select a channel", 11,
+                Ui.TXT, true);
+        previewChip.setSingleLine(true);
+        previewChip.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        previewChip.setGravity(Gravity.CENTER);
+        previewChip.setBackground(Ui.round(this, Ui.SURF2, Ui.LINE, 10));
+        previewChip.setPadding(Ui.dp(this, 10), Ui.dp(this, 5),
+                Ui.dp(this, 10), Ui.dp(this, 5));
+        previewChip.setClickable(false); previewChip.setFocusable(false);
+        LinearLayout.LayoutParams pcLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        pcLp.topMargin = Ui.dp(this, 8);
+        previewCol.addView(previewChip, pcLp);
+        updatePreviewChip();
         TextView previewHint = Ui.text(this,
                 "Press same channel again for fullscreen.",
                 10.5f, Ui.FAINT, false);
@@ -8048,15 +8128,15 @@ public class MainActivity extends Activity {
     private static final class ItemHolder {
         LinearLayout row, texts; android.widget.FrameLayout thumb;
         android.widget.ImageView img;
-        TextView initial, title, meta, star, menu, badge, mark;
-        String appliedBadge, appliedMark;
+        TextView initial, title, meta, star, menu, badge, mark, tag;
+        String appliedBadge, appliedMark, appliedTag;
         Item current; float appliedScale = -1; int appliedLogo = -1; int pos;
     }
     private static final class GridHolder {
         LinearLayout cell; android.widget.FrameLayout frame;
         android.widget.ImageView img;
-        TextView initial, title, meta, badge, mark; BarHolder bar;
-        String appliedBadge, appliedMark;
+        TextView initial, title, meta, badge, mark, tag; BarHolder bar;
+        String appliedBadge, appliedMark, appliedTag;
         Item current; int appliedW = -1, appliedH = -1, appliedBelow = -1;
         int appliedLogo = -1; int pos;
         float appliedScale = -1; int appliedCols = -1;
@@ -8350,6 +8430,15 @@ public class MainActivity extends Activity {
                     mlp.leftMargin = Ui.dp(getContext(), 4);
                     mlp.bottomMargin = Ui.dp(getContext(), 4);
                     h.frame.addView(h.mark, mlp);
+                    h.tag = tagPillView();
+                    android.widget.FrameLayout.LayoutParams tlp2 =
+                            new android.widget.FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT);
+                    tlp2.gravity = Gravity.TOP | Gravity.END;
+                    tlp2.rightMargin = Ui.dp(getContext(), 4);
+                    tlp2.topMargin = Ui.dp(getContext(), 4);
+                    h.frame.addView(h.tag, tlp2);
                     h.cell.addView(h.frame);
                     // Resume only: progress bar directly below
                     // the poster (Ahmed 2026-12-17). INVISIBLE
@@ -8434,6 +8523,7 @@ public class MainActivity extends Activity {
                     h.title.setTextSize(ScrollLogic.gridTitleSp(cols) * sc);
                     h.meta.setTextSize(ScrollLogic.gridMetaSp(cols) * sc);
                     h.badge.setTextSize(ScrollLogic.gridMetaSp(cols) * sc);
+                    h.tag.setTextSize(ScrollLogic.gridMetaSp(cols) * sc);
                     h.mark.setTextSize(ScrollLogic.gridMetaSp(cols) * sc);
                     h.initial.setTextSize(34 * sc);
                 }
@@ -8464,6 +8554,7 @@ public class MainActivity extends Activity {
                             ? View.GONE : View.VISIBLE);
                 }
                 h.appliedMark = bindMark(h.mark, h.appliedMark, pr);
+                h.appliedTag = bindTag(h.tag, h.appliedTag, it, key);
                 bindBar(h.bar, pr);
                 return h.cell;
             }
@@ -8487,6 +8578,28 @@ public class MainActivity extends Activity {
     private String serverBadge(Item it) {
         return ScrollLogic.serverBadge(allMode, searchAllAccounts,
                 accountName(it.acctId));
+    }
+
+    /** Quality/engine pill, right-aligned in list rows and
+     *  top-right on grid posters: name keeps its own width. */
+    private TextView tagPillView() {
+        TextView b = serverBadgeView();
+        b.setTextColor(Ui.GOLD);
+        b.setGravity(Gravity.CENTER);
+        return b;
+    }
+
+    private String bindTag(TextView tag, String applied, Item it,
+            String key) {
+        String label = ScrollLogic.rowTag(it.name,
+                StartLogic.needsEngineLabel(
+                        Learn.needsEngine(store, key)));
+        if (!label.equals(applied)) {
+            tag.setText(label);
+            tag.setVisibility(label.isEmpty()
+                    ? View.GONE : View.VISIBLE);
+        }
+        return label;
     }
 
     /** Small server-name pill; never ellipsized into meta. */
@@ -8723,13 +8836,18 @@ public class MainActivity extends Activity {
     }
 
     private String metaFor(Item it, String key, Progress pr) {
+        return metaFor(it, key, pr, true);
+    }
+
+    private String metaFor(Item it, String key, Progress pr,
+            boolean includeNeeds) {
         StringBuilder m = new StringBuilder();
         if (it.kind == 0 && Learn.isDead(store, key))
             m.append("✕ dead");
         // Proven engine need only (candidate never shown):
         // he sees "Media3 only" before pressing into silence.
-        String needs = StartLogic.needsEngineLabel(
-                Learn.needsEngine(store, key));
+        String needs = includeNeeds ? StartLogic.needsEngineLabel(
+                Learn.needsEngine(store, key)) : "";
         if (!needs.isEmpty()) {
             if (m.length() > 0) m.append("   ");
             m.append(needs);
@@ -9012,6 +9130,13 @@ public class MainActivity extends Activity {
                             ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
                     tlp.leftMargin = Ui.dp(getContext(), 14);
                     h.row.addView(h.texts, tlp);
+                    h.tag = tagPillView();
+                    LinearLayout.LayoutParams tagLp =
+                            new LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT);
+                    tagLp.leftMargin = Ui.dp(getContext(), 10);
+                    h.row.addView(h.tag, tagLp);
                     h.badge = serverBadgeView();
                     LinearLayout.LayoutParams blp2 =
                             new LinearLayout.LayoutParams(
@@ -9066,6 +9191,7 @@ public class MainActivity extends Activity {
                     h.title.setTextSize(ScrollLogic.listTitleSp() * sc);
                     h.meta.setTextSize(ScrollLogic.listMetaSp() * sc);
                     h.badge.setTextSize(ScrollLogic.listMetaSp() * sc);
+                    h.tag.setTextSize(ScrollLogic.listMetaSp() * sc);
                     h.mark.setTextSize(ScrollLogic.listMetaSp() * sc);
                     h.initial.setTextSize(12 * sc);
                 }
@@ -9075,7 +9201,8 @@ public class MainActivity extends Activity {
                 String key = it.key();
                 Progress pr = it.kind >= 1 && it.kind <= 3
                         ? progressFor(it, key) : null;
-                setTextIfChanged(h.meta, metaFor(it, key, pr));
+                setTextIfChanged(h.meta, metaFor(it, key, pr, false));
+                h.appliedTag = bindTag(h.tag, h.appliedTag, it, key);
                 setTextIfChanged(h.star,
                         store.favs.contains(key) ? "\u2605" : "");
                 String badge = serverBadge(it);
@@ -10275,7 +10402,8 @@ public class MainActivity extends Activity {
                     ui.postDelayed(previewTimeout,
                             StartLogic.PREVIEW_TIMEOUT_MS);
                 ui.removeCallbacks(previewStallCheck);
-                ui.postDelayed(previewStallCheck, 2000);
+                updatePreviewChip();
+            ui.postDelayed(previewStallCheck, 2000);
             } else if (backMp != null && !backMpLive) {
                 // Dead/reset Built-in: listeners alone sit
                 // dead (no onPrepared, no timeout/stall).
@@ -10320,7 +10448,8 @@ public class MainActivity extends Activity {
                     ui.postDelayed(previewTimeout,
                             StartLogic.PREVIEW_TIMEOUT_MS);
                 ui.removeCallbacks(previewStallCheck);
-                ui.postDelayed(previewStallCheck, 2000);
+                updatePreviewChip();
+            ui.postDelayed(previewStallCheck, 2000);
             }
             playError("Could not open player", e);
         }
@@ -12280,6 +12409,11 @@ public class MainActivity extends Activity {
         headerBars.add(bar);
         barScroll.addView(bar);
         root.addView(barScroll);
+        quranLoadingLine = makeLoadingLine();
+        quranLoadingLine.setVisibility(quranLoading
+                ? View.VISIBLE : View.INVISIBLE);
+        root.addView(quranLoadingLine, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 3)));
 
         // Row 2: search only, small ✕ inside, count + version pill.
         LinearLayout searchRow = new LinearLayout(this);
@@ -12298,18 +12432,14 @@ public class MainActivity extends Activity {
         quranSearch.setId(idSearch);
         quranSearch.setNextFocusLeftId(idCatSearch);
         quranSearch.setNextFocusDownId(idItemList);
-        FrameLayout searchBox = searchFieldBox(quranSearch, idSort,
-                idItemList);
-        searchRow.addView(searchBox, new LinearLayout.LayoutParams(0,
-                Ui.dp(this, 38), 1f));
-        quranCount = Ui.text(this, "", ScrollLogic.countSp(), Ui.DIM, false);
+        quranCount = Ui.text(this, "", ScrollLogic.countSp(), Ui.GOLD, true);
         quranCount.setSingleLine(true);
         quranCount.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        quranCount.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38));
-        clp.leftMargin = Ui.dp(this, 12);
-        searchRow.addView(quranCount, clp);
+        quranCount.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        FrameLayout searchBox = searchFieldBox(quranSearch, idSort,
+                idItemList, quranCount);
+        searchRow.addView(searchBox, new LinearLayout.LayoutParams(0,
+                Ui.dp(this, 38), 1f));
         TextView verLabel = Ui.text(this, "v" + versionName(), 14,
                 Ui.TXT, true);
         verLabel.setSingleLine(true);
@@ -12700,7 +12830,7 @@ public class MainActivity extends Activity {
 
     private void quranFetch(boolean manual) {
         if (quranLoading) return;
-        quranLoading = true;
+        setQuranLoading(true);
         if (quranStatus != null)
             quranStatus.setText(manual || quranCat == null
                     ? "Updating from mp3quran.net…"
@@ -12709,7 +12839,7 @@ public class MainActivity extends Activity {
             try {
                 Quran.Catalogue cat = Quran.fetch(this, store, quranCat);
                 ui.post(() -> {
-                    quranLoading = false;
+                    setQuranLoading(false);
                     quranFetchFailed = false;
                     quranCat = cat;
                     if (screen == SCR_QURAN) {
@@ -12729,7 +12859,7 @@ public class MainActivity extends Activity {
                         e.getClass().getSimpleName() + ": "
                                 + e.getMessage());
                 ui.post(() -> {
-                    quranLoading = false;
+                    setQuranLoading(false);
                     quranFetchFailed = quranCat == null;
                     quranError = e.getMessage() == null
                             ? "Could not load MP3Quran" : e.getMessage();
@@ -13379,6 +13509,13 @@ public class MainActivity extends Activity {
                 });
             } catch (Exception ignored) { /* local results stand */ }
         }, "quran-search").start();
+    }
+
+    private void setQuranLoading(boolean on) {
+        quranLoading = on;
+        if (quranLoadingLine != null)
+            quranLoadingLine.setVisibility(on
+                    ? View.VISIBLE : View.INVISIBLE);
     }
 
     private void quranUpdateCount() {

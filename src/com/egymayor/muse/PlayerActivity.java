@@ -4754,7 +4754,16 @@ public class PlayerActivity extends Activity {
                 player.setPlaybackSpeed(StartLogic.effectiveSpeed(speed, runtimeSpeedReset));
             }
         } catch (Exception ignored) {
-            // Some live streams/boxes reject speed on the platform player.
+            // Some live streams/boxes reject speed on the
+            // platform player: fall back to truthful 1.00x
+            // instead of a label the player never applied.
+            if (speed != 1f && !runtimeSpeedReset) {
+                runtimeSpeedReset = true;
+                if (speedBtn != null)
+                    speedBtn.setText(speedLabel());
+                Toast.makeText(this, "Speed not supported on this stream",
+                        Toast.LENGTH_SHORT).show();
+            }
         }
     }
 
@@ -4903,13 +4912,30 @@ public class PlayerActivity extends Activity {
     }
 
     private String speedLabel() {
-        return String.format(Locale.US, "Speed: %.2fx", speed);
+        // Truthful during recovery: runtimeSpeedReset plays
+        // 1.00x even though the user pick is kept in speed.
+        return String.format(Locale.US, "Speed: %.2fx",
+                StartLogic.effectiveSpeed(speed, runtimeSpeedReset));
+    }
+
+    private boolean speedUnsupported() {
+        // Built-in speed needs PlaybackParams (API 23+).
+        // Android 5/6 are forced Built-in: say so instead
+        // of showing a speed that never applies.
+        return Learn.ENGINE_BUILTIN.equals(engine)
+                && android.os.Build.VERSION.SDK_INT < 23;
     }
 
     /** Speed opens a small semi-dark list (Ahmed 2026-12-16:
      *  smaller, NOT 100% transparent): values only (0.50x...),
      *  no redundant "Speed:" labels/title/radio circles. */
     private void speedDialog() {
+        if (speedUnsupported()) {
+            Toast.makeText(this,
+                    "Speed not supported on this Android version",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
         String[] labels = new String[StartLogic.SPEEDS.length];
         for (int i = 0; i < labels.length; i++)
             labels[i] = StartLogic.speedMenuLabel(
@@ -4996,6 +5022,12 @@ public class PlayerActivity extends Activity {
     }
 
     private void cycleSpeed() {
+        if (speedUnsupported()) {
+            Toast.makeText(this,
+                    "Speed not supported on this Android version",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
         // Not cyclic: stops at 2.00x, no wrap to 0.50x.
         speed = StartLogic.nextSpeed(speed);
         runtimeSpeedReset = false;
@@ -7393,6 +7425,7 @@ public class PlayerActivity extends Activity {
         }
         if (playBtn != null)
             playBtn.setText(isPlayingNow() ? "Pause" : "Play");
+        if (speedBtn != null) speedBtn.setText(speedLabel());
         ui.removeCallbacks(hideBar);
         ui.removeCallbacks(hideVolOnly);
         ui.postDelayed(hideBar, 5000); // auto-hide 5s

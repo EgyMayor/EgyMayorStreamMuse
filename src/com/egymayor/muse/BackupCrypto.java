@@ -39,7 +39,9 @@ final class BackupCrypto {
     private static final int ITERATIONS = 120_000;
     /** Decrypt-side cap: a hostile/corrupt file must not hang the box. */
     private static final int MAX_ITERATIONS = 600_000;
-    private static final int MIN_PASSWORD = 4;
+    private static final int MIN_PASSWORD = 8;
+    /** Old backups may use a 4-char password: decrypt keeps it. */
+    private static final int MIN_PASSWORD_LEGACY = 4;
     private static final int SALT_BYTES = 16;
     private static final int IV_BYTES = 12;
     private static final int KEY_BYTES = 32;
@@ -71,7 +73,10 @@ final class BackupCrypto {
     }
 
     public static String decrypt(String envelope, char[] pass) throws Exception {
-        checkPassword(pass);
+        if (pass == null || pass.length < MIN_PASSWORD_LEGACY)
+            throw new IllegalArgumentException(
+                    "Password must be at least " + MIN_PASSWORD_LEGACY
+                            + " characters.");
         if (!isEncrypted(envelope))
             throw new IllegalArgumentException("Not an encrypted EgyMayor backup.");
         int version = intField(envelope, "version", -1);

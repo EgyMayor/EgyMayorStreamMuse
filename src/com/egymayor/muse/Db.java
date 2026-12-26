@@ -1405,16 +1405,23 @@ final class Db extends SQLiteOpenHelper {
         // last row's account position in user server order
         int lastPos = q.acctOrder.indexOf(last.acctId);
         if (lastPos < 0) return null;
-        String where = q.where + " AND (" + acctCase + ",seq,id) > (?,?,?)";
+        // Expanded keyset comparison: tuple syntax
+        // (a,b,c)>(?,?,?) needs SQLite 3.15+, absent on
+        // Android 5-7, where paging silently fell back.
+        String where = q.where + " AND (" + acctCase + " > ? OR ("
+                + acctCase + " = ? AND (seq > ? OR (seq = ? AND id > ?))))";
         if (n > 1) args.addAll(codesFor(q.acctOrder));
         args.add(String.valueOf(lastPos));
+        if (n > 1) args.addAll(codesFor(q.acctOrder));
+        args.add(String.valueOf(lastPos));
+        args.add(String.valueOf(last.seq));
         args.add(String.valueOf(last.seq));
         args.add(last.id);
         if (n > 1) args.addAll(codesFor(q.acctOrder));
         args.add(String.valueOf(limit));
         try (Cursor c = getReadableDatabase().rawQuery(
                 "SELECT acctId,kind,id,name,img,cat,ext,url,archive,rating,seq FROM items WHERE "
-                        + where + " ORDER BY " + acctCase + ",seq LIMIT ?",
+                        + where + " ORDER BY " + acctCase + ",seq,id LIMIT ?",
                 args.toArray(new String[0]))) {
             while (c.moveToNext()) out.add(read(c));
         } catch (Exception e) { return null; }

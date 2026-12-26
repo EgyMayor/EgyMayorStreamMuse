@@ -22,7 +22,7 @@ final class Ui {
 
     // Calm near-black + ONE accent (v0.9.9 polish; colour is
     // user-chosen since v0.9.17): neutral surfaces, no neon glow.
-    // Selected = accent fill, focused/hover = accent outline,
+    // Selected = accent fill, focused = white ring (sample),
     // neither changes size.
     static final int BG     = Color.rgb(10, 11, 14);
     static final int SURF   = Color.rgb(20, 22, 27);    // card / row
@@ -548,7 +548,7 @@ final class Ui {
                 // Only the arrow (Ahmed): no box/fill/outline.
                 // Focus/press shows as accent-coloured arrow,
                 // still under the one-highlight arbiter.
-                want = ARBITER.isHighlighted(id) ? ACCENT : TXT;
+                want = ARBITER.isHighlighted(id) ? TXT : DIM;
             } else if (kind == PILL && selected) {
                 want = ARBITER.selectionMayPaint(id, kind)
                         ? ON_ACCENT : DIM;
@@ -571,16 +571,18 @@ final class Ui {
             boolean selPaints = sel
                     && ARBITER.selectionMayPaint(id, kind, applied);
             int fill, stroke;
+            // Sample 2026-12-26: focus = white ring,
+            // selected/playing = accent fill, never confused.
             if (mine && kind == PILL && sel) {
-                fill = ACCENT; stroke = ACCENT;
+                fill = ACCENT; stroke = TXT;
             } else if (mine && (kind == CAT || kind == DIALOG) && sel) {
-                fill = SEL_FILL; stroke = ACCENT;
+                fill = SEL_FILL; stroke = TXT;
             } else if (mine) {
-                fill = Color.TRANSPARENT; stroke = ACCENT;
+                fill = Color.TRANSPARENT; stroke = TXT;
             } else if (selPaints && kind == PILL) {
                 fill = ACCENT; stroke = 0;
             } else if (selPaints) {
-                fill = SEL_FILL; stroke = ACCENT_D;
+                fill = SEL_FILL; stroke = 0;
             } else if (kind == CAT || kind == DIALOG) {
                 fill = Color.TRANSPARENT; stroke = 0;
             } else {

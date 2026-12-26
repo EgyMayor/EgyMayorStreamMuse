@@ -44,6 +44,48 @@ public final class ScrollLogic {
      *  account or an unknown/blank name. Badge is separate from
      *  meta so it can never be ellipsized away (Ahmed v0.9.30:
      *  Movies grid showed no server name — it was last in meta). */
+    /** Right-aligned quality/engine pill (sample 2026-12-26):
+     *  proven engine need wins, else quality token in name.
+     *  Token-boundary-ish: HD inside a word never tags. */
+    public static String rowTag(String name, String needsLabel) {
+        if (needsLabel != null && !needsLabel.trim().isEmpty())
+            return needsLabel.trim();
+        if (name == null) return "";
+        String n = " " + name.toUpperCase(java.util.Locale.US)
+                .replaceAll("[^A-Z0-9]+", " ") + " ";
+        if (n.contains(" HEVC ") || n.contains(" H265 ")
+                || n.contains(" X265 ")) return "HEVC";
+        if (n.contains(" 4K ") || n.contains(" UHD ")
+                || n.contains(" 2160P ") || n.contains(" 2160 "))
+            return "4K";
+        if (n.contains(" FHD ") || n.contains(" FULLHD ")
+                || n.contains(" 1080P ") || n.contains(" 1080I ")
+                || n.contains(" 1080 ")) return "FHD";
+        if (n.contains(" HD ") || n.contains(" 720P ")
+                || n.contains(" 720I ") || n.contains(" 720 "))
+            return "HD";
+        if (n.contains(" SD ") || n.contains(" 480P ")
+                || n.contains(" 480 ")) return "SD";
+        return "";
+    }
+
+    /** Preview status chip: player · format · buffer.
+     *  bufferMs < 0 = unknown (Built-in platform buffer). */
+    public static String previewChip(String engine, String format,
+            long bufferMs) {
+        String e = engine == null || engine.trim().isEmpty()
+                ? "Preview" : engine.trim();
+        String f = format == null || format.trim().isEmpty()
+                ? "" : format.trim().toUpperCase(java.util.Locale.US);
+        StringBuilder sb = new StringBuilder(e);
+        if (!f.isEmpty()) sb.append(" \u00b7 ").append(f);
+        sb.append(" \u00b7 buffer ");
+        if (bufferMs < 0) sb.append("auto");
+        else sb.append(Math.max(0, Math.round(bufferMs / 1000.0)))
+                .append('s');
+        return sb.toString();
+    }
+
     public static String serverBadge(boolean allMode,
             boolean searchAllAccounts, String accountName) {
         if (!allMode && !searchAllAccounts) return "";
@@ -373,7 +415,10 @@ public final class ScrollLogic {
      *  code per WHEN, in server order. Single server: plain
      *  acctId, no sort cost. */
     public static String acctOrderCase(int count) {
-        if (count <= 1) return "acctId";
+        // Single account: constant position 0. Returning
+        // acctId (text) broke pageAfter, which compares the
+        // position against the integer lastPos.
+        if (count <= 1) return "0";
         StringBuilder sb = new StringBuilder("CASE acctId");
         for (int i = 0; i < count; i++)
             sb.append(" WHEN ? THEN ").append(i);

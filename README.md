@@ -1,11 +1,12 @@
-# EgyMayorStreamMuse v0.9.7
+# EgyMayorStreamMuse v0.9.136
 
 Clean-room IPTV player built from studying EgyMayor Stream and
 applying the enhancement + performance plans. Original code
 throughout; no code, assets or keys copied. Ships no content —
 bring your own Xtream Codes login or M3U playlist.
 
-~5.9 MB APK, framework UI (no Compose/AppCompat), minSdk 24,
+~4.9 MB APK, framework UI (no Compose/AppCompat), minSdk 21
+(Android 5+; Media3 on Android 8+, Built-in below),
 targetSdk 34. Performance first: it is built to stay fast on cheap
 1–2 GB Android TV boxes with 100k+ item catalogues.
 
@@ -65,14 +66,13 @@ targetSdk 34. Performance first: it is built to stay fast on cheap
 
 ## Playback — built for real providers
 
-- **Two engines:** Media3 ExoPlayer 1.4.1 (HLS, DASH, RTSP,
+- **Two engines:** Media3 ExoPlayer 1.11.2 (HLS, DASH, RTSP,
   SmoothStreaming, progressive MPEG-TS/MP4/MKV/AVI/FLV…) and the
   platform **Built-in** MediaPlayer, which plays many live
-  channels that hang or go green on Exo. Auto policy picks per
-  content type, remembers what worked per channel/server, and
-  switches engine automatically when playback stalls, produces
-  no picture, or produces silent audio. External player
-  (VLC/MX/custom) handoff per type as a last resort.
+  channels that hang or go green on Exo. Defaults always:
+  Live Built-in, Movies/Series/Quran Media3. No auto-switch
+  while playing; retry 3 on the same player, then a one-tap
+  switch line. External player handoff as a last resort.
 - **FFmpeg software audio** (built from source, LGPL): AAC, AC3,
   E-AC3, DTS/DTS-HD, TrueHD, MP3/MP2, Vorbis, Opus, FLAC, ALAC,
   AMR, PCM — silent channels on boxes without licensed decoders
@@ -90,7 +90,7 @@ targetSdk 34. Performance first: it is built to stay fast on cheap
 ## Build
 
 Needs JDK 17 and Android SDK platform 34 / build-tools 34, plus
-the AAR/JAR dependencies in `libs/` (Media3 1.4.1 modules and
+the AAR/JAR dependencies in `libs/` (Media3 1.11.2 modules and
 AndroidX/Guava jars; the FFmpeg audio engine is prebuilt under
 `audio-engine/`). Then:
 

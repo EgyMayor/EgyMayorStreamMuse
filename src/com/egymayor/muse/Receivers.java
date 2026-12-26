@@ -45,7 +45,10 @@ public class Receivers extends BroadcastReceiver {
             }
             return;
         }
-        // Daily background list update.
+        // Daily background list update: exact action only.
+        // Exported receiver: any other broadcast must not
+        // trigger a catalogue refresh.
+        if (!"com.egymayor.muse.DAILY".equals(action)) return;
         if (!store.settingBool("daily_update", false)) return;
         final PendingResult pending = goAsync();
         new Thread(() -> {

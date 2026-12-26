@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Lean manual build: aapt2 + javac + d8 + zipalign + apksigner.
 # Requires JDK 17, Android SDK platform 34 / build-tools 34, libs/ AARs.
-# Media3 1.11.1 latest stable: Android 8+ (API 26+) player.
+# Media3 1.11.2 latest stable: Android 8+ (API 26+) player.
 # Older Android (API 21-25) uses Built-in; one APK, minSdk 21.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -62,7 +62,7 @@ javac -encoding UTF-8 -source 17 -target 17 -cp "$CP" -d build/classes @build/so
 # Dex app + libraries
 INPUTS="$(find build/classes -name '*.class')"
 for j in libs/extracted/*/classes.jar libs/*.jar; do INPUTS="$INPUTS $j"; done
-# R8 shrink (Media3 1.11.1, gated to API 26+ at runtime)
+# R8 shrink (Media3 1.11.2, gated to API 26+ at runtime)
 # Consumer rules shipped in each AAR (reflection constructors)
 # must reach R8; manual build previously dropped them.
 PG="--pg-conf proguard-rules.pro"
@@ -91,14 +91,21 @@ mkdir -p build/lib/arm64-v8a build/lib/armeabi-v7a
 cp audio-engine/jniLibs/arm64-v8a/libffmpegJNI.so build/lib/arm64-v8a/
 cp audio-engine/jniLibs/armeabi-v7a/libffmpegJNI.so build/lib/armeabi-v7a/
 cd build && zip -q -0 -r unsigned.apk lib && cd ..
-"$BT/zipalign" -f -p 4 build/unsigned.apk build/aligned.apk
+# 16 KB page alignment for .so when zipalign supports -P
+# (newer build-tools); older zipalign only page-aligns 4 KB.
+if "$BT/zipalign" 2>&1 | grep -q -- "-P"; then
+  "$BT/zipalign" -f -P 16 4 build/unsigned.apk build/aligned.apk
+else
+  echo "zipalign has no -P: 4 KB .so alignment only"
+  "$BT/zipalign" -f -p 4 build/unsigned.apk build/aligned.apk
+fi
 if [ ! -f muse-debug.keystore ]; then
   keytool -genkeypair -keystore muse-debug.keystore -alias muse \
     -keyalg RSA -keysize 2048 -validity 10000 \
     -storepass android -keypass android -dname "CN=EgyMayorStreamMuse"
 fi
 "$BT/apksigner" sign --ks muse-debug.keystore --ks-pass pass:android \
-  --out EgyMayorStreamMuse-v0.9.135.apk build/aligned.apk
-"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.135.apk | head -n 2
-ls -lh EgyMayorStreamMuse-v0.9.135.apk
-sha256sum EgyMayorStreamMuse-v0.9.135.apk
+  --out EgyMayorStreamMuse-v0.9.136.apk build/aligned.apk
+"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.136.apk | head -n 2
+ls -lh EgyMayorStreamMuse-v0.9.136.apk
+sha256sum EgyMayorStreamMuse-v0.9.136.apk

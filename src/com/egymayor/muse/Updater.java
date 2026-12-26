@@ -93,6 +93,9 @@ final class Updater {
     private static long lastUiMs = 0;
     private static int lastPct = -1;
 
+    /** SHA-256 of the release signing certificate. */
+    private static final String PINNED_SIGNER_SHA256 =
+            "12f44e6b121ab47a87e182372daead916f30452ab949cccb991382907deaae3d";
     private static Activity act;
     private static AlertDialog dialog;
     private static TextView statusTv, detailTv;
@@ -405,13 +408,19 @@ final class Updater {
         } finally { conn.disconnect(); }
         JSONObject rel = new JSONObject(sb.toString());
         String tag = rel.optString("tag_name", "");
-        String name = tag.replace("distribution-v", "")
-                .replace("v", "");
+        // Strict: only our distribution-v<version> tags.
+        // Stripping every "v" could turn a foreign tag into
+        // a plausible version name.
+        if (!tag.startsWith("distribution-v"))
+            throw new Exception("Unexpected release tag");
+        String name = tag.substring("distribution-v".length());
+        if (!name.matches("[0-9]+(\\.[0-9]+)+"))
+            throw new Exception("Unexpected release version");
         String body = rel.optString("body", "");
         String sha = "";
         java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("[0-9a-fA-F]{64}").matcher(body);
-        if (m.find()) sha = m.group();
+                .compile("SHA-256:\\s*([0-9a-fA-F]{64})").matcher(body);
+        if (m.find()) sha = m.group(1);
         org.json.JSONArray assets = rel.optJSONArray("assets");
         if (assets != null) for (int i = 0; i < assets.length(); i++) {
             JSONObject a = assets.optJSONObject(i);
@@ -655,9 +664,13 @@ final class Updater {
         String mine = signerSha(pm.getPackageInfo(
                 act.getPackageName(), sigFlag));
         String theirs = signerSha(info);
-        // Some boxes return no signer info for archive files; Android
-        // itself enforces signature matching on install, so only reject
-        // on a positive mismatch.
+        // Pin the release signer: a download signed by any
+        // other key is rejected even if this box cannot read
+        // the installed signer. Null archive signer still
+        // passes: some boxes return none, and Android itself
+        // enforces signature matching on install.
+        if (theirs != null && !PINNED_SIGNER_SHA256.equals(theirs))
+            throw new Exception("Signing certificate does not match, rejected");
         if (mine != null && theirs != null && !mine.equals(theirs))
             throw new Exception("Signing certificate does not match, rejected");
     }

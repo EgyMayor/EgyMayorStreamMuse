@@ -104,7 +104,7 @@ final class StartLogic {
     }
 
     // ---- cyclic menus / values -------------------------------------
-    /** Playback speeds, in cycle order. Pressing Speed wraps 2 -> 0.75. */
+    /** Playback speeds. Speed stops at 2.00x, never wraps (Ahmed). */
     static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f};
 
     /** Ahmed 2026-12-16: every player starts at 1.00x. A speed
@@ -2947,7 +2947,7 @@ final class StartLogic {
      *  channel/movie/episode starts on the default again.
      *  No Auto, no learned engine, no automatic switch while
      *  playing. Kind: 0 live, 1 movie, 2 series, 3 episode. */
-    /** Media3 1.11.1 (latest stable) runs on Android 8+
+    /** Media3 1.11.2 (latest stable) runs on Android 8+
      *  (API 26+) in this app (Ahmed 2026-12-17). Older
      *  Android (5-7, API 21-25) never loads Media3: the
      *  other player, Built-in (platform MediaPlayer), is

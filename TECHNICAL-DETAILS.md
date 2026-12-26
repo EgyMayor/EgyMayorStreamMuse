@@ -1,3 +1,5 @@
+> Historical dossier (2026-12-13, v0.9.40). Current release v0.9.135; Media3 1.11.2 pinned for next build. Facts below may be stale.
+
 # EgyMayor IPTV — Full Technical Details & Competitor Comparison
 
 Date: 2026-12-13 · Performance first · One-file dossier
