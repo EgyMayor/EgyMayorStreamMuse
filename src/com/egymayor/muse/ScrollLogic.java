@@ -412,13 +412,19 @@ public final class ScrollLogic {
      *  everywhere). acctId holds short internal codes whose
      *  alphabetical order is NOT the user's order, so ORDER BY
      *  acctId grouped categories/items by code. Caller binds one
-     *  code per WHEN, in server order. Single server: plain
-     *  acctId, no sort cost. */
+     *  code per WHEN, in server order. Single server: constant
+     *  position, no sort cost. */
     public static String acctOrderCase(int count) {
-        // Single account: constant position 0. Returning
-        // acctId (text) broke pageAfter, which compares the
-        // position against the integer lastPos.
-        if (count <= 1) return "0";
+        // Single account: constant position 0, so pageAfter can
+        // compare it against the integer lastPos (acctId text
+        // broke that). Must NOT be a bare "0": SQLite reads an
+        // integer ORDER BY term as a result-column ordinal, and
+        // 0 is out of range, so every single-account list died
+        // with "1st ORDER BY term out of range" (v0.9.136 photo).
+        // "(0)" and "+0" are ordinals too; "0+0" is an
+        // expression, valid in ORDER BY and in pageAfter's
+        // WHERE comparison alike.
+        if (count <= 1) return "0+0";
         StringBuilder sb = new StringBuilder("CASE acctId");
         for (int i = 0; i < count; i++)
             sb.append(" WHEN ? THEN ").append(i);

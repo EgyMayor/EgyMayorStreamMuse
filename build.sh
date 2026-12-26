@@ -105,7 +105,7 @@ if [ ! -f muse-debug.keystore ]; then
     -storepass android -keypass android -dname "CN=EgyMayorStreamMuse"
 fi
 "$BT/apksigner" sign --ks muse-debug.keystore --ks-pass pass:android \
-  --out EgyMayorStreamMuse-v0.9.136.apk build/aligned.apk
-"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.136.apk | head -n 2
-ls -lh EgyMayorStreamMuse-v0.9.136.apk
-sha256sum EgyMayorStreamMuse-v0.9.136.apk
+  --out EgyMayorStreamMuse-v0.9.137.apk build/aligned.apk
+"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.137.apk | head -n 2
+ls -lh EgyMayorStreamMuse-v0.9.137.apk
+sha256sum EgyMayorStreamMuse-v0.9.137.apk

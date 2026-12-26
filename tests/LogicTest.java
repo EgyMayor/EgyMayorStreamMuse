@@ -1178,9 +1178,13 @@ public final class LogicTest {
                 && ScrollLogic.serverPositionLabel(6, 7).equals("7 of 7")
                 && ScrollLogic.serverPositionLabel(9, 7).equals("7 of 7")
                 && ScrollLogic.serverPositionLabel(0, 0).isEmpty());
+        // Single account must be an expression, never a bare
+        // integer: SQLite ORDER BY 0 is an out-of-range column
+        // ordinal and killed every single-account list in
+        // v0.9.136 ("Could not load list" photo). (0)/+0 too.
         check("server order drives category/item SQL order",
-                ScrollLogic.acctOrderCase(1).equals("0")
-                && ScrollLogic.acctOrderCase(0).equals("0")
+                ScrollLogic.acctOrderCase(1).equals("0+0")
+                && ScrollLogic.acctOrderCase(0).equals("0+0")
                 && ScrollLogic.acctOrderCase(3).equals(
                         "CASE acctId WHEN ? THEN 0 WHEN ? THEN 1"
                         + " WHEN ? THEN 2 ELSE 3 END"));
