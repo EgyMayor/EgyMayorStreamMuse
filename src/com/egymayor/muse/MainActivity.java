@@ -1647,6 +1647,7 @@ public class MainActivity extends Activity {
                     androidx.media3.common.VideoSize vs) {
                 if (gen != previewPlayerGen) return;
                 previewVideoW = vs.width; previewVideoH = vs.height;
+                rememberPreviewQuality(vs.width, vs.height);
                 // Real height known: preview cushion = quality
                 // tier (SD 8/HD 12/FHD 15/4K 20 ahead), in place.
                 int tier = StartLogic.cushionForHeight(vs.height);
@@ -2239,6 +2240,18 @@ public class MainActivity extends Activity {
                 selectVideo);
     }
 
+    /** Preview measured the real video size: remember it
+     *  for the row pill and repaint in place (selection/
+     *  scroll anchored) only when the tag changed. */
+    private void rememberPreviewQuality(int w, int h) {
+        if (previewKey == null || previewKey.isEmpty()) return;
+        if (!Learn.rememberMeasuredQuality(store, previewKey,
+                w, h)) return;
+        if (screen != SCR_HOME) return;
+        if (isGrid()) notifyPreserving(itemGrid, gridAdapterInst);
+        else notifyPreserving(itemList, itemAdapterInst);
+    }
+
     /** Built-in preview listeners, generation-guarded so a stopped
      *  or handed-over player can never fail/restart a newer one. */
     private void attachPreviewMpListeners(
@@ -2253,6 +2266,7 @@ public class MainActivity extends Activity {
                 previewZapReadyMs = previewZapElapsedMs();
             previewVideoW = p.getVideoWidth();
             previewVideoH = p.getVideoHeight();
+            rememberPreviewQuality(previewVideoW, previewVideoH);
             applyPreviewAspect();
             float v = previewMuted ? 0f : 1f;
             try { p.setVolume(v, v); } catch (Exception ignored) { }
@@ -2270,6 +2284,7 @@ public class MainActivity extends Activity {
         mp.setOnVideoSizeChangedListener((p, w, h) -> {
             if (gen != previewMpGen) return;
             previewVideoW = w; previewVideoH = h;
+            rememberPreviewQuality(w, h);
             applyPreviewAspect();
         });
         mp.setOnInfoListener((p, what, extra) -> {
@@ -8597,7 +8612,9 @@ public class MainActivity extends Activity {
     }
 
     /** Quality/engine pill, right-aligned in list rows and
-     *  top-right on grid posters: name keeps its own width. */
+     *  top-right on grid posters: name keeps its own width.
+     *  Quality is MEASURED (Learn.measuredQuality), never
+     *  the name: beIN named 4K showed 4K (Ahmed photo). */
     private TextView tagPillView() {
         TextView b = serverBadgeView();
         b.setTextColor(Ui.GOLD);
@@ -8607,7 +8624,8 @@ public class MainActivity extends Activity {
 
     private String bindTag(TextView tag, String applied, Item it,
             String key) {
-        String label = ScrollLogic.rowTag(it.name,
+        String label = ScrollLogic.rowTag(
+                Learn.measuredQuality(store, key),
                 StartLogic.needsEngineLabel(
                         Learn.needsEngine(store, key)));
         if (!label.equals(applied)) {

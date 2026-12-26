@@ -44,29 +44,38 @@ public final class ScrollLogic {
      *  account or an unknown/blank name. Badge is separate from
      *  meta so it can never be ellipsized away (Ahmed v0.9.30:
      *  Movies grid showed no server name — it was last in meta). */
-    /** Right-aligned quality/engine pill (sample 2026-12-26):
-     *  proven engine need wins, else quality token in name.
-     *  Token-boundary-ish: HD inside a word never tags. */
-    public static String rowTag(String name, String needsLabel) {
+    /** Real quality from MEASURED video size only (Ahmed
+     *  2026-12-26: beIN named 4K is not 4K; "Make it
+     *  real"). Name/category tokens never tag: providers
+     *  label marketing quality the stream does not carry.
+     *  Width counts beside height so cropped movies
+     *  (1920x800, 3840x1600) keep their real tier, and
+     *  1920x1088 interlaced broadcast reads FHD.
+     *  Unknown size = "" (no pill), never a guess. */
+    public static String realQualityTag(int w, int h) {
+        if (w <= 0 || h <= 0) return "";
+        if (w >= 7000 || h >= 4000) return "8K";
+        if (w >= 3200 || h >= 1800) return "4K";
+        if (w >= 1600 || h >= 900) return "FHD";
+        if (w >= 1100 || h >= 650) return "HD";
+        return "SD";
+    }
+
+    static boolean isRealQualityTag(String tag) {
+        return "SD".equals(tag) || "HD".equals(tag)
+                || "FHD".equals(tag) || "4K".equals(tag)
+                || "8K".equals(tag);
+    }
+
+    /** Right-aligned quality/engine pill: proven engine
+     *  need wins, else the measured quality tag (see
+     *  realQualityTag). Anything else stored/old is
+     *  dropped, so a name-derived tag can never return. */
+    public static String rowTag(String measuredTag,
+            String needsLabel) {
         if (needsLabel != null && !needsLabel.trim().isEmpty())
             return needsLabel.trim();
-        if (name == null) return "";
-        String n = " " + name.toUpperCase(java.util.Locale.US)
-                .replaceAll("[^A-Z0-9]+", " ") + " ";
-        if (n.contains(" HEVC ") || n.contains(" H265 ")
-                || n.contains(" X265 ")) return "HEVC";
-        if (n.contains(" 4K ") || n.contains(" UHD ")
-                || n.contains(" 2160P ") || n.contains(" 2160 "))
-            return "4K";
-        if (n.contains(" FHD ") || n.contains(" FULLHD ")
-                || n.contains(" 1080P ") || n.contains(" 1080I ")
-                || n.contains(" 1080 ")) return "FHD";
-        if (n.contains(" HD ") || n.contains(" 720P ")
-                || n.contains(" 720I ") || n.contains(" 720 "))
-            return "HD";
-        if (n.contains(" SD ") || n.contains(" 480P ")
-                || n.contains(" 480 ")) return "SD";
-        return "";
+        return isRealQualityTag(measuredTag) ? measuredTag : "";
     }
 
     /** Preview status chip: player · format · buffer.

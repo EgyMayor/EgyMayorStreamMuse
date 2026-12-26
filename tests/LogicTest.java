@@ -3458,13 +3458,33 @@ public final class LogicTest {
                 && StartLogic.urlRowSuffix(false, false)
                         .isEmpty());
 
-        check("row tag pill quality/engine, no substring false",
-                ScrollLogic.rowTag("beIN Sports 1 HD", "").equals("HD")
-                && ScrollLogic.rowTag("MBC 1 HEVC", "").equals("HEVC")
-                && ScrollLogic.rowTag("Movie 4K", "Media3 only")
+        // Ahmed photo 2026-12-26: beIN named 4K is not 4K.
+        // Pill = measured size only; name never tags.
+        check("row tag pill measured quality only, name never",
+                ScrollLogic.realQualityTag(3840, 2160).equals("4K")
+                && ScrollLogic.realQualityTag(1920, 1080)
+                        .equals("FHD")
+                && ScrollLogic.realQualityTag(1920, 1088)
+                        .equals("FHD")
+                && ScrollLogic.realQualityTag(1920, 800)
+                        .equals("FHD")
+                && ScrollLogic.realQualityTag(3840, 1600)
+                        .equals("4K")
+                && ScrollLogic.realQualityTag(1280, 720)
+                        .equals("HD")
+                && ScrollLogic.realQualityTag(720, 576)
+                        .equals("SD")
+                && ScrollLogic.realQualityTag(7680, 4320)
+                        .equals("8K")
+                && ScrollLogic.realQualityTag(0, 0).isEmpty()
+                && ScrollLogic.realQualityTag(1920, 0).isEmpty()
+                && ScrollLogic.rowTag("FHD", "").equals("FHD")
+                && ScrollLogic.rowTag("4K", "Media3 only")
                         .equals("Media3 only")
-                && ScrollLogic.rowTag("Al Mahdi", "").isEmpty()
-                && ScrollLogic.rowTag("Channel 1080p", "").equals("FHD")
+                && ScrollLogic.rowTag("beIN Sport 1 4k", "")
+                        .isEmpty()
+                && ScrollLogic.rowTag("HEVC", "").isEmpty()
+                && ScrollLogic.rowTag("", "").isEmpty()
                 && ScrollLogic.rowTag(null, null).isEmpty());
         check("preview chip player format buffer",
                 ScrollLogic.previewChip("Built-in", "ts", -1)

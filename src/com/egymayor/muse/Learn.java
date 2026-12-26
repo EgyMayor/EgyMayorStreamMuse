@@ -132,6 +132,58 @@ final class Learn {
         cacheNeeds(key, isEngine(next) ? next : "");
     }
 
+    // ---- measured quality per item (row pill only) -------
+    // Real video size seen while THIS item played (preview
+    // or fullscreen, either engine). Never probed in bulk:
+    // accounts often allow one connection, probing the list
+    // would kick the playing stream and take forever. An
+    // item never played shows no quality pill. Every play
+    // overwrites, so a provider changing the stream is
+    // followed. Same bind cache contract as needsEngine.
+    private static final java.util.Map<String, String>
+            qualityCache = new java.util.concurrent.ConcurrentHashMap<>();
+
+    static String measuredQuality(Store st, String key) {
+        if (key == null || key.isEmpty()) return "";
+        String hit = qualityCache.get(key);
+        if (hit != null) return hit;
+        String v = st.setting("learn_quality_" + san(key), "");
+        String tag = ScrollLogic.isRealQualityTag(v) ? v : "";
+        synchronized (qualityCache) {
+            String now = qualityCache.get(key);
+            if (now != null) return now;
+            if (qualityCache.size() > 4096) qualityCache.clear();
+            qualityCache.put(key, tag);
+        }
+        return tag;
+    }
+
+    /** Record measured size; true when the pill changed.
+     *  Episode keys also mark their linked series row,
+     *  the surface that carries the pill. */
+    static boolean rememberMeasuredQuality(Store st,
+            String key, int w, int h) {
+        String tag = ScrollLogic.realQualityTag(w, h);
+        if (key == null || key.isEmpty() || tag.isEmpty())
+            return false;
+        boolean changed = rememberQualityTag(st, key, tag);
+        String series = st.seriesKeyForEpisode(key);
+        if (!series.isEmpty())
+            changed |= rememberQualityTag(st, series, tag);
+        return changed;
+    }
+
+    private static boolean rememberQualityTag(Store st,
+            String key, String tag) {
+        if (tag.equals(measuredQuality(st, key))) return false;
+        st.setSetting("learn_quality_" + san(key), tag);
+        synchronized (qualityCache) {
+            if (qualityCache.size() > 4096) qualityCache.clear();
+            qualityCache.put(key, tag);
+        }
+        return true;
+    }
+
     // ---- URL form + User-Agent --------------------------------------
     /** Winning form for an item as an index into the CURRENT
      *  list type's order; -1 when unknown. Stored as the

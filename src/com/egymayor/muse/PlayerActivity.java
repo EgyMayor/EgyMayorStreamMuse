@@ -559,6 +559,7 @@ public class PlayerActivity extends Activity {
         player.setPlaybackSpeed(StartLogic.effectiveSpeed(speed, runtimeSpeedReset));
         VideoSize vs = player.getVideoSize();
         videoW = vs.width; videoH = vs.height;
+        rememberMeasuredQuality(videoW, videoH);
         applyAspect();
         setPlayerTitle((idx + 1) + ". " + names.get(idx) + (live ? "   ● LIVE" : ""));
         if (player.getPlaybackState() == Player.STATE_READY
@@ -664,6 +665,7 @@ public class PlayerActivity extends Activity {
         lastPos = -1;
         videoW = mpPrepared ? mp.getVideoWidth() : 0;
         videoH = mpPrepared ? mp.getVideoHeight() : 0;
+        rememberMeasuredQuality(videoW, videoH);
         applyAspect();
         if (videoW > 0) matchDisplayMode(false);
         setPlayerTitle((idx + 1) + ". " + names.get(idx)
@@ -2356,6 +2358,7 @@ public class PlayerActivity extends Activity {
         }
         @Override public void onVideoSizeChanged(VideoSize vs) {
             videoW = vs.width; videoH = vs.height;
+            rememberMeasuredQuality(videoW, videoH);
             applyQualityCushion();
             applyAspect();
             matchDisplayMode(store.settingBool("afr", true));
@@ -2908,6 +2911,16 @@ public class PlayerActivity extends Activity {
         attachMpListeners();
     }
 
+    /** Measured real video size -> row quality pill
+     *  (Learn). Quran is audio: no pill, never recorded.
+     *  Size alone is not picture proof for watchdogs;
+     *  this only labels what the stream actually is. */
+    private void rememberMeasuredQuality(int w, int h) {
+        if (quran || idx < 0 || idx >= keys.size()) return;
+        Learn.rememberMeasuredQuality(store, keys.get(idx),
+                w, h);
+    }
+
     /** (Re)attach fullscreen listeners: fresh player, or the
      *  Built-in preview player carried over from Main. */
     private void attachMpListeners() {
@@ -2917,6 +2930,7 @@ public class PlayerActivity extends Activity {
             mpPrepared = true; // state calls allowed from here
             videoW = p.getVideoWidth();
             videoH = p.getVideoHeight();
+            rememberMeasuredQuality(videoW, videoH);
             applyQualityCushion();
             applyAspect();
             matchDisplayMode(false);
@@ -2948,6 +2962,7 @@ public class PlayerActivity extends Activity {
         });
         mp.setOnVideoSizeChangedListener((p, w, h) -> {
             videoW = w; videoH = h;
+            rememberMeasuredQuality(w, h);
             applyQualityCushion();
             applyAspect();
             matchDisplayMode(false);
@@ -6333,9 +6348,12 @@ public class PlayerActivity extends Activity {
                         && curKey.equals(dKeys.get(i))
                         && !curKey.isEmpty();
                 String needs = i < 0 || i >= dKeys.size() ? ""
-                        : StartLogic.needsEngineLabel(
-                                Learn.needsEngine(store,
-                                        dKeys.get(i)));
+                        : ScrollLogic.rowTag(
+                                Learn.measuredQuality(store,
+                                        dKeys.get(i)),
+                                StartLogic.needsEngineLabel(
+                                        Learn.needsEngine(store,
+                                                dKeys.get(i))));
                 row.setText(i < 0 ? "Nothing matches — clear search"
                         : (cur ? "▶ " : "")
                         + QuranLogic.numberedLabel(i + 1,
