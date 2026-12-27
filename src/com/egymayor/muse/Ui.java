@@ -20,6 +20,53 @@ final class Ui {
     interface IntAction { void run(int i); }
     interface CharAction { void run(char[] c); }
 
+    /** Sample the video surface for a uniform green frame
+     *  (decoder colour/stride failure: rendering-start
+     *  fires, so every no-picture watchdog counted the
+     *  green screen as picture and learned the form as a
+     *  winner). Result: 1 = uniform green, 0 = real
+     *  picture, -1 = no verdict (old Android, hardware
+     *  overlay copy refused, surface gone). No verdict
+     *  changes nothing. API 26+ PixelCopy of the
+     *  SurfaceView into a small bitmap, grid-sampled;
+     *  one copy per call, never per frame. */
+    static void sampleGreenFrame(android.view.SurfaceView sv,
+            android.os.Handler handler, IntAction done) {
+        if (sv == null || android.os.Build.VERSION.SDK_INT < 26
+                || sv.getWidth() <= 0 || sv.getHeight() <= 0) {
+            done.run(-1);
+            return;
+        }
+        final android.graphics.Bitmap bmp;
+        try {
+            bmp = android.graphics.Bitmap.createBitmap(
+                    64, 36, android.graphics.Bitmap.Config.ARGB_8888);
+        } catch (Throwable t) { done.run(-1); return; }
+        try {
+            android.view.PixelCopy.request(sv, bmp, result -> {
+                int verdict = -1;
+                try {
+                    if (result == android.view.PixelCopy.SUCCESS) {
+                        int[] samples = new int[40];
+                        int n = 0;
+                        for (int gy = 0; gy < 5; gy++)
+                            for (int gx = 0; gx < 8; gx++)
+                                samples[n++] = bmp.getPixel(
+                                        4 + gx * 8, 3 + gy * 7);
+                        verdict = StartLogic
+                                .isUniformGreenFrame(samples)
+                                ? 1 : 0;
+                    }
+                } catch (Throwable ignored) { verdict = -1; }
+                try { bmp.recycle(); } catch (Throwable ignored) { }
+                done.run(verdict);
+            }, handler);
+        } catch (Throwable t) {
+            try { bmp.recycle(); } catch (Throwable ignored) { }
+            done.run(-1);
+        }
+    }
+
     // Calm near-black + ONE accent (v0.9.9 polish; colour is
     // user-chosen since v0.9.17): neutral surfaces, no neon glow.
     // Selected = accent fill, focused = white ring (sample),

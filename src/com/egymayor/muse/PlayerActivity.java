@@ -169,6 +169,7 @@ public class PlayerActivity extends Activity {
     private ArrayList<String> catIds;
     private int idx, prevIdx = -1, uaIdx, defaultUaIdx, fmtIdx;
     private boolean live, fill = true, readyOnce, renderedFrame, userPaused, gaveUp;
+    private int greenChecks; // green-frame samples this attempt (max 2)
     private boolean reconnectPending; // counted retry waiting out backoff
     // Audio-only no-picture suspect for THIS item, cached in
     // resetOpenState: watchdog tick must not rebuild the
@@ -614,6 +615,11 @@ public class PlayerActivity extends Activity {
         // on the fullscreen press, Ahmed). HLS far behind
         // may seek the edge on this same connection only.
         jumpLiveEdge(0, false, true);
+        // Carried rendered frame may be green and the
+        // preview verdict may not have landed before the
+        // press: sample here too (no first-frame callback
+        // will fire for the adopted player).
+        if (carriedRendered && !quran) scheduleGreenCheck(700);
         updateEngineBtn();
         updateSeekRow();
     }
@@ -723,6 +729,7 @@ public class PlayerActivity extends Activity {
         // is platform-controlled. No live-edge restart on
         // carry: continuous watching, one connection; the
         // stall watchdog ladders only a frozen stream.
+        if (carriedRendered && !quran) scheduleGreenCheck(700);
         updateEngineBtn();
         updateSeekRow();
     }
@@ -1286,6 +1293,7 @@ public class PlayerActivity extends Activity {
         idx = i;
         updateFavBtn(); // zap/next/auto-next: star follows item
         attemptsThisItem = 0;
+        greenChecks = 0;
         if (zapAnchorArmed) {
             zapAnchorArmed = false;
             zapPrepareAtNano = 0;
@@ -1659,6 +1667,7 @@ public class PlayerActivity extends Activity {
         }
         readyOnce = false;
         renderedFrame = false;
+        greenChecks = 0;
         mpBuffering = false;
         // builtinSeekRetried NOT reset here: the restart it
         // triggered (incl. delayed ladder restart) must keep
@@ -2198,7 +2207,60 @@ public class PlayerActivity extends Activity {
                 applyCushion(true);
             }
         }
+        // Green screen: rendering-start fired, so this
+        // frame counted as picture, exempted every
+        // no-picture watchdog and learned the form/UA as
+        // winner (Ahmed photo 2026-12-26: solid green,
+        // no picture in 38s). Sample the surface before
+        // learning; uniform green is no picture and goes
+        // through the same ladder (tunneling off / decoder
+        // flip / form escape, exact 3 retries, switch
+        // line at dead, never auto-switch).
+        if (firstPicture && !quran) {
+            scheduleGreenCheck(700);
+            return;
+        }
         learnFormUa();
+    }
+
+    private void scheduleGreenCheck(long delayMs) {
+        if (greenChecks >= 2) { learnFormUa(); return; }
+        greenChecks++;
+        final int gen = attemptGen, at = idx;
+        ui.postDelayed(() -> {
+            if (gen != attemptGen || at != idx || gaveUp
+                    || userPaused || !resumed || !surfaceReady
+                    || reconnectPending || seekPending) {
+                // No verdict in this state; learning must
+                // not wait forever on a paused/seeking item.
+                if (gen == attemptGen && at == idx) learnFormUa();
+                return;
+            }
+            Ui.sampleGreenFrame(surface, ui, verdict -> {
+                if (gen != attemptGen || at != idx) return;
+                if (verdict == 1 && !gaveUp && !userPaused
+                        && resumed && surfaceReady
+                        && !reconnectPending && !seekPending) {
+                    trace("green picture (decoder)");
+                    renderedFrame = false;
+                    builtinHealthy = false;
+                    if (Learn.ENGINE_MEDIA3.equals(engine)
+                            && StartLogic.hardwareDecoderName(
+                                    videoDecoder))
+                        videoDecoderSuspect = true;
+                    msg.setText(StartLogic.retryStatus(readyOnce));
+                    ladder("no picture (green screen)",
+                            KIND_NOPICTURE);
+                } else if (verdict < 0 && greenChecks < 2
+                        && !gaveUp && !userPaused) {
+                    // Overlay copy refused once: one more
+                    // sample, then learn either way.
+                    scheduleGreenCheck(2500);
+                } else {
+                    learnFormUa();
+                }
+            });
+        }, delayMs);
     }
 
     private void learnFormUa() {
@@ -3642,6 +3704,20 @@ public class PlayerActivity extends Activity {
                 : kind == KIND_ENDED ? "Stream ended early"
                 : kind == KIND_RUNTIME ? "Player internal error"
                 : "Playback error", cleanWhy);
+        // Cumulative no-picture cap: per-attempt clocks
+        // reset each retry, so slow-ready black attempts
+        // reached ~38s before dead. Two material changes
+        // already tried and no frame ever in 20s live:
+        // dead + switch line now, no fourth slow attempt.
+        if (!quran && !renderedFrame && firstFrameMs < 0
+                && (kind == KIND_NOPICTURE
+                    || kind == KIND_ERROR)
+                && StartLogic.shouldExhaustNoPicture(
+                        zapElapsedMs(), false, reconnects,
+                        live, quran)) {
+            exhausted(cleanWhy);
+            return;
+        }
         // Manifest malformed: this form is proven bad. Mark
         // it, revert to the original form, and do not spend
         // this retry on another form flip (UA/reconnect on

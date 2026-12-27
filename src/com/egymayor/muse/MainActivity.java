@@ -1088,6 +1088,7 @@ public class MainActivity extends Activity {
     private final boolean[] previewFmtTried =
             new boolean[StartLogic.FORM_COUNT];
     private boolean previewRendered; // a frame actually showed
+    private int previewGreenChecks; // green samples this attempt
     private int previewVideoW, previewVideoH;
     private int previewRetries;
     private boolean previewRetryPending; // counted retry in backoff
@@ -1336,6 +1337,64 @@ public class MainActivity extends Activity {
             previewFailed();
         }
     };
+
+    /** Green preview frame: rendering-start counted it as
+     *  picture and learned the form. Sample the surface;
+     *  uniform green is no picture (same ladder as black
+     *  preview, exact 3 retries), learning waits for the
+     *  verdict. Inconclusive twice learns as before. */
+    private void schedulePreviewGreenCheck(String engineForLearn) {
+        if (previewItem == null) return;
+        if (previewGreenChecks >= 2) {
+            learnPreviewSuccess(engineForLearn);
+            return;
+        }
+        previewGreenChecks++;
+        final String key = previewKey;
+        final int mpGen = previewMpGen, plGen = previewPlayerGen;
+        ui.postDelayed(() -> {
+            if (!key.equals(previewKey)
+                    || mpGen != previewMpGen
+                    || plGen != previewPlayerGen) return;
+            if (previewRetryPending || previewItem == null) {
+                learnPreviewSuccess(engineForLearn);
+                return;
+            }
+            Ui.sampleGreenFrame(previewSurface, ui, verdict -> {
+                if (!key.equals(previewKey)
+                        || mpGen != previewMpGen
+                        || plGen != previewPlayerGen) return;
+                if (verdict == 1 && !previewRetryPending
+                        && previewItem != null) {
+                    previewRendered = false;
+                    if (previewPlayer != null)
+                        previewDecoderSuspect = true;
+                    previewLastError =
+                            "preview no picture (green screen)";
+                    ui.removeCallbacks(previewTimeout);
+                    previewFailed();
+                } else if (verdict < 0
+                        && previewGreenChecks < 2) {
+                    schedulePreviewGreenCheck(engineForLearn);
+                } else {
+                    learnPreviewSuccess(engineForLearn);
+                }
+            });
+        }, previewGreenChecks <= 1 ? 700 : 2500);
+    }
+
+    private void learnPreviewSuccess(String engineForLearn) {
+        if (previewItem == null
+                || !previewItem.key().equals(previewKey)) return;
+        if (previewUaIdx >= 0)
+            Learn.rememberUa(store, Learn.hostOf(
+                    url0(previewItem)), previewUaIdx);
+        Learn.rememberSuccessFmt(store, previewItem.key(),
+                previewItem.acctId, url0(previewItem),
+                StartLogic.AUTO_FORMAT, previewFmt, true,
+                allowedFormats(previewItem.acctId),
+                engineForLearn);
+    }
 
     private boolean previewEnabled() {
         return store.settingBool("live_preview", true);
@@ -1629,23 +1688,11 @@ public class MainActivity extends Activity {
                                 previewPlayer.getCurrentPosition());
                     // No retry-budget reset on first frame:
                     // sustained advancing resets it (watchdog).
-                    if (previewItem != null && previewUaIdx >= 0)
-                        Learn.rememberUa(store, Learn.hostOf(
-                                url0(previewItem)), previewUaIdx);
-                previewAttempt = 1;
+                    previewAttempt = 1;
                     ui.removeCallbacks(previewTimeout);
-                    // Picture proven in preview: learn it, so the
-                    // next preview/fullscreen starts on the winner.
-                    if (previewItem != null)
-                        Learn.rememberSuccessFmt(store,
-                                previewItem.key(),
-                                previewItem.acctId,
-                                url0(previewItem),
-                                StartLogic.AUTO_FORMAT,
-                                previewFmt, true,
-                                allowedFormats(
-                                        previewItem.acctId),
-                                "Media3");
+                    // Learn only after the green-frame verdict:
+                    // a uniform green frame is no picture.
+                    schedulePreviewGreenCheck("Media3");
                 }
             }
             @Override public void onVideoSizeChanged(
@@ -2304,21 +2351,10 @@ public class MainActivity extends Activity {
                     previewZapPictureMs = previewZapElapsedMs();
                 // No retry-budget reset on first frame:
                 // sustained advancing resets it (watchdog).
-                if (previewItem != null && previewUaIdx >= 0)
-                    Learn.rememberUa(store, Learn.hostOf(
-                            url0(previewItem)), previewUaIdx);
                 previewAttempt = 1;
                 stampPreviewAnchor(p.getCurrentPosition());
                 ui.removeCallbacks(previewTimeout);
-                if (previewItem != null)
-                    Learn.rememberSuccessFmt(store,
-                            previewItem.key(),
-                            previewItem.acctId,
-                            url0(previewItem),
-                            StartLogic.AUTO_FORMAT,
-                            previewFmt, true,
-                            allowedFormats(previewItem.acctId),
-                            "Built-in");
+                schedulePreviewGreenCheck("Built-in");
                 checkPreviewBuiltInAudio();
             } else if (what == android.media.MediaPlayer
                     .MEDIA_INFO_BUFFERING_START) {
@@ -2546,6 +2582,7 @@ public class MainActivity extends Activity {
             Posters.setPlaybackPaused(true); // stream first
             Learn.setPreviewActive(true);
             previewRendered = false;
+            previewGreenChecks = 0;
             previewReady = false;
             // Reused preview player, new channel: decoder names
             // from the previous channel must not be carried

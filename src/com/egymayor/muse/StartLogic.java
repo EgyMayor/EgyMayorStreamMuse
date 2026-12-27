@@ -4182,9 +4182,60 @@ final class StartLogic {
             boolean hasVideo, boolean userPaused, boolean playing,
             boolean buffering, boolean advancing, long sinceReadyMs,
             boolean live) {
+        // Position advancing with a video track but no frame
+        // is proven black/green, not slow: the decoder is
+        // consuming the stream and producing no picture.
+        // Fail that in 2.5s live instead of 4.0s; a merely
+        // buffering attempt keeps the full patience.
+        long limit = advancing ? (live ? 2500 : 3500)
+                : noPictureLimitMs(live);
         return ready && !renderedFrame && hasVideo && !userPaused
                 && (playing || buffering || advancing)
-                && sinceReadyMs > noPictureLimitMs(live);
+                && sinceReadyMs > limit;
+    }
+
+    /** Cumulative no-picture cap across the whole ladder.
+     *  Per-attempt clocks reset every retry, so a channel
+     *  that readied slowly and stayed black each time took
+     *  ~38s to reach dead (4 attempts x ready+4s + slot
+     *  waits, Ahmed photo 2026-12-26). After two counted
+     *  retries (two material changes already tried) and
+     *  this much total time with no frame ever, dead +
+     *  switch line now instead of another slow attempt.
+     *  Fast failures still get the exact 3 retries. */
+    static long noPictureTotalLimitMs(boolean live, boolean quran) {
+        if (quran) return Long.MAX_VALUE;
+        return live ? 20000 : 30000;
+    }
+
+    static boolean shouldExhaustNoPicture(long totalMs,
+            boolean renderedEver, int reconnects,
+            boolean live, boolean quran) {
+        return !renderedEver && reconnects >= 2
+                && totalMs > noPictureTotalLimitMs(live, quran);
+    }
+
+    /** Uniform pure-green frame = decoder colour/stride
+     *  failure (green screen, Ahmed photo 2026-12-26), not
+     *  a scene: every sample strongly green-dominant with
+     *  near-zero red/blue and almost no variation. A
+     *  football pitch fails this (lines, shading, red/blue
+     *  well above the floor, wide variation). Samples are
+     *  ARGB ints from a grid over the surface; too few
+     *  samples is no verdict. */
+    static boolean isUniformGreenFrame(int[] argb) {
+        if (argb == null || argb.length < 12) return false;
+        int minG = 255, maxG = 0;
+        for (int px : argb) {
+            int r = (px >> 16) & 0xFF;
+            int g = (px >> 8) & 0xFF;
+            int b = px & 0xFF;
+            if (g < 140 || r > 32 || b > 32
+                    || g - r < 110 || g - b < 110) return false;
+            if (g < minG) minG = g;
+            if (g > maxG) maxG = g;
+        }
+        return maxG - minG <= 24;
     }
 
     /** Built-in video track to select explicitly on prepared,

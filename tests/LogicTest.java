@@ -35,6 +35,18 @@ public final class LogicTest {
         else { failed++; System.out.println("  FAIL " + name); }
     }
 
+    private static int[] greenSamples(int r, int g, int b) {
+        return greenSamples(r, g, b, false);
+    }
+
+    private static int[] greenSamples(int r, int g, int b,
+            boolean oneRealPixel) {
+        int[] px = new int[40];
+        Arrays.fill(px, 0xFF000000 | (r << 16) | (g << 8) | b);
+        if (oneRealPixel) px[7] = 0xFFFFFFFF; // pitch line / player
+        return px;
+    }
+
     private interface Throwing { void run() throws Exception; }
 
     private static boolean throws_(Throwing t) {
@@ -1412,11 +1424,29 @@ public final class LogicTest {
                 && StartLogic.formatSeconds(0).equals("0.0s")
                 && StartLogic.formatSeconds(12000).equals("12.0s")
                 && StartLogic.formatSeconds(-5).equals("0.0s"));
-        check("black live fails over at 4.0s playing",
+        check("black live advancing fails over at 2.5s",
                 StartLogic.shouldFailNoPicture(true, false, true, false,
-                        true, false, true, 4001, true)
+                        true, false, true, 2501, true)
                 && !StartLogic.shouldFailNoPicture(true, false, true, false,
-                        true, false, true, 3999, true));
+                        true, false, true, 2499, true));
+        check("uniform green frame is decoder failure, pitch is not",
+                StartLogic.isUniformGreenFrame(greenSamples(0, 255, 0))
+                && StartLogic.isUniformGreenFrame(greenSamples(4, 160, 8))
+                && !StartLogic.isUniformGreenFrame(greenSamples(40, 140, 40))
+                && !StartLogic.isUniformGreenFrame(greenSamples(0, 255, 0, true))
+                && !StartLogic.isUniformGreenFrame(new int[4])
+                && !StartLogic.isUniformGreenFrame(null));
+        check("cumulative no-picture cap after 2 retries",
+                StartLogic.shouldExhaustNoPicture(20001, false, 2,
+                        true, false)
+                && !StartLogic.shouldExhaustNoPicture(20001, false, 1,
+                        true, false)
+                && !StartLogic.shouldExhaustNoPicture(19999, false, 3,
+                        true, false)
+                && !StartLogic.shouldExhaustNoPicture(60000, true, 3,
+                        true, false)
+                && !StartLogic.shouldExhaustNoPicture(60000, false, 3,
+                        true, true));
         check("black while buffering (not playing) still fails over",
                 StartLogic.shouldFailNoPicture(true, false, true, false,
                         false, true, false, 5000, true));
