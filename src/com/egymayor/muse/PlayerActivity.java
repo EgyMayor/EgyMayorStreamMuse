@@ -314,6 +314,15 @@ public class PlayerActivity extends Activity {
     private final Runnable sleepRun = () -> { savePos(); finish(); };
     private final Runnable digitCommit = this::commitDigits;
     private long lastTickAt;
+    private long lastUiTickAt; // visible-controls refresh gate
+    private String lastInfoShown, lastStartShown, lastClockShown;
+    private final java.text.SimpleDateFormat clockFmt =
+            new java.text.SimpleDateFormat("HH:mm", Locale.US);
+    private final java.util.Date clockDate = new java.util.Date();
+    private final java.util.Map<Integer, String> infoTraceCache =
+            new java.util.HashMap<>();
+    private final java.util.Map<Long, String> infoDividedCache =
+            new java.util.HashMap<>();
     private final Runnable watchdog = new Runnable() {
         @Override public void run() {
             tick();
@@ -2029,18 +2038,31 @@ public class PlayerActivity extends Activity {
         return true;
     }
 
+    // Bitrate cache keyed by Tracks identity: Media3 hands
+    // back the same immutable Tracks object until tracks or
+    // selection change, so identity is the invalidation.
+    // Tick/trace/info called this every second, walking
+    // every group/format each time.
+    private Tracks cachedBitrateTracks;
+    private long cachedBitrateBps;
+
     /** Selected video+audio bitrate, 0 when unknown. */
     private long streamBitrateBps() {
         if (player == null) return 0;
-        long sum = 0;
         try {
-            for (Tracks.Group g : player.getCurrentTracks().getGroups())
+            Tracks tracks = player.getCurrentTracks();
+            if (tracks == cachedBitrateTracks)
+                return cachedBitrateBps;
+            long sum = 0;
+            for (Tracks.Group g : tracks.getGroups())
                 for (int i = 0; i < g.length; i++)
                     if (g.isTrackSelected(i)
                             && g.getTrackFormat(i).bitrate > 0)
                         sum += g.getTrackFormat(i).bitrate;
-        } catch (Exception ignored) { }
-        return sum;
+            cachedBitrateTracks = tracks;
+            cachedBitrateBps = sum;
+            return sum;
+        } catch (Exception ignored) { return 0; }
     }
 
     /** Total rebuffer time this open, current episode included. */
@@ -4467,16 +4489,24 @@ public class PlayerActivity extends Activity {
         // Controls hidden (the steady state): rebuilding the
         // info/clock/seek strings every tick was pure waste.
         // showBar() refreshes them the moment they reappear.
-        if (bar != null && bar.getVisibility() == View.VISIBLE) {
+        // Visible-controls text at 1x/s even while the
+        // watchdog ticks 4x/s pre-ready: rebuilding seek/
+        // info/clock strings 4x/s competed with start.
+        // showBar() still refreshes instantly on show.
+        if (bar != null && bar.getVisibility() == View.VISIBLE
+                && now - lastUiTickAt >= 1000) {
+            lastUiTickAt = now;
             updateSeekBar(pos);
             updateInfoLine();
+            String playLabel = playing ? "Pause" : "Play";
+            if (playBtn != null
+                    && !playLabel.contentEquals(playBtn.getText()))
+                playBtn.setText(playLabel);
+            String glyph = playing ? "❚❚" : "▶";
+            if (bigGlyph != null
+                    && !glyph.contentEquals(bigGlyph.getText()))
+                bigGlyph.setText(glyph);
         }
-        if (playBtn != null && bar != null
-                && bar.getVisibility() == View.VISIBLE)
-            playBtn.setText(playing ? "Pause" : "Play");
-        if (bigGlyph != null && bar != null
-                && bar.getVisibility() == View.VISIBLE)
-            bigGlyph.setText(playing ? "❚❚" : "▶");
 
         long tickDelta = lastTickAt > 0
                 ? Math.min(2000, Math.max(0, now - lastTickAt)) : 1000;
@@ -5362,14 +5392,16 @@ public class PlayerActivity extends Activity {
                 quran ? (live ? "Quran radio" : "Quran")
                         : live ? "Live" : "Video");
         boolean changed = false;
-        if (!info.equals(infoTv.getText().toString())) {
+        if (!info.equals(lastInfoShown)) {
+            lastInfoShown = info;
             infoTv.setText(info);
             changed = true;
         }
         if (startTv != null) {
             String start = StartLogic.startLabel(readyMs >= 0
                     ? StartLogic.formatSeconds(readyMs) : "");
-            if (!start.equals(startTv.getText().toString())) {
+            if (!start.equals(lastStartShown)) {
+                lastStartShown = start;
                 startTv.setText(start);
                 changed = true;
             }
@@ -5379,10 +5411,12 @@ public class PlayerActivity extends Activity {
             topBar.invalidate();
         }
         if (clockTv != null) {
-            String clock = new java.text.SimpleDateFormat(
-                    "HH:mm", Locale.US).format(new java.util.Date());
-            if (!clock.equals(clockTv.getText().toString()))
+            clockDate.setTime(System.currentTimeMillis());
+            String clock = clockFmt.format(clockDate);
+            if (!clock.equals(lastClockShown)) {
+                lastClockShown = clock;
                 clockTv.setText(clock);
+            }
         }
     }
 
@@ -5903,8 +5937,13 @@ public class PlayerActivity extends Activity {
             setFocusable(true);
             setClickable(true);
         }
+        private final android.graphics.Paint sliderPaint =
+                new android.graphics.Paint(
+                        android.graphics.Paint.ANTI_ALIAS_FLAG);
         void setPercent(int p) {
-            pct = Math.max(0, Math.min(100, p));
+            int v = Math.max(0, Math.min(100, p));
+            if (v == pct) return;
+            pct = v;
             invalidate();
         }
         int getPercent() { return pct; }
@@ -5951,8 +5990,8 @@ public class PlayerActivity extends Activity {
             float top = Ui.dp(getContext(), 8);
             float bot = getHeight() - Ui.dp(getContext(), 8);
             float y = bot - (bot - top) * pct / 100f;
-            android.graphics.Paint paint = new android.graphics.Paint(
-                    android.graphics.Paint.ANTI_ALIAS_FLAG);
+            android.graphics.Paint paint = sliderPaint;
+            paint.setStyle(android.graphics.Paint.Style.STROKE);
             paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
             paint.setColor(0x66FFFFFF);
             paint.setStrokeWidth(Ui.dp(getContext(), 2));
@@ -6952,16 +6991,19 @@ public class PlayerActivity extends Activity {
     private void updateSeekBar(long pos) {
         if (live || seekBar == null || scrubbing) return;
         long d = durMs();
-        timeCur.setText(fmtTime(pos));
-        timeDur.setText(fmtTime(d));
-        if (d > 0) seekBar.setProgress((int) (pos * 1000 / d));
+        String cur = fmtTime(pos), dur = fmtTime(d);
+        if (!cur.contentEquals(timeCur.getText()))
+            timeCur.setText(cur);
+        if (!dur.contentEquals(timeDur.getText()))
+            timeDur.setText(dur);
+        if (d > 0) {
+            int p = (int) (pos * 1000 / d);
+            if (seekBar.getProgress() != p) seekBar.setProgress(p);
+        }
     }
 
     private static String fmtTime(long ms) {
-        long s = Math.max(0, ms / 1000);
-        long h = s / 3600, m = (s % 3600) / 60, sec = s % 60;
-        return h > 0 ? String.format(Locale.US, "%d:%02d:%02d", h, m, sec)
-                : String.format(Locale.US, "%d:%02d", m, sec);
+        return ScrollLogic.formatClockMs(ms);
     }
 
     /** AFR diagnostic note, deduped: the next report photo
@@ -7441,6 +7483,9 @@ public class PlayerActivity extends Activity {
         // All events first, then readable size.
         int[][] passes = {{40, 80}, {40, 70}, {24, 85},
                 {12, 95}, {12, 80}, {6, 70}, {0, 65}};
+        String mainRaw = sb.toString();
+        infoTraceCache.clear();
+        infoDividedCache.clear();
         float chosenSize = 6.5f;
         int chosenCols = colOptions[0];
         String[] chosenColumns = null;
@@ -7456,7 +7501,7 @@ public class PlayerActivity extends Activity {
                         int show = Math.min(events, totalEvents);
                         if (show < minEvents) continue;
                         String[] columns = measureInfoColumns(
-                                sb.toString(), show, cols, size, dm);
+                                mainRaw, show, cols, size, dm);
                         if (columns != null) {
                             chosenSize = size;
                             chosenCols = cols;
@@ -7472,7 +7517,7 @@ public class PlayerActivity extends Activity {
             // huge font scale, very long last error):
             // smallest text, summary only, still measured
             // columns instead of one clipped block.
-            chosenColumns = buildInfoColumns(sb.toString(), 0,
+            chosenColumns = buildInfoColumns(mainRaw, 0,
                     chosenCols, chosenSize, dm);
         }
         LinearLayout root = new LinearLayout(this);
@@ -7547,9 +7592,19 @@ public class PlayerActivity extends Activity {
         float colWdp = colWpx / dm.density;
         int maxChars = Math.max(32, Math.min(72, (int) (colWdp
                 / (sizeSp * fontScale * 0.50f))));
-        String text = StartLogic.divideInfoLines(mainRaw,
-                maxChars) + "\n" + StartLogic.divideInfoLines(
-                infoTraceText(events), maxChars);
+        long divKey = ((long) events << 32) | maxChars;
+        String text = infoDividedCache.get(divKey);
+        if (text == null) {
+            String trace = infoTraceCache.get(events);
+            if (trace == null) {
+                trace = infoTraceText(events);
+                infoTraceCache.put(events, trace);
+            }
+            text = StartLogic.divideInfoLines(mainRaw, maxChars)
+                    + "\n" + StartLogic.divideInfoLines(
+                            trace, maxChars);
+            infoDividedCache.put(divKey, text);
+        }
         String[] lines = text.split("\n", -1);
         android.text.TextPaint paint =
                 new android.text.TextPaint();
@@ -7629,7 +7684,34 @@ public class PlayerActivity extends Activity {
         }
     }
 
+    private long lastShowBarFullAt;
+
+    private static void setTextIfChanged(TextView v, String t) {
+        if (v != null && !t.contentEquals(v.getText()))
+            v.setText(t);
+    }
+
     private void showBar() {
+        long now = System.currentTimeMillis();
+        // Light path: mouse-move/keys call showBar() per event
+        // while controls are already up. Full refresh (volume
+        // IPC, seek row/bar, info/clock strings) at most
+        // ~3x/s; labels + auto-hide timer still update every
+        // call, and the 1s tick keeps seek/clock current.
+        if (controlsWanted && bar != null
+                && bar.getVisibility() == View.VISIBLE
+                && now - lastShowBarFullAt < 300) {
+            setTextIfChanged(bigGlyph,
+                    isPlayingNow() ? "❚❚" : "▶");
+            setTextIfChanged(playBtn,
+                    isPlayingNow() ? "Pause" : "Play");
+            setTextIfChanged(speedBtn, speedLabel());
+            ui.removeCallbacks(hideBar);
+            ui.removeCallbacks(hideVolOnly);
+            ui.postDelayed(hideBar, 5000);
+            return;
+        }
+        lastShowBarFullAt = now;
         controlsWanted = true;
         refreshVolumeBrightness();
         updateSeekRow();
@@ -7646,12 +7728,13 @@ public class PlayerActivity extends Activity {
         if (edgeR != null) edgeR.setVisibility(live ? View.GONE : View.VISIBLE);
         if (chevCol != null) chevCol.setVisibility(View.VISIBLE);
         if (bigGlyph != null) {
-            bigGlyph.setText(isPlayingNow() ? "❚❚" : "▶");
+            setTextIfChanged(bigGlyph,
+                    isPlayingNow() ? "❚❚" : "▶");
             bigGlyph.setVisibility(View.VISIBLE);
         }
-        if (playBtn != null)
-            playBtn.setText(isPlayingNow() ? "Pause" : "Play");
-        if (speedBtn != null) speedBtn.setText(speedLabel());
+        setTextIfChanged(playBtn,
+                isPlayingNow() ? "Pause" : "Play");
+        setTextIfChanged(speedBtn, speedLabel());
         ui.removeCallbacks(hideBar);
         ui.removeCallbacks(hideVolOnly);
         ui.postDelayed(hideBar, 5000); // auto-hide 5s

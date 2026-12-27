@@ -228,6 +228,13 @@ public final class LogicTest {
                 && !QuranLogic.matches("عفاسي", "محمود خليل الحصري"));
         check("surah number search", QuranLogic.matches("2", "البقرة",
                 "baqarah", "2") && QuranLogic.matches("", "x"));
+        check("quran tokens hoisted = matches",
+                QuranLogic.matchesTokens(SearchIndex.tokenize("hussary"),
+                        "Mahmoud Khalil Al-Hussary")
+                && !QuranLogic.matchesTokens(
+                        SearchIndex.tokenize("afasy"), "Al-Hussary")
+                && QuranLogic.matchesTokens(
+                        SearchIndex.tokenize(""), "x"));
         check("stale after 24h", QuranLogic.stale(0, 1000)
                 && QuranLogic.stale(1000, 1000 + 25L * 3600 * 1000)
                 && !QuranLogic.stale(1000, 1000 + 3600 * 1000));

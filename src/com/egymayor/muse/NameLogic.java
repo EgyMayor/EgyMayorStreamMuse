@@ -22,17 +22,22 @@ final class NameLogic {
      *  title, else 0. Shared by the seasons screen and the
      *  player Episodes dialog (Ahmed 2026-12-16: seasons
      *  missing there, left pane only "All"). */
+    private static final java.util.regex.Pattern SEASON_SE =
+            java.util.regex.Pattern.compile(
+                    "(?i)\\bS(\\d{1,2})[ ._-]?E\\d{1,3}\\b");
+    private static final java.util.regex.Pattern SEASON_WORD =
+            java.util.regex.Pattern.compile(
+                    "(?i)season\\s*(\\d{1,2})");
+    private static final java.util.regex.Pattern SEASON_NXN =
+            java.util.regex.Pattern.compile(
+                    "\\b(\\d{1,2})x\\d{1,3}\\b");
     static int seasonOf(String name) {
         if (name == null) return 0;
-        java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("(?i)\\bS(\\d{1,2})[ ._-]?E\\d{1,3}\\b")
-                .matcher(name);
+        java.util.regex.Matcher m = SEASON_SE.matcher(name);
         if (m.find()) return Integer.parseInt(m.group(1));
-        m = java.util.regex.Pattern
-                .compile("(?i)season\\s*(\\d{1,2})").matcher(name);
+        m = SEASON_WORD.matcher(name);
         if (m.find()) return Integer.parseInt(m.group(1));
-        m = java.util.regex.Pattern
-                .compile("\\b(\\d{1,2})x\\d{1,3}\\b").matcher(name);
+        m = SEASON_NXN.matcher(name);
         if (m.find()) return Integer.parseInt(m.group(1));
         return 0;
     }

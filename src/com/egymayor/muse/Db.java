@@ -352,6 +352,11 @@ final class Db extends SQLiteOpenHelper {
                 try {
                     if (items) db.execSQL("DROP TABLE items");
                     db.execSQL("ALTER TABLE items_new RENAME TO items");
+                    // Stored per-stage totals may describe the
+                    // dropped table, not the recovered one.
+                    try { db.execSQL("DELETE FROM kv"
+                            + " WHERE k LIKE 'total_%'"); }
+                    catch (Exception ignored) { }
                     db.setTransactionSuccessful();
                 } finally { db.endTransaction(); }
                 BugReport.note("catalogue recovered from items_new rows="
@@ -365,6 +370,9 @@ final class Db extends SQLiteOpenHelper {
                     // Stale counts/freshness would show categories
                     // with no items and could delay refresh.
                     try { db.execSQL("DELETE FROM cats"); }
+                    catch (Exception ignored) { }
+                    try { db.execSQL("DELETE FROM kv"
+                            + " WHERE k LIKE 'total_%'"); }
                     catch (Exception ignored) { }
                     try { db.execSQL("UPDATE meta SET updatedAt=0"); }
                     catch (Exception ignored) { }
@@ -713,6 +721,13 @@ final class Db extends SQLiteOpenHelper {
                 + "rating REAL,nameNorm TEXT,seq INT)");
         db.execSQL("CREATE TABLE IF NOT EXISTS cats_stage(acctId TEXT,kind INT,id TEXT,"
                 + "name TEXT,count INT,seq INT,parent TEXT)");
+        // Commit/delete filter staging by (acctId,kind) while up
+        // to 4 servers stage in parallel: without these indexes
+        // every swap/delete scanned every server's staging rows.
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_items_stage"
+                + " ON items_stage(acctId,kind)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_cats_stage"
+                + " ON cats_stage(acctId,kind)");
     }
 
     static String norm(String name) {
@@ -743,6 +758,10 @@ final class Db extends SQLiteOpenHelper {
         // not run a correlated COUNT(*) per category over items.
         private final java.util.Map<String, Integer> catCounts =
                 new java.util.HashMap<>();
+        // Items written per kind 0-2: commit stores these as
+        // the account's totals, so publish never rescans the
+        // whole items table with GROUP BY after every stage.
+        private final long[] kindTotals = new long[3];
         private int seq;
         private boolean closed;
         String expiry = "", connections = "", status = "";
@@ -800,6 +819,7 @@ final class Db extends SQLiteOpenHelper {
             String ck = it.kind + "|" + (it.cat == null ? "" : it.cat);
             Integer n = catCounts.get(ck);
             catCounts.put(ck, n == null ? 1 : n + 1);
+            if (it.kind >= 0 && it.kind < 3) kindTotals[it.kind]++;
             itemBatch.add(new Object[]{it, seq++});
             if (catBatch.size() + itemBatch.size() >= 1000) flush();
         }
@@ -902,6 +922,23 @@ final class Db extends SQLiteOpenHelper {
                                 + " WHERE acctId=? AND kind=?", new String[]{acctId, k});
                     }
                     deleteStagingLocked();
+                    // Stored per-stage totals, same transaction
+                    // as the swap: totals() reads these instead
+                    // of a GROUP BY scan over every item row.
+                    db.execSQL("CREATE TABLE IF NOT EXISTS kv"
+                            + "(k TEXT PRIMARY KEY,v TEXT)");
+                    if (kind < 0) {
+                        for (int k = 0; k < 3; k++)
+                            db.execSQL("INSERT OR REPLACE INTO kv(k,v)"
+                                    + " VALUES(?,?)", new String[]{
+                                    "total_" + acctId + "_" + k,
+                                    String.valueOf(kindTotals[k])});
+                    } else if (kind < 3) {
+                        db.execSQL("INSERT OR REPLACE INTO kv(k,v)"
+                                + " VALUES(?,?)", new String[]{
+                                "total_" + acctId + "_" + kind,
+                                String.valueOf(kindTotals[kind])});
+                    }
                     // Counts from the import tally (stored in cats at
                     // import; the cats query itself is a small indexed
                     // read). Batched updates, no COUNT joins.
@@ -962,8 +999,13 @@ final class Db extends SQLiteOpenHelper {
                     db.endTransaction();
                     closeStatements();
                 }
+                // Inside WRITE_LOCK, after the commit is
+                // visible: a totals backfill waiting on the
+                // lock must see the bumped generation and
+                // skip writing its pre-commit scan results
+                // over the totals this commit just stored.
+                invalidateTotals();
             }
-            invalidateTotals();
             reclaim(db); // staging + old rows freed a whole stage
         }
 
@@ -1034,15 +1076,18 @@ final class Db extends SQLiteOpenHelper {
                         + "(k TEXT PRIMARY KEY,v TEXT)");
                 db.delete("kv", "k LIKE ?",
                         new String[]{"stage_" + realAcctId + "_%"});
+                db.delete("kv", "k LIKE ?",
+                        new String[]{"total_" + acctId + "_%"});
                 db.setTransactionSuccessful();
             } finally {
                 db.endTransaction();
             }
+            // Invalidate AFTER the delete commits (a scan
+            // starting earlier holds the old generation and
+            // cannot cache), but still inside WRITE_LOCK so
+            // a waiting totals backfill sees the bump.
+            invalidateTotals();
         }
-        // Invalidate AFTER the delete commits: invalidating
-        // before let a concurrent totals() re-cache the
-        // pre-delete counts and keep serving them.
-        invalidateTotals();
         reclaim(getWritableDatabase()); // outside WRITE_LOCK
     }
 
@@ -1167,6 +1212,82 @@ final class Db extends SQLiteOpenHelper {
     private final java.util.Map<String, java.util.Map<String, Long>>
             perAcctCache = new java.util.HashMap<>();
 
+    /** Stored per-stage totals (kv total_<code>_<kind>,
+     *  written by Writer.commit in the swap transaction):
+     *  realAcctId -> long[3], or null when any account/kind
+     *  is missing (pre-totals install, never refreshed) and
+     *  the caller must scan once and backfill. */
+    private java.util.Map<String, long[]> storedTotals(
+            java.util.List<String> acctIds) {
+        if (acctIds.isEmpty()) return new java.util.HashMap<>();
+        java.util.List<String> keys = new ArrayList<>();
+        java.util.Map<String, String> realByKey =
+                new java.util.HashMap<>();
+        for (String id : new java.util.LinkedHashSet<>(acctIds)) {
+            String code = codeFor(id);
+            for (int k = 0; k < 3; k++) {
+                String key = "total_" + code + "_" + k;
+                keys.add(key);
+                realByKey.put(key, id);
+            }
+        }
+        java.util.Map<String, long[]> out = new java.util.HashMap<>();
+        int found = 0;
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT k,v FROM kv WHERE k IN ("
+                + marks(keys.size()) + ")",
+                keys.toArray(new String[0]))) {
+            while (c.moveToNext()) {
+                String key = c.getString(0);
+                String real = realByKey.get(key);
+                if (real == null) continue;
+                int k = key.charAt(key.length() - 1) - '0';
+                long n;
+                try { n = Long.parseLong(c.getString(1)); }
+                catch (Exception e) { return null; }
+                if (n < 0) return null;
+                long[] a = out.get(real);
+                if (a == null) { a = new long[3]; out.put(real, a); }
+                a[k] = n;
+                found++;
+            }
+        } catch (Exception e) { return null; }
+        return found == keys.size() ? out : null;
+    }
+
+    /** Backfill stored totals from a fallback scan, so the
+     *  scan runs once per account set, not per publish.
+     *  Skipped when a catalogue write landed mid-scan: its
+     *  commit stored fresher totals than this scan saw. */
+    private void backfillTotals(long gen,
+            java.util.Map<String, long[]> perAcct) {
+        if (perAcct.isEmpty()) return;
+        synchronized (WRITE_LOCK) {
+            if (gen != totalsGen) return;
+            try {
+                SQLiteDatabase db = getWritableDatabase();
+                db.beginTransaction();
+                try {
+                    db.execSQL("CREATE TABLE IF NOT EXISTS kv"
+                            + "(k TEXT PRIMARY KEY,v TEXT)");
+                    for (java.util.Map.Entry<String, long[]> e
+                            : perAcct.entrySet()) {
+                        String code = codeFor(e.getKey());
+                        for (int k = 0; k < 3; k++)
+                            if (e.getValue()[k] >= 0)
+                                db.execSQL("INSERT OR REPLACE"
+                                        + " INTO kv(k,v) VALUES(?,?)",
+                                        new String[]{"total_" + code
+                                                + "_" + k,
+                                                String.valueOf(
+                                                        e.getValue()[k])});
+                    }
+                    db.setTransactionSuccessful();
+                } finally { db.endTransaction(); }
+            } catch (Exception ignored) { }
+        }
+    }
+
     /** Per-account item count for one kind (status row), cached. */
     java.util.Map<String, Long> countsByAccount(
             java.util.List<String> acctIds, int kind) {
@@ -1174,6 +1295,23 @@ final class Db extends SQLiteOpenHelper {
         synchronized (perAcctCache) {
             java.util.Map<String, Long> hit = perAcctCache.get(key);
             if (hit != null) return new java.util.HashMap<>(hit);
+        }
+        if (kind >= 0 && kind < 3) {
+            java.util.Map<String, long[]> stored =
+                    storedTotals(acctIds);
+            if (stored != null) {
+                java.util.Map<String, Long> out =
+                        new java.util.HashMap<>();
+                for (String id : acctIds) {
+                    long n = stored.get(id)[kind];
+                    if (n > 0) out.put(id, n);
+                }
+                synchronized (perAcctCache) {
+                    perAcctCache.put(key,
+                            new java.util.HashMap<>(out));
+                }
+                return out;
+            }
         }
         final long gen = totalsGen;
         java.util.Map<String, Long> out = new java.util.HashMap<>();
@@ -1185,6 +1323,17 @@ final class Db extends SQLiteOpenHelper {
                 args.toArray(new String[0]))) {
             while (c.moveToNext()) out.put(acctFor(c.getString(0)), c.getLong(1));
         } catch (Exception ignored) { }
+        if (kind >= 0 && kind < 3) {
+            java.util.Map<String, long[]> per =
+                    new java.util.HashMap<>();
+            for (String id : acctIds) {
+                long[] a = {-1, -1, -1};
+                Long n = out.get(id);
+                a[kind] = n == null ? 0 : n;
+                per.put(id, a);
+            }
+            backfillTotals(gen, per);
+        }
         // Write landed mid-query: do not cache stale counts
         // (counts flickered back to pre-refresh numbers).
         if (gen == totalsGen) synchronized (perAcctCache) {
@@ -1199,22 +1348,46 @@ final class Db extends SQLiteOpenHelper {
             long[] hit = totalsCache.get(key);
             if (hit != null) return hit.clone();
         }
+        java.util.Map<String, long[]> stored = storedTotals(acctIds);
+        if (stored != null) {
+            long[] out = new long[3];
+            for (long[] a : stored.values())
+                for (int k = 0; k < 3; k++) out[k] += a[k];
+            synchronized (totalsCache) {
+                totalsCache.put(key, out.clone());
+            }
+            return out;
+        }
         final long gen = totalsGen;
         long[] out = new long[3];
+        java.util.Map<String, long[]> per = new java.util.HashMap<>();
+        for (String id : acctIds) per.put(id, new long[3]);
         try (Cursor c = getReadableDatabase().rawQuery(
-                "SELECT kind,COUNT(*) FROM items WHERE acctId IN (" + marks(acctIds.size())
-                        + ") GROUP BY kind", codesFor(acctIds).toArray(new String[0]))) {
-            while (c.moveToNext()) if (c.getInt(0) < 3) out[c.getInt(0)] = c.getLong(1);
-        }
+                "SELECT acctId,kind,COUNT(*) FROM items"
+                + " WHERE acctId IN (" + marks(acctIds.size())
+                + ") GROUP BY acctId,kind",
+                codesFor(acctIds).toArray(new String[0]))) {
+            while (c.moveToNext()) {
+                int k = c.getInt(1);
+                if (k < 0 || k >= 3) continue;
+                long n = c.getLong(2);
+                out[k] += n;
+                long[] a = per.get(acctFor(c.getString(0)));
+                if (a != null) a[k] = n;
+            }
+        } catch (Exception ignored) { }
+        backfillTotals(gen, per);
         if (gen == totalsGen) synchronized (totalsCache) {
             totalsCache.put(key, out.clone());
         }
         return out;
     }
 
-    /** Totals + per-account counts for one kind in ONE
-     *  GROUP BY acctId,kind scan (publish ran two full
-     *  scans after every stage commit). Fills both caches. */
+    /** Totals + per-account counts for one kind. Stored
+     *  per-stage totals answer both with one kv read;
+     *  the GROUP BY scan remains only as the one-time
+     *  fallback (and backfill) for accounts refreshed
+     *  before stored totals existed. */
     long[] totalsAndCounts(java.util.List<String> acctIds, int kind,
             java.util.Map<String, Long> perAccountOut) {
         String tKey = SearchIndex.join(",", acctIds);
@@ -1226,9 +1399,35 @@ final class Db extends SQLiteOpenHelper {
             perAccountOut.putAll(cHit);
             return tHit.clone();
         }
+        if (kind >= 0 && kind < 3) {
+            java.util.Map<String, long[]> stored =
+                    storedTotals(acctIds);
+            if (stored != null) {
+                long[] out = new long[3];
+                java.util.Map<String, Long> per =
+                        new java.util.HashMap<>();
+                for (String id : acctIds) {
+                    long[] a = stored.get(id);
+                    for (int k = 0; k < 3; k++) out[k] += a[k];
+                    if (a[kind] > 0) per.put(id, a[kind]);
+                }
+                synchronized (totalsCache) {
+                    totalsCache.put(tKey, out.clone());
+                }
+                synchronized (perAcctCache) {
+                    perAcctCache.put(cKey,
+                            new java.util.HashMap<>(per));
+                }
+                perAccountOut.putAll(per);
+                return out;
+            }
+        }
         final long gen = totalsGen;
         long[] out = new long[3];
         java.util.Map<String, Long> per = new java.util.HashMap<>();
+        java.util.Map<String, long[]> perAll =
+                new java.util.HashMap<>();
+        for (String id : acctIds) perAll.put(id, new long[3]);
         try (Cursor c = getReadableDatabase().rawQuery(
                 "SELECT acctId,kind,COUNT(*) FROM items"
                 + " WHERE acctId IN (" + marks(acctIds.size())
@@ -1237,10 +1436,15 @@ final class Db extends SQLiteOpenHelper {
             while (c.moveToNext()) {
                 int k = c.getInt(1);
                 long n = c.getLong(2);
-                if (k >= 0 && k < 3) out[k] += n;
+                if (k >= 0 && k < 3) {
+                    out[k] += n;
+                    long[] a = perAll.get(acctFor(c.getString(0)));
+                    if (a != null) a[k] = n;
+                }
                 if (k == kind) per.put(acctFor(c.getString(0)), n);
             }
         } catch (Exception ignored) { }
+        backfillTotals(gen, perAll);
         if (gen == totalsGen) {
             synchronized (totalsCache) {
                 totalsCache.put(tKey, out.clone());
@@ -1304,27 +1508,32 @@ final class Db extends SQLiteOpenHelper {
     List<Cat> cats(List<String> acctIds, int kind, boolean prefixNames,
                    java.util.Map<String, String> names) {
         List<Cat> out = new ArrayList<>();
-        List<String> args = codesFor(acctIds);
-        args.add(String.valueOf(kind));
-        // Categories follow the user's server order (acctIds is in
-        // that order), then provider seq inside each server.
-        if (acctIds.size() > 1) args.addAll(codesFor(acctIds));
-        try (Cursor c = getReadableDatabase().rawQuery(
-                "SELECT acctId,id,name,count,parent FROM cats WHERE acctId IN (" + marks(acctIds.size())
-                        + ") AND kind=? ORDER BY "
-                        + ScrollLogic.acctOrderCase(acctIds.size())
-                        + ",seq", args.toArray(new String[0]))) {
-            while (c.moveToNext()) {
-                Cat cat = new Cat();
-                String real = acctFor(c.getString(0));
-                cat.id = real + "|" + c.getString(1);
-                cat.name = (prefixNames ? (names.get(real) == null ? ""
-                        : names.get(real)) + " · " : "")
-                        + c.getString(2);
-                cat.count = c.getInt(3);
-                String p = c.getString(4);
-                cat.parent = (p == null || p.equals("0")) ? "" : real + "|" + p;
-                out.add(cat);
+        // Categories follow the user's server order (acctIds is
+        // in that order), then provider seq inside each server.
+        // One indexed query per server in that order: a CASE
+        // order key forced SQLite to sort every category of
+        // every server (temp B-tree) on each publish.
+        for (String acctId : acctIds) {
+            try (Cursor c = getReadableDatabase().rawQuery(
+                    "SELECT acctId,id,name,count,parent FROM cats"
+                            + " WHERE acctId=? AND kind=?"
+                            + " ORDER BY seq",
+                    new String[]{codeFor(acctId),
+                            String.valueOf(kind)})) {
+                while (c.moveToNext()) {
+                    Cat cat = new Cat();
+                    String real = acctFor(c.getString(0));
+                    cat.id = real + "|" + c.getString(1);
+                    cat.name = (prefixNames
+                            ? (names.get(real) == null ? ""
+                                    : names.get(real)) + " · " : "")
+                            + c.getString(2);
+                    cat.count = c.getInt(3);
+                    String p = c.getString(4);
+                    cat.parent = (p == null || p.equals("0"))
+                            ? "" : real + "|" + p;
+                    out.add(cat);
+                }
             }
         }
         return out;
@@ -1358,16 +1567,81 @@ final class Db extends SQLiteOpenHelper {
         return page(q, offset, limit, null);
     }
 
+    /** Default provider order can be filled server by server
+     *  in user order: each block is a PK seek (acctId,kind,
+     *  seq,id) with no sorter. The CASE/constant order key
+     *  made SQLite sort the whole matching partition (210k
+     *  rows, All Movies) before LIMIT 200, every page and
+     *  every search. Dedupe keeps the old SQL: its subquery
+     *  would re-run per server. Large OFFSET restores keep
+     *  the old SQL too; deep scroll uses pageAfter. */
+    private boolean acctFillable(Query q) {
+        return "@ACCT@,seq".equals(q.order)
+                && q.acctOrder != null && q.acctOrder.size() > 1
+                && q.where != null
+                && q.where.startsWith("acctId IN (")
+                && !q.where.contains("IN (SELECT");
+    }
+
+    private List<Item> pageAcctFill(Query q, int offset, int limit,
+            android.os.CancellationSignal signal, Item last) {
+        List<Item> out = new ArrayList<>(Math.max(0, limit));
+        List<String> base = translateArgs(q.args);
+        List<String> codes = codesFor(q.acctOrder);
+        int skip = Math.max(0, offset);
+        int start = last == null ? 0
+                : q.acctOrder.indexOf(last.acctId);
+        if (start < 0) return null;
+        for (int i = start; i < codes.size()
+                && out.size() < limit; i++) {
+            List<String> args = new ArrayList<>(base);
+            String where = q.where + " AND acctId=?";
+            args.add(codes.get(i));
+            if (last != null && i == start) {
+                where += " AND (seq > ? OR (seq = ? AND id > ?))";
+                args.add(String.valueOf(last.seq));
+                args.add(String.valueOf(last.seq));
+                args.add(last.id);
+            }
+            int want = limit - out.size() + skip;
+            args.add(String.valueOf(want));
+            String sql = "SELECT acctId,kind,id,name,img,cat,ext,url,archive,rating,seq FROM items WHERE "
+                    + where + " ORDER BY seq,id LIMIT ?";
+            String[] a = args.toArray(new String[0]);
+            try (Cursor c = signal == null
+                    ? getReadableDatabase().rawQuery(sql, a)
+                    : getReadableDatabase().rawQuery(sql, a, signal)) {
+                while (c.moveToNext()) {
+                    if (skip > 0) { skip--; continue; }
+                    out.add(read(c));
+                    if (out.size() >= limit) break;
+                }
+            }
+        }
+        return out;
+    }
+
     List<Item> page(Query q, int offset, int limit,
             android.os.CancellationSignal signal) {
+        if (acctFillable(q) && offset <= 2000)
+            return pageAcctFill(q, offset, limit, signal, null);
         List<Item> out = new ArrayList<>(Math.max(0, limit));
         List<String> args = translateArgs(q.args);
         String order = q.order;
         if (order.contains("@ACCT@")) {
             int n = q.acctOrder == null ? 0 : q.acctOrder.size();
-            order = order.replace("@ACCT@",
-                    ScrollLogic.acctOrderCase(n));
-            if (n > 1) args.addAll(codesFor(q.acctOrder));
+            if (n <= 1) {
+                // One server: drop the constant order term so
+                // SQLite walks the PK instead of sorting the
+                // whole partition before LIMIT.
+                order = order.replace("@ACCT@,seq", "seq,id")
+                        .replace(",@ACCT@", "")
+                        .replace("@ACCT@", "seq");
+            } else {
+                order = order.replace("@ACCT@",
+                        ScrollLogic.acctOrderCase(n));
+                args.addAll(codesFor(q.acctOrder));
+            }
         }
         args.add(String.valueOf(limit)); args.add(String.valueOf(offset));
         String sql = "SELECT acctId,kind,id,name,img,cat,ext,url,archive,rating,seq FROM items WHERE "
@@ -1398,9 +1672,32 @@ final class Db extends SQLiteOpenHelper {
     List<Item> pageAfter(Query q, Item last, int limit) {
         if (last == null || last.seq < 0
                 || !"@ACCT@,seq".equals(q.order)) return null;
+        int n = q.acctOrder == null ? 0 : q.acctOrder.size();
+        if (n <= 1) {
+            // One server: seq/id keyset on the PK, no sorter.
+            List<Item> out = new ArrayList<>(Math.max(0, limit));
+            List<String> args = translateArgs(q.args);
+            args.add(String.valueOf(last.seq));
+            args.add(String.valueOf(last.seq));
+            args.add(last.id);
+            args.add(String.valueOf(limit));
+            try (Cursor c = getReadableDatabase().rawQuery(
+                    "SELECT acctId,kind,id,name,img,cat,ext,url,archive,rating,seq FROM items WHERE "
+                            + q.where
+                            + " AND (seq > ? OR (seq = ? AND id > ?))"
+                            + " ORDER BY seq,id LIMIT ?",
+                    args.toArray(new String[0]))) {
+                while (c.moveToNext()) out.add(read(c));
+            } catch (Exception e) { return null; }
+            return out;
+        }
+        if (acctFillable(q)) {
+            try {
+                return pageAcctFill(q, 0, limit, null, last);
+            } catch (Exception e) { return null; }
+        }
         List<Item> out = new ArrayList<>(Math.max(0, limit));
         List<String> args = translateArgs(q.args);
-        int n = q.acctOrder == null ? 0 : q.acctOrder.size();
         String acctCase = ScrollLogic.acctOrderCase(n);
         // last row's account position in user server order
         int lastPos = q.acctOrder.indexOf(last.acctId);

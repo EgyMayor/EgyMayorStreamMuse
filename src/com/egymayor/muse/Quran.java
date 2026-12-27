@@ -340,13 +340,18 @@ final class Quran {
             int n;
             while ((n = in.read(buf)) > 0) {
                 bos.write(buf, 0, n);
-                if (bos.size() > 8 * 1024 * 1024)
+                if (bos.size() > 8 * 1024 * 1024) {
+                    c.disconnect();
                     throw new Exception("response too large");
+                }
             }
             in.close();
             r.body = new String(bos.toByteArray(), StandardCharsets.UTF_8);
         }
-        c.disconnect();
+        // Body fully read (or 304): keep the connection for
+        // the next same-host endpoint instead of paying
+        // fresh TCP/TLS per request. Unread bodies disconnect.
+        if (r.code != 200 && r.code != 304) c.disconnect();
         return r;
     }
 

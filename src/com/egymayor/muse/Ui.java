@@ -104,8 +104,17 @@ final class Ui {
     static final int ERR    = Color.rgb(255, 191, 94);
     static final int LINE   = Color.rgb(38, 41, 50);
 
+    private static float cachedDensity;
     static int dp(Context c, int v) {
-        return (int) (v * c.getResources().getDisplayMetrics().density + 0.5f);
+        // Density only changes with a config change, which
+        // recreates the activity; the metrics lookup per call
+        // ran in slider draw/drag and every control build.
+        float d = cachedDensity;
+        if (d <= 0) {
+            d = c.getResources().getDisplayMetrics().density;
+            cachedDensity = d;
+        }
+        return (int) (v * d + 0.5f);
     }
 
     /** Largest physical display mode Android exposes, or

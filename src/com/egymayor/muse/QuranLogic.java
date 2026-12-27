@@ -18,19 +18,25 @@ final class QuranLogic {
     /** Label number ONCE: "111. 111. سورة المسد" -> "111. سورة
      *  المسد" (Ahmed Continue dialog duplicate). Also strips a
      *  repeated prefix when a list adds its own index. */
+    private static final java.util.regex.Pattern DEDUPE_NUM =
+            java.util.regex.Pattern.compile(
+                    "^(\\d{1,4})\\.\\s+\\1\\.\\s+(.*)$");
+    private static final java.util.regex.Pattern NUM_PREFIX =
+            java.util.regex.Pattern.compile("^(\\d{1,4})\\.\\s+");
     static String dedupeNumberLabel(String label) {
         if (label == null) return "";
         String t = label.trim();
-        java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("^(\\d{1,4})\\.\\s+\\1\\.\\s+(.*)$")
-                .matcher(t);
+        // Fast path: most labels do not start with a digit.
+        if (t.isEmpty() || t.charAt(0) < '0' || t.charAt(0) > '9')
+            return t;
+        java.util.regex.Matcher m = DEDUPE_NUM.matcher(t);
         return m.matches() ? m.group(1) + ".  " + m.group(2) : t;
     }
     /** "111. name" unless name already starts with a number. */
     static String numberedLabel(int n, String name) {
         String t = dedupeNumberLabel(name == null ? "" : name);
-        if (t.matches("^\\d{1,4}\\.\\s+.*"))
-            return t.replaceFirst("^(\\d{1,4})\\.\\s+", "$1.  ");
+        java.util.regex.Matcher nm = NUM_PREFIX.matcher(t);
+        if (nm.find()) return nm.replaceFirst("$1.  ");
         return n + ".  " + t;
     }
 
@@ -170,11 +176,18 @@ final class QuranLogic {
      */
     static boolean matches(String query, String... haystacks) {
         if (query == null || query.trim().isEmpty()) return true;
+        return matchesTokens(SearchIndex.tokenize(query), haystacks);
+    }
+    /** Tokens hoisted by the caller: rebuilding rows tokenised
+     *  the same query once per candidate (245 reciters). */
+    static boolean matchesTokens(java.util.List<String> toks,
+            String... haystacks) {
+        if (toks == null || toks.isEmpty()) return true;
         StringBuilder hb = new StringBuilder();
         for (String h : haystacks)
             if (h != null) hb.append(' ').append(h);
         String hay = SearchIndex.normalize(hb.toString());
-        for (String tok : SearchIndex.tokenize(query))
+        for (String tok : toks)
             if (!hay.contains(tok)) return false;
         return true;
     }

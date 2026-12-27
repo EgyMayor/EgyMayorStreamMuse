@@ -287,6 +287,11 @@ final class Posters {
         // the scroll flicker — every rebind blanked the thumb).
         if (url != null && url.equals(view.getTag())
                 && view.getDrawable() != null) return;
+        // Same url already claimed for THIS view: a rebind
+        // while loading must not blank it or queue a second
+        // waiter (duplicate delivery invalidates per copy).
+        if (url != null && url.equals(view.getTag())
+                && alreadyWaiting(url, view)) return;
         view.setTag(url);
         if (url == null) {
             view.setImageBitmap(null);
@@ -335,13 +340,28 @@ final class Posters {
             List<WeakReference<ImageView>> waiters = IN_FLIGHT.get(url);
             if (waiters == null) waiters = PENDING.get(url);
             if (waiters != null) {
-                if (view != null) waiters.add(new WeakReference<>(view));
+                if (view != null && !hasWaiter(waiters, view))
+                    waiters.add(new WeakReference<>(view));
                 return false;
             }
             waiters = new ArrayList<>();
             if (view != null) waiters.add(new WeakReference<>(view));
             IN_FLIGHT.put(url, waiters);
             return true;
+        }
+    }
+
+    private static boolean hasWaiter(
+            List<WeakReference<ImageView>> waiters, ImageView view) {
+        for (WeakReference<ImageView> r : waiters)
+            if (r.get() == view) return true;
+        return false;
+    }
+    private static boolean alreadyWaiting(String url, ImageView view) {
+        synchronized (IN_FLIGHT) {
+            List<WeakReference<ImageView>> w = IN_FLIGHT.get(url);
+            if (w == null) w = PENDING.get(url);
+            return w != null && hasWaiter(w, view);
         }
     }
 

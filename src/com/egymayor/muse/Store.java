@@ -45,6 +45,10 @@ final class Store {
     private static final String RSA_ALIAS = ALIAS + "_rsa";
     private final Context appCtx;
     private final SharedPreferences sp;
+    // Episode->series links in their OWN prefs file: the
+    // JSON can reach ~20k links, and every main-prefs apply()
+    // (settings, resume, speeds) rewrote it with the file.
+    private final SharedPreferences epSp;
     private volatile SecretKey legacyKey; // API 21/22 unwrapped
     // Insertion-ordered: favourites "Provider order" = added order,
     // "Newest added" = reverse. Synchronized: UI toggles while
@@ -72,6 +76,21 @@ final class Store {
     Store(Context ctx) {
         appCtx = ctx.getApplicationContext();
         sp = ctx.getSharedPreferences("muse", Context.MODE_PRIVATE);
+        epSp = ctx.getSharedPreferences("muse_ep",
+                Context.MODE_PRIVATE);
+        // One-time move out of main prefs (see epSp). Copy
+        // first, then remove: a crash between the two leaves
+        // both copies and the next open removes the legacy
+        // one, ep file winning.
+        String legacyEp = null;
+        try { legacyEp = sp.getString("ep_series", null); }
+        catch (Exception ignored) { }
+        if (legacyEp != null) {
+            if (!epSp.contains("ep_series"))
+                epSp.edit().putString("ep_series", legacyEp)
+                        .apply();
+            sp.edit().remove("ep_series").apply();
+        }
         // Parental PIN/category lock removed: purge old data so
         // previously locked categories are visible again. Hidden
         // categories (hidden_cats) are kept. Once only: the scan
@@ -187,10 +206,34 @@ final class Store {
 
     int favVersion() { return favVersion; }
 
-    long resume(String key) { return sp.getLong("pos_" + key, 0); }
+    // Resume/duration bind cache: every poster/row bind did
+    // two prefs lookups with a fresh "pos_"+key string.
+    // Static (Main + Player Stores share it, so a point saved
+    // in the player is what Main binds on Back); entries are
+    // replaced whole, never mutated, and every write path
+    // below (setResume/markWatched/remove/clear) updates it.
+    private static final java.util.Map<String, long[]>
+            RESUME_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private long[] resumeEntry(String key) {
+        long[] e = RESUME_CACHE.get(key);
+        if (e != null) return e;
+        e = new long[]{sp.getLong("pos_" + key, 0),
+                sp.getLong("dur_" + key, 0)};
+        if (RESUME_CACHE.size() > 5000) RESUME_CACHE.clear();
+        RESUME_CACHE.put(key, e);
+        return e;
+    }
+
+    long resume(String key) {
+        return key == null ? 0 : resumeEntry(key)[0];
+    }
 
     /** Stored duration (ms) for progress %, 0 = unknown. */
-    long duration(String key) { return sp.getLong("dur_" + key, 0); }
+    long duration(String key) {
+        return key == null ? 0 : resumeEntry(key)[1];
+    }
 
     void setResume(String key, long pos, long dur) {
         // Broken vendor timestamps (92:28:44 pos = dur on an
@@ -199,8 +242,11 @@ final class Store {
         // next open resumes against. Keep the stored point.
         dur = StartLogic.saneDurationMs(dur, false);
         if (pos > StartLogic.MAX_VOD_MS) {
-            if (dur > 0)
+            if (dur > 0) {
                 sp.edit().putLong("dur_" + key, dur).apply();
+                RESUME_CACHE.put(key,
+                        new long[]{resumeEntry(key)[0], dur});
+            }
             return;
         }
         SharedPreferences.Editor e = sp.edit();
@@ -215,11 +261,14 @@ final class Store {
         // still has 12 min left, and stopping there lost the
         // place. Resume is dropped only in the last 60s.
         boolean nearEnd = dur > 0 && pos >= dur - 60_000;
-        if (pos > 10_000 && !nearEnd)
+        long storedPos = pos > 10_000 && !nearEnd ? pos : 0;
+        if (storedPos > 0)
             e.putLong("pos_" + key, pos);
         else e.remove("pos_" + key);
         if (dur > 0) e.putLong("dur_" + key, dur);
         e.apply();
+        RESUME_CACHE.put(key, new long[]{storedPos,
+                dur > 0 ? dur : resumeEntry(key)[1]});
         // Watched mark only, no pos_ removal (markWatched
         // removes it — that is for true end-of-media). After
         // the editor above, as before.
@@ -235,63 +284,80 @@ final class Store {
         if (watched.add(key)) saveSet("watched", watched);
         if (sp.contains("pos_" + key))
             sp.edit().remove("pos_" + key).apply();
+        long[] e = RESUME_CACHE.get(key);
+        if (e != null)
+            RESUME_CACHE.put(key, new long[]{0, e[1]});
     }
 
     // ---- Episode -> series link (poster resume/watched marks) ----
     // Episodes (kind 3) carry no series id, so opening a series
-    // records which episode keys belong to it. One JSON object,
-    // loaded once; reverse lookup is a scan of that map only.
-    private java.util.Map<String, String> epSeriesCache;
+    // records which episode keys belong to it. One JSON object
+    // in its own prefs file (epSp), loaded once into a STATIC
+    // cache: Main and Player Stores used to parse it separately
+    // and could overwrite each other's links.
+    private static final Object EP_LOCK = new Object();
+    private static java.util.Map<String, String> epSeriesCache;
 
-    private synchronized java.util.Map<String, String> epSeries() {
-        if (epSeriesCache != null) return epSeriesCache;
-        java.util.Map<String, String> m = new java.util.HashMap<>();
-        try {
-            JSONObject o = new JSONObject(
-                    sp.getString("ep_series", "{}"));
-            java.util.Iterator<String> it = o.keys();
-            while (it.hasNext()) {
-                String k = it.next();
-                m.put(k, o.optString(k));
-            }
-        } catch (Exception ignored) { }
-        epSeriesCache = m;
-        return m;
+    private java.util.Map<String, String> epSeries() {
+        synchronized (EP_LOCK) {
+            if (epSeriesCache != null) return epSeriesCache;
+            java.util.Map<String, String> m =
+                    new java.util.HashMap<>();
+            try {
+                JSONObject o = new JSONObject(
+                        epSp.getString("ep_series", "{}"));
+                java.util.Iterator<String> it = o.keys();
+                while (it.hasNext()) {
+                    String k = it.next();
+                    m.put(k, o.optString(k));
+                }
+            } catch (Exception ignored) { }
+            epSeriesCache = m;
+            return m;
+        }
     }
 
-    synchronized void linkEpisodes(String seriesKey,
+    void linkEpisodes(String seriesKey,
             java.util.Collection<String> epKeys) {
         if (seriesKey == null || epKeys == null) return;
-        java.util.Map<String, String> m = epSeries();
-        boolean changed = false;
-        for (String k : epKeys)
-            if (!seriesKey.equals(m.put(k, seriesKey)))
-                changed = true;
-        if (!changed) return;
-        // Cap: a few hundred series is plenty; drop oldest links
-        // wholesale rather than growing prefs without bound.
-        if (m.size() > 20000) m.clear();
-        try {
-            JSONObject o = new JSONObject();
-            for (java.util.Map.Entry<String, String> e
-                    : m.entrySet()) o.put(e.getKey(), e.getValue());
-            sp.edit().putString("ep_series", o.toString()).apply();
-        } catch (Exception ignored) { }
+        synchronized (EP_LOCK) {
+            java.util.Map<String, String> m = epSeries();
+            boolean changed = false;
+            for (String k : epKeys)
+                if (!seriesKey.equals(m.put(k, seriesKey)))
+                    changed = true;
+            if (!changed) return;
+            // Cap: a few hundred series is plenty; drop oldest
+            // links wholesale rather than growing without bound.
+            if (m.size() > 20000) m.clear();
+            try {
+                JSONObject o = new JSONObject();
+                for (java.util.Map.Entry<String, String> e
+                        : m.entrySet())
+                    o.put(e.getKey(), e.getValue());
+                epSp.edit().putString("ep_series", o.toString())
+                        .apply();
+            } catch (Exception ignored) { }
+        }
     }
 
     /** Linked series key for an episode key, or "" if unknown. */
-    synchronized String seriesKeyForEpisode(String epKey) {
+    String seriesKeyForEpisode(String epKey) {
         if (epKey == null) return "";
-        String s = epSeries().get(epKey);
-        return s == null ? "" : s;
+        synchronized (EP_LOCK) {
+            String s = epSeries().get(epKey);
+            return s == null ? "" : s;
+        }
     }
 
-    synchronized java.util.List<String> episodeKeysForSeries(
-            String seriesKey) {
+    java.util.List<String> episodeKeysForSeries(String seriesKey) {
         java.util.List<String> out = new java.util.ArrayList<>();
-        for (java.util.Map.Entry<String, String> e
-                : epSeries().entrySet())
-            if (e.getValue().equals(seriesKey)) out.add(e.getKey());
+        synchronized (EP_LOCK) {
+            for (java.util.Map.Entry<String, String> e
+                    : epSeries().entrySet())
+                if (e.getValue().equals(seriesKey))
+                    out.add(e.getKey());
+        }
         return out;
     }
 
@@ -629,6 +695,7 @@ final class Store {
         SharedPreferences.Editor e = sp.edit();
         for (String k : keys) {
             e.remove("pos_" + k); e.remove("dur_" + k);
+            RESUME_CACHE.remove(k);
             watched.remove(k);
         }
         e.apply();
@@ -677,6 +744,7 @@ final class Store {
             if (k.startsWith("pos_") || k.startsWith("dur_"))
                 e.remove(k);
         e.apply();
+        RESUME_CACHE.clear();
         synchronized (HIST_LOCK) {
             histCacheBlob = "[]";
             histCache = new java.util.ArrayList<>();

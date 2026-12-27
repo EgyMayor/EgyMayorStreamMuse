@@ -115,6 +115,7 @@ public class MainActivity extends Activity {
     private boolean itemTouchDown, catTouchDown, pendingNotify, publishDeferred;
     private long itemTouchDownAt, catTouchDownAt;
     private long deferredPublishT0; private String deferredPublishNote;
+    private int deferredPublishKind = -1;
     private boolean searchActive;
     // Last known counts for the status row (updated off-thread in
     // publish; bind/tab/category changes just re-format from these).
@@ -6563,8 +6564,12 @@ public class MainActivity extends Activity {
                     }
                     // Publish after each phase: live for every server
                     // is on screen before movies start anywhere.
+                    boolean anyM3u = false;
+                    for (Account a : claimed)
+                        if (a.isM3u()) { anyM3u = true; break; }
                     publishCurrent(t0, STAGE_NAMES[kind]
-                            + " done for all servers", true);
+                            + " done for all servers", true,
+                            kind == 0 && anyM3u ? -1 : kind);
                 }
             } finally {
                 pool.shutdown();
@@ -6771,7 +6776,8 @@ public class MainActivity extends Activity {
         }
         setProgress(a, "loading " + STAGE_NAMES[kind] + "…");
         publishCurrent(t0, a.name + ": loading "
-                + STAGE_NAMES[kind] + "…");
+                + STAGE_NAMES[kind] + "…",
+                a.isM3u() ? -1 : kind);
         // Fullscreen media playing: wait between stages instead
         // of downloading catalogues against the stream. Cached
         // lists already show; this stage resumes on return.
@@ -6831,7 +6837,7 @@ public class MainActivity extends Activity {
             // Publish after EACH server's live stage (and each later
             // stage): its channels appear without waiting for others.
             publishCurrent(t0, a.name + ": " + STAGE_NAMES[kind]
-                    + " ready");
+                    + " ready", a.isM3u() ? -1 : kind);
         } catch (Throwable e) {
             okById.put(a.id, false);
             String msg = e instanceof Exception
@@ -6855,7 +6861,7 @@ public class MainActivity extends Activity {
                     || msg.contains("HTTP 401") || msg.contains("HTTP 403"))
                 skipRest.add(a.id);
             publishCurrent(t0, a.name + ": " + STAGE_NAMES[kind]
-                    + " failed");
+                    + " failed", a.isM3u() ? -1 : kind);
         }
     }
 
@@ -6915,6 +6921,7 @@ public class MainActivity extends Activity {
     private boolean publishPending;
     private long pendingPublishT0;
     private String pendingPublishNote;
+    private int pendingPublishKind = -1;
 
     private boolean uiScrolling() {
         // Expire stale press flags: a clickable row child consumes
@@ -7095,7 +7102,8 @@ public class MainActivity extends Activity {
         }
         if (publishDeferred) {
             publishDeferred = false;
-            publishCurrent(deferredPublishT0, deferredPublishNote, true);
+            publishCurrent(deferredPublishT0, deferredPublishNote,
+                    true, deferredPublishKind);
         }
     }
 
@@ -7173,31 +7181,53 @@ public class MainActivity extends Activity {
     }
 
     private void publishCurrent(long t0, String note) {
-        publishCurrent(t0, note, false);
+        publishCurrent(t0, note, false, -1);
+    }
+
+    /** changedKind: the catalogue kind this publish is about
+     *  (0/1/2), or -1 = anything/unknown (M3U whole file,
+     *  initial/final). A publish for another kind than the
+     *  tab on screen updates counts/status only: re-querying
+     *  the current tab's categories+items after every Movies
+     *  stage while Ahmed watches Live was pure waste (and a
+     *  rebind risk) several times per refresh. */
+    private void publishCurrent(long t0, String note, int kind) {
+        publishCurrent(t0, note, false, kind);
+    }
+
+    private void publishCurrent(long t0, String note,
+            boolean force) {
+        publishCurrent(t0, note, force, -1);
     }
 
     private synchronized void publishCurrent(long t0, String note,
-            boolean force) {
+            boolean force, int kind) {
         long now = System.currentTimeMillis();
         if (!force && now - lastPublishAt < 350) {
             pendingPublishT0 = t0;
             pendingPublishNote = note;
+            // Coalesced kinds merge: same kind stays, mixed
+            // or unknown becomes -1 (publish everything).
+            pendingPublishKind = publishPending
+                    && pendingPublishKind != kind
+                    ? -1 : kind;
             if (!publishPending) {
                 publishPending = true;
                 ui.postDelayed(() -> {
-                    long pt0; String pnote;
+                    long pt0; String pnote; int pkind;
                     synchronized (MainActivity.this) {
                         publishPending = false;
                         pt0 = pendingPublishT0;
                         pnote = pendingPublishNote;
+                        pkind = pendingPublishKind;
                     }
-                    publishCurrent(pt0, pnote, true);
+                    publishCurrent(pt0, pnote, true, pkind);
                 }, 360);
             }
             return;
         }
         lastPublishAt = now;
-        doPublish(t0, note);
+        doPublish(t0, note, kind);
     }
 
     /**
@@ -7209,11 +7239,14 @@ public class MainActivity extends Activity {
      */
     private volatile long publishSeq;
 
-    private void doPublish(long t0, String note) {
+    private void doPublish(long t0, String note, int kind) {
         // Fresh catalogue rows: a cached complete search set may
         // now be missing new matches; never refine from it.
-        searchCacheSig = null; searchCacheItems = null;
-        searchCacheTokens = null;
+        // Only this tab's kind can change its search results.
+        if (kind < 0 || kind == tab) {
+            searchCacheSig = null; searchCacheItems = null;
+            searchCacheTokens = null;
+        }
         // Totals/meta are DB work: never on the UI thread (the
         // trailing/fling-retry publishes arrive there).
         final long seq = ++publishSeq;
@@ -7247,10 +7280,16 @@ public class MainActivity extends Activity {
             lastPerServerTab = pubTab; lastUpdatedAt = updatedAt;
             String progress = progressSummary();
             refreshStatusLine(note, progress);
+            // Another kind landed: counts/status above are
+            // current; the lists on screen did not change.
+            if (kind >= 0 && kind != tab) return;
             if (uiScrolling()) {
                 // Never drop the publish, never rebind mid-scroll:
                 // flushDeferredUi runs it at scroll-idle; the timer
                 // is a safety net if an idle event is ever lost.
+                deferredPublishKind = publishDeferred
+                        && deferredPublishKind != kind
+                        ? -1 : kind;
                 publishDeferred = true;
                 deferredPublishT0 = t0; deferredPublishNote = note;
                 ui.postDelayed(() -> {
@@ -7694,8 +7733,8 @@ public class MainActivity extends Activity {
             // items is WITHOUT ROWID (storage slimming): identity
             // is the PK (acctId,kind,seq,id), keep the first per title.
             w = new StringBuilder("(").append(base)
-                    .append(") AND (acctId,kind,seq,id) IN"
-                            + " (SELECT acctId,kind,MIN(seq),id FROM items"
+                    .append(") AND (acctId,kind,seq) IN"
+                            + " (SELECT acctId,kind,MIN(seq) FROM items"
                             + " WHERE (").append(base).append(")"
                             + " GROUP BY CASE WHEN name IS NULL"
                             + " OR name='' THEN 'row:' || acctId || kind"
@@ -8406,8 +8445,9 @@ public class MainActivity extends Activity {
         int transferTop = transferChild == null ? -1
                 : transferChild.getTop()
                         - visibleList.getPaddingTop();
-        if (viewBtn != null) viewBtn.setText(viewLabel());
-        if (gridBtn != null) gridBtn.setText(sizeColsLabel());
+        if (viewBtn != null) setTextIfChanged(viewBtn, viewLabel());
+        if (gridBtn != null)
+            setTextIfChanged(gridBtn, sizeColsLabel());
         int listVis = grid ? View.GONE : View.VISIBLE;
         if (itemList.getVisibility() != listVis)
             itemList.setVisibility(listVis);
@@ -8677,7 +8717,7 @@ public class MainActivity extends Activity {
                         (store.favs.contains(key) ? "\u2605 " : "") + it.name);
                 Progress pr = it.kind >= 1 && it.kind <= 3
                         ? progressFor(it, key) : null;
-                setTextIfChanged(h.meta, metaFor(it, key, pr));
+                setTextIfChanged(h.meta, metaFor(it, key, pr, false));
                 String badge = serverBadge(it);
                 if (!badge.equals(h.appliedBadge)) {
                     h.appliedBadge = badge;
@@ -8708,6 +8748,7 @@ public class MainActivity extends Activity {
     }
 
     private String serverBadge(Item it) {
+        if (!allMode && !searchAllAccounts) return "";
         return ScrollLogic.serverBadge(allMode, searchAllAccounts,
                 accountName(it.acctId));
     }
@@ -9865,22 +9906,31 @@ public class MainActivity extends Activity {
                         + (watched > 0 ? "  ·  ✓ " + watched : ""));
                 row.setChecked(sn == currentSeason[0]);
                 Ui.setApplied(row, sn == currentSeason[0]);
-                final int spos = pos;
-                row.setOnClickListener(v -> {
-                    currentSeason[0] = seasons.get(spos);
-                    bindEpisodesRef[0].run();
-                });
                 row.setContentDescription("season:" + sn);
-                guaranteedPress(row, 3,
-                        () -> String.valueOf(row.getContentDescription()),
-                        key -> {
-                            int want = Integer.parseInt(
-                                    key.substring(7));
-                            if (seasons.contains(want)) {
-                                currentSeason[0] = want;
-                                bindEpisodesRef[0].run();
-                            }
-                        }, null);
+                // Wire once per recycled row; tag holds pos.
+                int[] spos = (int[]) row.getTag();
+                if (spos == null) {
+                    spos = new int[1];
+                    row.setTag(spos);
+                    final int[] fp = spos;
+                    final View frow = row;
+                    row.setOnClickListener(v -> {
+                        currentSeason[0] = seasons.get(fp[0]);
+                        bindEpisodesRef[0].run();
+                    });
+                    guaranteedPress(row, 3,
+                            () -> String.valueOf(
+                                    frow.getContentDescription()),
+                            key -> {
+                                int want = Integer.parseInt(
+                                        key.substring(7));
+                                if (seasons.contains(want)) {
+                                    currentSeason[0] = want;
+                                    bindEpisodesRef[0].run();
+                                }
+                            }, null);
+                }
+                spos[0] = pos;
                 return row;
             }
         };
@@ -9913,37 +9963,50 @@ public class MainActivity extends Activity {
                                 : "  \u00b7  last played") : ""));
                 row.setChecked(playing);
                 Ui.setApplied(row, playing);
-                final int epos = pos;
-                row.setOnClickListener(v ->
-                        openEpisode(dialogRef[0], shownEps, all, epos));
                 row.setContentDescription(ep.key());
-                guaranteedPress(row, 3,
-                        () -> String.valueOf(row.getContentDescription()),
-                        key -> {
-                            for (int i = 0; i < shownEps.size(); i++)
-                                if (shownEps.get(i).key().equals(key)) {
-                                    openEpisode(dialogRef[0],
-                                            shownEps, all, i);
-                                    return;
-                                }
-                            Toast.makeText(MainActivity.this,
-                                    "Episodes changed — try again",
-                                    Toast.LENGTH_SHORT).show();
-                        },
-                        key -> {
-                            for (Item e2 : shownEps)
-                                if (e2.key().equals(key)) {
-                                    episodeMenu(e2, all,
-                                            dialogRef[0],
-                                            episodeList);
-                                    return;
-                                }
-                        });
-                Ui.contextClick(row, () -> {
-                    if (epos >= 0 && epos < shownEps.size())
-                        episodeMenu(shownEps.get(epos), all,
-                                dialogRef[0], episodeList);
-                });
+                // Wire once per recycled row; tag holds pos.
+                int[] epos = (int[]) row.getTag();
+                if (epos == null) {
+                    epos = new int[1];
+                    row.setTag(epos);
+                    final int[] fp = epos;
+                    final View frow = row;
+                    row.setOnClickListener(v ->
+                            openEpisode(dialogRef[0], shownEps,
+                                    all, fp[0]));
+                    guaranteedPress(row, 3,
+                            () -> String.valueOf(
+                                    frow.getContentDescription()),
+                            key -> {
+                                for (int i = 0;
+                                        i < shownEps.size(); i++)
+                                    if (shownEps.get(i).key()
+                                            .equals(key)) {
+                                        openEpisode(dialogRef[0],
+                                                shownEps, all, i);
+                                        return;
+                                    }
+                                Toast.makeText(MainActivity.this,
+                                        "Episodes changed — try again",
+                                        Toast.LENGTH_SHORT).show();
+                            },
+                            key -> {
+                                for (Item e2 : shownEps)
+                                    if (e2.key().equals(key)) {
+                                        episodeMenu(e2, all,
+                                                dialogRef[0],
+                                                episodeList);
+                                        return;
+                                    }
+                            });
+                    Ui.contextClick(row, () -> {
+                        if (fp[0] >= 0
+                                && fp[0] < shownEps.size())
+                            episodeMenu(shownEps.get(fp[0]), all,
+                                    dialogRef[0], episodeList);
+                    });
+                }
+                epos[0] = pos;
                 return row;
             }
         };
@@ -12389,9 +12452,13 @@ public class MainActivity extends Activity {
     }
 
     private static final class QHolder {
-        LinearLayout texts; TextView title, sub; BarHolder bar;
+        LinearLayout row, texts; TextView title, sub; BarHolder bar;
+        int pos;
         int appliedGrid = -1, appliedCols = -1, appliedDim = -1;
         float appliedScale = -1;
+    }
+    private static final class QCatHolder {
+        LinearLayout row; TextView name, count; int pos;
     }
     private final List<QRow> quranRows = new ArrayList<>();
     private final List<String[]> quranCats = new ArrayList<>();
@@ -13104,9 +13171,10 @@ public class MainActivity extends Activity {
         String q = quranCatSearch == null ? ""
                 : quranCatSearch.getText().toString().trim();
         if (q.isEmpty()) return quranCats;
+        java.util.List<String> qToks = SearchIndex.tokenize(q);
         List<String[]> out = new ArrayList<>();
         for (String[] c : quranCats)
-            if (QuranLogic.matches(q, c[0])) out.add(c);
+            if (QuranLogic.matchesTokens(qToks, c[0])) out.add(c);
         return out;
     }
 
@@ -13132,11 +13200,12 @@ public class MainActivity extends Activity {
                         ViewGroup parent) {
                     LinearLayout row;
                     TextView name, count;
+                    QCatHolder h;
                     if (convert instanceof LinearLayout
-                            && convert.getTag() instanceof TextView[]) {
+                            && convert.getTag() instanceof QCatHolder) {
                         row = (LinearLayout) convert;
-                        TextView[] h = (TextView[]) convert.getTag();
-                        name = h[0]; count = h[1];
+                        h = (QCatHolder) convert.getTag();
+                        name = h.name; count = h.count;
                     } else {
                         row = new LinearLayout(getContext());
                         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -13160,38 +13229,48 @@ public class MainActivity extends Activity {
                                 0, ViewGroup.LayoutParams.WRAP_CONTENT,
                                 1f));
                         row.addView(count);
-                        row.setTag(new TextView[]{name, count});
+                        h = new QCatHolder();
+                        h.row = row; h.name = name; h.count = count;
+                        row.setTag(h);
+                        // Listeners wired ONCE at creation (holder
+                        // pos/identity updated per bind): rewiring
+                        // click+press lambdas on every bind was
+                        // per-frame allocation while scrolling.
+                        row.setDescendantFocusability(
+                                ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+                        name.setClickable(false);
+                        name.setFocusable(false);
+                        count.setClickable(false);
+                        count.setFocusable(false);
+                        row.setClickable(true);
+                        row.setFocusable(false);
+                        final QCatHolder fh = h;
+                        row.setOnClickListener(v -> {
+                            quranCatInputAt =
+                                    System.currentTimeMillis();
+                            quranSelectCat(fh.pos);
+                        });
+                        guaranteedPress(row, 2,
+                                () -> String.valueOf(fh.row
+                                        .getContentDescription()),
+                                key -> {
+                                    quranCatInputAt =
+                                            System.currentTimeMillis();
+                                    List<String[]> now =
+                                            quranShownCats();
+                                    for (int i = 0; i < now.size(); i++)
+                                        if (key.equals(now.get(i)[1]
+                                                + ":" + now.get(i)[2])) {
+                                            quranSelectCat(i); return;
+                                        }
+                                    Toast.makeText(MainActivity.this,
+                                            "Categories changed — try again",
+                                            Toast.LENGTH_SHORT).show();
+                                }, null);
                     }
                     String[] c = getItem(pos);
-                    final int rowPos = pos;
-                    row.setDescendantFocusability(
-                            ViewGroup.FOCUS_BLOCK_DESCENDANTS);
-                    name.setClickable(false); name.setFocusable(false);
-                    count.setClickable(false); count.setFocusable(false);
-                    row.setClickable(true);
-        row.setFocusable(false);
-                    row.setFocusable(false);
-                    row.setOnClickListener(v -> {
-                        quranCatInputAt = System.currentTimeMillis();
-                        quranSelectCat(rowPos);
-                    });
+                    h.pos = pos;
                     row.setContentDescription(c[1] + ":" + c[2]);
-                    guaranteedPress(row, 2,
-                            () -> String.valueOf(
-                                    row.getContentDescription()),
-                            key -> {
-                                quranCatInputAt =
-                                        System.currentTimeMillis();
-                                List<String[]> now = quranShownCats();
-                                for (int i = 0; i < now.size(); i++)
-                                    if (key.equals(now.get(i)[1]
-                                            + ":" + now.get(i)[2])) {
-                                        quranSelectCat(i); return;
-                                    }
-                                Toast.makeText(MainActivity.this,
-                                        "Categories changed — try again",
-                                        Toast.LENGTH_SHORT).show();
-                            }, null);
                     boolean sel = quranLevel == QLV_LIST
                             && Integer.parseInt(c[1]) == quranCatKind
                             && c[2].equals(quranCatValue);
@@ -13301,6 +13380,7 @@ public class MainActivity extends Activity {
         }
         quranRows.clear();
         String q = quranQuery();
+        java.util.List<String> qToks = SearchIndex.tokenize(q);
         if (quranSearch != null) {
             String hint = quranLevel == QLV_SURAHS ? "Search surahs"
                     : quranLevel == QLV_RECITATIONS
@@ -13324,7 +13404,7 @@ public class MainActivity extends Activity {
             quranRows.add(r);
         } else if (quranLevel == QLV_SURAHS && quranRecitation != null) {
             for (Quran.Surah s : quranCat.surahs) {
-                if (!QuranLogic.matches(q, s.name, s.code,
+                if (!QuranLogic.matchesTokens(qToks, s.name, s.code,
                         String.valueOf(s.number))) continue;
                 QRow r = new QRow();
                 r.action = 2;
@@ -13356,7 +13436,7 @@ public class MainActivity extends Activity {
             List<Quran.Recitation> list =
                     quranCat.byReciter.get(quranReciter.code);
             if (list != null) for (Quran.Recitation rc : list) {
-                if (!QuranLogic.matches(q, rc.name, rc.riwayah,
+                if (!QuranLogic.matchesTokens(qToks, rc.name, rc.riwayah,
                         QuranLogic.styleLabel(rc.style),
                         rc.tariq, rc.wajh)) continue;
                 QRow r = new QRow();
@@ -13376,7 +13456,7 @@ public class MainActivity extends Activity {
             }
         } else if (quranCatKind == QCAT_RADIOS) {
             for (Quran.Radio radio : quranCat.radios) {
-                if (!QuranLogic.matches(q, radio.name,
+                if (!QuranLogic.matchesTokens(qToks, radio.name,
                         radio.category)) continue;
                 QRow r = new QRow();
                 r.action = 3;
@@ -13410,7 +13490,7 @@ public class MainActivity extends Activity {
                     }
                     if (!has) continue;
                 }
-                if (!QuranLogic.matches(q, rec.name, rec.latin))
+                if (!QuranLogic.matchesTokens(qToks, rec.name, rec.latin))
                     continue;
                 QRow r = new QRow();
                 r.action = 0;
@@ -13448,6 +13528,7 @@ public class MainActivity extends Activity {
     }
 
     private void quranBuildKeyRows(String q) {
+        java.util.List<String> qToks = SearchIndex.tokenize(q);
         List<String> keys = new ArrayList<>();
         java.util.Map<String, String> names =
                 new java.util.HashMap<>();
@@ -13473,7 +13554,7 @@ public class MainActivity extends Activity {
         for (String key : keys) {
             QRow r = quranRowForKey(key, names.get(key));
             if (r == null) continue;
-            if (!QuranLogic.matches(q, r.title, r.sub)) continue;
+            if (!QuranLogic.matchesTokens(qToks, r.title, r.sub)) continue;
             quranRows.add(r);
         }
     }
@@ -13534,22 +13615,28 @@ public class MainActivity extends Activity {
     private void quranSortRows() {
         String sort = store.setting("quran_sort", "A–Z");
         if ("Provider order".equals(sort)) return;
+        // Normalise/score once per row, not per comparison
+        // (~1,900 comparisons for the reciter list).
+        java.util.Map<QRow, String> norm =
+                new java.util.IdentityHashMap<>();
+        for (QRow r : quranRows)
+            norm.put(r, SearchIndex.normalize(r.title));
         if ("Most recorded".equals(sort)) {
-            // By amount recorded: recitations, then total surahs.
+            java.util.Map<QRow, Integer> score =
+                    new java.util.IdentityHashMap<>();
+            for (QRow r : quranRows)
+                score.put(r, quranRecordedScore(r));
             java.util.Collections.sort(quranRows, (a, b) -> {
-                int d = Integer.compare(quranRecordedScore(b),
-                        quranRecordedScore(a));
-                return d != 0 ? d : SearchIndex.normalize(a.title)
-                        .compareTo(SearchIndex.normalize(b.title));
+                int d = Integer.compare(score.get(b), score.get(a));
+                return d != 0 ? d
+                        : norm.get(a).compareTo(norm.get(b));
             });
             return;
         }
-        java.util.Comparator<QRow> cmp = (a, b) ->
-                SearchIndex.normalize(a.title)
-                        .compareTo(SearchIndex.normalize(b.title));
-        if ("Z–A".equals(sort)) { java.util.Comparator<QRow> fwd = cmp;
-            cmp = (a, b) -> fwd.compare(b, a); }
-        java.util.Collections.sort(quranRows, cmp);
+        boolean desc = "Z–A".equals(sort);
+        java.util.Collections.sort(quranRows, (a, b) -> desc
+                ? norm.get(b).compareTo(norm.get(a))
+                : norm.get(a).compareTo(norm.get(b)));
     }
 
     private int quranRecordedScore(QRow r) {
@@ -13847,7 +13934,48 @@ public class MainActivity extends Activity {
             row.addView(h.bar.track, barLp);
             titleV.setClickable(false); titleV.setFocusable(false);
             subV.setClickable(false); subV.setFocusable(false);
+            h.row = row;
             row.setTag(h);
+            // Listeners wired ONCE at creation (holder pos /
+            // content-description identity updated per bind),
+            // same as the home grid cells.
+            final QHolder fh = h;
+            row.setOnClickListener(v -> quranRowClicked(fh.pos));
+            guaranteedPress(row, 2,
+                    () -> String.valueOf(
+                            fh.row.getContentDescription()),
+                    key -> {
+                        for (int i = 0; i < quranRows.size(); i++) {
+                            QRow q = quranRows.get(i);
+                            String t = QuranLogic.dedupeNumberLabel(
+                                    q.title == null
+                                            || q.title.isEmpty()
+                                            ? q.sub : q.title);
+                            if (key.equals(q.action + ":" + q.key
+                                    + ":" + q.surah + ":" + t)) {
+                                quranRowClicked(i); return;
+                            }
+                        }
+                        Toast.makeText(this,
+                                "List changed — try again",
+                                Toast.LENGTH_SHORT).show();
+                    },
+                    key -> {
+                        for (QRow q : quranRows) {
+                            String t = QuranLogic.dedupeNumberLabel(
+                                    q.title == null
+                                            || q.title.isEmpty()
+                                            ? q.sub : q.title);
+                            if (key.equals(q.action + ":" + q.key
+                                    + ":" + q.surah + ":" + t)) {
+                                quranRowMenu(q); return;
+                            }
+                        }
+                    });
+            Ui.contextClick(row, () -> {
+                if (fh.pos >= 0 && fh.pos < quranRows.size())
+                    quranRowMenu(quranRows.get(fh.pos));
+            });
         }
         float sc = uiScale(); // same S/M/L scale as other tabs
         String title = QuranLogic.dedupeNumberLabel(
@@ -13912,39 +14040,7 @@ public class MainActivity extends Activity {
         final String identity = r.action + ":" + r.key + ":"
                 + r.surah + ":" + title;
         row.setContentDescription(identity);
-        final int rowPos = pos;
-        row.setOnClickListener(v -> quranRowClicked(rowPos));
-        guaranteedPress(row, 2,
-                () -> String.valueOf(row.getContentDescription()),
-                key -> {
-                    for (int i = 0; i < quranRows.size(); i++) {
-                        QRow q = quranRows.get(i);
-                        String t = QuranLogic.dedupeNumberLabel(
-                                q.title == null || q.title.isEmpty()
-                                        ? q.sub : q.title);
-                        if (key.equals(q.action + ":" + q.key + ":"
-                                + q.surah + ":" + t)) {
-                            quranRowClicked(i); return;
-                        }
-                    }
-                    Toast.makeText(this, "List changed — try again",
-                            Toast.LENGTH_SHORT).show();
-                },
-                key -> {
-                    for (QRow q : quranRows) {
-                        String t = QuranLogic.dedupeNumberLabel(
-                                q.title == null || q.title.isEmpty()
-                                        ? q.sub : q.title);
-                        if (key.equals(q.action + ":" + q.key + ":"
-                                + q.surah + ":" + t)) {
-                            quranRowMenu(q); return;
-                        }
-                    }
-                });
-        Ui.contextClick(row, () -> {
-            if (rowPos >= 0 && rowPos < quranRows.size())
-                quranRowMenu(quranRows.get(rowPos));
-        });
+        h.pos = pos;
         return row;
     }
 
