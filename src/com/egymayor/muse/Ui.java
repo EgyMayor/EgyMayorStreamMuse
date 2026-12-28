@@ -1663,6 +1663,98 @@ final class Ui {
     // is the whole pool; a second parked extra is released.
     private static android.media.MediaPlayer pooledMp;
 
+    // DNS-only prefetch (2026-12-27): resolve the focused
+    // channel's host during the preview settle so prepare
+    // skips cold DNS (20-300ms). No connection is opened:
+    // a preconnect could consume a 1-connection slot.
+    // Bounded: 60s TTL per host (the old forever-set never
+    // re-warmed a host after the resolver cache expired,
+    // and grew without bound), 64 hosts max (eldest
+    // evicted), ONE worker thread, latest host wins (fast
+    // zapping used to spawn a thread per channel flashed
+    // past; only the settled channel matters). A failed
+    // resolve or a dropped pending host clears its claim
+    // so the next settle retries it.
+    private static final long DNS_TTL_MS = 60_000;
+    private static final int DNS_CAP = 64;
+    private static final Object DNS_LOCK = new Object();
+    private static final java.util.LinkedHashMap<String, Long>
+            DNS_AT = new java.util.LinkedHashMap<>();
+    private static String dnsPending; // latest host waiting
+    private static long dnsPendingAt; // its claim stamp
+    private static boolean dnsRunning;
+    private static final java.util.concurrent.ExecutorService
+            DNS_EXEC = java.util.concurrent.Executors
+                    .newSingleThreadExecutor(r -> {
+                        Thread t = new Thread(r, "dns-prefetch");
+                        t.setDaemon(true);
+                        return t;
+                    });
+
+    static void prefetchDns(String url) {
+        final String host;
+        try {
+            host = new java.net.URL(url).getHost();
+        } catch (Throwable ignored) { return; }
+        if (host == null || host.isEmpty()) return;
+        synchronized (DNS_LOCK) {
+            long now = System.currentTimeMillis();
+            Long at = DNS_AT.get(host);
+            if (at != null && now - at < DNS_TTL_MS) return;
+            DNS_AT.remove(host); // refresh eviction order
+            DNS_AT.put(host, now);
+            while (DNS_AT.size() > DNS_CAP) {
+                java.util.Iterator<String> it =
+                        DNS_AT.keySet().iterator();
+                it.next();
+                it.remove();
+            }
+            // Latest wins: a still-pending host is dropped
+            // and its claim cleared (never resolved).
+            if (dnsPending != null
+                    && !dnsPending.equals(host)
+                    && Long.valueOf(dnsPendingAt).equals(
+                            DNS_AT.get(dnsPending)))
+                DNS_AT.remove(dnsPending);
+            dnsPending = host;
+            dnsPendingAt = now;
+            if (dnsRunning) return;
+            dnsRunning = true;
+        }
+        try {
+            DNS_EXEC.execute(Ui::dnsDrain);
+        } catch (Throwable ignored) {
+            synchronized (DNS_LOCK) { dnsRunning = false; }
+        }
+    }
+
+    private static void dnsDrain() {
+        while (true) {
+            final String host;
+            final long claim;
+            synchronized (DNS_LOCK) {
+                host = dnsPending;
+                claim = dnsPendingAt;
+                dnsPending = null;
+                if (host == null) {
+                    dnsRunning = false;
+                    return;
+                }
+            }
+            try {
+                java.net.InetAddress.getAllByName(host);
+            } catch (Throwable ignored) {
+                synchronized (DNS_LOCK) {
+                    // Remove only our own claim: a newer
+                    // claim for the same host stands.
+                    if (Long.valueOf(claim).equals(
+                            DNS_AT.get(host)))
+                        DNS_AT.remove(host);
+                }
+            }
+        }
+    }
+
     static synchronized android.media.MediaPlayer acquireBuiltIn() {
         android.media.MediaPlayer mp = pooledMp;
         pooledMp = null;

@@ -1,4 +1,4 @@
-# EgyMayorStreamMuse v0.9.144
+# EgyMayorStreamMuse v0.9.145
 
 Clean-room IPTV player built from studying EgyMayor Stream and
 applying the enhancement + performance plans. Original code
@@ -34,8 +34,8 @@ targetSdk 34. Performance first: it is built to stay fast on cheap
 - **Search:** always-visible global search plus a category filter,
   Arabic-normalised (ة/ه, ى/ي, diacritics, tatweel) SQL token
   matching over the whole catalogue, debounced, off the main thread.
-- **Live preview:** muted corner preview of the focused channel
-  while browsing the live list.
+- **Live preview:** corner preview with sound of the focused
+  channel while browsing the live list (Mute/Unmute remembered).
 - **Posters:** memory + ~100 MB on-disk LRU cache of downsampled
   thumbnails, prefetch ahead of scrolling, modes Off / Idle
   (fetch only when not scrolling) / Always.

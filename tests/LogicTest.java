@@ -367,16 +367,23 @@ public final class LogicTest {
                 && !StartLogic.carryPreviewToFullscreen(true, "a:0:1", "a:0:2")
                 && !StartLogic.carryPreviewToFullscreen(false, "a:0:1", "a:0:1")
                 && !StartLogic.carryPreviewToFullscreen(true, null, "a:0:1"));
-        check("single player: hand back only healthy live Media3",
+        check("single player: preview continues on Back, all states",
                 StartLogic.handBackToPreview(true, false, true, 3, false, false)
                 && StartLogic.handBackToPreview(true, false, true, 2, false, false)
-                && !StartLogic.handBackToPreview(true, false, true, 1, false, false)
-                && !StartLogic.handBackToPreview(true, false, true, 4, false, false)
-                && !StartLogic.handBackToPreview(true, false, true, 3, true, false)
-                && !StartLogic.handBackToPreview(true, false, true, 3, false, true)
+                && StartLogic.handBackToPreview(true, false, true, 1, false, false)
+                && StartLogic.handBackToPreview(true, false, true, 4, false, false)
+                && StartLogic.handBackToPreview(true, false, true, 3, true, false)
+                && StartLogic.handBackToPreview(true, false, true, 3, false, true)
+                && StartLogic.handBackToPreview(true, false, false, 3, false, false)
                 && !StartLogic.handBackToPreview(false, false, true, 3, false, false)
                 && !StartLogic.handBackToPreview(true, true, true, 3, false, false)
-                && !StartLogic.handBackToPreview(true, false, false, 3, false, false)
+                && !StartLogic.handBackRestart(false, false, false, 3)
+                && !StartLogic.handBackRestart(false, false, false, 2)
+                && StartLogic.handBackRestart(true, false, false, 3)
+                && StartLogic.handBackRestart(false, true, false, 3)
+                && StartLogic.handBackRestart(false, false, true, 3)
+                && StartLogic.handBackRestart(false, false, false, 1)
+                && StartLogic.handBackRestart(false, false, false, 4)
                 && StartLogic.PREVIEW_RETURN_DELAY_MS >= 500);
         check("seek buttons clamp to stream bounds",
                 StartLogic.seekTargetMs(5000, -30000, 60000) == 0
@@ -419,7 +426,11 @@ public final class LogicTest {
                 && StartLogic.httpAuthOrLimit(429)
                 && !StartLogic.httpAuthOrLimit(404)
                 && !StartLogic.httpAuthOrLimit(0)
+                // Known auth: 3s before retry 1 ONLY, later
+                // retries normal backoff.
                 && StartLogic.retryDelayMs(403, 1, 0) >= 3000
+                && StartLogic.retryDelayMs(403, 2, 0) == 750
+                && StartLogic.retryDelayMs(403, 3, 0) == 1500
                 && StartLogic.retryDelayMs(404, 1, 0) == 250
                 && StartLogic.retryDelayMs(0, 2, 0) == 750);
         check("built-in combo covers form x UA in 3 retries",
@@ -437,11 +448,16 @@ public final class LogicTest {
                         == StartLogic.COMBO_NONE
                 && StartLogic.builtInComboAction(3, true, true)
                         == StartLogic.COMBO_NONE);
-        check("built-in pre-ready slot wait from retry 2",
+        check("built-in pre-ready slot wait at retry 2 only",
                 StartLogic.retryDelayMs(0, 1, 0, true) == 250
                 && StartLogic.retryDelayMs(0, 2, 0, true) >= 3000
-                && StartLogic.retryDelayMs(0, 3, 0, true) >= 3000
-                && StartLogic.retryDelayMs(0, 2, 0, false) == 750);
+                && StartLogic.retryDelayMs(0, 3, 0, true) == 1500
+                && StartLogic.retryDelayMs(0, 2, 0, false) == 750
+                // Coordinated: known auth + Built-in pays
+                // retry1 (auth) and retry2 (Built-in), not 3.
+                && StartLogic.retryDelayMs(403, 1, 0, true) >= 3000
+                && StartLogic.retryDelayMs(403, 2, 0, true) >= 3000
+                && StartLogic.retryDelayMs(403, 3, 0, true) == 1500);
         check("transient why never marks dead",
                 StartLogic.isTransientWhy("network connection failed")
                 && StartLogic.isTransientWhy("stream ended")
@@ -810,9 +826,41 @@ public final class LogicTest {
                 && StartLogic.startTimeoutMs(true, 2) == 4000
                 && StartLogic.startTimeoutMs(false, 1) == 12000);
         check("preview/ladder waits short, no silent hang",
-                StartLogic.PREVIEW_DELAY_MS == 180
+                StartLogic.PREVIEW_DELAY_MS == 120
                 && StartLogic.PREVIEW_TIMEOUT_MS == 6000
+                && StartLogic.previewTimeoutMs(1) == 6000
+                && StartLogic.previewTimeoutMs(2) == 4000
+                && StartLogic.previewTimeoutMs(4) == 4000
                 && StartLogic.LADDER_THROTTLE_MS == 300);
+        check("same-origin referer, no credentials",
+                "http://h.example:8080/".equals(
+                        StartLogic.refererFor(
+                        "http://h.example:8080/live/u/p/1.ts"))
+                && "https://h.example/".equals(
+                        StartLogic.refererFor(
+                        "https://user:pass@h.example/x.m3u8"))
+                // Trim + case-insensitive scheme, lowercase out.
+                && "https://h.example:8443/".equals(
+                        StartLogic.refererFor(
+                        "  HTTPS://h.example:8443/x  "))
+                // Authority stops at ? and #: no token leak.
+                && "http://h.example/".equals(
+                        StartLogic.refererFor(
+                        "http://h.example?token=secret"))
+                && "http://h.example:8080/".equals(
+                        StartLogic.refererFor(
+                        "http://u:p@h.example:8080#frag"))
+                // Space/control/empty host is junk.
+                && StartLogic.refererFor(
+                        "http://h example/x").isEmpty()
+                && StartLogic.refererFor(
+                        "http://h\u0001.example/x").isEmpty()
+                && StartLogic.refererFor("http:///x").isEmpty()
+                && StartLogic.refererFor(
+                        "http://user@/x").isEmpty()
+                && StartLogic.refererFor("rtmp://h/x").isEmpty()
+                && StartLogic.refererFor(null).isEmpty()
+                && StartLogic.refererFor("junk").isEmpty());
         check("full URL scan never probes beside a stream",
                 StartLogic.fullScanAllowed(false, false)
                 && !StartLogic.fullScanAllowed(true, false)
@@ -1190,12 +1238,12 @@ public final class LogicTest {
                 typeSame);
         check("quran tab font = other tabs (13sp selected or not)",
                 ScrollLogic.tabSp() == 13f);
-        check("grid title 3 lines, card shorter (64dp below)",
+        check("grid title 3 lines, card shorter (58dp below)",
                 ScrollLogic.gridTitleLines() == 3
-                        && ScrollLogic.gridBelowPosterDp() == 64
-                        && ScrollLogic.gridPosterWidthPct() == 80
-                        && ScrollLogic.gridPosterMaxDp() == 240
-                        && ScrollLogic.quranRowDp(true) == 42
+                        && ScrollLogic.gridBelowPosterDp() == 58
+                        && ScrollLogic.gridPosterWidthPct() == 68
+                        && ScrollLogic.gridPosterMaxDp() == 200
+                        && ScrollLogic.quranRowDp(true) == 38
                         && ScrollLogic.gridTitleSp(6) < 12f
                         && ScrollLogic.gridTitleSp(5) < 14f);
         check("quran density = other tabs (cat/list row heights)",
@@ -1810,7 +1858,7 @@ public final class LogicTest {
                 && ScrollLogic.previewHeightDp(632, 360) == 216
                 && ScrollLogic.previewHeightDp(100, 540) == 110);
 
-        System.out.println("Default player always, runtime change only");
+        System.out.println("Default player, runtime only, explicit apply-all");
         check("defaults Live Built-in Movies/Series/Quran Media3",
                 StartLogic.engineForType(0, false, "").equals("Built-in")
                 && StartLogic.engineForType(1, false, "").equals("Media3")
@@ -1836,19 +1884,25 @@ public final class LogicTest {
                 && StartLogic.deadSwitchTarget("Built-in",
                         "decoder unsupported", false, true, 26)
                         .equals("Media3"));
-        check("default always: stored/Auto pick ignored, runtime stores nothing",
+        check("apply-all explicit, invalid ignored, runtime stores nothing",
                 StartLogic.engineForType(0, false, "Media3")
-                        .equals("Built-in")
+                        .equals("Media3")
                 && StartLogic.engineForType(1, false, "Built-in")
-                        .equals("Media3")
+                        .equals("Built-in")
                 && StartLogic.engineForType(2, false, "Built-in")
-                        .equals("Media3")
+                        .equals("Built-in")
                 && StartLogic.engineForType(3, false, "Built-in")
+                        .equals("Built-in")
+                && StartLogic.engineForType(0, true, "Built-in")
                         .equals("Media3")
                 && StartLogic.engineForType(0, false, "Auto")
                         .equals("Built-in")
                 && StartLogic.engineForType(1, false, "Auto")
                         .equals("Media3")
+                && StartLogic.appliedAllEngine("External", 34)
+                        .isEmpty()
+                && StartLogic.appliedAllEngine("Media3", 25)
+                        .isEmpty()
                 // Runtime change (any pick, any type) stores
                 // nothing, so next item defaults again.
                 && StartLogic.enginePickToStore(0, false,
@@ -1861,14 +1915,37 @@ public final class LogicTest {
                         "Built-in", 34).isEmpty()
                 && StartLogic.enginePickToStore(0, true,
                         "Built-in", 34).isEmpty());
+        check("apply current section only beats apply-all",
+                StartLogic.engineForType(0, false,
+                        "Built-in", "Media3", 34)
+                        .equals("Media3")
+                && StartLogic.engineForType(1, false,
+                        "Built-in", "", 34)
+                        .equals("Built-in")
+                && StartLogic.engineForType(3, false,
+                        "Media3", "Built-in", 34)
+                        .equals("Built-in")
+                && StartLogic.engineForType(0, true,
+                        "Built-in", "Built-in", 34)
+                        .equals("Media3")
+                && StartLogic.engineForType(0, false,
+                        "", "Auto", 34).equals("Built-in")
+                && StartLogic.sectionEngineKey(0)
+                        .equals("engine_apply_live")
+                && StartLogic.sectionEngineKey(3)
+                        .equals("engine_apply_series")
+                && !StartLogic.isBadSettingKey(
+                        "set_engine_apply_live", 165)
+                && !StartLogic.isBadSettingKey(
+                        "set_engine_apply_series", 165));
         check("update resets bad settings only, once",
                 StartLogic.shouldResetBadSettings(129, 130)
                 && StartLogic.shouldResetBadSettings(0, 130)
                 && !StartLogic.shouldResetBadSettings(130, 130)
                 && !StartLogic.shouldResetBadSettings(131, 130)
                 && !StartLogic.shouldResetBadSettings(129, 0)
-                // Obsolete stored engine picks dropped on
-                // every update (defaults apply always).
+                // Obsolete per-type picks dropped on update;
+                // explicit Apply-to-all is kept below.
                 && StartLogic.isBadSettingKey(
                         "set_engine_live", 129)
                 && StartLogic.isBadSettingKey(
@@ -1877,15 +1954,24 @@ public final class LogicTest {
                         "set_engine_series", 130)
                 && StartLogic.isBadSettingKey(
                         "set_engine_quran", 999)
-                // Stale learned assumptions dropped.
-                && StartLogic.isBadSettingKey(
+                // Form/UA learning KEPT across updates
+                // (2026-12-27): wiping it re-paid a wrong
+                // first attempt per channel after every
+                // forced update. Other stale state dropped.
+                && !StartLogic.isBadSettingKey(
                         "set_learn_fmt_x", 130)
-                && StartLogic.isBadSettingKey(
+                && !StartLogic.isBadSettingKey(
                         "set_learn_serverfmt_x", 130)
-                && StartLogic.isBadSettingKey(
+                && !StartLogic.isBadSettingKey(
+                        "set_learn_serverwin_x", 130)
+                && !StartLogic.isBadSettingKey(
                         "set_learn_ua_host_x", 130)
-                && StartLogic.isBadSettingKey(
+                && !StartLogic.isBadSettingKey(
                         "set_learn_norange_x", 130)
+                && !StartLogic.isBadSettingKey(
+                        "set_learn_videosw_x", 130)
+                && !StartLogic.isBadSettingKey(
+                        "set_learn_amode_x", 130)
                 && StartLogic.isBadSettingKey(
                         "set_learn_dead", 130)
                 && StartLogic.isBadSettingKey(
@@ -1900,6 +1986,8 @@ public final class LogicTest {
                 && !StartLogic.isBadSettingKey("pos_x", 129)
                 && StartLogic.isBadSettingKey(
                         "set_live_format", 129)
+                && !StartLogic.isBadSettingKey(
+                        "set_engine_all", 129)
                 && !StartLogic.isBadSettingKey(
                         "set_passthrough", 129)
                 && !StartLogic.isBadSettingKey(
@@ -3093,6 +3181,35 @@ public final class LogicTest {
                 && StartLogic.connectTimeoutMs(true, true) == 8000
                 && StartLogic.readTimeoutMs(true, true) == 15000
                 && StartLogic.connectTimeoutMs(true, false) == 3500);
+        check("catchup timeouts between live and VOD",
+                StartLogic.connectTimeoutMs(false, false, true)
+                        == 5000
+                && StartLogic.readTimeoutMs(false, false, true)
+                        == 12000
+                && StartLogic.startTimeoutMs(false, 1, false, true)
+                        == 8000
+                && StartLogic.startTimeoutMs(false, 2, false, true)
+                        == 5000
+                && StartLogic.startTimeoutMs(false, 3, false, true)
+                        == 5000
+                // Existing signatures delegate unchanged.
+                && StartLogic.connectTimeoutMs(false) == 10000
+                && StartLogic.readTimeoutMs(false) == 20000
+                && StartLogic.startTimeoutMs(false, 2) == 8000
+                && StartLogic.connectTimeoutMs(true, true, false)
+                        == 8000);
+        check("learning keys account+host, bare-host fallback",
+                "a1|h.example".equals(StartLogic.serverHostKey(
+                        "a1", "http://h.example:8080/live/u/p/1.ts"))
+                && "a1|h.example".equals(StartLogic.serverHostKey(
+                        "a1", "https://u:p@H.Example/x.m3u8"))
+                && StartLogic.serverHostKey("a1", "junk").isEmpty()
+                && "h.example".equals(
+                        StartLogic.bareHost("h.example:8080"))
+                && "h.example".equals(
+                        StartLogic.bareHost("H.Example"))
+                && "[::1]".equals(StartLogic.bareHost("[::1]:8080"))
+                && StartLogic.bareHost(null).isEmpty());
 
         System.out.println("Storage slimming (206 MB catalogue)");
         String tmdb = "https://image.tmdb.org/t/p/w500/abc123.jpg";

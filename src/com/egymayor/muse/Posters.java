@@ -254,9 +254,15 @@ final class Posters {
 
     /** Stream is starting/playing and posters must yield CPU
      *  and bandwidth to it. Always mode is the user's explicit
-     *  override and still wins, as in fetchAllowed(). */
+     *  override and wins during steady playback, but still
+     *  yields the capped stream-start window (prepare to
+     *  first frame + tail): that is exactly when poster
+     *  CPU/bandwidth delays channel start. */
     private static boolean yieldToPlayback() {
-        return playbackPaused && !"Always".equals(mode);
+        if (!playbackPaused) return false;
+        if (!"Always".equals(mode)) return true;
+        return System.currentTimeMillis()
+                < Learn.streamStartYieldUntilMs();
     }
 
     /** Scroll state from MainActivity; resuming wakes parked resolves. */
@@ -397,8 +403,17 @@ final class Posters {
         boolean parkCandidate = false;
         boolean fetched = false; // network/data bitmap: persist it
         try {
-            bmp = readDisk(url);
-            if (bmp == null && !failedRecently(url)) {
+            // Park BEFORE disk read when yielding: disk
+            // decode is CPU/IO beside stream prepare.
+            // Memory hits never reach here (load() serves
+            // them first, unaffected). Off mode keeps its
+            // disk hits: no network to yield, and parked
+            // work is dropped in Off.
+            if (yieldToPlayback() && !"Off".equals(mode())) {
+                parkCandidate = true;
+            } else bmp = readDisk(url);
+            if (!parkCandidate && bmp == null
+                    && !failedRecently(url)) {
                 if (fetchAllowed()) {
                     Fetch f = fetch(url);
                     bmp = f.bmp;
@@ -469,7 +484,8 @@ final class Posters {
             List<String> wake = new ArrayList<>();
             synchronized (IN_FLIGHT) {
                 pendingCheckScheduled = false;
-                if (fetchAllowed() || "Off".equals(mode())) {
+                if ((fetchAllowed() && !yieldToPlayback())
+                        || "Off".equals(mode())) {
                     // Off: drop parked work (rebind re-queues if the
                     // user turns posters back on). Allowed: run it.
                     for (Map.Entry<String, List<WeakReference<ImageView>>> e
@@ -608,6 +624,10 @@ final class Posters {
     }
 
     private static void writeDisk(String url, Bitmap bmp) {
+        // Recheck at compress/write time, not only at the
+        // resolve call site: a channel may have started
+        // while this poster was being delivered.
+        if (yieldToPlayback()) return;
         File f = diskFile(url);
         if (f == null) return;
         File tmp = new File(f.getParentFile(), f.getName() + ".tmp");
@@ -621,6 +641,7 @@ final class Posters {
                     ? bmp.compress(Bitmap.CompressFormat.WEBP, 80, bos)
                     : bmp.compress(Bitmap.CompressFormat.JPEG, 72, bos);
             if (!ok || bos.size() == 0) return;
+            if (yieldToPlayback()) return; // started mid-encode
             byte[] data = bos.toByteArray();
             long old = f.isFile() ? f.length() : 0;
             try (FileOutputStream out = new FileOutputStream(tmp)) {
@@ -760,7 +781,12 @@ final class Posters {
                     // next poster from this host skips TCP+TLS.
                     // disconnect() here defeated pooling entirely.
                     // Cap-exceeded (data == null) is not EOF.
-                    keepAlive = data != null;
+                    keepAlive = data != null && data.length > 0;
+                    if (data != null && data.length == 0
+                            && yieldToPlayback()) {
+                        out.deferred = true;
+                        return out;
+                    }
                     if (data == null || data.length == 0) return out;
                     // Between download and decode: decoding now
                     // would compete with stream start for CPU.
@@ -852,6 +878,13 @@ final class Posters {
         while ((n = in.read(buf)) > 0) {
             if (bos.size() + n > cap) return null;
             bos.write(buf, 0, n);
+            // In-flight yield: a poster already downloading
+            // when a channel starts must not read to EOF
+            // (up to 8MB x 4 threads) beside prepare.
+            // Park like the pre-decode yield: bytes dropped,
+            // refetched on wake, never failed. Sentinel:
+            // empty array (real empty body handled same).
+            if (yieldToPlayback()) return new byte[0];
         }
         return bos.toByteArray();
     }

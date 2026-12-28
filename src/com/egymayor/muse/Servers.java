@@ -98,6 +98,14 @@ final class Servers {
     static void checkRemote(Context ctx) {
         new Thread(() -> {
             try {
+                // Silent list check yields to a starting/
+                // fullscreen stream, capped 30s: the bundled/
+                // cached list already works, this only
+                // refreshes it and must not steal bandwidth
+                // from playback at launch.
+                try {
+                    Learn.awaitStreamYield(30_000, null);
+                } catch (InterruptedException ignored) { }
                 groups(ctx);
                 URL url = new URL("https://raw.githubusercontent.com/"
                         + "EgyMayor/EgyMayorStreamMuse/main/servers.enc?t="

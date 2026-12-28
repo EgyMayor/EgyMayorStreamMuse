@@ -49,10 +49,27 @@ final class Learn {
         return sb.toString();
     }
 
+    /** Host key for UA/no-Range learning: host + explicit
+     *  non-default port ("h.example:8080"). The same host
+     *  on :8080 and :80 can be two different panels (UA
+     *  block / Range behaviour differs); bare-host keys
+     *  merged their proof. Default ports (http 80, https
+     *  443) are dropped so explicit/implicit spellings of
+     *  one address share a key. Readers fall back to the
+     *  old bare-host key (migration). Also shown in Info
+     *  and used as the no-account buffer key. */
     static String hostOf(String url) {
         try {
-            String h = android.net.Uri.parse(url).getHost();
-            return h == null ? "" : h.toLowerCase(java.util.Locale.US);
+            android.net.Uri u = android.net.Uri.parse(url);
+            String h = u.getHost();
+            if (h == null) return "";
+            h = h.toLowerCase(java.util.Locale.US);
+            int port = u.getPort();
+            String scheme = u.getScheme();
+            boolean dflt = port < 0
+                    || (port == 80 && "http".equalsIgnoreCase(scheme))
+                    || (port == 443 && "https".equalsIgnoreCase(scheme));
+            return dflt ? h : h + ":" + port;
         } catch (Exception e) {
             return "";
         }
@@ -238,26 +255,74 @@ final class Learn {
      *  byte evidence (see rememberSuccessFmt). */
     static String serverFmtExt(Store st, String acctId,
             String url) {
-        String key = StartLogic.serverAddressKey(acctId, url);
+        return readServerExt(st, "learn_serverfmt_", acctId, url);
+    }
+
+    /** Form-memory read: account+host key first, old
+     *  account+scheme/host/port key as migration fallback
+     *  (proof learned before the key change still counts;
+     *  the next write lands on the new key). */
+    private static String readServerExt(Store st, String prefix,
+            String acctId, String url) {
+        String key = StartLogic.serverHostKey(acctId, url);
         if (key.isEmpty()) return "";
-        String v = st.setting("learn_serverfmt_" + san(key), "");
+        String v = st.setting(prefix + san(key), "");
+        if (!v.startsWith("ext:")) {
+            String old = StartLogic.serverAddressKey(acctId, url);
+            if (!old.isEmpty() && !old.equals(key))
+                v = st.setting(prefix + san(old), "");
+        }
         return v.startsWith("ext:") ? v.substring(4) : "";
+    }
+
+    private static void writeServerExt(Store st, String prefix,
+            String acctId, String url, String ext) {
+        String key = StartLogic.serverHostKey(acctId, url);
+        if (key.isEmpty() || ext == null) return;
+        st.setSetting(prefix + san(key), "ext:" + ext);
     }
 
     /** Sniffed bytes only: the one writer allowed to
      *  overwrite server byte-format memory. */
     static void rememberServerByteFmt(Store st, String acctId,
             String url, String ext) {
-        String key = StartLogic.serverAddressKey(acctId, url);
-        if (key.isEmpty() || ext == null || ext.isEmpty())
-            return;
-        st.setSetting("learn_serverfmt_" + san(key),
-                "ext:" + ext);
+        if (ext == null || ext.isEmpty()) return;
+        writeServerExt(st, "learn_serverfmt_", acctId, url, ext);
     }
 
     /** Legacy name, same byte-only contract as
      *  rememberServerByteFmt. Success paths must use
      *  rememberSuccessFmt, never this directly. */
+    /** Server WINNING form (2026-12-27): the address form
+     *  that really rendered on this server, written by
+     *  either engine. Separate from byte-format memory
+     *  above: Built-in cannot sniff, so it never writes
+     *  byte truth, but its winning address form is still
+     *  the best first try for the next never-played
+     *  channel on the same panel (TS-first on an
+     *  HLS-only panel burned a full failed attempt per
+     *  channel). Read only when byte memory is empty;
+     *  item memory still wins; a later rendered success
+     *  on the other form overwrites it. */
+    static String serverWinExt(Store st, String acctId,
+            String url) {
+        return readServerExt(st, "learn_serverwin_", acctId, url);
+    }
+
+    static void rememberServerWin(Store st, String acctId,
+            String url, String ext) {
+        if (!".ts".equals(ext) && !".m3u8".equals(ext)
+                && !".mpeg".equals(ext)) return;
+        writeServerExt(st, "learn_serverwin_", acctId, url, ext);
+    }
+
+    /** Byte memory first, winning form as fallback. */
+    static String serverStartExt(Store st, String acctId,
+            String url) {
+        String b = serverFmtExt(st, acctId, url);
+        return b.isEmpty() ? serverWinExt(st, acctId, url) : b;
+    }
+
     static void rememberServerFmt(Store st, String acctId,
             String url, String ext) {
         rememberServerByteFmt(st, acctId, url, ext);
@@ -282,8 +347,9 @@ final class Learn {
         // Info/next start reported the wrong format).
         String actual = StartLogic.actualFormExt(url, format,
                 fmtIdx, live, allowed);
-        if (StartLogic.directUnrewritten(url, format, fmtIdx,
-                live, allowed))
+        boolean direct = StartLogic.directUnrewritten(url, format,
+                fmtIdx, live, allowed);
+        if (direct)
             st.setSetting("learn_fmt_" + san(itemKey),
                     "ext:" + actual);
         else rememberFmt(st, itemKey, format, fmtIdx, live,
@@ -300,6 +366,16 @@ final class Learn {
         if (liveForm && StartLogic.learnServerFmtOnSuccess(
                 engine, serverFmtExt(st, acctId, url), actual))
             rememberServerByteFmt(st, acctId, url, actual);
+        // Winning address form, both engines (rendered
+        // success only: callers gate on first frame /
+        // green verdict). Never byte truth. Catch-up
+        // (timeshift archive is always .ts) and direct
+        // unrewritten links prove nothing about the
+        // panel's live form: learning them taught the
+        // whole server ".ts" from one archive/direct play.
+        if (liveForm && !direct
+                && !StartLogic.isTimeshiftUrl(url))
+            rememberServerWin(st, acctId, url, actual);
     }
 
     /** Start form + source in one place, preview and
@@ -311,7 +387,7 @@ final class Learn {
             boolean live, String allowed) {
         return StartLogic.initialFmt(format, url, live, allowed,
                 learnedFmt(st, itemKey, format, live, allowed),
-                serverFmtExt(st, acctId, url));
+                serverStartExt(st, acctId, url));
     }
 
     /** Start form + source with ONE learned/server prefs
@@ -322,7 +398,7 @@ final class Learn {
             String acctId, String url, String format,
             boolean live, String allowed, String[] sourceOut) {
         int learned = learnedFmt(st, itemKey, format, live, allowed);
-        String serverExt = serverFmtExt(st, acctId, url);
+        String serverExt = serverStartExt(st, acctId, url);
         if (sourceOut != null && sourceOut.length > 0)
             sourceOut[0] = StartLogic.initialFmtSource(format, url,
                     live, allowed, learned, serverExt);
@@ -336,12 +412,25 @@ final class Learn {
         return StartLogic.initialFmtSource(format, url, live,
                 allowed,
                 learnedFmt(st, itemKey, format, live, allowed),
-                serverFmtExt(st, acctId, url));
+                serverStartExt(st, acctId, url));
     }
 
-    /** Winning UA index for a host; -1 when unknown. */
+    /** Winning UA index for a host[:port]; -1 when
+     *  unknown. Falls back to the old bare-host key
+     *  (migration: proof from before host+port keys). */
     static int learnedUa(Store st, String host) {
-        try { return Integer.parseInt(st.setting("learn_ua_host_" + san(host), "-1")); }
+        int v = parseUa(st.setting(
+                "learn_ua_host_" + san(host), "-1"));
+        if (v >= 0) return v;
+        String bare = StartLogic.bareHost(host);
+        if (!bare.isEmpty() && !bare.equals(host))
+            return parseUa(st.setting(
+                    "learn_ua_host_" + san(bare), "-1"));
+        return -1;
+    }
+
+    private static int parseUa(String v) {
+        try { return Integer.parseInt(v); }
         catch (Exception e) { return -1; }
     }
 
@@ -413,8 +502,14 @@ final class Learn {
 
     // ---- no-Range safe mode per host --------------------------------
     static boolean noRange(Store st, String host) {
-        return host != null && host.length() > 0
-                && "1".equals(st.setting("learn_norange_" + san(host), ""));
+        if (host == null || host.length() == 0) return false;
+        if ("1".equals(st.setting(
+                "learn_norange_" + san(host), ""))) return true;
+        // Migration fallback: old bare-host key.
+        String bare = StartLogic.bareHost(host);
+        return !bare.isEmpty() && !bare.equals(host)
+                && "1".equals(st.setting(
+                        "learn_norange_" + san(bare), ""));
     }
 
     static void rememberNoRange(Store st, String host) {
@@ -426,8 +521,13 @@ final class Learn {
      *  stale no-Range mark from the old broad error match
      *  must not keep every VOD on that host unseekable. */
     static void clearNoRange(Store st, String host) {
-        if (host != null && host.length() > 0)
-            st.setSetting("learn_norange_" + san(host), "");
+        if (host == null || host.length() == 0) return;
+        st.setSetting("learn_norange_" + san(host), "");
+        // Clear the migration-fallback key too, or the
+        // stale bare-host mark would resurrect on read.
+        String bare = StartLogic.bareHost(host);
+        if (!bare.isEmpty() && !bare.equals(host))
+            st.setSetting("learn_norange_" + san(bare), "");
     }
 
     // ---- buffer cushion: Auto learned, or manual size ---------------
@@ -638,6 +738,36 @@ final class Learn {
     static long streamStartYieldUntilMs() {
         return streamStartYieldUntilMs;
     }
+    /** Stream abandoned/dead: background work resumes now,
+     *  not after the prepare cap. */
+    static void clearStreamStartYield() {
+        streamStartYieldUntilMs = 0;
+    }
+
+    /** Background-work yield: wait while catalogue work
+     *  is paused for a stream (stream-start deadline or
+     *  whole fullscreen watch, StartLogic.cataloguePaused)
+     *  so silent checks / catalogue fetches do not compete
+     *  with playback for bandwidth. capMs bounds the wait
+     *  (<=0 = uncapped, catalogue downloads); abort, when
+     *  non-null and true, ends the wait at once (a manual
+     *  update check must never sit behind a movie).
+     *  Background threads only. */
+    static void awaitStreamYield(long capMs,
+            java.util.function.BooleanSupplier abort)
+            throws InterruptedException {
+        long t0 = System.currentTimeMillis();
+        while (StartLogic.cataloguePaused(
+                System.currentTimeMillis(),
+                streamStartYieldUntilMs, playbackActive)) {
+            if (abort != null && abort.getAsBoolean()) return;
+            long waited = System.currentTimeMillis() - t0;
+            if (capMs > 0 && waited >= capMs) return;
+            long nap = 100;
+            if (capMs > 0) nap = Math.min(nap, capMs - waited);
+            Thread.sleep(Math.max(1, nap));
+        }
+    }
 
     // ---- preview carry-over holder ----------------------------------
     // Main hands a running preview player over; PlayerActivity adopts it
@@ -687,6 +817,28 @@ final class Learn {
     // not forgive drift accumulated on the other side,
     // or press-fullscreen/Back kept the old scene.
     private static long carryDriftMs;
+    // Hand-back player is dead/error/retry-pending: adopter
+    // restarts it at once instead of adopting as preparing.
+    private static boolean carryRestart;
+    // Identity of the live item fullscreen finished on,
+    // even when no player could hand back (external/dead
+    // instance gone): preview restarts THAT channel,
+    // never the pre-fullscreen one.
+    private static String returnKey = "";
+    static synchronized void setReturnKey(String k) {
+        returnKey = k == null ? "" : k;
+    }
+    static synchronized String takeReturnKey() {
+        String k = returnKey; returnKey = ""; return k;
+    }
+    private static boolean suppressPreviewReturn;
+    static synchronized void setSuppressPreviewReturn() {
+        suppressPreviewReturn = true; returnKey = "";
+    }
+    static synchronized boolean takeSuppressPreviewReturn() {
+        boolean v = suppressPreviewReturn;
+        suppressPreviewReturn = false; return v;
+    }
 
     static synchronized void handOver(ExoPlayer player, String key, String url) {
         handOver(player, null, key, url);
@@ -774,6 +926,8 @@ final class Learn {
         carryAudioDecoder = audioDecoder == null ? "" : audioDecoder;
         carryAudioMime = audioMime == null ? "" : audioMime;
         carryRendered = rendered;
+        carryRestart = false;
+        carryRetries = 0; carryDead = false;
         carryMpLive = false;
     }
 
@@ -825,6 +979,8 @@ final class Learn {
         carryMpPrepared = prepared;
         carryMpLive = live;
         carryRendered = rendered;
+        carryRestart = false;
+        carryRetries = 0; carryDead = false;
         carryKey = key == null ? "" : key;
         carryUrl = url == null ? "" : url;
     }
@@ -858,6 +1014,25 @@ final class Learn {
     /** Set AFTER handOver/handOverMp, like setCarryZap. */
     static synchronized void setCarryDrift(long driftMs) {
         carryDriftMs = Math.max(0, driftMs);
+    }
+
+    private static int carryRetries;
+    private static boolean carryDead;
+    static synchronized void setCarryRestart(boolean r) {
+        carryRestart = r;
+    }
+    static synchronized void setCarryRetryState(
+            int retries, boolean dead) {
+        carryRetries = retries; carryDead = dead;
+    }
+    static synchronized int carryRetries() {
+        return carryRetries;
+    }
+    static synchronized boolean carryDead() {
+        return carryDead;
+    }
+    static synchronized boolean carryRestart() {
+        return carryRestart;
     }
 
     static synchronized void setCarryZap(long waitingMs,
@@ -898,6 +1073,8 @@ final class Learn {
         carryAudioMime = "";
         carryZap = new long[] { -1, -1, -1, -1, 0 };
         carryDriftMs = 0;
+        carryRestart = false;
+        carryRetries = 0; carryDead = false;
         return p;
     }
 
@@ -930,6 +1107,8 @@ final class Learn {
         carryAudioMime = "";
         carryZap = new long[] { -1, -1, -1, -1, 0 };
         carryDriftMs = 0;
+        carryRestart = false;
+        carryRetries = 0; carryDead = false;
         return p;
     }
 
@@ -960,5 +1139,7 @@ final class Learn {
         carryAudioMime = "";
         carryZap = new long[] { -1, -1, -1, -1, 0 };
         carryDriftMs = 0;
+        carryRestart = false;
+        carryRetries = 0; carryDead = false;
     }
 }

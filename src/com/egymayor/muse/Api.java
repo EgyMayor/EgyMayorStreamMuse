@@ -909,17 +909,56 @@ final class Api {
                 throw new IOException("Playlist file not found: " + f.getName());
             return new FileInputStream(f);
         }
-        HttpURLConnection conn = (HttpURLConnection) new URL(s).openConnection();
-        // Bounded timeouts: one slow/dead server must not hold its
-        // pool slot (or the live-first phase) for minutes. Read
-        // timeout is per-read idle time, so large lists that keep
-        // flowing are unaffected.
-        conn.setConnectTimeout(connectMs);
-        conn.setReadTimeout(readMs);
-        conn.setRequestProperty("User-Agent", UA);
-        conn.setRequestProperty("Accept-Encoding", "gzip, deflate");
-        conn.setRequestProperty("Connection", "keep-alive");
-        int code = conn.getResponseCode();
+        // Catalogue yield BEFORE connecting, not only on
+        // read: connecting + response headers already
+        // compete with a starting stream (and can take a
+        // 1-connection slot) even if body reads then park.
+        // Uncapped like the read pause; the deadline stream
+        // below starts its clock after connect, so yield
+        // time is never counted as server slowness.
+        awaitYieldBeforeConnect();
+        // Manual redirects: HttpURLConnection follows only
+        // same-protocol hops, so an http panel answering
+        // 301 -> https (Cloudflare-fronted panels do this)
+        // failed the whole catalogue. Follow same-host
+        // hops only (same protocol, or http -> https
+        // upgrade), capped, headers re-sent each hop.
+        // https -> http downgrade hops are refused.
+        URL cur = new URL(s);
+        HttpURLConnection conn = null;
+        int code = -1;
+        for (int hop = 0; ; hop++) {
+            conn = (HttpURLConnection) cur.openConnection();
+            // Bounded timeouts: one slow/dead server must
+            // not hold its pool slot (or the live-first
+            // phase) for minutes. Read timeout is per-read
+            // idle time, so large lists that keep flowing
+            // are unaffected.
+            conn.setConnectTimeout(connectMs);
+            conn.setReadTimeout(readMs);
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestProperty("User-Agent", UA);
+            conn.setRequestProperty("Accept-Encoding",
+                    "gzip, deflate");
+            conn.setRequestProperty("Connection", "keep-alive");
+            code = conn.getResponseCode();
+            if (code != 301 && code != 302 && code != 303
+                    && code != 307 && code != 308) break;
+            String loc = conn.getHeaderField("Location");
+            URL next = null;
+            if (loc != null && hop < 5) {
+                try { next = new URL(cur, loc); }
+                catch (Exception ignored) { }
+            }
+            if (next == null || !redirectAllowed(cur, next)) {
+                conn.disconnect();
+                throw new IOException("Server answered HTTP "
+                        + code + ". Check your login.");
+            }
+            conn.disconnect();
+            cur = next;
+            awaitYieldBeforeConnect();
+        }
         if (code < 200 || code >= 300) {
             conn.disconnect();
             throw new IOException("Server answered HTTP " + code + ". Check your login.");
@@ -934,6 +973,30 @@ final class Api {
             in = new java.util.zip.InflaterInputStream(in,
                     new java.util.zip.Inflater(true), 65536);
         return in;
+    }
+
+    /** Redirect gate: same protocol (cross-host as
+     *  HttpURLConnection always followed for panels), or
+     *  the http -> https upgrade it refused. Never a TLS
+     *  downgrade. */
+    private static boolean redirectAllowed(URL from, URL to) {
+        String th = to.getHost();
+        if (th == null || th.isEmpty()) return false;
+        String fp = from.getProtocol(), tp = to.getProtocol();
+        return fp.equalsIgnoreCase(tp)
+                || ("http".equalsIgnoreCase(fp)
+                        && "https".equalsIgnoreCase(tp));
+    }
+
+    private void awaitYieldBeforeConnect() throws IOException {
+        if (!yieldToPlayback) return;
+        try {
+            Learn.awaitStreamYield(0, null);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new java.io.InterruptedIOException(
+                    "Catalogue download interrupted");
+        }
     }
 
     /**
@@ -968,17 +1031,13 @@ final class Api {
         private void awaitPlayback() throws IOException {
             if (!yieldToPlayback) return;
             long t0 = System.currentTimeMillis();
-            while (StartLogic.cataloguePaused(
-                    System.currentTimeMillis(),
-                    Learn.streamStartYieldUntilMs(),
-                    Learn.playbackActive())) {
-                try { Thread.sleep(100); }
-                catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    pausedMs += System.currentTimeMillis() - t0;
-                    throw new java.io.InterruptedIOException(
-                            "Catalogue download interrupted");
-                }
+            try {
+                Learn.awaitStreamYield(0, null);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                pausedMs += System.currentTimeMillis() - t0;
+                throw new java.io.InterruptedIOException(
+                        "Catalogue download interrupted");
             }
             pausedMs += System.currentTimeMillis() - t0;
         }

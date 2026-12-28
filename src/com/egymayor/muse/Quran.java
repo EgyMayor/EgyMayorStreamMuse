@@ -355,6 +355,18 @@ final class Quran {
         return r;
     }
 
+    /** Between-endpoint yield: catalogue endpoints are
+     *  background beside a starting/fullscreen stream
+     *  (Quran radio/surah or IPTV), capped 5s per gap so
+     *  a user Refresh still completes during a watch. */
+    private static void yieldBetweenEndpoints() {
+        try {
+            Learn.awaitStreamYield(5_000, null);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     /**
      * Fetch a fresh catalogue (v4, v3 fallback), save it to cache and
      * return it. Throws with a user-readable message if both fail.
@@ -408,6 +420,7 @@ final class Quran {
         String[] bodies = new String[V4_PATHS.length];
         boolean allUnchanged = cached != null;
         for (int i = 0; i < V4_PATHS.length; i++) {
+            if (i > 0) yieldBetweenEndpoints();
             String etagKey = "quran_etag_" + i;
             Resp r = get(V4 + V4_PATHS[i],
                     cached == null ? "" : store.setting(etagKey, ""));
@@ -431,6 +444,7 @@ final class Quran {
         // we did not keep, so refetch the 304 ones without ETag.
         for (int i = 0; i < V4_PATHS.length; i++) {
             if (bodies[i] != null) continue;
+            yieldBetweenEndpoints();
             Resp r = get(V4 + V4_PATHS[i], "");
             if (r.code != 200 || r.body.isEmpty())
                 throw new Exception("HTTP " + r.code + " on "
@@ -577,6 +591,7 @@ final class Quran {
      */
     private static void enrichNamesFromV3(Catalogue cat) {
         try {
+            yieldBetweenEndpoints();
             Resp rr = get(V3 + "/reciters?language=ar", "");
             if (rr.code != 200) return;
             JSONArray rs = new JSONObject(rr.body)
@@ -636,6 +651,7 @@ final class Quran {
                 if (!rc.base.isEmpty()) cat.recitations.add(rc);
             }
         }
+        yieldBetweenEndpoints();
         Resp sr = get(V3 + "/suwar?language=ar", "");
         if (sr.code == 200) {
             JSONArray ss = new JSONObject(sr.body).optJSONArray("suwar");
@@ -648,6 +664,7 @@ final class Quran {
                 if (s.number >= 1 && s.number <= 114) cat.surahs.add(s);
             }
         }
+        yieldBetweenEndpoints();
         Resp rad = get(V3 + "/radios?language=ar", "");
         if (rad.code == 200) {
             JSONArray arr = new JSONObject(rad.body)

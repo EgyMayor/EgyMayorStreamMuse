@@ -394,7 +394,37 @@ final class Db extends SQLiteOpenHelper {
         }
     }
 
+    // onOpen maintenance (column checks, one-time fixes,
+    // storage migrations, reclaim) runs ONCE per process:
+    // several Db instances live at once (Main catalogue,
+    // Player formats, Receivers) and every instance open
+    // used to re-run the whole chain -- table_info probes,
+    // kv flag reads and a wal_checkpoint reclaim -- on
+    // whatever thread first touched that instance. The
+    // flag is set only after the chain completes, so a
+    // failed open retries maintenance on the next open.
+    // Recovery is NOT gated: ensureSchema + indexes +
+    // staging run on every open, so a catalogue broken
+    // mid-process still heals on the next instance open.
+    private static final Object ONOPEN_LOCK = new Object();
+    private static volatile boolean maintenanceDone;
+
     @Override public void onOpen(SQLiteDatabase db) {
+        synchronized (ONOPEN_LOCK) {
+            if (maintenanceDone) {
+                ensureSchema(db);
+                try { createIndexes(db); }
+                catch (Exception ignored) { }
+                try { createStaging(db); }
+                catch (Exception ignored) { }
+                return;
+            }
+            onOpenMaintenance(db);
+            maintenanceDone = true; // only after success
+        }
+    }
+
+    private void onOpenMaintenance(SQLiteDatabase db) {
         // Recovery FIRST (Ahmed: "no such table main.items",
         // Loading All forever): a storage migration interrupted
         // between DROP items and RENAME items_new left items

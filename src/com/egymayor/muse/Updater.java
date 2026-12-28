@@ -245,6 +245,18 @@ final class Updater {
 
     private void fetchInBackground(boolean knownAlready) {
         new Thread(() -> {
+            // Silent check yields to a starting/fullscreen
+            // stream (bandwidth is the picture's), capped
+            // 20s so a forced-update check is never parked
+            // behind a whole movie; a manual tap during the
+            // wait ends it at once. Known-update metadata
+            // refresh is silent too and yields the same.
+            if (!manualCheck) {
+                try {
+                    Learn.awaitStreamYield(20_000,
+                            () -> manualCheck);
+                } catch (InterruptedException ignored) { }
+            }
             Exception failure = null;
             int attempts = UpdateLogic.maxAttempts(manualCheck);
             for (int attempt = 1; attempt <= attempts; attempt++) {

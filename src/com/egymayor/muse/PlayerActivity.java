@@ -60,12 +60,13 @@ import java.util.Map;
  * Stream 1.1.48's survival layer:
  *  - Two engines: Media3 ExoPlayer (HLS/DASH/RTSP/SmoothStreaming/
  *    progressive) and the platform MediaPlayer ("Built-in"). Per-type
- *    defaults applied always (Ahmed 2026-12-17): Live Built-in,
- *    Movies/Series/Quran Media3; preview uses the Live default.
+ *    defaults: Live Built-in, Movies/Series/Quran Media3;
+ *    preview uses the Live fresh-start player. Explicit
+ *    Apply-to-all can set Live/Movies/Series (not Quran).
  *    NO automatic engine switch while playing (it caused
  *    buffering/restarts): stall/error retries the same player
- *    exactly 3 times, then dead/error; only the user switches
- *    in run time, current item only, never stored.
+ *    exactly 3 times, then dead/error; a normal user switch
+ *    is current item only and never stored.
  *  - Silent-audio probe (TeeAudioProcessor byte/peak tap on decoded PCM):
  *    0 bytes after 4 s (only when tunneling/passthrough cannot
  *    bypass the tap -- zero bytes there is sound playing, not
@@ -111,6 +112,7 @@ public class PlayerActivity extends Activity {
     // by buildControls (title, one-tap switch line, show/hide).
     private FrameLayout rootView;
     private boolean controlsBuilt, controlsWanted = true;
+    private boolean pendingFocusPlay; // OK/tap in build gap
     private String pendingTitle = "", pendingSwitchLine;
     private String pendingSwitchTarget = Learn.ENGINE_MEDIA3;
     private boolean pendingSwitchFromDead;
@@ -119,6 +121,8 @@ public class PlayerActivity extends Activity {
     // on the main thread. Playback never reads it.
     private static android.media.MediaCodecList codecListCache;
     private boolean surfaceReady, pendingBuiltIn;
+    private long pendingSurfaceSinceMs; // Built-in surface deadline
+    private int surfaceReanchorGen = -1; // once per attempt
     private TextView title, msg, timeCur, timeDur;
     private LinearLayout bar, seekRow, topBar, volWrap, brightWrap, chevCol;
     private LinearLayout audioLine; // one-tap player-switch line
@@ -185,6 +189,7 @@ public class PlayerActivity extends Activity {
     private float speed = 1f;
     private int videoW, videoH;
     private long zapAt, readyAt, startAt, lastPos, lastAdvanceAt, lastLadderAt;
+    private int lastLadderGen = -1; // throttle keyed to attempt
     private long advancingMs, pendingSeekMs;
     private boolean initialSeekApplied; // resume baked into setMediaItem
     private long resumeGuardMs; // resume target not yet landed
@@ -264,6 +269,8 @@ public class PlayerActivity extends Activity {
     private int builtUa = -1;
     private boolean builtSw, builtNoRange, probeInstalled;
     private boolean builtLive, builtQuran, builtSafe, builtVideoSw;
+    private boolean builtCatchup; // catch-up timeouts baked in
+    private String builtReferer; // origin baked in, null = none
     private boolean builtPassthrough; // audio sink baked in
     private String lastExoKey = "", lastExoUrl = "";
     private boolean builtCuesOff; // Matroska cue mode baked in extractors
@@ -293,6 +300,7 @@ public class PlayerActivity extends Activity {
     // not resurrect its resume point after markWatched
     private String lastErrorHint = "";
     private int lastHttpCode; // 403/404/511... 0 = not HTTP
+    private boolean transientNetworkError; // Media3 IO network/timeout
     private boolean scrubbing;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -311,7 +319,10 @@ public class PlayerActivity extends Activity {
         }
     };
     private int sleepMins; // current sleep-timer pick, 0 = Off
-    private final Runnable sleepRun = () -> { savePos(); finish(); };
+    private boolean suppressHandBack; // sleep/error finish
+    private final Runnable sleepRun = () -> {
+        suppressHandBack = true; savePos(); finish();
+    };
     private final Runnable digitCommit = this::commitDigits;
     private long lastTickAt;
     private long lastUiTickAt; // visible-controls refresh gate
@@ -326,12 +337,29 @@ public class PlayerActivity extends Activity {
     private final Runnable watchdog = new Runnable() {
         @Override public void run() {
             tick();
-            // While a channel is still starting, check 4x/s so the
-            // start timeout / failover fires on time instead of up
-            // to a second late; once ready, 1x/s is plenty.
-            ui.postDelayed(this, readyOnce || gaveUp ? 1000 : 250);
+            // 4x/s while anything is unsettled (starting, no
+            // picture yet, rebuffering, seek in flight) so
+            // timeouts/stalls fire on time; steady playback
+            // 1x/s. Quran/radio have no rendered frame ever:
+            // exempt, or they would tick 4x/s forever.
+            boolean fast = !gaveUp && (!readyOnce
+                    || (!renderedFrame && !quran
+                        && !audioOnlySuspect)
+                    || inRebuffer || mpBuffering || seekPending);
+            // Dedupe: a tick that re-armed the phase (zap)
+            // must not leave two chains running.
+            ui.removeCallbacks(this);
+            ui.postDelayed(this, fast ? 250 : 1000);
         }
     };
+    private final Runnable controlsFallback = this::buildControls;
+
+    /** Reset watchdog phase (zap/manual): next tick in
+     *  250ms, never a second chain. */
+    private void armWatchdog() {
+        ui.removeCallbacks(watchdog);
+        ui.postDelayed(watchdog, 250);
+    }
 
     // ------------------------------------------------------------------
     @Override public void onWindowFocusChanged(boolean has) {
@@ -463,12 +491,17 @@ public class PlayerActivity extends Activity {
                         carriedRendered, carriedZap,
                         carriedDrift);
             else startFresh(idx);
-            // Playback/prepare is already running (or the
-            // carried player adopted, same connection):
-            // build the full controls next looper turn, off
-            // the start path. Queued before any async player
-            // callback the start just provoked.
-            ui.post(this::buildControls);
+            // Controls build tied to surfaceCreated (after
+            // the pending Built-in/Media3 attach there), not
+            // a fixed delay: the ~400-line build on the main
+            // thread delayed surface/prepare, and a fixed
+            // 300ms both raced slow surfaces and idled fast
+            // ones. Surface already up (attach done in
+            // start/adopt): next looper turn. No surface:
+            // 1200ms fallback so controls always arrive.
+            // State replay in buildControls covers the gap.
+            if (surfaceReady) ui.post(controlsFallback);
+            else ui.postDelayed(controlsFallback, 1200);
         } catch (Throwable e) {
             BugReport.error("Player failed to start",
                     e.getClass().getSimpleName() + ": "
@@ -478,7 +511,7 @@ public class PlayerActivity extends Activity {
             finish();
             return;
         }
-        ui.postDelayed(watchdog, 1000);
+        armWatchdog();
         registerNetworkCallback();
         showBar();
         } catch (Throwable e) {
@@ -491,6 +524,38 @@ public class PlayerActivity extends Activity {
             } catch (Throwable ignored) { }
             finish();
         }
+    }
+
+    /** Retry-pending preview carried into fullscreen: keep
+     *  the remaining slot-release backoff and retry count
+     *  instead of reconnecting at once beside a held slot.
+     *  Returns true when handled (delayed startEngine on the
+     *  same engine; reconnects preserved, attempt counted
+     *  by startEngineInner). */
+    private boolean startCarriedRetryOrFresh() {
+        android.content.Intent in = getIntent();
+        if (in == null || !in.getBooleanExtra(
+                "carryRetryPending", false)) {
+            startFresh(idx, true);
+            return true;
+        }
+        reconnects = Math.max(0, Math.min(
+                StartLogic.MAX_RECONNECTS,
+                in.getIntExtra("carryRetries", 0)));
+        attemptsThisItem = Math.max(0,
+                in.getIntExtra("carryAttempt", 0));
+        long remain = Math.max(0, in.getLongExtra(
+                "carryRetryRemainingMs", 0));
+        msg.setText(StartLogic.retryStatus(false));
+        if (remain <= 0) { startEngine(); return true; }
+        reconnectPending = true;
+        final int at = idx, gen = attemptGen;
+        ui.postDelayed(() -> {
+            if (at != idx || gen != attemptGen) return;
+            if (!gaveUp && !userPaused) startEngine();
+            else reconnectPending = false;
+        }, remain);
+        return true;
     }
 
     /** Preview carry-over: take over the running player, no reconnect. */
@@ -547,6 +612,14 @@ public class PlayerActivity extends Activity {
         builtUa = uaIdx; builtSw = swAudio;
         builtNoRange = Learn.noRange(store, host);
         builtLive = live; builtQuran = quran; builtSafe = false;
+        builtCatchup = isCatchup();
+        // Referer origin actually baked into the carried
+        // player (preview built it for carriedUrl); unknown
+        // carried URL = null, next ensureExo rebuilds rather
+        // than claiming an origin it cannot prove.
+        builtReferer = carriedUrl != null
+                && carriedUrl.length() > 0
+                ? StartLogic.refererFor(carriedUrl) : null;
         builtCuesOff = true; // preview extractors: cues off
         // Fingerprint = mode actually baked into the carried
         // player; if the Video decoder setting changed since
@@ -561,7 +634,7 @@ public class PlayerActivity extends Activity {
             // Carried preview never got going: restart the stream
             // on this SAME player (old connection already closed
             // by the error), never a second player/connection.
-            startFresh(idx, true); // same carried item/engine
+            startCarriedRetryOrFresh();
             return;
         }
         player.addAnalyticsListener(analytics);
@@ -628,7 +701,7 @@ public class PlayerActivity extends Activity {
         // preview verdict may not have landed before the
         // press: sample here too (no first-frame callback
         // will fire for the adopted player).
-        if (carriedRendered && !quran) scheduleGreenCheck(700);
+        if (carriedRendered && !quran) scheduleGreenCheck(400);
         updateEngineBtn();
         updateSeekRow();
     }
@@ -663,7 +736,7 @@ public class PlayerActivity extends Activity {
             // on this same instance/engine (old connection
             // already closed) instead of Loading until the
             // start-timeout error/retry message.
-            startFresh(idx, true);
+            startCarriedRetryOrFresh();
             return;
         }
         builtinHealthy = true; // carried preparing/playing
@@ -687,6 +760,7 @@ public class PlayerActivity extends Activity {
         rememberMeasuredQuality(videoW, videoH);
         applyAspect();
         if (videoW > 0) matchDisplayMode(false);
+        else if (mpPrepared) clearAfrMode(); // audio-only/no size
         setPlayerTitle((idx + 1) + ". " + names.get(idx)
                 + (live ? "   \u25cf LIVE" : ""));
         boolean playing = false;
@@ -738,7 +812,7 @@ public class PlayerActivity extends Activity {
         // is platform-controlled. No live-edge restart on
         // carry: continuous watching, one connection; the
         // stall watchdog ladders only a frozen stream.
-        if (carriedRendered && !quran) scheduleGreenCheck(700);
+        if (carriedRendered && !quran) scheduleGreenCheck(400);
         updateEngineBtn();
         updateSeekRow();
     }
@@ -758,12 +832,18 @@ public class PlayerActivity extends Activity {
         surface.getHolder().addCallback(new SurfaceHolder.Callback() {
             @Override public void surfaceCreated(SurfaceHolder h) {
                 surfaceReady = true;
+                pendingSurfaceSinceMs = 0;
                 // Surface teardown time is not stall/no-picture
-                // time: re-anchor the watchdog clocks.
-                long nowMs = System.currentTimeMillis();
-                lastAdvanceAt = nowMs;
-                if (readyOnce) readyAt = nowMs;
-                else startAt = nowMs;
+                // time: re-anchor the watchdog clocks, capped
+                // once per attempt (repeated destroy/create
+                // must not extend start/no-picture forever).
+                if (surfaceReanchorGen != attemptGen) {
+                    surfaceReanchorGen = attemptGen;
+                    long nowMs = System.currentTimeMillis();
+                    lastAdvanceAt = nowMs;
+                    if (readyOnce) readyAt = nowMs;
+                    else startAt = nowMs;
+                }
                 if (Learn.ENGINE_BUILTIN.equals(engine)) {
                     if (pendingBuiltIn) { pendingBuiltIn = false; startBuiltIn(); }
                     else if (mp != null) try { mp.setSurface(h.getSurface()); }
@@ -771,6 +851,9 @@ public class PlayerActivity extends Activity {
                 } else if (player != null && !quran) {
                     player.setVideoSurfaceView(surface);
                 }
+                // Attach done: deferred controls build now,
+                // off the surface/prepare path (see onCreate).
+                if (!controlsBuilt) ui.post(controlsFallback);
             }
             @Override public void surfaceChanged(SurfaceHolder h, int f, int w, int ht) {
                 applyAspect();
@@ -808,6 +891,19 @@ public class PlayerActivity extends Activity {
         msgLp.topMargin = Ui.dp(this, 70);
         root.addView(msg, msgLp);
         root.setOnClickListener(v -> {
+            // Tap in the deferred-build gap toggles the
+            // wanted state (replayed at build) and queues
+            // Play focus when turning controls on.
+            if (!controlsBuilt) {
+                if (controlsWanted) {
+                    pendingFocusPlay = false;
+                    hideControls();
+                } else {
+                    pendingFocusPlay = true;
+                    showBar();
+                }
+                return;
+            }
             // Single click/tap toggles controls.
             if (bar != null && bar.getVisibility() == View.VISIBLE) {
                 ui.removeCallbacks(hideBar);
@@ -823,6 +919,7 @@ public class PlayerActivity extends Activity {
      *  buildUi failure in onCreate used to: playing with no
      *  controls is not a state Ahmed can use. */
     private void buildControls() {
+        ui.removeCallbacks(controlsFallback);
         if (controlsBuilt || rootView == null
                 || isFinishing() || isDestroyed()) return;
         try {
@@ -835,6 +932,7 @@ public class PlayerActivity extends Activity {
                 Toast.makeText(this, "Player failed to start: "
                         + e.getMessage(), Toast.LENGTH_LONG).show();
             } catch (Throwable ignored) { }
+            suppressHandBack = true;
             finish();
         }
     }
@@ -1283,6 +1381,9 @@ public class PlayerActivity extends Activity {
                         pendingSwitchFromDead);
         }
         if (controlsWanted) showBar(); else hideControls();
+        if (pendingFocusPlay && controlsWanted
+                && playBtn != null) playBtn.requestFocus();
+        pendingFocusPlay = false;
     }
 
     private Button addBtn(LinearLayout row, String label, View.OnClickListener l) {
@@ -1346,6 +1447,7 @@ public class PlayerActivity extends Activity {
         builtinSeekRetried = false;
         builtinHealthy = false;
         gaveUp = userPaused = false;
+        lastLadderAt = 0; lastLadderGen = -1; // zap: no throttle carry
         lastHttpCode = 0; lastErrorHint = "";
         uaRotations = reconnects = stallCount = 0;
         builtinComboStartFmt = builtinComboAltFmt = -1;
@@ -1568,11 +1670,15 @@ public class PlayerActivity extends Activity {
     }
 
     private String chooseEngine() {
-        // Default always at a fresh start (Ahmed 2026-12-17:
-        // Live Built-in, Movies/Series/Quran Media3). Runtime
-        // change is current item only, never stored. No Auto,
-        // no learned engine, no automatic switch.
-        return StartLogic.defaultEngine(contentKind, quran,
+        // Fresh start: explicit Apply-to-all for Live/
+        // Movies/Series, otherwise settled defaults. Quran
+        // always Media3 modern / Built-in old Android.
+        // Normal runtime change is current item only.
+        return StartLogic.engineForType(contentKind, quran,
+                store.setting("engine_all", ""),
+                quran ? "" : store.setting(
+                        StartLogic.sectionEngineKey(contentKind),
+                        ""),
                 android.os.Build.VERSION.SDK_INT);
     }
 
@@ -1584,13 +1690,14 @@ public class PlayerActivity extends Activity {
      *  never got going, Retry after dead) keeps the runtime
      *  player Ahmed chose for this item. Every different
      *  item (zap, next/previous, auto-next, Channels pick)
-     *  starts on the default again. */
+     *  starts on Apply-to-all/default again. */
     private void startFresh(int i, boolean keepEngine) {
         if (adopted && i != idx) {
             // Leaving the carried item: rebuild next Media3 use so the
             // silent-audio probe is installed for the rest of the session.
             adopted = false;
             builtUa = -1;
+            builtReferer = null;
         }
         resetOpenState(i);
         if (!keepEngine) engine = chooseEngine();
@@ -1599,6 +1706,7 @@ public class PlayerActivity extends Activity {
         updateEngineBtn();
         updateSeekRow();
         startEngine();
+        armWatchdog(); // phase reset, single chain
     }
 
     /** (Re)start the current item on the current engine/form/UA. */
@@ -1626,13 +1734,14 @@ public class PlayerActivity extends Activity {
     }
 
     private void startEngineInner() {
-        // Audible playback claims audio focus (both engines;
-        // neither did before: no sound at start until
-        // another app claimed it, Ahmed 2026-12-18) and
-        // undoes a system-volume mute WE left behind in a
-        // previous process. Neither gates the start.
-        Ui.requestAudioFocus(this);
-        restorePreMuteIfOurs();
+        // Audio focus + pre-mute restore claim AFTER prepare
+        // (onReadyCommon: Built-in onPrepared before start,
+        // Media3 READY), not here: claiming at attempt start
+        // ducked other apps through long buffering/failures
+        // and raised volume before any sound existed.
+        pendingSwitchLine = null; // stale line never replays
+        pendingSwitchFromDead = false;
+        transientNetworkError = false;
         reconnectPending = false;
         playerCleared = false;
         // Close any rebuffer episode the failed attempt left
@@ -1704,7 +1813,11 @@ public class PlayerActivity extends Activity {
         if (Learn.ENGINE_BUILTIN.equals(engine)) {
             videoDecoder = ""; audioDecoder = ""; audioMime = "";
             decoderItemKey = keys.get(idx);
-            clearAfrMode(); // stale forced mode off; cover re-requests on size
+            // AFR/cover NOT cleared at Built-in start: clearing
+            // per zap/retry forced an HDMI resync blank even
+            // when the next size re-requested the same mode.
+            // onPrepared decides: real size re-matches/clears
+            // cover, audio-only/no-size clears there.
             // Release Media3 fully, not just stop(): a stopped
             // ExoPlayer releases its hardware decoder only
             // asynchronously, so Built-in opened its decoder
@@ -2178,7 +2291,16 @@ public class PlayerActivity extends Activity {
         } catch (Exception e) { return 0; }
     }
 
+    /** After prepare, before/at first sound: claim focus
+     *  and undo a mute we left in a previous process. */
+    private void claimAudioAfterPrepare() {
+        if (userPaused) return;
+        Ui.requestAudioFocus(this);
+        restorePreMuteIfOurs();
+    }
+
     private void onReadyCommon() {
+        claimAudioAfterPrepare();
         boolean firstReady = !readyOnce;
         readyOnce = true;
         if (firstReady) {
@@ -2239,23 +2361,23 @@ public class PlayerActivity extends Activity {
         // flip / form escape, exact 3 retries, switch
         // line at dead, never auto-switch).
         if (firstPicture && !quran) {
-            scheduleGreenCheck(700);
+            scheduleGreenCheck(400);
             return;
         }
         learnFormUa();
     }
 
     private void scheduleGreenCheck(long delayMs) {
-        if (greenChecks >= 2) { learnFormUa(); return; }
+        // Samples spent with no verdict: unknown is not a
+        // proven picture, never learn form/UA from it.
+        if (greenChecks >= 2) return;
         greenChecks++;
         final int gen = attemptGen, at = idx;
         ui.postDelayed(() -> {
             if (gen != attemptGen || at != idx || gaveUp
                     || userPaused || !resumed || !surfaceReady
                     || reconnectPending || seekPending) {
-                // No verdict in this state; learning must
-                // not wait forever on a paused/seeking item.
-                if (gen == attemptGen && at == idx) learnFormUa();
+                // No verdict in this state = unknown: no learn.
                 return;
             }
             Ui.sampleGreenFrame(surface, ui, verdict -> {
@@ -2275,10 +2397,13 @@ public class PlayerActivity extends Activity {
                             KIND_NOPICTURE);
                 } else if (verdict < 0 && greenChecks < 2
                         && !gaveUp && !userPaused) {
-                    // Overlay copy refused once: one more
-                    // sample, then learn either way.
-                    scheduleGreenCheck(2500);
-                } else {
+                    // Overlay copy refused once: one resample
+                    // at 1200ms; still unknown = no learn.
+                    scheduleGreenCheck(1200);
+                } else if (verdict == 0
+                        || (verdict < 0 && greenChecks >= 2)) {
+                    // Proven not-green, or copy refused twice
+                    // (overlay/Android 5-7): learn as before.
                     learnFormUa();
                 }
             });
@@ -2399,6 +2524,15 @@ public class PlayerActivity extends Activity {
                     || reconnectPending) return;
             lastErrorHint = causeText(e);
             lastHttpCode = httpCodeOf(e);
+            // Clear transient class only: IO network failed/
+            // timeout after ready (not HTTP, not decoder/
+            // parsing). Ladder reconnects same form/UA first.
+            transientNetworkError = readyOnce
+                    && lastHttpCode == 0
+                    && (e.errorCode == PlaybackException
+                            .ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+                        || e.errorCode == PlaybackException
+                            .ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT);
             // Cause class/message into breadcrumbs (sanitized there:
             // no URLs/secrets) so Ahmed's bug-report photo/share
             // finally says WHY, not only the error code name.
@@ -2570,18 +2704,28 @@ public class PlayerActivity extends Activity {
         // Matroska is Unseekable, so VOD keeps cues on.
         boolean cuesOff = StartLogic.disableMatroskaCues(
                 live, noRange, pendingSeekMs);
+        // Referer origin + catch-up timeouts are baked into
+        // the HTTP factory: rebuild only when the ORIGIN
+        // changes (same-origin zap reuses the player) or the
+        // catch-up family changes, never per item.
+        String referer = currentReferer();
+        boolean catchup = isCatchup();
         if (player != null && builtUa == uaIdx && builtSw == swAudio
                 && builtNoRange == noRange && builtLive == live
                 && builtQuran == quran && builtSafe == safePlayer
                 && builtVideoSw == videoSwFallback
                 && builtPassthrough == passthroughSetting()
-                && builtCuesOff == cuesOff)
+                && builtCuesOff == cuesOff
+                && builtCatchup == catchup
+                && referer.equals(builtReferer))
             return;
         if (player != null) player.release();
         buildPlayer(noRange);
         builtUa = uaIdx; builtSw = swAudio;
         builtNoRange = noRange;
         builtLive = live; builtQuran = quran; builtSafe = safePlayer;
+        builtCatchup = catchup;
+        builtReferer = referer;
         builtVideoSw = videoSwFallback;
         builtPassthrough = passthroughSetting();
         builtCuesOff = cuesOff;
@@ -2601,10 +2745,17 @@ public class PlayerActivity extends Activity {
                 new DefaultHttpDataSource.Factory()
                         .setUserAgent(UAS[uaIdx])
                         .setAllowCrossProtocolRedirects(true)
-                        .setConnectTimeoutMs(
-                                StartLogic.connectTimeoutMs(live, quran))
-                        .setReadTimeoutMs(
-                                StartLogic.readTimeoutMs(live, quran));
+                        .setConnectTimeoutMs(StartLogic
+                                .connectTimeoutMs(live, quran,
+                                        isCatchup()))
+                        .setReadTimeoutMs(StartLogic
+                                .readTimeoutMs(live, quran,
+                                        isCatchup()));
+        String safeRef = currentReferer();
+        if (!safeRef.isEmpty())
+            http.setDefaultRequestProperties(
+                    java.util.Collections.singletonMap(
+                            "Referer", safeRef));
         // Plain, but NOT surround-claiming: the bare factory's
         // default sink reads HDMI capabilities (8ch on a TV)
         // and re-opens the same rejected surround AudioTrack
@@ -2727,9 +2878,16 @@ public class PlayerActivity extends Activity {
         DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
                 .setUserAgent(UAS[uaIdx])
                 .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(StartLogic.connectTimeoutMs(live, quran))
-                .setReadTimeoutMs(StartLogic.readTimeoutMs(live, quran))
+                .setConnectTimeoutMs(StartLogic.connectTimeoutMs(
+                        live, quran, isCatchup()))
+                .setReadTimeoutMs(StartLogic.readTimeoutMs(
+                        live, quran, isCatchup()))
                 .setTransferListener(bandwidthMeter.getTransferListener());
+        String ref = currentReferer();
+        if (!ref.isEmpty())
+            http.setDefaultRequestProperties(
+                    java.util.Collections.singletonMap(
+                            "Referer", ref));
         // PCM tap for silent-audio detection: count decoded bytes + peak.
         // Encoded passthrough buffers carry no peak; those are bytes-only.
         TeeAudioProcessor.AudioBufferSink probeSink =
@@ -3032,7 +3190,11 @@ public class PlayerActivity extends Activity {
             rememberMeasuredQuality(videoW, videoH);
             applyQualityCushion();
             applyAspect();
-            matchDisplayMode(false);
+            // Size known: match/clear cover there. Audio-only
+            // or no size after ready: clear forced AFR/cover
+            // now (not at start, see startEngineInner).
+            if (videoW > 0 && videoH > 0) matchDisplayMode(false);
+            else clearAfrMode();
             onReadyCommon();
             selectLearnedBuiltInTracks(true);
             trace(Ui.builtInTrackSummary(p));
@@ -3064,7 +3226,8 @@ public class PlayerActivity extends Activity {
             rememberMeasuredQuality(w, h);
             applyQualityCushion();
             applyAspect();
-            matchDisplayMode(false);
+            if (w > 0 && h > 0) matchDisplayMode(false);
+            else if (mpPrepared) clearAfrMode();
         });
         mp.setOnSeekCompleteListener(p -> {
             if (Learn.ENGINE_BUILTIN.equals(engine)) {
@@ -3269,7 +3432,13 @@ public class PlayerActivity extends Activity {
 
     private void startBuiltIn() {
         builtinHealthy = false; // until openBuiltIn prepares
-        if (!surfaceReady) { pendingBuiltIn = true; return; }
+        if (!surfaceReady) {
+            pendingBuiltIn = true;
+            if (pendingSurfaceSinceMs == 0)
+                pendingSurfaceSinceMs =
+                        System.currentTimeMillis();
+            return;
+        }
         // Direct panel URL on EVERY attempt, no redirect
         // probe: the Range probe armed on a pre-ready
         // error landed on the form-escape retry, so the
@@ -3285,7 +3454,13 @@ public class PlayerActivity extends Activity {
     }
 
     private void openBuiltIn(String url, String ua) {
-        if (!surfaceReady) { pendingBuiltIn = true; return; }
+        if (!surfaceReady) {
+            pendingBuiltIn = true;
+            if (pendingSurfaceSinceMs == 0)
+                pendingSurfaceSinceMs =
+                        System.currentTimeMillis();
+            return;
+        }
         ensureMp();
         mpPrepared = false;
         try {
@@ -3294,6 +3469,8 @@ public class PlayerActivity extends Activity {
             mp.setSurface(surface.getHolder().getSurface());
             Map<String, String> headers = new HashMap<>();
             headers.put("User-Agent", ua);
+            String ref = StartLogic.refererFor(url);
+            if (!ref.isEmpty()) headers.put("Referer", ref);
             mp.setDataSource(this, Uri.parse(url), headers);
             builtinHealthy = true; // preparing
             stampZapPrepare();
@@ -3314,6 +3491,7 @@ public class PlayerActivity extends Activity {
         builtinHealthy = false;
         mpPrepared = false; // reset below: Idle, no state calls
         pendingBuiltIn = false;
+        pendingSurfaceSinceMs = 0;
         if (mp == null) return;
         try { mp.setSurface(null); } catch (Exception ignored) { }
         try { mp.reset(); } catch (Exception ignored) { }
@@ -3326,6 +3504,7 @@ public class PlayerActivity extends Activity {
         builtinHealthy = false;
         mpPrepared = false;
         pendingBuiltIn = false;
+        pendingSurfaceSinceMs = 0;
         if (mp == null) return;
         Ui.parkBuiltIn(mp);
         mp = null;
@@ -3341,6 +3520,7 @@ public class PlayerActivity extends Activity {
         player = null;
         loadControl = null;
         builtUa = -1; // fingerprint must not claim a live player
+        builtReferer = null;
         adopted = false;
     }
 
@@ -3496,6 +3676,26 @@ public class PlayerActivity extends Activity {
     private boolean formLive() {
         return StartLogic.formLive(live,
                 idx >= 0 && idx < urls.size() ? urls.get(idx) : null);
+    }
+
+    /** Catch-up archive: live-family form, seekable
+     *  live=false. Intermediate timeouts (StartLogic
+     *  catchup overloads): start 8s/5s, connect 5s, read 12s,
+     *  between live and VOD. */
+    private boolean isCatchup() {
+        return !live && !quran && formLive();
+    }
+
+    /** Referer origin of the URL this attempt actually
+     *  opens (form variant / alt Quran link), not the raw
+     *  list address: a variant on another origin must not
+     *  send the list origin, and the fingerprint compares
+     *  this origin only. */
+    private String currentReferer() {
+        try {
+            return urls == null || idx < 0 || idx >= urls.size()
+                    ? "" : StartLogic.refererFor(currentUrl());
+        } catch (Exception e) { return ""; }
     }
 
     private String variant(String url, int fmt) {
@@ -3664,6 +3864,17 @@ public class PlayerActivity extends Activity {
      *  reconnectPending blocks duplicate error/watchdog claims
      *  for the same failure while waiting. */
     private void scheduleRetryStart(boolean releaseConnection) {
+        scheduleRetryStart(releaseConnection, true);
+    }
+
+    /** networkRetry=false for material changes that are not
+     *  a network/HTTP refusal (decoder/sink/safe/silent/
+     *  runtime steps): they must not inherit lastHttpCode's
+     *  auth/limit slot-release delay from an earlier error
+     *  in the incident. Form/UA/reconnect/stall/ended keep
+     *  it: they re-hit the same server slot. */
+    private void scheduleRetryStart(boolean releaseConnection,
+            boolean networkRetry) {
         if (StartLogic.freshBuiltInOnRetry(
                 Learn.ENGINE_BUILTIN.equals(engine), true))
             builtinFreshNext = true;
@@ -3675,9 +3886,11 @@ public class PlayerActivity extends Activity {
             }
             stopBuiltIn();
         }
-        long delay = StartLogic.retryDelayMs(lastHttpCode,
+        long delay = StartLogic.retryDelayMs(
+                networkRetry ? lastHttpCode : 0,
                 reconnects, System.nanoTime(),
-                Learn.ENGINE_BUILTIN.equals(engine)
+                networkRetry
+                        && Learn.ENGINE_BUILTIN.equals(engine)
                         && formLive() && !quran && !readyOnce);
         reconnectPending = true;
         final int gen = attemptGen, at = idx;
@@ -3695,16 +3908,26 @@ public class PlayerActivity extends Activity {
     private void ladder(String why, int kind) {
         if (gaveUp || reconnectPending) return;
         long now = System.currentTimeMillis();
-        if (now - lastLadderAt < StartLogic.LADDER_THROTTLE_MS) {
-            // Never drop silently: retry after the throttle window.
+        // Throttle keyed to this attempt: a zap/manual
+        // restart (new attemptGen, reset in resetOpenState)
+        // never inherits the previous item's throttle, and
+        // its first failure is not delayed/dropped by it.
+        if (lastLadderGen == attemptGen
+                && now - lastLadderAt
+                        < StartLogic.LADDER_THROTTLE_MS) {
+            // Never drop silently: retry after the window,
+            // unless paused / a retry is already pending /
+            // the attempt moved on by then.
             final int g = attemptGen, at = idx;
             ui.postDelayed(() -> {
-                if (!gaveUp && g == attemptGen && at == idx)
+                if (!gaveUp && !userPaused && !reconnectPending
+                        && g == attemptGen && at == idx)
                     ladder(why, kind);
             }, StartLogic.LADDER_THROTTLE_MS + 50);
             return;
         }
         lastLadderAt = now;
+        lastLadderGen = attemptGen;
         ladderSnapFmt = fmtIdx;
         System.arraycopy(fmtTried, 0, ladderSnapTried, 0,
                 fmtTried.length);
@@ -3833,7 +4056,7 @@ public class PlayerActivity extends Activity {
                     swAudio = true;
                     msg.setText(StartLogic.retryStatus(readyOnce));
                 }
-                scheduleRetryStart(true);
+                scheduleRetryStart(true, false); // material, no HTTP delay
                 return;
             }
         }
@@ -3861,7 +4084,7 @@ public class PlayerActivity extends Activity {
             tunnelingOff = true;
             if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
             msg.setText(StartLogic.retryStatus(readyOnce));
-            scheduleRetryStart(true);
+            scheduleRetryStart(true, false); // material, no HTTP delay
             return;
         }
         // Hardware video decoder failed/black/hung on THIS file:
@@ -3879,7 +4102,7 @@ public class PlayerActivity extends Activity {
             Learn.rememberVideoSw(store, keys.get(idx));
             if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
             msg.setText(StartLogic.retryStatus(readyOnce));
-            scheduleRetryStart(true);
+            scheduleRetryStart(true, false); // material, no HTTP delay
             return;
         }
         // No-Range safe mode first for Matroska/range failures (Media3).
@@ -3910,14 +4133,14 @@ public class PlayerActivity extends Activity {
                 // without losing FFmpeg, buffer or resume place.
                 runtimeSpeedReset = true;
                 msg.setText(StartLogic.retryStatus(readyOnce));
-                scheduleRetryStart(kind != KIND_SILENT);
+                scheduleRetryStart(kind != KIND_SILENT, false);
             } else if (step == StartLogic.RUNTIME_FLIP_DECODER) {
                 if (!claimRetry(cleanWhy)) return;
                 runtimeFlipDone = true;
                 silentFlipDone = true;
                 swAudio = !swAudio;
                 msg.setText(StartLogic.retryStatus(readyOnce));
-                scheduleRetryStart(kind != KIND_SILENT);
+                scheduleRetryStart(kind != KIND_SILENT, false);
             } else if (step == StartLogic.RUNTIME_SAFE_PLAYER) {
                 if (!claimRetry(cleanWhy)) return;
                 safePlayerDone = true;
@@ -3927,12 +4150,12 @@ public class PlayerActivity extends Activity {
                 // stored speed != 1 there runtime-checks again.
                 runtimeSpeedReset = speed != 1f;
                 msg.setText(StartLogic.retryStatus(readyOnce));
-                scheduleRetryStart(kind != KIND_SILENT);
+                scheduleRetryStart(kind != KIND_SILENT, false);
             } else if (step == StartLogic.RUNTIME_ALT_URL) {
                 if (!claimRetry(cleanWhy)) return;
                 altUrlDone = true;
                 msg.setText(StartLogic.retryStatus(readyOnce));
-                scheduleRetryStart(kind != KIND_SILENT);
+                scheduleRetryStart(kind != KIND_SILENT, false);
             } else {
                 // Recovery steps done: spend any remaining retry
                 // budget reconnecting same engine before dead.
@@ -3959,7 +4182,7 @@ public class PlayerActivity extends Activity {
                 if (!live && pendingSeekMs == 0)
                     pendingSeekMs = curPosMs();
                 msg.setText(StartLogic.retryStatus(readyOnce));
-                scheduleRetryStart(true);
+                scheduleRetryStart(true, false); // material, no HTTP delay
                 return;
             }
             if (Learn.ENGINE_MEDIA3.equals(engine) && !silentFlipDone) {
@@ -3977,7 +4200,7 @@ public class PlayerActivity extends Activity {
                 if (!live && pendingSeekMs == 0)
                     pendingSeekMs = curPosMs(); // keep queued seek
                 msg.setText(StartLogic.retryStatus(readyOnce));
-                scheduleRetryStart(kind != KIND_SILENT);
+                scheduleRetryStart(kind != KIND_SILENT, false);
                 return;
             }
             // Flip already tried: remaining retries reconnect the
@@ -4076,6 +4299,23 @@ public class PlayerActivity extends Activity {
                             + StartLogic.formatSeconds(cushionMs)
                             + ")…");
             reconnect("stall");
+            return;
+        }
+        // Transient after ready (clear class only: Media3
+        // IO network failed/timeout with no HTTP code, or
+        // live stream ended early): reconnect the SAME
+        // proven form/UA first, inside the same 3 retries.
+        // Form/UA flips are for a combo that never proved
+        // itself; flipping a playing combo on a network
+        // blip burned retries on unproven forms. Built-in
+        // errors carry no classifiable code: unchanged.
+        if (readyOnce && reconnects == 0 && !skipForm
+                && !rescueForm && lastHttpCode == 0
+                && (kind == KIND_ENDED
+                    || (kind == KIND_ERROR
+                        && transientNetworkError))) {
+            transientNetworkError = false;
+            reconnect(shortWhy(cleanWhy));
             return;
         }
         // ERROR / ENDED: form → UA → reconnect same engine → dead.
@@ -4622,10 +4862,22 @@ public class PlayerActivity extends Activity {
             ladder("stall", KIND_STALL);
             return;
         }
+        // Built-in waiting on a surface that never came:
+        // start timeout below is surface-gated, so without
+        // this deadline it Loading-forever. 3s, then the
+        // normal ladder (exact 3, dead text, switch line).
+        if (pendingBuiltIn && !surfaceReady
+                && pendingSurfaceSinceMs > 0
+                && now - pendingSurfaceSinceMs > 3000) {
+            pendingBuiltIn = false;
+            pendingSurfaceSinceMs = 0;
+            ladder("video surface did not start", KIND_ERROR);
+            return;
+        }
         // Never became ready.
         if (surfaceReady && !readyOnce && now - startAt
                 > StartLogic.startTimeoutMs(live, attemptsThisItem,
-                        quran)) {
+                        quran, isCatchup())) {
             // Decoder started, no frame, never ready: hardware
             // decoder hung on this file (network alone never
             // initialises a decoder).
@@ -5054,6 +5306,7 @@ public class PlayerActivity extends Activity {
                 savePos();
             } else {
                 userPaused = false;
+                claimAudioAfterPrepare(); // resume = audible again
                 // Resume after pause-during-backoff: player was
                 // cleared for the retry, play() does nothing.
                 // Restart same engine/form at pending position.
@@ -5420,11 +5673,11 @@ public class PlayerActivity extends Activity {
         }
     }
 
-    /** The ONLY engine switch: user tap, in run time.
+    /** Normal engine switch: user tap, in run time.
      *  Player-menu pick and silent/dead one-tap Switch alike
-     *  are this item only and never stored, so the next
-     *  channel/movie/episode starts on the default again
-     *  (Ahmed 2026-12-17). */
+     *  are this item only and never stored. Only the
+     *  separate Apply-to-all row stores a fresh-start
+     *  player for Live/Movies/Series (Ahmed 2026-12-27). */
     private void manualSwitchEngine(String picked) {
         manualSwitchEngine(picked, false);
     }
@@ -5444,6 +5697,7 @@ public class PlayerActivity extends Activity {
             showBar(); return; // no restart, no buffering
         }
         gaveUp = false;
+        lastLadderAt = 0; lastLadderGen = -1;
         resetRecovery();
         resetFormAndUa();
         // Dead-line switch on a movie/series/episode starts
@@ -5478,42 +5732,110 @@ public class PlayerActivity extends Activity {
     }
 
     private void pickEngine() {
-        // Runtime switch only (Ahmed 2026-12-17): no Auto,
-        // pick is this item only, next item defaults again.
-        // Modern (Android 8+): Quran is Media3-only.
-        // Old Android: Media3 never loads; Built-in is the
-        // player, External stays available for every type.
+        // Normal pick = this item only. Extra rows are the
+        // explicit scope choice Ahmed asked for: apply the
+        // player now playing to Live/Movies/Series fresh
+        // starts, or clear that back to defaults. Quran is
+        // unchanged. External stays a one-off launch.
         String type = quran ? "Quran" : contentKind == 0 ? "Live"
                 : contentKind == 1 ? "Movies" : "Series";
-        boolean modern = StartLogic.media3Supported(
-                android.os.Build.VERSION.SDK_INT);
-        String[] opts = !modern
-                ? new String[]{Learn.ENGINE_BUILTIN, "External"}
-                : quran
-                ? new String[]{Learn.ENGINE_MEDIA3}
-                : new String[]{Learn.ENGINE_MEDIA3,
-                        Learn.ENGINE_BUILTIN, "External"};
-        String cur = engine; // runtime player actually playing
+        int sdk = android.os.Build.VERSION.SDK_INT;
+        boolean modern = StartLogic.media3Supported(sdk);
+        java.util.List<String> opts = new java.util.ArrayList<>();
+        java.util.List<String> labels =
+                new java.util.ArrayList<>();
+        if (!modern) {
+            opts.add(Learn.ENGINE_BUILTIN);
+            labels.add("Built-in (old Android player)");
+            opts.add("External");
+            labels.add("External (choose app)");
+        } else if (quran) {
+            opts.add(Learn.ENGINE_MEDIA3);
+            labels.add("Media3 (Quran player)");
+        } else {
+            opts.add(Learn.ENGINE_MEDIA3);
+            labels.add("Media3");
+            opts.add(Learn.ENGINE_BUILTIN);
+            labels.add("Built-in (platform player)");
+            opts.add("External");
+            labels.add("External (choose app)");
+        }
+        String all = StartLogic.appliedAllEngine(
+                store.setting("engine_all", ""), sdk);
+        String section = quran ? "" : StartLogic
+                .appliedAllEngine(store.setting(
+                        StartLogic.sectionEngineKey(contentKind),
+                        ""), sdk);
+        // Quran never gets Apply/UseDefaults rows: Apply is
+        // Live/Movies/Series only and Quran is always
+        // Media3, so the rows only confused (and overwrote
+        // the dead text below). Current section first
+        // (Ahmed 2026-12-29), then all sections.
+        if (modern && !quran && !engine.equals(section)) {
+            opts.add("ApplySection");
+            labels.add("Apply " + engine
+                    + " to " + type + " only");
+        }
+        if (modern && !quran && !engine.equals(all)) {
+            opts.add("ApplyAll");
+            labels.add("Apply " + engine
+                    + " to Live, Movies, Series");
+        }
+        boolean anySection = !section.isEmpty();
+        for (int k = 0; k < 3 && !anySection; k++)
+            anySection = !StartLogic.appliedAllEngine(
+                    store.setting(
+                            StartLogic.sectionEngineKey(k), ""),
+                    sdk).isEmpty();
+        if (modern && !quran
+                && (!all.isEmpty() || anySection)) {
+            opts.add("UseDefaults");
+            labels.add("Use default players");
+        }
         int sel = 0;
-        for (int i = 0; i < opts.length; i++)
-            if (opts[i].equals(cur)) sel = i;
-        String[] labels = !modern
-                ? new String[]{"Built-in (old Android player)",
-                        "External (choose app)"}
-                : quran
-                ? new String[]{"Media3 (Quran player)"}
-                : new String[]{"Media3",
-                        "Built-in (platform player)",
-                        "External (choose app)"};
+        for (int i = 0; i < opts.size(); i++)
+            if (opts.get(i).equals(engine)) sel = i;
         Ui.showCyclic(Ui.dialog(this)
                 .setTitle("Player \u2014 " + type)
-                .setSingleChoiceItems(labels, sel, (d, w) -> {
+                .setSingleChoiceItems(
+                        labels.toArray(new String[0]), sel,
+                        (d, w) -> {
                     d.dismiss();
-                    if (w < opts.length
-                            && "External".equals(opts[w])) {
+                    if (w < 0 || w >= opts.size()) return;
+                    String picked = opts.get(w);
+                    if ("External".equals(picked)) {
                         external(); return;
                     }
-                    manualSwitchEngine(opts[w]);
+                    if ("ApplySection".equals(picked)) {
+                        store.setSetting(
+                                StartLogic.sectionEngineKey(
+                                        contentKind), engine);
+                        if (!gaveUp) msg.setText("Player: "
+                                + engine + " applied to "
+                                + type + " only");
+                        showBar(); return;
+                    }
+                    if ("ApplyAll".equals(picked)) {
+                        store.setSetting("engine_all", engine);
+                        // Dead text stays: it carries Retry/
+                        // switch instructions this note hid.
+                        if (!gaveUp) msg.setText("Player: "
+                                + engine + " applied to Live,"
+                                + " Movies, Series");
+                        showBar(); return;
+                    }
+                    if ("UseDefaults".equals(picked)) {
+                        store.setSetting("engine_all", "");
+                        for (int k = 0; k < 3; k++)
+                            store.setSetting(
+                                    StartLogic.sectionEngineKey(k),
+                                    "");
+                        if (!gaveUp) msg.setText(
+                                "Default players restored"
+                                + " (next item)");
+                        showBar(); return;
+                    }
+                    manualSwitchEngine(picked);
                 }));
     }
 
@@ -6119,8 +6441,8 @@ public class PlayerActivity extends Activity {
         updateInfoLine();
     }
 
-    /** Layered seek: presses accumulate, one seek 0.7s after the
-     *  last press, floating label shows the running total. */
+    /** Layered seek: presses accumulate, one seek 400ms after
+     *  the last press, floating label shows the running total. */
     private void skipSeek(long deltaMs) {
         if (live) return;
         seekAccumMs += deltaMs;
@@ -6133,7 +6455,7 @@ public class PlayerActivity extends Activity {
             seekLabel.setVisibility(View.VISIBLE);
         }
         ui.removeCallbacks(seekExec);
-        ui.postDelayed(seekExec, 700);
+        ui.postDelayed(seekExec, 400);
     }
 
     /**
@@ -6975,6 +7297,7 @@ public class PlayerActivity extends Activity {
     }
 
     private void retryNow() {
+        lastLadderAt = 0; lastLadderGen = -1;
         gaveUp = false;
         reconnects = 0;
         attemptsThisItem = 0;
@@ -7798,6 +8121,21 @@ public class PlayerActivity extends Activity {
                 case KeyEvent.KEYCODE_DPAD_CENTER:
                 case KeyEvent.KEYCODE_ENTER:
                 case KeyEvent.KEYCODE_NUMPAD_ENTER:
+                    // Numeric zap pending: OK/Enter commits
+                    // it now, never waits out the digit timer
+                    // or presses the focused control instead.
+                    if (digitBuf.length() > 0) {
+                        ui.removeCallbacks(digitCommit);
+                        commitDigits();
+                        return true;
+                    }
+                    if (!controlsBuilt) {
+                        // Gap: show wanted + queue Play focus
+                        // for buildControls to replay.
+                        pendingFocusPlay = true;
+                        showBar();
+                        return true;
+                    }
                     if (bar == null
                             || bar.getVisibility() != View.VISIBLE
                             || getCurrentFocus() == null) {
@@ -8056,6 +8394,11 @@ public class PlayerActivity extends Activity {
             Posters.setPlaybackPaused(false);
         }
         savePos();
+        if (isFinishing() && suppressHandBack)
+            Learn.setSuppressPreviewReturn();
+        else if (isFinishing() && live && !quran
+                && keys != null && idx >= 0 && idx < keys.size())
+            Learn.setReturnKey(keys.get(idx));
         // Single player (Ahmed): Back hands the running live
         // player back to the preview instead of releasing it
         // while Main already restarted a second preview player
@@ -8063,10 +8406,10 @@ public class PlayerActivity extends Activity {
         // onPause runs before Main onResume, so the hand-back is
         // waiting when Main resumes; onDestroy then has nothing
         // to release. PiP / Home (not finishing) never hands back.
-        if (isFinishing() && player != null && !safePlayer
+        if (isFinishing() && !suppressHandBack && player != null
+                && !Learn.ENGINE_BUILTIN.equals(engine)
                 && StartLogic.handBackToPreview(live, quran,
-                        !Learn.ENGINE_BUILTIN.equals(engine),
-                        player.getPlaybackState(),
+                        true, player.getPlaybackState(),
                         player.getPlayerError() != null, gaveUp)) {
             try {
                 player.removeListener(exoListener);
@@ -8082,24 +8425,26 @@ public class PlayerActivity extends Activity {
                     readyMs, firstFrameMs,
                     zapTotalUnknown ? 0 : zapOpenAtNano);
             Learn.setCarryDrift(liveDriftNow(curPosMs()));
+            Learn.setCarryRetryState(reconnects, gaveUp);
+            Learn.setCarryRestart(StartLogic.handBackRestart(
+                    gaveUp, reconnectPending,
+                    player.getPlayerError() != null,
+                    player.getPlaybackState()));
             handedBack = true;
             player = null;
             loadControl = null;
-        } else if (isFinishing() && live && !quran && mp != null
-                && Learn.ENGINE_BUILTIN.equals(engine)
-                && !gaveUp && !userPaused && !reconnectPending
-                && builtinHealthy
-                && (isPlayingNow() || mpBuffering || !readyOnce)) {
-            // Healthy only: preparing / playing / buffering.
-            // Errored/completed/paused/reset players are
-            // released here, preview starts fresh instead of
-            // adopting a dead connection.
-            // readyOnce NOT required: Back while still preparing
-            // hands the same player/connection to preview (its
-            // listeners + timeout take over) instead of releasing
-            // and reopening beside the dying connection.
-            // Built-in hand-back: preview adopts the same player /
-            // connection instead of reopening the stream.
+            builtReferer = null;
+        } else if (isFinishing() && !suppressHandBack
+                && live && !quran && mp != null
+                && Learn.ENGINE_BUILTIN.equals(engine)) {
+            // Every state hands back (Ahmed 2026-12-29):
+            // healthy/paused-prepared continues same
+            // connection (preview start() unpauses, like
+            // Media3 play()); dead/error/retry-pending
+            // restarts at once in preview on this instance
+            // instead of releasing beside a second preview
+            // connection. readyOnce NOT required: Back while
+            // preparing hands the same connection over.
             try { mp.setOnPreparedListener(null); } catch (Exception ignored) { }
             try { mp.setOnErrorListener(null); } catch (Exception ignored) { }
             try { mp.setOnVideoSizeChangedListener(null); } catch (Exception ignored) { }
@@ -8107,14 +8452,29 @@ public class PlayerActivity extends Activity {
             try { mp.setOnInfoListener(null); } catch (Exception ignored) { }
             try { mp.setOnCompletionListener(null); } catch (Exception ignored) { }
             try { mp.setSurface(null); } catch (Exception ignored) { }
+            boolean mpLive = !gaveUp && !reconnectPending
+                    && (builtinHealthy
+                        || (mpPrepared && userPaused));
             Learn.handOverMp(mp, keys.get(idx), currentUrl(),
-                    mpPrepared, builtinHealthy, renderedFrame);
+                    mpPrepared, mpLive, renderedFrame);
+            Learn.setCarryRestart(!mpLive);
+            Learn.setCarryRetryState(reconnects, gaveUp);
             Learn.setCarryZap(zapWaitingMs, zapConnectMs,
                     readyMs, firstFrameMs,
                     zapTotalUnknown ? 0 : zapOpenAtNano);
             Learn.setCarryDrift(liveDriftNow(curPosMs()));
             handedBack = true;
             mp = null;
+        }
+        if (isFinishing() && !handedBack) {
+            // Release now, before Main onResume: a fixed
+            // delay alone let preview open beside a player
+            // onDestroy had not released yet.
+            if (mp != null) { Ui.parkBuiltIn(mp); mp = null; }
+            if (player != null) {
+                try { player.release(); } catch (Exception ignored) { }
+                player = null;
+            }
         }
         if (!inPip()) {
             // Stamp backgrounding so onResume knows the scene

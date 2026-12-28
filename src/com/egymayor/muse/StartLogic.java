@@ -998,16 +998,27 @@ final class StartLogic {
                 && itemKey.equals(previewKey);
     }
 
-    /** Fullscreen -> preview hand-back: only a live Media3 player
-     *  still holding a healthy stream (buffering/ready, no error,
-     *  not given up). Anything else is released as before and the
-     *  preview restarts only after that release. state uses
-     *  Media3 values: 1 idle, 2 buffering, 3 ready, 4 ended. */
+    /** Fullscreen -> preview hand-back (Ahmed 2026-12-29:
+     *  preview should continue): every live player hands
+     *  back, both engines, every state. Healthy/paused
+     *  continues same connection; dead/error/retry-pending
+     *  restarts at once in preview on the same instance.
+     *  Releasing it and restarting preview beside the dying
+     *  connection was the stop/restart he saw. */
     static boolean handBackToPreview(boolean live, boolean quran,
             boolean media3, int state, boolean hasError,
             boolean gaveUp) {
-        return live && !quran && media3 && !hasError && !gaveUp
-                && (state == 2 || state == 3);
+        return live && !quran;
+    }
+
+    /** Handed-back player must restart in preview, not
+     *  adopt as preparing: dead, error, retry backoff, or
+     *  Media3 idle/ended. Paused ready/buffering continues. */
+    static boolean handBackRestart(boolean gaveUp,
+            boolean reconnectPending, boolean hasError,
+            int media3State) {
+        return gaveUp || reconnectPending || hasError
+                || media3State == 1 || media3State == 4;
     }
 
     /** Delay before restarting preview after a player that could
@@ -1079,14 +1090,18 @@ final class StartLogic {
                 || code == 511;
     }
 
-    /** Retry delay: normal backoff, but auth/limit refusals wait
-     *  at least 3s so the server releases the old connection
-     *  slot (1-connection accounts refused every instant retry
-     *  and looked like it never tried). */
+    /** Retry delay: normal backoff, but a KNOWN auth/limit
+     *  refusal waits at least 3s before retry 1 only, so the
+     *  server releases the old connection slot (1-connection
+     *  accounts refused every instant retry and looked like
+     *  it never tried). Later retries are normal backoff:
+     *  the slot had its 3s, repeating the wait only added
+     *  dead time to every refused channel. */
     static long retryDelayMs(int httpCode, int attempt,
             long jitterSeed) {
         long d = reconnectDelayMs(attempt, jitterSeed);
-        return httpAuthOrLimit(httpCode) ? Math.max(d, 3000) : d;
+        return httpAuthOrLimit(httpCode) && attempt == 1
+                ? Math.max(d, 3000) : d;
     }
 
     /** Built-in hides the HTTP code (stagefright -38/unknown
@@ -1095,12 +1110,15 @@ final class StartLogic {
      *  all 3 beside a slot the server still held; a manual
      *  Media3 switch minutes later worked, and switching
      *  back to Built-in then worked too (Ahmed 2026-12-26).
-     *  Retry 1 stays fast (form escape), retries 2/3 wait
-     *  the slot-release 3s like a known auth refusal. */
+     *  Coordinated with the known-auth rule above, exactly
+     *  one 3s slot-release wait per ladder: known auth pays
+     *  it before retry 1; Built-in (code unknown) keeps
+     *  retry 1 fast (form escape), pays it before retry 2,
+     *  and retry 3 is normal backoff again. */
     static long retryDelayMs(int httpCode, int attempt,
             long jitterSeed, boolean builtInPreReady) {
         long d = retryDelayMs(httpCode, attempt, jitterSeed);
-        return builtInPreReady && attempt >= 2
+        return builtInPreReady && attempt == 2
                 ? Math.max(d, 3000) : d;
     }
 
@@ -2023,20 +2041,73 @@ final class StartLogic {
         return d > 0 ? d : 0;
     }
 
+    /** Same-origin Referer for stream requests: some CDNs
+     *  403 without it and UA rotation can never fix that.
+     *  "" for junk/non-http. Never carries credentials:
+     *  scheme://host[:port]/ only (userinfo stripped,
+     *  authority stops at the first / ? or # so a bare
+     *  host?token address cannot leak the token). Scheme
+     *  is case-insensitive and emitted lowercase; a
+     *  space/control character or empty host is junk. */
+    static String refererFor(String url) {
+        if (url == null) return "";
+        String u = url.trim();
+        int p = u.indexOf("://");
+        if (p <= 0) return "";
+        String scheme = u.substring(0, p)
+                .toLowerCase(java.util.Locale.US);
+        if (!"http".equals(scheme) && !"https".equals(scheme))
+            return "";
+        int end = u.length();
+        for (int k = p + 3; k < u.length(); k++) {
+            char c = u.charAt(k);
+            if (c == '/' || c == '?' || c == '#') { end = k; break; }
+        }
+        String host = u.substring(p + 3, end);
+        int at = host.lastIndexOf('@');
+        if (at >= 0) host = host.substring(at + 1);
+        if (host.isEmpty()) return "";
+        for (int k = 0; k < host.length(); k++) {
+            char c = host.charAt(k);
+            if (c <= ' ' || c == 0x7f) return "";
+        }
+        return scheme + "://" + host + "/";
+    }
+
     /** HTTP connect timeout: fail over to next form/engine sooner. */
-    static int connectTimeoutMs(boolean live) { return live ? 3500 : 10000; }
+    static int connectTimeoutMs(boolean live) {
+        return connectTimeoutMs(live, false, false);
+    }
     /** Quran audio hosts (mp3quran servers/CDN) are slower to answer
      *  than IPTV panels and there is no Built-in rescue for Quran
      *  (error -38/0), so give Media3 a real chance instead of
      *  timing out into a dead fallback. */
     static int connectTimeoutMs(boolean live, boolean quran) {
-        return quran ? 8000 : connectTimeoutMs(live);
+        return connectTimeoutMs(live, quran, false);
+    }
+    /** Catch-up/timeshift archive: one seekable .ts file,
+     *  neither live (fail over fast) nor VOD (patient):
+     *  panels answer the archive endpoint slower than live
+     *  but a hung archive must not hold the ladder 10s. */
+    static int connectTimeoutMs(boolean live, boolean quran,
+            boolean catchup) {
+        if (catchup) return 5000;
+        if (quran) return 8000;
+        return live ? 3500 : 10000;
     }
 
     /** HTTP read timeout: a silent segment should not hang 30 s. */
-    static int readTimeoutMs(boolean live) { return live ? 8000 : 20000; }
+    static int readTimeoutMs(boolean live) {
+        return readTimeoutMs(live, false, false);
+    }
     static int readTimeoutMs(boolean live, boolean quran) {
-        return quran ? 15000 : readTimeoutMs(live);
+        return readTimeoutMs(live, quran, false);
+    }
+    static int readTimeoutMs(boolean live, boolean quran,
+            boolean catchup) {
+        if (catchup) return 12000;
+        if (quran) return 15000;
+        return live ? 8000 : 20000;
     }
 
     // ---- engine choice: per type, manual only ------------------
@@ -2850,6 +2921,55 @@ final class StartLogic {
                 + head.substring(0, p) + "://" + authority;
     }
 
+    /** Server form-memory key: account + bare host (no
+     *  scheme, no port). The same panel reached over
+     *  http:8080 and https, or switched between its
+     *  port-80 and port-8080 URLs, serves the same form;
+     *  keying on scheme/host/port (serverAddressKey, the
+     *  old key, still read as migration fallback) split
+     *  that proof and re-paid a wrong-form attempt per
+     *  address variant. Account stays in the key: two
+     *  accounts on one host can be different panels. */
+    static String serverHostKey(String acctId, String url) {
+        String host = authorityHost(url);
+        if (host.isEmpty()) return "";
+        return (acctId == null ? "" : acctId) + "|" + host;
+    }
+
+    /** Bare lowercase host of an http(s) address: no
+     *  scheme/port/userinfo/path. "" for junk. IPv6 keeps
+     *  its brackets so the colons cannot alias a port. */
+    static String authorityHost(String url) {
+        if (url == null) return "";
+        String u = url.trim();
+        int p = u.indexOf("://");
+        if (p <= 0) return "";
+        int end = u.length();
+        for (int k = p + 3; k < u.length(); k++) {
+            char c = u.charAt(k);
+            if (c == '/' || c == '?' || c == '#') { end = k; break; }
+        }
+        String authority = u.substring(p + 3, end);
+        int at = authority.lastIndexOf('@');
+        if (at >= 0) authority = authority.substring(at + 1);
+        return bareHost(authority);
+    }
+
+    /** Strip a :port suffix from a host[:port] value
+     *  (UA/no-Range migration fallback: new keys are
+     *  host+port, old keys were bare host). */
+    static String bareHost(String hostPort) {
+        if (hostPort == null) return "";
+        String h = hostPort.trim().toLowerCase(java.util.Locale.US);
+        if (h.startsWith("[")) {
+            int close = h.indexOf(']');
+            return close > 0 ? h.substring(0, close + 1) : "";
+        }
+        int colon = h.indexOf(':');
+        if (colon >= 0) h = h.substring(0, colon);
+        return h;
+    }
+
     /** True for an explicit Ahmed pick (only/first), as
      *  opposed to Auto (and unknown/null, read as Auto). */
     static boolean manualListType(String format) {
@@ -3052,14 +3172,15 @@ final class StartLogic {
         return UAS[i];
     }
 
-    /** Default player, applied at every fresh start (Ahmed
-     *  2026-12-17: "Apply always, I can change in run time"):
-     *  Live Built-in, Movies/Series/Quran Media3. A runtime
-     *  change in the player menu / rescue Switch is for the
-     *  current item only and is never stored, so the next
-     *  channel/movie/episode starts on the default again.
-     *  No Auto, no learned engine, no automatic switch while
-     *  playing. Kind: 0 live, 1 movie, 2 series, 3 episode. */
+    /** Default player at every fresh start: Live Built-in,
+     *  Movies/Series/Quran Media3. A normal Player-menu pick
+     *  or rescue Switch is current item only. Ahmed
+     *  2026-12-27 also asked for an explicit Apply-to-all
+     *  option: only that row stores one player for Live,
+     *  Movies and Series. Quran keeps its settled player
+     *  (Media3 modern, Built-in old Android). No Auto, no
+     *  learned engine, no automatic switch while playing.
+     *  Kind: 0 live, 1 movie, 2 series, 3 episode. */
     /** Media3 1.11.2 (latest stable) runs on Android 8+
      *  (API 26+) in this app (Ahmed 2026-12-17). Older
      *  Android (5-7, API 21-25) never loads Media3: the
@@ -3088,10 +3209,8 @@ final class StartLogic {
                 MEDIA3_MIN_SDK);
     }
 
-    /** Runtime player changes store nothing: the default
-     *  must apply again at the next fresh start (Ahmed
-     *  2026-12-17). Kept as the one decision point so no
-     *  caller can quietly reintroduce a stored pick. */
+    /** Normal runtime player changes store nothing. Only
+     *  the explicit Apply-to-all row writes engine_all. */
     static String enginePickToStore(int kind, boolean quran,
             String picked, int sdk) {
         return "";
@@ -3112,10 +3231,9 @@ final class StartLogic {
                 && currentVersion > storedVersion;
     }
 
-    /** Stored per-type engine picks are obsolete: defaults
-     *  apply always and runtime changes are never stored
-     *  (Ahmed 2026-12-17), so any such key left by an older
-     *  build or an imported backup is dropped on update. */
+    /** Stored per-type engine picks are obsolete and are
+     *  dropped on update. The explicit engine_all setting
+     *  is a user choice and is kept. */
 
     /** True for a prefs key (full "set_..." name) holding
      *  bad/stale state to drop on update. Everything else
@@ -3133,24 +3251,69 @@ final class StartLogic {
                     || prefKey.equals("set_engine_series")
                     || prefKey.equals("set_engine_quran")))
             return true;
-        return prefKey.startsWith("set_learn_fmt_")
-                || prefKey.startsWith("set_learn_serverfmt_")
-                || prefKey.startsWith("set_learn_ua_host_")
-                || prefKey.startsWith("set_learn_norange_")
-                || prefKey.startsWith("set_learn_videosw_")
-                || prefKey.startsWith("set_learn_amode_")
-                || prefKey.equals("set_learn_dead")
+        // Form/UA learning is KEPT across updates
+        // (2026-12-27, channels start too long): wiping it
+        // every forced update made every never-played
+        // channel re-pay a wrong-form/UA failed attempt
+        // (up to the 6s start watchdog + backoff). It is
+        // rendered/sniffed proof, re-derived only when a
+        // form-logic change actually invalidates it. Same
+        // for no-Range / software-video / audio-mode
+        // learning: proven per host/item/mime, wiping it
+        // re-paid the failed Range seek, the black-screen
+        // hardware attempt and the silent-audio attempt
+        // after every forced update.
+        return prefKey.equals("set_learn_dead")
                 || prefKey.startsWith("set_resp_")
                 || prefKey.startsWith("set_urlspeed_");
     }
 
+    /** Valid explicit Apply-to-all player, or "" for the
+     *  settled defaults. Invalid/imported values and Media3
+     *  on old Android never apply. */
+    static String appliedAllEngine(String stored, int sdk) {
+        if (!media3Supported(sdk)) return "";
+        return "Media3".equals(stored)
+                || "Built-in".equals(stored) ? stored : "";
+    }
+
     static String engineForType(int kind, boolean quran,
-            String stored, int sdk) {
-        // Default always (Ahmed 2026-12-17): a stored pick
-        // from an older build / imported backup is ignored,
-        // never applied. Old Android: Built-in for every
-        // type incl. Quran, Media3 never loads there.
-        return defaultEngine(kind, quran, sdk);
+            String storedAll, int sdk) {
+        return engineForType(kind, quran, storedAll, "", sdk);
+    }
+
+    /** Section of a kind for Apply-current-section:
+     *  episode (3) is Series (2). */
+    static int sectionKind(int kind) {
+        return kind == 3 ? 2 : kind;
+    }
+
+    /** Setting key of the explicit Apply-current-section
+     *  player. New keys: the old engine_live/movie/series
+     *  picks are obsolete and dropped on update, these
+     *  explicit choices are kept like engine_all. */
+    static String sectionEngineKey(int kind) {
+        switch (sectionKind(kind)) {
+            case 0: return "engine_apply_live";
+            case 1: return "engine_apply_movie";
+            default: return "engine_apply_series";
+        }
+    }
+
+    /** Fresh-start player, precedence: explicit
+     *  Apply-current-section, then Apply-to-all, then the
+     *  settled default. Quran/old Android unchanged. */
+    static String engineForType(int kind, boolean quran,
+            String storedAll, String storedSection, int sdk) {
+        // Quran is not part of Apply: Media3 on
+        // Android 8+, Built-in on old Android, always.
+        if (quran || !media3Supported(sdk))
+            return defaultEngine(kind, quran, sdk);
+        String section = appliedAllEngine(storedSection, sdk);
+        if (!section.isEmpty()) return section;
+        String all = appliedAllEngine(storedAll, sdk);
+        return all.isEmpty() ? defaultEngine(kind, false, sdk)
+                : all;
     }
 
     /** Never auto-switch engine: stall/error reconnects the
@@ -3852,12 +4015,7 @@ final class StartLogic {
      * DNS/TLS), later attempts less (connection already warm).
      */
     static long startTimeoutMs(boolean live, int attempt) {
-        // Live: a form/engine that has not produced a ready stream
-        // in 7 s (5 s once warm) is hung, not slow — try the next
-        // form/engine instead of making the user watch buffering.
-        // The ladder + reconnect still bound the total wait.
-        if (live) return attempt <= 1 ? 6000 : 4000;
-        return attempt <= 1 ? 12000 : 8000;
+        return startTimeoutMs(live, attempt, false, false);
     }
 
     /** Quran radio is "live" but is an MP3/HLS audio stream from a
@@ -3865,8 +4023,24 @@ final class StartLogic {
      *  into the -38/0 fallback. Surahs keep the VOD patience. */
     static long startTimeoutMs(boolean live, int attempt,
             boolean quran) {
+        return startTimeoutMs(live, attempt, quran, false);
+    }
+
+    /** Catch-up archive start: 8s first (archive seek +
+     *  cold connection), 5s retries. Between live 6/4 and
+     *  VOD 12/8: an archive that has not started in 8s is
+     *  hung, but the live 6s killed slow archive opens. */
+    static long startTimeoutMs(boolean live, int attempt,
+            boolean quran, boolean catchup) {
+        if (catchup) return attempt <= 1 ? 8000 : 5000;
         if (quran && live) return attempt <= 1 ? 12000 : 8000;
-        return startTimeoutMs(live, attempt);
+        // Live: a form/engine that has not produced a ready
+        // stream in 6s (4s once warm) is hung, not slow --
+        // try the next form/engine instead of making the
+        // user watch buffering. The ladder + reconnect
+        // still bound the total wait.
+        if (live) return attempt <= 1 ? 6000 : 4000;
+        return attempt <= 1 ? 12000 : 8000;
     }
 
     /** Media3 internal load-error retries: none. The visible
@@ -3878,9 +4052,9 @@ final class StartLogic {
      *  all and direct play was fast. 80 ms started a stream +
      *  decoder for nearly every channel flashed past while
      *  browsing (connection churn on 1-connection accounts).
-     *  180 ms still warms the settled channel fast; a press
+     *  120 ms still warms the settled channel fast; a press
      *  never waits for this (it starts preview directly). */
-    static final int PREVIEW_DELAY_MS = 180;
+    static final int PREVIEW_DELAY_MS = 120;
 
     /** Full all-URL speed scan is background work: it must
      *  never probe beside a playing preview/fullscreen stream
@@ -3972,6 +4146,14 @@ final class StartLogic {
      *  preview form is hung; fall to the other form / reconnect
      *  instead of a frozen preview pane forever. */
     static final int PREVIEW_TIMEOUT_MS = 6000;
+
+    /** Preview hang watchdog per attempt, like fullscreen
+     *  startTimeoutMs: first attempt 6s (cold DNS/TLS),
+     *  retries 4s (connection warm). Flat 6s every attempt
+     *  made a hung preview ladder take ~6s longer. */
+    static int previewTimeoutMs(int attempt) {
+        return attempt <= 1 ? PREVIEW_TIMEOUT_MS : 4000;
+    }
 
     /** Ladder throttle: coalesce duplicate error callbacks without
      *  adding over a second to a real form/engine failover. */
