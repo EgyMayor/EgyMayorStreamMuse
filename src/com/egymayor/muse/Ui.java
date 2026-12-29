@@ -1440,6 +1440,79 @@ final class Ui {
         return renderers;
     }
 
+    /** Plain/safe renderers, same identity fullscreen's
+     *  buildSafePlayer builds: extension OFF (no FFmpeg),
+     *  stereo PCM sink floor (never re-open a rejected
+     *  surround AudioTrack), hardware-first video selector
+     *  honouring the software-video fallback, no PCM tap,
+     *  no forced async queueing. Preview's hang safe step
+     *  and a plain player carried either way must be this,
+     *  labelled safe, never the full player in disguise. */
+    static androidx.media3.exoplayer.DefaultRenderersFactory
+            safeMedia3Renderers(Context ctx, boolean videoSw) {
+        androidx.media3.exoplayer.DefaultRenderersFactory renderers =
+                new androidx.media3.exoplayer.DefaultRenderersFactory(ctx) {
+            @Override protected androidx.media3.exoplayer.audio.AudioSink
+                    buildAudioSink(Context c, boolean floatOut,
+                            boolean playbackParams) {
+                return retryingSink(
+                        new androidx.media3.exoplayer.audio
+                        .DefaultAudioSink.Builder()
+                        .setAudioOffloadSupportProvider(
+                                new androidx.media3.exoplayer.audio
+                                        .DefaultAudioOffloadSupportProvider(c))
+                        .setEnableFloatOutput(false)
+                        .setEnableAudioTrackPlaybackParams(
+                                playbackParams)
+                        .setAudioCapabilities(
+                                new androidx.media3.exoplayer.audio
+                                        .AudioCapabilities(new int[]{
+                                        android.media.AudioFormat
+                                                .ENCODING_PCM_16BIT},
+                                        2))
+                        .build());
+            }
+            @Override protected void buildVideoRenderers(
+                    Context c, int extensionMode,
+                    androidx.media3.exoplayer.mediacodec
+                            .MediaCodecSelector selector,
+                    boolean decoderFallback,
+                    android.os.Handler handler,
+                    androidx.media3.exoplayer.video
+                            .VideoRendererEventListener listener,
+                    long allowedJoiningMs,
+                    java.util.ArrayList<androidx.media3
+                            .exoplayer.Renderer> out) {
+                int before = out.size();
+                super.buildVideoRenderers(c, extensionMode,
+                        selector, decoderFallback, handler,
+                        listener, allowedJoiningMs, out);
+                for (int i = before; i < out.size(); i++) {
+                    if (out.get(i) instanceof androidx.media3
+                            .exoplayer.video
+                            .MediaCodecVideoRenderer) {
+                        out.set(i, new FieldRateVideoRenderer(
+                                c, getCodecAdapterFactory(),
+                                selector, allowedJoiningMs,
+                                decoderFallback, handler, listener,
+                                androidx.media3.exoplayer
+                                        .DefaultRenderersFactory
+                                        .MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY,
+                                videoSw));
+                        break;
+                    }
+                }
+            }
+        };
+        renderers.setExtensionRendererMode(
+                        androidx.media3.exoplayer
+                                .DefaultRenderersFactory
+                                .EXTENSION_RENDERER_MODE_OFF)
+                .setEnableDecoderFallback(true)
+                .setMediaCodecSelector(decoderSelector(videoSw));
+        return renderers;
+    }
+
     /** ONE ExoPlayer builder base for preview AND fullscreen:
      *  movie audio attributes (Media3 default content type is
      *  UNKNOWN; Built-in sets CONTENT_TYPE_MOVIE, and TV audio

@@ -471,7 +471,13 @@ public final class LogicTest {
                 && !StartLogic.shouldMarkDead("stall")
                 && !StartLogic.shouldMarkDead("silent audio")
                 && !StartLogic.shouldMarkDead("audio codec unsupported")
-                && !StartLogic.shouldMarkDead("player internal error"));
+                && !StartLogic.shouldMarkDead("player internal error")
+                && !StartLogic.shouldMarkDead(
+                        "picture rendered but playback never "
+                                + "started (renderer hang)")
+                && !StartLogic.shouldMarkDead(
+                        "stall (picture rendered but position "
+                                + "frozen)"));
         check("auto resume movies/episodes: point kept, floor/last-min/live dropped",
                 StartLogic.autoResumeMs(false, 1800000, 5400000) == 1800000
                 && StartLogic.autoResumeMs(false, 1800000, 0) == 1800000
@@ -825,6 +831,80 @@ public final class LogicTest {
                 StartLogic.startTimeoutMs(true, 1) == 6000
                 && StartLogic.startTimeoutMs(true, 2) == 4000
                 && StartLogic.startTimeoutMs(false, 1) == 12000);
+        check("renderer hang: rendered, banked, never ready",
+                StartLogic.rendererHang(true, false, 18000,
+                        4000, 4000)
+                && StartLogic.rendererHang(true, false, 2000,
+                        2000, 2000)
+                && !StartLogic.rendererHang(true, true, 18000,
+                        4000, 4000)
+                && !StartLogic.rendererHang(false, false, 18000,
+                        4000, 4000)
+                && !StartLogic.rendererHang(true, false, 500,
+                        4000, 4000)
+                && !StartLogic.rendererHang(true, false, 18000,
+                        500, 4000)
+                && !StartLogic.rendererHang(true, false, 18000,
+                        4000, 500)
+                && StartLogic.renderedNeverReady(true, false)
+                && !StartLogic.renderedNeverReady(true, true)
+                && !StartLogic.renderedNeverReady(false, false));
+        check("audio renderer hang + stall material gate",
+                StartLogic.audioRendererHang(true, false, 2000,
+                        2000, 2000)
+                && !StartLogic.audioRendererHang(true, true,
+                        18000, 4000, 4000)
+                && !StartLogic.audioRendererHang(false, false,
+                        18000, 4000, 4000)
+                && !StartLogic.audioRendererHang(true, false,
+                        500, 4000, 4000)
+                && !StartLogic.audioRendererHang(true, false,
+                        18000, 500, 4000)
+                && !StartLogic.audioRendererHang(true, false,
+                        18000, 4000, 500)
+                && StartLogic.stallMaterialAheadMs(8000, 0)
+                        == 2000
+                && StartLogic.stallMaterialAheadMs(30000, 2)
+                        == 3500
+                && StartLogic.stallMaterialAheadMs(30000, 10)
+                        == 6000);
+        check("hang label suppresses form/UA, safe final step",
+                StartLogic.rendererHangLabel(
+                        "preview picture rendered but playback "
+                                + "never started (renderer hang)")
+                && StartLogic.rendererHangLabel(
+                        "preview audio stalled with buffer "
+                                + "ahead (audio renderer hang)")
+                && !StartLogic.rendererHangLabel("preview stall")
+                && !StartLogic.rendererHangLabel(null)
+                // tunneling+SW, audio flip spent: safe next
+                && StartLogic.previewHangSafeStep(
+                        true, true, false, false, false, false)
+                // earlier material step still available: no safe yet
+                && !StartLogic.previewHangSafeStep(
+                        true, true, true, false, false, false)
+                && !StartLogic.previewHangSafeStep(
+                        true, true, false, true, false, false)
+                && !StartLogic.previewHangSafeStep(
+                        true, true, false, false, true, false)
+                // safe spent: same-material reconnect, no form/UA
+                && !StartLogic.previewHangSafeStep(
+                        true, true, false, false, false, true)
+                && !StartLogic.previewHangSafeStep(
+                        false, true, false, false, false, false)
+                && !StartLogic.previewHangSafeStep(
+                        true, false, false, false, false, false));
+        check("speed reset bundled into SW hang retry",
+                StartLogic.bundleSpeedResetOnSwHang(
+                        "picture rendered but playback never "
+                                + "started (renderer hang)", 1.5f)
+                && StartLogic.bundleSpeedResetOnSwHang(
+                        "audio stalled (audio renderer hang)",
+                        0.5f)
+                && !StartLogic.bundleSpeedResetOnSwHang(
+                        "picture rendered (renderer hang)", 1f)
+                && !StartLogic.bundleSpeedResetOnSwHang(
+                        "no picture", 1.5f));
         check("preview/ladder waits short, no silent hang",
                 StartLogic.PREVIEW_DELAY_MS == 120
                 && StartLogic.PREVIEW_TIMEOUT_MS == 6000
@@ -2993,7 +3073,22 @@ public final class LogicTest {
                         "Built-in", "HTTP 404", false, true))
                 && "".equals(StartLogic.deadSwitchTarget(
                         "Built-in", "timed out waiting for the stream",
-                        true, true)));
+                        true, true))
+                && "Built-in".equals(StartLogic.deadSwitchTarget(
+                        "Media3",
+                        "picture rendered but playback never "
+                                + "started (renderer hang)",
+                        false))
+                && "Media3".equals(StartLogic.deadSwitchTarget(
+                        "Built-in",
+                        "stall (picture rendered but position "
+                                + "frozen)",
+                        false))
+                && "Built-in".equals(StartLogic.deadSwitchTarget(
+                        "Media3",
+                        "audio buffered but playback never "
+                                + "started (audio renderer hang)",
+                        false)));
         check("needs-engine mark proven only, never pre-pick",
                 "Media3 only".equals(
                         StartLogic.needsEngineLabel("Media3"))

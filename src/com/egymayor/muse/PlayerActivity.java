@@ -189,6 +189,7 @@ public class PlayerActivity extends Activity {
     private float speed = 1f;
     private int videoW, videoH;
     private long zapAt, readyAt, startAt, lastPos, lastAdvanceAt, lastLadderAt;
+    private long renderedAtMs; // first frame this attempt (hang age)
     private int lastLadderGen = -1; // throttle keyed to attempt
     private long advancingMs, pendingSeekMs;
     private boolean initialSeekApplied; // resume baked into setMediaItem
@@ -469,8 +470,19 @@ public class PlayerActivity extends Activity {
             boolean carriedMpPrepared = Learn.carryMpPrepared();
             boolean carriedMpLive = Learn.carryMpLive();
             boolean carriedRendered = Learn.carryRendered();
+            boolean carriedReadyOnce = Learn.carryReadyOnce();
+            int carriedRetries = Learn.carryRetries();
+            int carriedUaIdx = Learn.carryUaIdx();
+            int carriedUaRotations = Learn.carryUaRotations();
+            int carriedFmtMask = Learn.carryFmtTriedMask();
+            int carriedComboStart = Learn.carryComboStart();
+            int carriedComboAlt = Learn.carryComboAlt();
             long[] carriedZap = Learn.carryZap();
             long carriedDrift = Learn.carryDrift();
+            boolean carriedSafe = Learn.carrySafePlayer();
+            boolean carriedSafeDone = Learn.carrySafeDone();
+            boolean carriedFlipDone =
+                    Learn.carryAudioFlipDone();
             ExoPlayer carried = carryKey != null && carryKey.equals(keys.get(idx))
                     ? Learn.adopt(carryKey) : null;
             android.media.MediaPlayer carriedMp = carried == null
@@ -484,12 +496,20 @@ public class PlayerActivity extends Activity {
                     carriedVDec, carriedADec, carriedAMime,
                     carriedTunnelingOff, carriedPassthroughOff,
                     carriedForceStereo, carriedRendered,
-                    carriedZap, carriedDrift);
+                    carriedReadyOnce, carriedRetries,
+                    carriedUaIdx, carriedUaRotations,
+                    carriedFmtMask, carriedComboStart,
+                    carriedComboAlt,
+                    carriedZap, carriedDrift, carriedSafe,
+                    carriedSafeDone, carriedFlipDone);
             else if (carriedMp != null)
                 adoptCarriedMp(carriedMp, carriedUrl,
                         carriedMpPrepared, carriedMpLive,
-                        carriedRendered, carriedZap,
-                        carriedDrift);
+                        carriedRendered, carriedReadyOnce,
+                        carriedRetries, carriedUaIdx,
+                        carriedUaRotations, carriedFmtMask,
+                        carriedComboStart, carriedComboAlt,
+                        carriedZap, carriedDrift);
             else startFresh(idx);
             // Controls build tied to surfaceCreated (after
             // the pending Built-in/Media3 attach there), not
@@ -544,6 +564,57 @@ public class PlayerActivity extends Activity {
                 in.getIntExtra("carryRetries", 0)));
         attemptsThisItem = Math.max(0,
                 in.getIntExtra("carryAttempt", 0));
+        // Next-step state preview already claimed: reset/
+        // adopt must not re-run form/UA/material steps.
+        // fmt/UA/audio-flip/tried/combo from the intent;
+        // videoSw/tunneling/passthrough/forceStereo were
+        // applied by adopt from the Learn carry.
+        int carryFmt = in.getIntExtra("carryFmt", -1);
+        if (carryFmt >= 0 && carryFmt < fmtTried.length) {
+            fmtIdx = carryFmt;
+            refreshDetectedFromFmt();
+        }
+        int carryUa = in.getIntExtra("carryUaIdx", -1);
+        if (carryUa >= 0 && carryUa < UAS.length)
+            uaIdx = carryUa;
+        uaRotations = Math.max(0, Math.min(2,
+                in.getIntExtra("carryUaRotations", 0)));
+        int mask = in.getIntExtra("carryFmtTriedMask", 0);
+        for (int k = 0; k < fmtTried.length; k++)
+            fmtTried[k] = (mask & (1 << k)) != 0;
+        builtinComboStartFmt =
+                in.getIntExtra("carryComboStart", -1);
+        builtinComboAltFmt =
+                in.getIntExtra("carryComboAlt", -1);
+        if (in.hasExtra("carryAudioFlip"))
+            swAudio = StartLogic.swAudioFor(quran,
+                    store.setting("decoder",
+                            StartLogic.DECODER_AUTO))
+                    != in.getBooleanExtra(
+                            "carryAudioFlip", false);
+        if (in.hasExtra("carryVideoSw"))
+            videoSwFallback = in.getBooleanExtra(
+                    "carryVideoSw", videoSwFallback);
+        // Flip claimed in preview: both flags done.
+        if (in.getBooleanExtra("carryAudioFlip", false)) {
+            silentFlipDone = true;
+            runtimeFlipDone = true;
+        }
+        // Safe step claimed in preview (retry-pending
+        // plain restart): keep plain identity + spent.
+        if (in.hasExtra("carrySafePlayer")) {
+            safePlayer = in.getBooleanExtra(
+                    "carrySafePlayer", false);
+            safePlayerDone = in.getBooleanExtra(
+                    "carrySafeDone", false) || safePlayer;
+            if (safePlayer) {
+                silentFlipDone = true;
+                runtimeFlipDone = true;
+                tunnelingOff = true;
+                passthroughOff = true;
+                swAudio = false;
+            }
+        }
         long remain = Math.max(0, in.getLongExtra(
                 "carryRetryRemainingMs", 0));
         msg.setText(StartLogic.retryStatus(false));
@@ -565,11 +636,48 @@ public class PlayerActivity extends Activity {
             String carriedAMime, boolean carriedTunnelingOff,
             boolean carriedPassthroughOff,
             boolean carriedForceStereo, boolean carriedRendered,
-            long[] carriedZap, long carriedDrift) {
+            boolean carriedReadyOnce, int carriedRetries,
+            int carriedUaIdx, int carriedUaRotations,
+            int carriedFmtMask, int carriedComboStart,
+            int carriedComboAlt,
+            long[] carriedZap, long carriedDrift,
+            boolean carriedSafe, boolean carriedSafeDone,
+            boolean carriedFlipDone) {
         resetOpenState(idx);
+        // Plain identity carried from preview: label it
+        // plain (builtSafe below) so zap/fresh rebuilds
+        // the full player and track prefs stay off; safe
+        // step already spent must not repeat.
+        safePlayer = carriedSafe;
+        safePlayerDone = carriedSafeDone || carriedSafe;
+        // Audio flip claimed in preview (or carried mode
+        // differs from the setting default): both flip
+        // flags done, never flip back to the rejected mode.
+        if (carriedFlipDone || carriedSwAudio
+                != StartLogic.swAudioFor(quran,
+                        store.setting("decoder",
+                                StartLogic.DECODER_AUTO))) {
+            silentFlipDone = true;
+            runtimeFlipDone = true;
+        }
+        // Incident budget/identity survives the press:
+        // resetOpenState zeroed it, so a preview that had
+        // spent 2 retries got 3 more in fullscreen.
+        reconnects = Math.max(0, Math.min(
+                StartLogic.MAX_RECONNECTS, carriedRetries));
+        attemptsThisItem = reconnects + 1;
+        if (carriedUaIdx >= 0 && carriedUaIdx < UAS.length)
+            uaIdx = carriedUaIdx;
+        uaRotations = Math.max(0, Math.min(2,
+                carriedUaRotations));
+        for (int k = 0; k < fmtTried.length; k++)
+            fmtTried[k] = (carriedFmtMask & (1 << k)) != 0;
+        builtinComboStartFmt = carriedComboStart;
+        builtinComboAltFmt = carriedComboAlt;
         seedCarriedZap(carriedZap, carriedRendered,
-                carried.getPlaybackState()
-                        == Player.STATE_READY);
+                carriedReadyOnce
+                        || carried.getPlaybackState()
+                                == Player.STATE_READY);
         tunnelingOff = carriedTunnelingOff;
         passthroughOff = carriedPassthroughOff;
         // Stereo-track rescue already won in preview: keep the
@@ -611,7 +719,8 @@ public class PlayerActivity extends Activity {
         applyTrackPrefs();
         builtUa = uaIdx; builtSw = swAudio;
         builtNoRange = Learn.noRange(store, host);
-        builtLive = live; builtQuran = quran; builtSafe = false;
+        builtLive = live; builtQuran = quran;
+        builtSafe = carriedSafe;
         builtCatchup = isCatchup();
         // Referer origin actually baked into the carried
         // player (preview built it for carriedUrl); unknown
@@ -649,27 +758,20 @@ public class PlayerActivity extends Activity {
         rememberMeasuredQuality(videoW, videoH);
         applyAspect();
         setPlayerTitle((idx + 1) + ". " + names.get(idx) + (live ? "   ● LIVE" : ""));
-        if (player.getPlaybackState() == Player.STATE_READY
-                || carriedRendered) {
-            // Already rendering in the preview: onRenderedFirstFrame will
-            // not fire again and there is no probe, so don't let the
-            // no-picture/silent watchers false-trigger on this attempt.
-            // Buffering at press time after a rendered frame is
-            // still ready-once: without the carried flag the
-            // start-timeout ladder fired its error message on
-            // a stream that had already played in preview.
-            readyOnce = true;
-            readyAt = System.currentTimeMillis();
-            // Size known is NOT picture proven: an audio-only
-            // attempt can report 1920x1080 and render nothing,
-            // and marking it rendered exempted it from the
-            // no-picture watchdog forever. Carried rendered
-            // flag only; readyAt above gives the grace.
-            renderedFrame = carriedRendered;
-            msg.setText("");
-        } else {
-            msg.setText("Loading…");
-        }
+        // True ready-once only: current STATE_READY or the
+        // carried ready-once. Rendered alone is NOT ready
+        // (renderer hang: frame shown, READY never came);
+        // marking it ready exempted the hang from every
+        // start watchdog. Rendered stays separate.
+        readyOnce = carriedReadyOnce
+                || player.getPlaybackState()
+                        == Player.STATE_READY;
+        renderedFrame = carriedRendered;
+        renderedAtMs = carriedRendered
+                ? System.currentTimeMillis() : 0;
+        if (readyOnce) readyAt = System.currentTimeMillis();
+        if (readyOnce || carriedRendered) msg.setText("");
+        else msg.setText("Loading…");
         player.play();
         applyQualityCushion();
         // Decoder-init / video-size / tracks callbacks fired in
@@ -713,10 +815,25 @@ public class PlayerActivity extends Activity {
     private void adoptCarriedMp(android.media.MediaPlayer carried,
             String carriedUrl, boolean carriedPrepared,
             boolean carriedLive, boolean carriedRendered,
+            boolean carriedReadyOnce, int carriedRetries,
+            int carriedUaIdx, int carriedUaRotations,
+            int carriedFmtMask, int carriedComboStart,
+            int carriedComboAlt,
             long[] carriedZap, long carriedDrift) {
         resetOpenState(idx);
+        reconnects = Math.max(0, Math.min(
+                StartLogic.MAX_RECONNECTS, carriedRetries));
+        attemptsThisItem = reconnects + 1;
+        if (carriedUaIdx >= 0 && carriedUaIdx < UAS.length)
+            uaIdx = carriedUaIdx;
+        uaRotations = Math.max(0, Math.min(2,
+                carriedUaRotations));
+        for (int k = 0; k < fmtTried.length; k++)
+            fmtTried[k] = (carriedFmtMask & (1 << k)) != 0;
+        builtinComboStartFmt = carriedComboStart;
+        builtinComboAltFmt = carriedComboAlt;
         seedCarriedZap(carriedZap, carriedRendered,
-                carriedPrepared);
+                carriedPrepared || carriedReadyOnce);
         if (live && !quran) fmtIdx = StartLogic.fmtForLiveUrl(
                 urls.get(idx),
                 StartLogic.AUTO_FORMAT,
@@ -766,14 +883,14 @@ public class PlayerActivity extends Activity {
         boolean playing = false;
         try { playing = mpPrepared && mp.isPlaying(); }
         catch (Exception ignored) { }
-        if (mpPrepared) {
-            // Already prepared in preview: onPrepared will
-            // not refire here, so ready must not wait for
-            // it (watchdog start-timeout would ladder a
-            // playing/paused carried stream).
-            readyOnce = true;
-            readyAt = System.currentTimeMillis();
-        }
+        // Built-in prepared is truthful ready; carried
+        // ready-once covers prepared-then-buffering.
+        // Rendered alone never sets readyOnce.
+        readyOnce = mpPrepared || carriedReadyOnce;
+        if (readyOnce) readyAt = System.currentTimeMillis();
+        renderedFrame = carriedRendered;
+        renderedAtMs = carriedRendered
+                ? System.currentTimeMillis() : 0;
         if (playing) {
             // Already playing in preview: onPrepared and
             // VIDEO_RENDERING_START fired there and never refire
@@ -785,15 +902,12 @@ public class PlayerActivity extends Activity {
             // videoW > 0 with audio-only playback (HEVC track
             // unselected/dropped by stagefright) marked picture
             // proven and exempted the no-picture watchdog.
-            readyOnce = true;
-            readyAt = System.currentTimeMillis();
-            renderedFrame = carriedRendered;
             msg.setText("");
         } else {
             // Rendered in preview, buffering/paused at press:
             // no Loading message over a carried picture.
-            msg.setText(carriedRendered ? "" : "Loading\u2026");
-            if (carriedRendered) renderedFrame = true;
+            msg.setText(carriedRendered || readyOnce
+                    ? "" : "Loading\u2026");
             // Prepared but paused (buffering hand-over):
             // start is valid. Still preparing: start() is
             // an invalid-state call, transfers the player
@@ -833,17 +947,19 @@ public class PlayerActivity extends Activity {
             @Override public void surfaceCreated(SurfaceHolder h) {
                 surfaceReady = true;
                 pendingSurfaceSinceMs = 0;
-                // Surface teardown time is not stall/no-picture
-                // time: re-anchor the watchdog clocks, capped
-                // once per attempt (repeated destroy/create
-                // must not extend start/no-picture forever).
-                if (surfaceReanchorGen != attemptGen) {
-                    surfaceReanchorGen = attemptGen;
-                    long nowMs = System.currentTimeMillis();
-                    lastAdvanceAt = nowMs;
-                    if (readyOnce) readyAt = nowMs;
-                    else startAt = nowMs;
-                }
+                // Surface teardown time is not stall/hang/
+                // no-picture time: re-anchor every recreate
+                // (advance, start/ready timeout clock,
+                // rendered age). Watchdogs gate on
+                // surfaceReady while invalid, so a lost
+                // surface never false-ladders; recreation
+                // restarts their clocks from now.
+                surfaceReanchorGen = attemptGen;
+                long nowMs = System.currentTimeMillis();
+                lastAdvanceAt = nowMs;
+                if (readyOnce) readyAt = nowMs;
+                else startAt = nowMs;
+                if (renderedFrame) renderedAtMs = nowMs;
                 if (Learn.ENGINE_BUILTIN.equals(engine)) {
                     if (pendingBuiltIn) { pendingBuiltIn = false; startBuiltIn(); }
                     else if (mp != null) try { mp.setSurface(h.getSurface()); }
@@ -1785,6 +1901,7 @@ public class PlayerActivity extends Activity {
         }
         readyOnce = false;
         renderedFrame = false;
+        renderedAtMs = 0;
         greenChecks = 0;
         mpBuffering = false;
         // builtinSeekRetried NOT reset here: the restart it
@@ -1938,6 +2055,12 @@ public class PlayerActivity extends Activity {
             // fullscreen volume is always full (system
             // volume / mute toggle own loudness).
             player.setVolume(1f);
+            // Material speed reset must actually apply on
+            // the retry attempt, before prepare: it was
+            // only set on first READY, so a never-ready
+            // hang retry ran at the old speed unchanged.
+            player.setPlaybackSpeed(StartLogic
+                    .effectiveSpeed(speed, runtimeSpeedReset));
             stampZapPrepare();
             player.prepare();
             player.play();
@@ -2329,6 +2452,8 @@ public class PlayerActivity extends Activity {
     private void onFirstFrame() {
         boolean firstPicture = !renderedFrame;
         renderedFrame = true;
+        if (renderedAtMs == 0)
+            renderedAtMs = System.currentTimeMillis();
         // Yield tail: catalogue stays paused 3s past the
         // first frame while the cushion builds (photo:
         // rebuffer 2s after picture). Repeat rendering-start
@@ -2387,6 +2512,7 @@ public class PlayerActivity extends Activity {
                         && !reconnectPending && !seekPending) {
                     trace("green picture (decoder)");
                     renderedFrame = false;
+                    renderedAtMs = 0;
                     builtinHealthy = false;
                     if (Learn.ENGINE_MEDIA3.equals(engine)
                             && StartLogic.hardwareDecoderName(
@@ -2404,6 +2530,13 @@ public class PlayerActivity extends Activity {
                         || (verdict < 0 && greenChecks >= 2)) {
                     // Proven not-green, or copy refused twice
                     // (overlay/Android 5-7): learn as before.
+                    // Unknown twice after adopt: carried
+                    // rendered stands (no timeout to cancel
+                    // here; start timeout is ready-gated).
+                    if (verdict < 0 && renderedFrame
+                            && renderedAtMs == 0)
+                        renderedAtMs =
+                                System.currentTimeMillis();
                     learnFormUa();
                 }
             });
@@ -4026,6 +4159,7 @@ public class PlayerActivity extends Activity {
                     msg.setText(StartLogic.retryStatus(readyOnce));
                 } else if (step == StartLogic.AUDIO_RESCUE_FLIP) {
                     silentFlipDone = true;
+                    runtimeFlipDone = true;
                     swAudio = !swAudio;
                     passthroughOff = true;
                     msg.setText(StartLogic.retryStatus(readyOnce));
@@ -4034,6 +4168,7 @@ public class PlayerActivity extends Activity {
                     safePlayerDone = true;
                     safePlayer = true;
                     silentFlipDone = true;
+                    runtimeFlipDone = true;
                     tunnelingOff = true;
                     passthroughOff = true;
                     swAudio = false;
@@ -4051,6 +4186,7 @@ public class PlayerActivity extends Activity {
                     forceStereo = true;
                     safePlayer = false;
                     silentFlipDone = true;
+                    runtimeFlipDone = true;
                     tunnelingOff = true;
                     passthroughOff = true;
                     swAudio = true;
@@ -4076,12 +4212,25 @@ public class PlayerActivity extends Activity {
         // likewise (tunneling off cannot decode AC3).
         if (!tunnelingOff && !quran
                 && (kind == KIND_NOPICTURE || kind == KIND_RUNTIME)
+                && !cleanWhy.contains("audio renderer hang")
                 && Learn.ENGINE_MEDIA3.equals(engine)
                 && StartLogic.tunnelingAllowed(tunnelingSetting(),
                         StartLogic.effectiveSpeed(speed,
                                 runtimeSpeedReset), swAudio)) {
             if (!claimRetry(cleanWhy)) return;
             tunnelingOff = true;
+            // Renderer hang: bundle software video into
+            // this same retry, or tunneling+SW+audio+safe
+            // is 4 material steps in a 3-retry budget and
+            // safe is never reached.
+            if (cleanWhy.contains("renderer hang")
+                    && !videoSwFallback
+                    && StartLogic.videoSwFlipAllowed(
+                            store.setting("video_decoder",
+                                    "Auto"))) {
+                videoSwFallback = true;
+                videoDecoderSuspect = false;
+            }
             if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
             msg.setText(StartLogic.retryStatus(readyOnce));
             scheduleRetryStart(true, false); // material, no HTTP delay
@@ -4099,7 +4248,13 @@ public class PlayerActivity extends Activity {
             if (!claimRetry(cleanWhy)) return;
             videoDecoderSuspect = false;
             videoSwFallback = true;
-            Learn.rememberVideoSw(store, keys.get(idx));
+            // Hang at speed != 1: bundle the speed reset
+            // into this SW retry, or SW -> speed -> flip
+            // spends all 3 and safe is unreachable.
+            if (StartLogic.bundleSpeedResetOnSwHang(
+                    cleanWhy, speed))
+                runtimeSpeedReset = true;
+            // Learned only after healthy advancing (tick).
             if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
             msg.setText(StartLogic.retryStatus(readyOnce));
             scheduleRetryStart(true, false); // material, no HTTP delay
@@ -4188,6 +4343,7 @@ public class PlayerActivity extends Activity {
             if (Learn.ENGINE_MEDIA3.equals(engine) && !silentFlipDone) {
                 if (!claimRetry(cleanWhy)) return;
                 silentFlipDone = true;
+                runtimeFlipDone = true;
                 // AC3/EAC3/DTS: both renderer orders decode via
                 // FFmpeg (no platform decoder), so toggling was
                 // an identical retry and passthrough stayed on.
@@ -4298,7 +4454,8 @@ public class PlayerActivity extends Activity {
                     : "Stream stalled — reconnecting (buffer auto-grown to "
                             + StartLogic.formatSeconds(cushionMs)
                             + ")…");
-            reconnect("stall");
+            reconnect(cleanWhy.contains("picture rendered")
+                    ? cleanWhy : "stall");
             return;
         }
         // Transient after ready (clear class only: Media3
@@ -4795,6 +4952,13 @@ public class PlayerActivity extends Activity {
                     && healthyProof) {
                 learnedDone = true;
                 if (!renderedFrame && !quran) learnFormUa();
+                // Software video learned only once it has
+                // actually played healthy: learning at claim
+                // time pinned SW forever even when the SW
+                // attempt also hung and another step won.
+                if (videoSwFallback && !quran
+                        && Learn.ENGINE_MEDIA3.equals(engine))
+                    Learn.rememberVideoSw(store, keys.get(idx));
                 reconnects = 0; // healthy: next incident gets 3 retries
                 attemptsThisItem = 1; // Attempts = this incident only
                 if (audioMime.length() > 0
@@ -4853,12 +5017,81 @@ public class PlayerActivity extends Activity {
                 && Learn.ENGINE_MEDIA3.equals(engine)
                 && player.getPlayWhenReady()
                 && player.getPlaybackState() == Player.STATE_BUFFERING);
-        if (surfaceReady && readyOnce && (playing || buffering)
+        // Should-be-playing but neither playing nor
+        // buffering: Built-in prepared frozen, Media3
+        // READY+playWhenReady suppressed, Quran/radio
+        // ready frozen. userPaused/reconnectPending/
+        // background already returned above; seek keeps
+        // its longer limit below.
+        boolean shouldPlay = playing || buffering
+                || (readyOnce && (Learn.ENGINE_BUILTIN
+                                .equals(engine)
+                        ? mpPrepared
+                        : player != null
+                                && player.getPlayWhenReady()
+                                && (player.getPlaybackState()
+                                        == Player.STATE_READY
+                                    || player.getPlaybackState()
+                                        == Player.STATE_BUFFERING)));
+        if (surfaceReady && readyOnce && shouldPlay
                 && now - lastAdvanceAt > (seekPending
                         ? StartLogic.seekStallLimitMs(live)
                         : StartLogic.stallLimitMs(live, buffering,
                                 Learn.ENGINE_BUILTIN.equals(engine)))) {
             lastAdvanceAt = now;
+            // Post-ready material hang: rendered (or
+            // audio-only) with ahead past the resume
+            // threshold should have resumed; frozen past
+            // the stall limit is decoder/clock, not
+            // network. Low ahead stays a plain stall.
+            if (Learn.ENGINE_MEDIA3.equals(engine)
+                    && !seekPending
+                    && tickAheadMs >= StartLogic
+                            .stallMaterialAheadMs(cushionMs,
+                                    rebufferCount)
+                    && (renderedFrame || quran
+                            || !hasVideoTrack())) {
+                String why = renderedFrame
+                        ? "picture rendered but playback "
+                                + "stalled (renderer hang)"
+                        : "audio stalled with buffer ahead "
+                                + "(audio renderer hang)";
+                if (renderedFrame && !videoSwFallback
+                        && StartLogic.hardwareDecoderName(
+                                videoDecoder))
+                    videoDecoderSuspect = true;
+                lastErrorHint = " " + why;
+                msg.setText(StartLogic.retryStatus(readyOnce));
+                ladder(why, KIND_RUNTIME);
+                return;
+            }
+            if (!quran && !renderedFrame && hasVideoTrack()) {
+                // Should-be-playing black: no-picture
+                // watchdog required playing/buffering, so
+                // suppressed/prepared-frozen black reached
+                // here instead. Material, not plain stall.
+                if (Learn.ENGINE_MEDIA3.equals(engine)
+                        && !videoSwFallback
+                        && StartLogic.hardwareDecoderName(
+                                videoDecoder))
+                    videoDecoderSuspect = true;
+                lastErrorHint = " no picture";
+                msg.setText(StartLogic.retryStatus(readyOnce));
+                ladder("no picture", KIND_NOPICTURE);
+                return;
+            }
+            if (Learn.ENGINE_BUILTIN.equals(engine)
+                    && renderedFrame) {
+                // Label the death engine-specific so the
+                // one-tap switch line shows; shouldMarkDead
+                // stays transient via "stall".
+                String why = "stall (picture rendered but "
+                        + "position frozen)";
+                lastErrorHint = " " + why;
+                ladder(why, KIND_STALL);
+                return;
+            }
+            lastErrorHint = " stall (position frozen)";
             ladder("stall", KIND_STALL);
             return;
         }
@@ -4874,6 +5107,56 @@ public class PlayerActivity extends Activity {
             ladder("video surface did not start", KIND_ERROR);
             return;
         }
+        // Renderer hang: frame rendered, seconds banked,
+        // never READY (photo 2026-12-29, ahead 18.0s).
+        // Material ladder (tunneling/software/audio/safe
+        // via KIND_RUNTIME), not form/UA rotation.
+        if (!quran && surfaceReady && !seekPending
+                && Learn.ENGINE_MEDIA3.equals(engine)
+                && player != null && player.getPlayWhenReady()
+                && player.getPlaybackState()
+                        == Player.STATE_BUFFERING
+                && StartLogic.rendererHang(renderedFrame,
+                        readyOnce, tickAheadMs,
+                        renderedAtMs > 0
+                                ? now - renderedAtMs : 0,
+                        now - lastAdvanceAt)) {
+            if (!videoSwFallback
+                    && StartLogic.hardwareDecoderName(videoDecoder))
+                videoDecoderSuspect = true;
+            String why = "picture rendered but playback never "
+                    + "started (renderer hang)";
+            lastErrorHint = " " + why;
+            msg.setText(StartLogic.retryStatus(readyOnce));
+            ladder(why, KIND_RUNTIME);
+            return;
+        }
+        // Audio-only hang: Quran/radio, no video track,
+        // audio selected, banked + buffering + frozen,
+        // never READY. Material ladder, tunneling gated
+        // out by the label in ladder().
+        if (surfaceReady && !seekPending
+                && Learn.ENGINE_MEDIA3.equals(engine)
+                && player != null && player.getPlayWhenReady()
+                && player.getPlaybackState()
+                        == Player.STATE_BUFFERING
+                && tickAheadMs >= 2000
+                && now - startAt >= 2000
+                && now - lastAdvanceAt >= 2000
+                && !readyOnce
+                && (quran || (!hasVideoTrack()
+                        && audioTrackSelected()))
+                && StartLogic.audioRendererHang(true,
+                        readyOnce, tickAheadMs,
+                        now - startAt,
+                        now - lastAdvanceAt)) {
+            String why = "audio buffered but playback never "
+                    + "started (audio renderer hang)";
+            lastErrorHint = " " + why;
+            msg.setText(StartLogic.retryStatus(readyOnce));
+            ladder(why, KIND_RUNTIME);
+            return;
+        }
         // Never became ready.
         if (surfaceReady && !readyOnce && now - startAt
                 > StartLogic.startTimeoutMs(live, attemptsThisItem,
@@ -4884,6 +5167,25 @@ public class PlayerActivity extends Activity {
             if (!quran && !renderedFrame
                     && StartLogic.hardwareDecoderName(videoDecoder))
                 videoDecoderSuspect = true;
+            // Rendered but never ready at the timeout (ahead
+            // may read 0 on a PTS gap): same renderer hang,
+            // same material ladder. Form/UA already proved
+            // itself by decoding a frame.
+            if (!quran
+                    && Learn.ENGINE_MEDIA3.equals(engine)
+                    && StartLogic.renderedNeverReady(
+                            renderedFrame, readyOnce)) {
+                if (!videoSwFallback
+                        && StartLogic.hardwareDecoderName(
+                                videoDecoder))
+                    videoDecoderSuspect = true;
+                String why = "picture rendered but playback "
+                        + "never started (renderer hang)";
+                lastErrorHint = " " + why;
+                msg.setText(StartLogic.retryStatus(readyOnce));
+                ladder(why, KIND_RUNTIME);
+                return;
+            }
             ladder("timed out waiting for the stream", KIND_ERROR);
             return;
         }
@@ -4906,6 +5208,7 @@ public class PlayerActivity extends Activity {
             if (!quran && Learn.ENGINE_MEDIA3.equals(engine)
                     && StartLogic.hardwareDecoderName(videoDecoder))
                 videoDecoderSuspect = true;
+            lastErrorHint = " no picture";
             msg.setText(StartLogic.retryStatus(readyOnce));
             ladder("no picture", KIND_NOPICTURE);
             return;
@@ -4919,7 +5222,8 @@ public class PlayerActivity extends Activity {
         // false-retried twice (Ahmed videos 2026-12-16).
         // Bytes flowing at near-zero peak proves the tap IS
         // in-path, so that verdict applies either way.
-        if (Learn.ENGINE_MEDIA3.equals(engine) && probeInstalled
+        if (surfaceReady
+                && Learn.ENGINE_MEDIA3.equals(engine) && probeInstalled
                 && audioTrackSelected()) {
             long sinceReady = now - readyAt;
             if (sinceReady > 4000 && probeBytes == 0
@@ -8426,6 +8730,15 @@ public class PlayerActivity extends Activity {
                     zapTotalUnknown ? 0 : zapOpenAtNano);
             Learn.setCarryDrift(liveDriftNow(curPosMs()));
             Learn.setCarryRetryState(reconnects, gaveUp);
+            Learn.setCarryReadyOnce(readyOnce);
+            Learn.setCarryUa(uaIdx, uaRotations);
+            int mask = 0;
+            for (int k = 0; k < fmtTried.length; k++)
+                if (fmtTried[k]) mask |= 1 << k;
+            Learn.setCarryFmtState(mask,
+                    builtinComboStartFmt, builtinComboAltFmt);
+            Learn.setCarrySafe(safePlayer, safePlayerDone,
+                    silentFlipDone || runtimeFlipDone);
             Learn.setCarryRestart(StartLogic.handBackRestart(
                     gaveUp, reconnectPending,
                     player.getPlayerError() != null,
@@ -8459,6 +8772,13 @@ public class PlayerActivity extends Activity {
                     mpPrepared, mpLive, renderedFrame);
             Learn.setCarryRestart(!mpLive);
             Learn.setCarryRetryState(reconnects, gaveUp);
+            Learn.setCarryReadyOnce(readyOnce);
+            Learn.setCarryUa(uaIdx, uaRotations);
+            int mask = 0;
+            for (int k = 0; k < fmtTried.length; k++)
+                if (fmtTried[k]) mask |= 1 << k;
+            Learn.setCarryFmtState(mask,
+                    builtinComboStartFmt, builtinComboAltFmt);
             Learn.setCarryZap(zapWaitingMs, zapConnectMs,
                     readyMs, firstFrameMs,
                     zapTotalUnknown ? 0 : zapOpenAtNano);

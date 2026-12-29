@@ -1170,6 +1170,8 @@ final class StartLogic {
         String w = why == null ? "" : why.toLowerCase(java.util.Locale.US);
         return !w.contains("silent") && !w.contains("no sound")
                 && !w.contains("unsupported")
+                && !w.contains("renderer hang")
+                && !w.contains("picture rendered")
                 && !w.contains("internal");
     }
 
@@ -3654,6 +3656,8 @@ final class StartLogic {
                 || w.contains("malformed")
                 || w.contains("unsupported")
                 || w.contains("no picture")
+                || w.contains("renderer hang")
+                || w.contains("picture rendered")
                 || w.contains("no sound")
                 || w.contains("silent")
                 || w.contains("player internal error")
@@ -4041,6 +4045,86 @@ final class StartLogic {
         // still bound the total wait.
         if (live) return attempt <= 1 ? 6000 : 4000;
         return attempt <= 1 ? 12000 : 8000;
+    }
+
+    /** Renderer hang (Ahmed photo 2026-12-29: Media3 Live,
+     *  picture rendered every attempt, buffer ahead grew
+     *  to 18.0s at ~36 Mb/s, yet STATE_READY never came,
+     *  position 0:00, start timeout killed each attempt
+     *  and the ladder burned all 3 retries on form/UA
+     *  rotation -- TS, HLS, HLS+UA, HLS+UA -- which cannot
+     *  fix a decoder/audio-clock/sync hang: bytes already
+     *  decoded to a frame). Rendered but never ready is
+     *  material, not network: tunneling off, software
+     *  video, audio flip/safe player, inside the same 3.
+     *  Early form: 2s+ banked (startup threshold is
+     *  0.4s) for 2s+ without READY is already proven,
+     *  no need to wait out the whole start timeout. */
+    static boolean rendererHang(boolean rendered,
+            boolean readyOnce, long aheadMs,
+            long renderedAgeMs, long frozenMs) {
+        return rendered && !readyOnce
+                && aheadMs >= 2000 && renderedAgeMs >= 2000
+                && frozenMs >= 2000;
+    }
+
+    static boolean renderedNeverReady(boolean rendered,
+            boolean readyOnce) {
+        return rendered && !readyOnce;
+    }
+
+    /** Hang labels (video + audio renderer hang): material
+     *  failure, form/UA rotation can never fix it and must
+     *  be suppressed in every ladder that sees the label. */
+    static boolean rendererHangLabel(String why) {
+        return why != null && why.contains("renderer hang");
+    }
+
+    /** Preview hang final material step: tunneling/SW/audio
+     *  flip already claimed or unavailable, plain safe
+     *  player not yet tried. After safe, the remaining
+     *  retry reconnects the same material (never form/UA). */
+    static boolean previewHangSafeStep(boolean hang,
+            boolean media3, boolean tunnelingFallback,
+            boolean decoderFallback, boolean audioFallback,
+            boolean safeDone) {
+        return hang && media3 && !tunnelingFallback
+                && !decoderFallback && !audioFallback
+                && !safeDone;
+    }
+
+    /** Speed != 1 bundled into the software-video hang
+     *  retry: speed-reset as its own step made the safe
+     *  player unreachable inside exactly 3 (SW, speed,
+     *  flip, safe = 4). */
+    static boolean bundleSpeedResetOnSwHang(String why,
+            float speed) {
+        return rendererHangLabel(why) && speed != 1f;
+    }
+
+    /** Audio-only renderer hang (Quran/radio): no frame
+     *  will ever render, so attempt/state age substitutes
+     *  for rendered age. Startup thresholds are 0.3-0.4s:
+     *  2s+ banked, buffering + playWhenReady, position
+     *  frozen 2s+, never READY is the same material hang
+     *  (audio decoder/clock/sink), not network/form/UA.
+     *  Post-ready rebuffer uses the stall-limit branch
+     *  with the resume-threshold ahead gate instead. */
+    static boolean audioRendererHang(boolean audioOnly,
+            boolean readyOnce, long aheadMs,
+            long stateAgeMs, long frozenMs) {
+        return audioOnly && !readyOnce
+                && aheadMs >= 2000 && stateAgeMs >= 2000
+                && frozenMs >= 2000;
+    }
+
+    /** Ahead gate for post-ready stall-as-material: the
+     *  player should already have resumed once ahead
+     *  passes its rebuffer resume threshold (2s floor). */
+    static long stallMaterialAheadMs(int cushionMs,
+            int rebuffers) {
+        return Math.max(2000,
+                rebufferResumeMs(cushionMs, rebuffers));
     }
 
     /** Media3 internal load-error retries: none. The visible

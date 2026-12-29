@@ -820,6 +820,30 @@ final class Learn {
     // Hand-back player is dead/error/retry-pending: adopter
     // restarts it at once instead of adopting as preparing.
     private static boolean carryRestart;
+    // True ready-once of the carried stream (STATE_READY /
+    // Built-in prepared fired on the other side), kept
+    // separate from carryRendered: a rendered-but-never-
+    // ready hang must not adopt as ready-once, and a
+    // ready-then-buffering stream must not adopt as
+    // never-ready. Set AFTER handOver, like carryZap.
+    private static boolean carryReadyOnce;
+    // Next-step identity of the incident: UA index +
+    // rotations, tried-form mask, Built-in combo slots.
+    // Adopt/reset otherwise re-ran the form/UA steps the
+    // other side already spent retries on.
+    private static int carryUaIdx = -1;
+    private static int carryUaRotations;
+    private static int carryFmtTriedMask;
+    private static int carryComboStart = -1;
+    private static int carryComboAlt = -1;
+    // Plain/safe identity of the carried player + whether
+    // the safe step / audio flip was already spent on it:
+    // adopter must label builtSafe truthfully (zap/fresh
+    // rebuilds full) and never re-flip the audio decoder
+    // back to the rejected mode. Set AFTER handOver.
+    private static boolean carrySafePlayer;
+    private static boolean carrySafeDone;
+    private static boolean carryAudioFlipDone;
     // Identity of the live item fullscreen finished on,
     // even when no player could hand back (external/dead
     // instance gone): preview restarts THAT channel,
@@ -927,7 +951,13 @@ final class Learn {
         carryAudioMime = audioMime == null ? "" : audioMime;
         carryRendered = rendered;
         carryRestart = false;
+        carryReadyOnce = false;
+        carryUaIdx = -1; carryUaRotations = 0;
+        carryFmtTriedMask = 0;
+        carryComboStart = carryComboAlt = -1;
         carryRetries = 0; carryDead = false;
+        carrySafePlayer = false; carrySafeDone = false;
+        carryAudioFlipDone = false;
         carryMpLive = false;
     }
 
@@ -980,7 +1010,13 @@ final class Learn {
         carryMpLive = live;
         carryRendered = rendered;
         carryRestart = false;
+        carryReadyOnce = false;
+        carryUaIdx = -1; carryUaRotations = 0;
+        carryFmtTriedMask = 0;
+        carryComboStart = carryComboAlt = -1;
         carryRetries = 0; carryDead = false;
+        carrySafePlayer = false; carrySafeDone = false;
+        carryAudioFlipDone = false;
         carryKey = key == null ? "" : key;
         carryUrl = url == null ? "" : url;
     }
@@ -1034,6 +1070,52 @@ final class Learn {
     static synchronized boolean carryRestart() {
         return carryRestart;
     }
+    /** Set AFTER handOver/handOverMp, like setCarryZap. */
+    static synchronized void setCarryReadyOnce(boolean r) {
+        carryReadyOnce = r;
+    }
+    static synchronized boolean carryReadyOnce() {
+        return carryReadyOnce;
+    }
+    static synchronized void setCarryUa(int idx,
+            int rotations) {
+        carryUaIdx = idx; carryUaRotations = rotations;
+    }
+    static synchronized int carryUaIdx() { return carryUaIdx; }
+    static synchronized int carryUaRotations() {
+        return carryUaRotations;
+    }
+    static synchronized void setCarryFmtState(int triedMask,
+            int comboStart, int comboAlt) {
+        carryFmtTriedMask = triedMask;
+        carryComboStart = comboStart;
+        carryComboAlt = comboAlt;
+    }
+    static synchronized int carryFmtTriedMask() {
+        return carryFmtTriedMask;
+    }
+    static synchronized int carryComboStart() {
+        return carryComboStart;
+    }
+    static synchronized int carryComboAlt() {
+        return carryComboAlt;
+    }
+    /** Set AFTER handOver, like setCarryZap. */
+    static synchronized void setCarrySafe(boolean safe,
+            boolean safeDone, boolean audioFlipDone) {
+        carrySafePlayer = safe;
+        carrySafeDone = safeDone || safe;
+        carryAudioFlipDone = audioFlipDone;
+    }
+    static synchronized boolean carrySafePlayer() {
+        return carrySafePlayer;
+    }
+    static synchronized boolean carrySafeDone() {
+        return carrySafeDone;
+    }
+    static synchronized boolean carryAudioFlipDone() {
+        return carryAudioFlipDone;
+    }
 
     static synchronized void setCarryZap(long waitingMs,
             long connectMs, long readyMs, long pictureMs,
@@ -1074,7 +1156,13 @@ final class Learn {
         carryZap = new long[] { -1, -1, -1, -1, 0 };
         carryDriftMs = 0;
         carryRestart = false;
+        carryReadyOnce = false;
+        carryUaIdx = -1; carryUaRotations = 0;
+        carryFmtTriedMask = 0;
+        carryComboStart = carryComboAlt = -1;
         carryRetries = 0; carryDead = false;
+        carrySafePlayer = false; carrySafeDone = false;
+        carryAudioFlipDone = false;
         return p;
     }
 
@@ -1108,7 +1196,13 @@ final class Learn {
         carryZap = new long[] { -1, -1, -1, -1, 0 };
         carryDriftMs = 0;
         carryRestart = false;
+        carryReadyOnce = false;
+        carryUaIdx = -1; carryUaRotations = 0;
+        carryFmtTriedMask = 0;
+        carryComboStart = carryComboAlt = -1;
         carryRetries = 0; carryDead = false;
+        carrySafePlayer = false; carrySafeDone = false;
+        carryAudioFlipDone = false;
         return p;
     }
 
@@ -1140,6 +1234,12 @@ final class Learn {
         carryZap = new long[] { -1, -1, -1, -1, 0 };
         carryDriftMs = 0;
         carryRestart = false;
+        carryReadyOnce = false;
+        carryUaIdx = -1; carryUaRotations = 0;
+        carryFmtTriedMask = 0;
+        carryComboStart = carryComboAlt = -1;
         carryRetries = 0; carryDead = false;
+        carrySafePlayer = false; carrySafeDone = false;
+        carryAudioFlipDone = false;
     }
 }
