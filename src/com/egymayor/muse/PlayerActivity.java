@@ -291,6 +291,40 @@ public class PlayerActivity extends Activity {
     private String audioMime = "", videoDecoder = "", audioDecoder = "";
     private String decoderItemKey = ""; // item the names belong to
     private long droppedFramesTotal, lastDroppedNoteAt;
+    // Eligible dropped evidence only (StartLogic
+    // .dropEvidenceEligible): join/seek/pause/speed/
+    // starved/radio drops count in the Info total above
+    // but never here, so they cannot ladder, block
+    // healthy or poison SW learning. Window = rolling
+    // 30/60s drip evidence; burst stamp = last
+    // significant (10+) eligible callback.
+    private long dropEvidenceTotal;
+    private final StartLogic.DropWindow dropWindow =
+            new StartLogic.DropWindow();
+    private long lastDropBurstAtMs;
+    private boolean dropLadderDone; // one dropped ladder/incident
+    private boolean dropLadderPending; // claimed, throttle/pause delayed
+    private boolean swDropSuspect; // SW decoder cannot keep up
+    private long dropAttemptStartedAtMs; // attempt age, carry-safe
+    private long lastSeekGraceAtMs; // seek/surface/pause/speed grace
+    private boolean genuineAudioOnly; // radio/logo exempt, cached
+    // Audio flipped only as the SW-drop bundle: one
+    // silent flip-back stays available (fault: marking
+    // silentFlipDone at bundle time stranded it silent).
+    private boolean bundledAudioFlip;
+    private boolean audioFlipBackDone;
+    private boolean dropSeededForNextStart; // carry survives restart
+    private long[] pausedDropWindow; // snapshot at pause
+    private long pausedDropBurstAgeMs = -1;
+    // Analytics identity: listener instance + generation
+    // + item it was installed for. A zap reuses the
+    // player; the old item's queued callback must not
+    // ladder the fresh item.
+    private AnalyticsListener analyticsListener;
+    private ExoPlayer analyticsPlayer;
+    private int analyticsGen = -1;
+    private int analyticsIdx = -1;
+    private String analyticsKey = "";
     // AFR mode this window forced (0 = none) + last diagnostic
     // note, so a stale 50Hz/interlaced pick never survives a
     // zap/engine switch and notes do not spam per zap.
@@ -494,6 +528,19 @@ public class PlayerActivity extends Activity {
                     Learn.carryAudioFlipDone();
             boolean carriedFrozenForm =
                     Learn.carryFrozenFormDone();
+            long[] carriedDrop = {
+                    Learn.carryDropEvidence(),
+                    Learn.carryDropInfoTotal(),
+                    Learn.carryDropBurstAgeMs(),
+                    Learn.carryDropAttemptAgeMs() };
+            boolean[] carriedDropFlags = {
+                    Learn.carryDropLadderDone(),
+                    Learn.carryDropPending(),
+                    Learn.carrySwDropSuspect(),
+                    Learn.carryBundledAudioFlip(),
+                    Learn.carryAudioFlipBackDone() };
+            long[] carriedDropWindow =
+                    Learn.carryDropWindow();
             ExoPlayer carried = carryKey != null && carryKey.equals(keys.get(idx))
                     ? Learn.adopt(carryKey) : null;
             android.media.MediaPlayer carriedMp = carried == null
@@ -513,7 +560,8 @@ public class PlayerActivity extends Activity {
                     carriedComboAlt,
                     carriedZap, carriedDrift, carriedSafe,
                     carriedSafeDone, carriedFlipDone,
-                    carriedFrozenForm);
+                    carriedFrozenForm, carriedDrop,
+                    carriedDropFlags, carriedDropWindow);
             else if (carriedMp != null)
                 adoptCarriedMp(carriedMp, carriedUrl,
                         carriedMpPrepared, carriedMpLive,
@@ -522,7 +570,9 @@ public class PlayerActivity extends Activity {
                         carriedUaRotations, carriedFmtMask,
                         carriedComboStart, carriedComboAlt,
                         carriedZap, carriedDrift,
-                        carriedFrozenForm);
+                        carriedFrozenForm, carriedDrop,
+                        carriedDropFlags,
+                        carriedDropWindow);
             else startFresh(idx);
             // Controls build tied to surfaceCreated (after
             // the pending Built-in/Media3 attach there), not
@@ -608,10 +658,36 @@ public class PlayerActivity extends Activity {
         if (in.hasExtra("carryVideoSw"))
             videoSwFallback = in.getBooleanExtra(
                     "carryVideoSw", videoSwFallback);
-        // Flip claimed in preview: both flags done.
-        if (in.getBooleanExtra("carryAudioFlip", false)) {
+        // Flip claimed in preview: both flags done,
+        // unless it was the SW-drop bundle, whose silent
+        // flip-back must survive the press.
+        if (in.getBooleanExtra("carryBundledAudioFlip",
+                false)) {
+            bundledAudioFlip = true;
+            silentFlipDone = false;
+            runtimeFlipDone = true;
+        } else if (in.getBooleanExtra(
+                "carryAudioFlip", false)) {
             silentFlipDone = true;
             runtimeFlipDone = true;
+        }
+        if (in.hasExtra("carryDropEvidence")) {
+            long[] win = in.getLongArrayExtra(
+                    "carryDropWindow");
+            seedDropState(
+                    in.getLongExtra("carryDropEvidence", 0),
+                    in.getLongExtra("carryDropInfoTotal", 0),
+                    in.getLongExtra("carryDropBurstAgeMs", -1),
+                    in.getBooleanExtra(
+                            "carryDropLadderDone", false),
+                    false,
+                    in.getBooleanExtra(
+                            "carrySwDropSuspect", false),
+                    in.getLongExtra(
+                            "carryDropAttemptAgeMs", 0),
+                    win, bundledAudioFlip,
+                    in.getBooleanExtra(
+                            "carryAudioFlipBackDone", false));
         }
         // Safe step claimed in preview (retry-pending
         // plain restart): keep plain identity + spent.
@@ -656,8 +732,15 @@ public class PlayerActivity extends Activity {
             long[] carriedZap, long carriedDrift,
             boolean carriedSafe, boolean carriedSafeDone,
             boolean carriedFlipDone,
-            boolean carriedFrozenForm) {
+            boolean carriedFrozenForm, long[] carriedDrop,
+            boolean[] carriedDropFlags,
+            long[] carriedDropWindow) {
         resetOpenState(idx);
+        seedDropState(carriedDrop[0], carriedDrop[1],
+                carriedDrop[2], carriedDropFlags[0],
+                carriedDropFlags[1], carriedDropFlags[2],
+                carriedDrop[3], carriedDropWindow,
+                carriedDropFlags[3], carriedDropFlags[4]);
         // Frozen form escape spent in preview stays spent.
         frozenFormDone = carriedFrozenForm;
         // Plain identity carried from preview: label it
@@ -669,7 +752,12 @@ public class PlayerActivity extends Activity {
         // Audio flip claimed in preview (or carried mode
         // differs from the setting default): both flip
         // flags done, never flip back to the rejected mode.
-        if (carriedFlipDone || carriedSwAudio
+        if (carriedDropFlags[3]) {
+            // Bundled flip carried: silent flip-back
+            // stays available, runtime flip stays spent.
+            silentFlipDone = false;
+            runtimeFlipDone = true;
+        } else if (carriedFlipDone || carriedSwAudio
                 != StartLogic.swAudioFor(quran,
                         store.setting("decoder",
                                 StartLogic.DECODER_AUTO))) {
@@ -770,7 +858,7 @@ public class PlayerActivity extends Activity {
             startCarriedRetryOrFresh();
             return;
         }
-        player.addAnalyticsListener(analytics);
+        installAnalytics(player);
         player.setVideoSurfaceView(surface);
         zapAt = System.nanoTime();
         startAt = lastAdvanceAt = System.currentTimeMillis();
@@ -835,6 +923,14 @@ public class PlayerActivity extends Activity {
         if (carriedRendered && !quran) scheduleGreenCheck(400);
         updateEngineBtn();
         updateSeekRow();
+        dropSeededForNextStart = false; // adopted, no restart
+        if (dropLadderPending) {
+            final int gen = attemptGen, at = idx;
+            ui.postDelayed(() -> {
+                if (gen == attemptGen && at == idx)
+                    refirePendingDropLadder();
+            }, 500);
+        }
     }
 
     /** Built-in preview carry-over: same MediaPlayer, same
@@ -849,8 +945,15 @@ public class PlayerActivity extends Activity {
             int carriedFmtMask, int carriedComboStart,
             int carriedComboAlt,
             long[] carriedZap, long carriedDrift,
-            boolean carriedFrozenForm) {
+            boolean carriedFrozenForm, long[] carriedDrop,
+            boolean[] carriedDropFlags,
+            long[] carriedDropWindow) {
         resetOpenState(idx);
+        seedDropState(carriedDrop[0], carriedDrop[1],
+                carriedDrop[2], carriedDropFlags[0],
+                false, carriedDropFlags[2],
+                carriedDrop[3], carriedDropWindow,
+                carriedDropFlags[3], carriedDropFlags[4]);
         // Spent in preview (either engine) stays spent:
         // a later runtime switch to Media3 on this item
         // must not spend the form escape a second time.
@@ -963,6 +1066,7 @@ public class PlayerActivity extends Activity {
         if (carriedRendered && !quran) scheduleGreenCheck(400);
         updateEngineBtn();
         updateSeekRow();
+        dropSeededForNextStart = false;
     }
 
     /** Start-path UI only: surface + dim + message, so
@@ -1590,6 +1694,13 @@ public class PlayerActivity extends Activity {
         manifestMalformed = false;
         containerBad = false;
         frozenFormDone = false;
+        droppedFramesTotal = 0; lastDroppedNoteAt = 0;
+        clearDropEvidence();
+        dropAttemptStartedAtMs = System.currentTimeMillis();
+        lastSeekGraceAtMs = dropAttemptStartedAtMs;
+        bundledAudioFlip = false;
+        audioFlipBackDone = false;
+        dropSeededForNextStart = false;
         lastFrameAtMs = 0; lastFrameStampSeen = 0;
         framePosAnchorMs = -1;
         // Plain/safe player is ONLY runtime-recovery step 2, never
@@ -1638,6 +1749,11 @@ public class PlayerActivity extends Activity {
         audioOnlySuspect = StartLogic.builtInAudioOnlyNoPicture(
                 true, quran, formLive(), contentKind,
                 names.get(idx),
+                suspectCats != null && idx < suspectCats.size()
+                        ? suspectCats.get(idx) : "",
+                StartLogic.addressExt(urls.get(idx)));
+        genuineAudioOnly = StartLogic.genuineAudioOnly(
+                quran, contentKind, names.get(idx),
                 suspectCats != null && idx < suspectCats.size()
                         ? suspectCats.get(idx) : "",
                 StartLogic.addressExt(urls.get(idx)));
@@ -1768,6 +1884,8 @@ public class PlayerActivity extends Activity {
         builtinSeekRetried = false;
         safePlayer = false;
         silentFlipDone = false;
+        bundledAudioFlip = false;
+        audioFlipBackDone = false;
         swAudio = StartLogic.swAudioFor(quran,
                 store.setting("decoder", StartLogic.DECODER_AUTO));
     }
@@ -1920,6 +2038,12 @@ public class PlayerActivity extends Activity {
             engine = Learn.ENGINE_BUILTIN; // old Android player
         attemptGen++;
         attemptsThisItem++;
+        // Reused player (zap/retry/seek): fresh analytics
+        // identity for this attempt, or the old item's
+        // queued dropped callback ladders this one.
+        if (player != null
+                && Learn.ENGINE_MEDIA3.equals(engine))
+            installAnalytics(player);
         trace("attempt " + attemptsThisItem + " " + engine
                 + " " + formLabel() + " UA " + UAS[uaIdx]);
         // Resume/retry/seek initial position on an invented
@@ -1966,7 +2090,18 @@ public class PlayerActivity extends Activity {
         // blanked V/A on every zap/retry where Media3 reuses
         // the same decoder and never refires decoder-init.
         ExoPlayer playerBefore = player;
-        droppedFramesTotal = 0; lastDroppedNoteAt = 0;
+        if (dropSeededForNextStart) {
+            // Carried retry-pending restart: evidence and
+            // attempt age survive the restart they caused.
+            dropSeededForNextStart = false;
+            lastSeekGraceAtMs = System.currentTimeMillis();
+        } else {
+            droppedFramesTotal = 0; lastDroppedNoteAt = 0;
+            clearDropEvidence();
+            dropAttemptStartedAtMs =
+                    System.currentTimeMillis();
+            lastSeekGraceAtMs = dropAttemptStartedAtMs;
+        }
         videoW = videoH = 0;
         if (Learn.ENGINE_BUILTIN.equals(engine)) {
             videoDecoder = ""; audioDecoder = ""; audioMime = "";
@@ -2825,6 +2960,96 @@ public class PlayerActivity extends Activity {
         } catch (Throwable ignored) { }
     }
 
+    /** Clear eligible-drop evidence for a fresh attempt/
+     *  item or a proven-healthy incident. Info total is
+     *  the caller's choice (fresh attempt zeroes it,
+     *  healthy keeps the photo evidence). */
+    private void clearDropEvidence() {
+        dropEvidenceTotal = 0;
+        dropWindow.clear();
+        lastDropBurstAtMs = 0;
+        dropLadderDone = false;
+        dropLadderPending = false;
+        swDropSuspect = false;
+    }
+
+    /** Seed carried evidence at this surface's clock:
+     *  totals/burst age/ladder/window/attempt age all
+     *  preserved, grace from now (surface recreate), so
+     *  healthy/learn gates and the one-ladder rule read
+     *  exactly as they did on the other surface. */
+    private void seedDropState(long evidence, long infoTotal,
+            long burstAgeMs, boolean ladderDone,
+            boolean pending, boolean swSuspect,
+            long attemptAgeMs, long[] window,
+            boolean bundledFlip, boolean flipBackDone) {
+        long now = System.currentTimeMillis();
+        dropEvidenceTotal = Math.max(0, evidence);
+        droppedFramesTotal = Math.max(0, infoTotal);
+        lastDropBurstAtMs = burstAgeMs < 0 ? 0
+                : StartLogic.reseededClockMs(now, burstAgeMs);
+        dropLadderDone = ladderDone;
+        dropLadderPending = pending;
+        swDropSuspect = swSuspect;
+        dropAttemptStartedAtMs =
+                StartLogic.reseededClockMs(now, attemptAgeMs);
+        dropWindow.restore(now, window);
+        bundledAudioFlip = bundledFlip;
+        audioFlipBackDone = flipBackDone;
+        lastSeekGraceAtMs = now; // new surface: grace
+        dropSeededForNextStart = true;
+    }
+
+    /** Pause time is not clean playing time: snapshot
+     *  at pause, re-seed at resume, or drip -> pause 60s
+     *  -> resume earned healthy/learn and expired the
+     *  rolling window with no clean stretch played. */
+    private void captureDropClocksForPause() {
+        long now = System.currentTimeMillis();
+        pausedDropWindow = dropWindow.snapshot(now);
+        pausedDropBurstAgeMs = lastDropBurstAtMs > 0
+                ? StartLogic.clockAgeMs(now,
+                        lastDropBurstAtMs) : -1;
+    }
+
+    private void shiftDropClocksForPause() {
+        long now = System.currentTimeMillis();
+        if (pausedDropWindow != null) {
+            dropWindow.restore(now, pausedDropWindow);
+            pausedDropWindow = null;
+        }
+        if (pausedDropBurstAgeMs >= 0) {
+            lastDropBurstAtMs = StartLogic
+                    .reseededClockMs(now,
+                            pausedDropBurstAgeMs);
+            pausedDropBurstAgeMs = -1;
+        }
+        lastSeekGraceAtMs = now; // resume catch-up grace
+    }
+
+    private long msSinceSignificantDrop(long now) {
+        return lastDropBurstAtMs > 0
+                ? now - lastDropBurstAtMs
+                : Long.MAX_VALUE / 2;
+    }
+
+    /** Fire a claimed dropped ladder that throttle/pause
+     *  delayed, on resume/refire. Identity-guarded: a
+     *  zap/manual restart cleared pending with the
+     *  evidence, so a stale fire cannot ladder a fresh
+     *  item. Exactly the same 3-retry ladder. */
+    private void refirePendingDropLadder() {
+        if (!dropLadderPending || gaveUp || userPaused
+                || reconnectPending || !resumed) return;
+        dropLadderPending = false;
+        String why = "decoder cannot keep up (dropped "
+                + dropEvidenceTotal
+                + " frames; renderer hang)";
+        lastErrorHint = " " + why;
+        msg.setText(StartLogic.retryStatus(readyOnce));
+        ladder(why, KIND_RUNTIME);
+    }
+
     /** Seek/surface frame gap is not frozen picture:
      *  grace from now, position anchor re-seeds in tick.
      *  Every seek path funnels here (seekToMs, live-edge
@@ -2832,14 +3057,42 @@ public class PlayerActivity extends Activity {
      *  seek, surface recreate). */
     private void graceFrozenFrame() {
         lastFrameAtMs = System.currentTimeMillis();
+        lastSeekGraceAtMs = lastFrameAtMs;
         lastFrameStampSeen = 0;
         framePosAnchorMs = -1;
     }
 
-    private final AnalyticsListener analytics = new AnalyticsListener() {
+    /** Fresh analytics listener per attempt/item/player:
+     *  captured identity (attemptGen, idx, key, player)
+     *  makes a zap's queued callback inert instead of
+     *  laddering the fresh item for the old item's drops
+     *  or stamping its decoder names. Removing the old
+     *  listener stops future events; the identity check
+     *  stops already-queued ones. */
+    private void installAnalytics(ExoPlayer p) {
+        if (p == null) return;
+        if (analyticsListener != null
+                && analyticsPlayer != null) {
+            try {
+                analyticsPlayer.removeAnalyticsListener(
+                        analyticsListener);
+            } catch (Exception ignored) { }
+        }
+        final int gen = attemptGen, at = idx;
+        final String key = keys != null && idx >= 0
+                && idx < keys.size() ? keys.get(idx) : "";
+        final ExoPlayer owner = p;
+        AnalyticsListener listener = new AnalyticsListener() {
         @Override public void onVideoDecoderInitialized(EventTime t, String name,
                                                         long initMs, long totalMs) {
+            if (!StartLogic.dropCallbackCurrent(gen,
+                    attemptGen, at, idx, key,
+                    keys != null && idx >= 0
+                            && idx < keys.size()
+                            ? keys.get(idx) : "",
+                    owner == player)) return;
             videoDecoder = name;
+            decoderItemKey = key;
             // Which decoder actually initialised, in the
             // trace photo: software HEVC dropping frames
             // vs hardware is the whole diagnosis.
@@ -2849,19 +3102,28 @@ public class PlayerActivity extends Activity {
         }
         @Override public void onAudioDecoderInitialized(EventTime t, String name,
                                                         long initMs, long totalMs) {
+            if (!StartLogic.dropCallbackCurrent(gen,
+                    attemptGen, at, idx, key,
+                    keys != null && idx >= 0
+                            && idx < keys.size()
+                            ? keys.get(idx) : "",
+                    owner == player)) return;
             audioDecoder = name;
+            decoderItemKey = key;
             updateInfoLine();
         }
         @Override public void onDroppedVideoFrames(EventTime t,
                 int droppedFrames, long elapsedMs) {
-            // Smoothness evidence for Ahmed's diagnostic photo:
-            // dropped frames = pacing/decoder trouble, distinct
-            // from buffering. Throttled, counts only.
+            if (!StartLogic.dropCallbackCurrent(gen,
+                    attemptGen, at, idx, key,
+                    keys != null && idx >= 0
+                            && idx < keys.size()
+                            ? keys.get(idx) : "",
+                    owner == player)) return;
+            // Smoothness evidence for Ahmed's diagnostic
+            // photo: every drop counts in the Info total.
             droppedFramesTotal += droppedFrames;
             long now = System.currentTimeMillis();
-            // Throttled like the note below: on a struggling
-            // decoder this fires ~1x/s and flooded the 40
-            // event ring, evicting the rebuffer trace.
             if (droppedFrames >= 30
                     && now - lastDroppedNoteAt > 30000)
                 trace("dropped " + droppedFrames
@@ -2874,8 +3136,95 @@ public class PlayerActivity extends Activity {
                         + " adec=" + audioDecoder + " " + videoW
                         + "x" + videoH + " live=" + live);
             }
+            // Evidence only while genuinely playing a
+            // proven picture at <=1.00x with banked ahead,
+            // whole drop window after the last join/seek/
+            // pause/surface/speed grace point, genuine
+            // radio/logo exempt. Pre-ready/seek/pause/
+            // speed catch-up drops never accumulate toward
+            // the total/window rules, never block healthy,
+            // never poison SW learning.
+            long graceAt = Math.max(lastSeekGraceAtMs,
+                    Math.max(readyAt, renderedAtMs));
+            boolean eligible = player != null
+                    && StartLogic.dropEvidenceEligible(
+                            readyOnce, renderedFrame,
+                            surfaceReady,
+                            player.getPlayWhenReady(),
+                            userPaused, seekPending,
+                            reconnectPending, gaveUp, resumed,
+                            Learn.ENGINE_MEDIA3.equals(engine),
+                            quran, genuineAudioOnly,
+                            StartLogic.effectiveSpeed(speed,
+                                    runtimeSpeedReset),
+                            bufferedAheadMs(),
+                            graceAt > 0 ? now - graceAt
+                                    : Long.MAX_VALUE / 2,
+                            elapsedMs);
+            if (!eligible) return;
+            dropEvidenceTotal += droppedFrames;
+            dropWindow.add(now, droppedFrames);
+            if (droppedFrames >= 10)
+                lastDropBurstAtMs = now;
+            // Decoder cannot keep up (photos 2026-12-30):
+            // ready + rendered + seconds banked, yet 511 /
+            // 53 frames dropped and picture frozen/corrupt
+            // while position advances on the audio clock.
+            // Stall needs position frozen, frozen-picture
+            // needs no frame for 5s: neither fires while
+            // frames still trickle. Material ladder inside
+            // the same 3 retries: HW dropping -> SW flip;
+            // SW dropping -> back to HW + unlearn SW (the
+            // learned SW was the hang). Explicit Hardware/
+            // Software picks are never overridden: runtime
+            // audio/safe steps run instead. Rolling window
+            // catches the sustained drip / residual burst.
+            if (!dropLadderDone
+                    && StartLogic.decoderCannotKeepUp(
+                            droppedFrames, elapsedMs,
+                            dropEvidenceTotal,
+                            dropAttemptStartedAtMs > 0
+                                    ? now
+                                      - dropAttemptStartedAtMs
+                                    : -1,
+                            dropWindow.count(now, 30000),
+                            dropWindow.count(now, 60000))) {
+                dropLadderDone = true;
+                dropLadderPending = true;
+                String setting = store.setting(
+                        "video_decoder", "Auto");
+                if (videoSwFallback
+                        && StartLogic.videoSwFlipAllowed(setting))
+                    swDropSuspect = true;
+                else if (!videoSwFallback
+                        && StartLogic.videoSwFlipAllowed(setting))
+                    videoDecoderSuspect = true;
+                refirePendingDropLadder();
+            }
         }
-    };
+        };
+        analyticsListener = listener;
+        analyticsPlayer = p;
+        analyticsGen = gen;
+        analyticsIdx = at;
+        analyticsKey = key;
+        p.addAnalyticsListener(listener);
+    }
+
+    private void removeAnalytics() {
+        if (analyticsListener != null
+                && analyticsPlayer != null) {
+            try {
+                analyticsPlayer.removeAnalyticsListener(
+                        analyticsListener);
+            } catch (Exception ignored) { }
+        }
+        analyticsListener = null;
+        analyticsPlayer = null;
+        analyticsGen = -1;
+        analyticsIdx = -1;
+        analyticsKey = "";
+    }
 
     private static String causeText(PlaybackException e) {
         StringBuilder sb = new StringBuilder();
@@ -3099,7 +3448,7 @@ public class PlayerActivity extends Activity {
                 .build();
         probeInstalled = false;
         player.addListener(exoListener);
-        player.addAnalyticsListener(analytics);
+        installAnalytics(player);
         installFrameListener(player);
     }
 
@@ -3220,7 +3569,7 @@ public class PlayerActivity extends Activity {
                 .build();
         probeInstalled = true;
         player.addListener(exoListener);
-        player.addAnalyticsListener(analytics);
+        installAnalytics(player);
         installFrameListener(player);
     }
 
@@ -4145,6 +4494,11 @@ public class PlayerActivity extends Activity {
 
     private void ladder(String why, int kind) {
         if (gaveUp || reconnectPending) return;
+        if (userPaused && why != null && why.contains(
+                "decoder cannot keep up")) {
+            dropLadderPending = true; // resume refires
+            return;
+        }
         long now = System.currentTimeMillis();
         // Throttle keyed to this attempt: a zap/manual
         // restart (new attemptGen, reset in resetOpenState)
@@ -4158,8 +4512,18 @@ public class PlayerActivity extends Activity {
             // the attempt moved on by then.
             final int g = attemptGen, at = idx;
             ui.postDelayed(() -> {
-                if (!gaveUp && !userPaused && !reconnectPending
-                        && g == attemptGen && at == idx)
+                if (g != attemptGen || at != idx) return;
+                if (userPaused) {
+                    // Pause inside the throttle window must
+                    // not lose a claimed dropped ladder
+                    // (dropLadderDone already set): pending
+                    // stays, resume refires it.
+                    if (why != null && why.contains(
+                            "decoder cannot keep up"))
+                        dropLadderPending = true;
+                    return;
+                }
+                if (!gaveUp && !reconnectPending)
                     ladder(why, kind);
             }, StartLogic.LADDER_THROTTLE_MS + 50);
             return;
@@ -4173,6 +4537,16 @@ public class PlayerActivity extends Activity {
         ladderSnapContainer = containerBad;
         ladderSnapValid = true;
         String cleanWhy = why == null ? "" : why;
+        dropLadderPending = false; // this ladder is firing
+        if (!cleanWhy.contains("decoder cannot keep up")) {
+            // Stale suspect never flips later, but SW
+            // already proved it cannot keep up: unlearn
+            // it even though another failure claimed this
+            // retry, or the next open starts dropping.
+            if (swDropSuspect)
+                Learn.forgetVideoSw(store, keys.get(idx));
+            swDropSuspect = false;
+        }
         // Episode ends at the ladder decision: closing it
         // only in startEngineInner counted the retry
         // backoff wait as rebuffer time in the trace.
@@ -4219,6 +4593,53 @@ public class PlayerActivity extends Activity {
                             fmtIdx, formLive(), allowedFormats()));
         containerBad = false;
 
+        // SW-drop FIRST, before frozen-form/audio-rescue/
+        // tunneling: a stale audio suspect or tunneling
+        // step preempted it, kept the dropping SW decoder
+        // for the retry and lost the unlearn when the
+        // budget then exhausted (audit 2026-12-30). It
+        // bundles tunneling/passthrough off itself.
+        // Software video decoder cannot keep up on THIS
+        // file (dropped-frame burst, corrupt/frozen picture
+        // while audio advances): back to hardware, unlearn
+        // SW, and bundle the next material change (audio
+        // flip, else safe player) so a HW attempt that
+        // hung before the SW flip is not repeated identical
+        // (photo 2026-12-30: HW hang -> SW dropped 53 ->
+        // corrupt blocks). Counts in the 3, never
+        // auto-switch engine. Explicit Software pick never
+        // reaches here (suspect only set in Auto).
+        if (swDropSuspect && videoSwFallback && !quran
+                && Learn.ENGINE_MEDIA3.equals(engine)) {
+            // Unlearn even if this claim ends dead: the
+            // next open must not start on the dropping SW.
+            Learn.forgetVideoSw(store, keys.get(idx));
+            if (!claimRetry(cleanWhy)) return;
+            swDropSuspect = false;
+            videoSwFallback = false;
+            tunnelingOff = true;
+            passthroughOff = true;
+            if (!runtimeFlipDone) {
+                runtimeFlipDone = true;
+                // Bundled flip: audio never proved bad,
+                // so silent flip-back stays available.
+                silentFlipDone = false;
+                bundledAudioFlip = true;
+                swAudio = !swAudio;
+            } else if (!safePlayerDone) {
+                safePlayerDone = true;
+                safePlayer = true;
+                silentFlipDone = true;
+                bundledAudioFlip = false;
+                swAudio = false;
+                runtimeSpeedReset = speed != 1f;
+            }
+            if (!live && pendingSeekMs == 0)
+                pendingSeekMs = curPosMs();
+            msg.setText(StartLogic.retryStatus(readyOnce));
+            scheduleRetryStart(true, false); // material, no HTTP delay
+            return;
+        }
         // Frozen picture routing, before audio rescue (a
         // stale audio suspect must not spend this retry):
         // absurd ahead + form escape available = container
@@ -4301,6 +4722,9 @@ public class PlayerActivity extends Activity {
                         Learn.rememberTunnelingBroken(store);
                     msg.setText(StartLogic.retryStatus(readyOnce));
                 } else if (step == StartLogic.AUDIO_RESCUE_FLIP) {
+                    if (bundledAudioFlip)
+                        audioFlipBackDone = true;
+                    bundledAudioFlip = false;
                     silentFlipDone = true;
                     runtimeFlipDone = true;
                     swAudio = !swAudio;
@@ -4308,6 +4732,7 @@ public class PlayerActivity extends Activity {
                     msg.setText(StartLogic.retryStatus(readyOnce));
                 } else if (step
                         == StartLogic.AUDIO_RESCUE_SAFE) {
+                    bundledAudioFlip = false;
                     safePlayerDone = true;
                     safePlayer = true;
                     silentFlipDone = true;
@@ -4325,6 +4750,7 @@ public class PlayerActivity extends Activity {
                     // flip landed on FFmpeg and plain reset
                     // it). Never form/UA: same surround
                     // AudioTrack would be re-opened and die.
+                    bundledAudioFlip = false;
                     stereoDone = true;
                     forceStereo = true;
                     safePlayer = false;
@@ -4380,6 +4806,7 @@ public class PlayerActivity extends Activity {
             scheduleRetryStart(true, false); // material, no HTTP delay
             return;
         }
+        swDropSuspect = false;
         // Hardware video decoder failed/black/hung on THIS file:
         // rebuild same engine on the software video decoder
         // (counts in the 3 retries). EnableDecoderFallback alone
@@ -4435,6 +4862,7 @@ public class PlayerActivity extends Activity {
                 scheduleRetryStart(kind != KIND_SILENT, false);
             } else if (step == StartLogic.RUNTIME_FLIP_DECODER) {
                 if (!claimRetry(cleanWhy)) return;
+                bundledAudioFlip = false;
                 runtimeFlipDone = true;
                 silentFlipDone = true;
                 swAudio = !swAudio;
@@ -4442,6 +4870,7 @@ public class PlayerActivity extends Activity {
                 scheduleRetryStart(kind != KIND_SILENT, false);
             } else if (step == StartLogic.RUNTIME_SAFE_PLAYER) {
                 if (!claimRetry(cleanWhy)) return;
+                bundledAudioFlip = false;
                 safePlayerDone = true;
                 safePlayer = true;
                 swAudio = false;
@@ -4464,6 +4893,28 @@ public class PlayerActivity extends Activity {
             return;
         }
         if (kind == KIND_SILENT) {
+            // Bundled flip went silent: flip BACK to the
+            // original audio mode once. Audio never proved
+            // bad before the bundle, and marking the flip
+            // spent at bundle time stranded this mode
+            // silent with only reconnects left.
+            if (StartLogic.bundledFlipBackAllowed(
+                    bundledAudioFlip, audioFlipBackDone)
+                    && Learn.ENGINE_MEDIA3.equals(engine)) {
+                if (!claimRetry(cleanWhy)) return;
+                bundledAudioFlip = false;
+                audioFlipBackDone = true;
+                silentFlipDone = true;
+                runtimeFlipDone = true;
+                swAudio = !swAudio;
+                passthroughOff = true;
+                tunnelingOff = true;
+                if (!live && pendingSeekMs == 0)
+                    pendingSeekMs = curPosMs();
+                msg.setText(StartLogic.retryStatus(readyOnce));
+                scheduleRetryStart(true, false);
+                return;
+            }
             // Safe/plain player has no FFmpeg: unsupported
             // audio there must go to the stereo FFmpeg step,
             // not reconnect the same plain player until dead
@@ -4471,6 +4922,7 @@ public class PlayerActivity extends Activity {
             if (safePlayer && !stereoDone
                     && Learn.ENGINE_MEDIA3.equals(engine)) {
                 if (!claimRetry(cleanWhy)) return;
+                bundledAudioFlip = false;
                 stereoDone = true;
                 forceStereo = true;
                 safePlayer = false;
@@ -4486,6 +4938,7 @@ public class PlayerActivity extends Activity {
             }
             if (Learn.ENGINE_MEDIA3.equals(engine) && !silentFlipDone) {
                 if (!claimRetry(cleanWhy)) return;
+                bundledAudioFlip = false;
                 silentFlipDone = true;
                 runtimeFlipDone = true;
                 // AC3/EAC3/DTS: both renderer orders decode via
@@ -4539,7 +4992,7 @@ public class PlayerActivity extends Activity {
                 if (!claimRetry(cleanWhy)) return;
                 fmtIdx = builtinComboStartFmt;
                 uaRotations++;
-                uaIdx = (uaIdx + 1) % UAS.length;
+                uaIdx = StartLogic.nextUaIndex(uaIdx);
                 msg.setText(StartLogic.retryStatus(readyOnce));
                 scheduleRetryStart(true);
                 return;
@@ -4740,7 +5193,7 @@ public class PlayerActivity extends Activity {
         if (uaRotations >= 2) return false;
         if (!claimRetry(cleanWhy)) return true; // dead shown
         uaRotations++;
-        uaIdx = (uaIdx + 1) % UAS.length;
+        uaIdx = StartLogic.nextUaIndex(uaIdx);
         // Form state is KEPT: UA rotation used to reset it,
         // so a proven-malformed HLS form came back after the
         // UA retry and burned the last retry on the same
@@ -4817,6 +5270,15 @@ public class PlayerActivity extends Activity {
     }
 
     private void exhausted(String why) {
+        // SW proved it cannot keep up on this item:
+        // unlearn on every dead path, not only the
+        // SW-drop claim, or the next open starts on the
+        // dropping decoder forever.
+        if (swDropSuspect) {
+            Learn.forgetVideoSw(store, keys.get(idx));
+            swDropSuspect = false;
+        }
+        dropLadderPending = false;
         // Close the episode at death: left open, the Info
         // rebuffer total kept growing on the dead screen
         // and a manual Retry/switch counted the dead wait
@@ -5120,7 +5582,16 @@ public class PlayerActivity extends Activity {
                         && !absurdEvidence)
                     || lastFrameAtMs == 0
                     || now - lastFrameAtMs < 5000;
+            // Dropped 50+ this attempt: audio-clock advance
+            // is not healthy proof (decoder cannot keep up,
+            // photo 2026-12-30). Clean stretch re-earns it.
+            boolean droppedOk = StartLogic.droppedHealthyOk(
+                    dropEvidenceTotal,
+                    msSinceSignificantDrop(now),
+                    advancingMs,
+                    dropWindow.count(now, 10000));
             boolean healthyProof = !silentSuspect && frameRecent
+                    && droppedOk
                     && (StartLogic.pictureProven(
                     renderedFrame, quran)
                     || (readyOnce && !audioOnlySuspect
@@ -5139,8 +5610,18 @@ public class PlayerActivity extends Activity {
                 // time pinned SW forever even when the SW
                 // attempt also hung and another step won.
                 if (videoSwFallback && !quran
+                        && StartLogic.swLearnOk(
+                                dropEvidenceTotal,
+                                dropWindow.count(now, 30000),
+                                msSinceSignificantDrop(now))
                         && Learn.ENGINE_MEDIA3.equals(engine))
                     Learn.rememberVideoSw(store, keys.get(idx));
+                // Proven healthy after a clean stretch:
+                // evidence clears and the dropped ladder
+                // re-arms for a later incident in this
+                // watch (drip evasion was healthy resetting
+                // WHILE dropping; droppedOk blocks that).
+                clearDropEvidence();
                 reconnects = 0; // healthy: next incident gets 3 retries
                 attemptsThisItem = 1; // Attempts = this incident only
                 if (audioMime.length() > 0
@@ -5814,6 +6295,7 @@ public class PlayerActivity extends Activity {
         if (reconnectPending && !userPaused) {
             userPaused = true;
             pausedAtMs = System.currentTimeMillis();
+            captureDropClocksForPause();
             // Silent-retry backoff left the player running.
             try {
                 if (Learn.ENGINE_BUILTIN.equals(engine)) {
@@ -5830,6 +6312,7 @@ public class PlayerActivity extends Activity {
             if (isPlayingNow()) {
                 userPaused = true;
                 pausedAtMs = System.currentTimeMillis();
+                captureDropClocksForPause();
                 if (Learn.ENGINE_BUILTIN.equals(engine)) {
                     builtinHealthy = false; // paused: no hand-back
                     if (mp != null) mp.pause();
@@ -5838,6 +6321,7 @@ public class PlayerActivity extends Activity {
                 savePos();
             } else {
                 userPaused = false;
+                shiftDropClocksForPause();
                 claimAudioAfterPrepare(); // resume = audible again
                 // Resume after pause-during-backoff: player was
                 // cleared for the retry, play() does nothing.
@@ -5855,6 +6339,7 @@ public class PlayerActivity extends Activity {
                         ? System.currentTimeMillis() - pausedAtMs : 0;
                 pausedAtMs = 0;
                 if (jumpLiveEdge(pausedMs, false)) {
+                    refirePendingDropLadder();
                     showBar();
                     return;
                 }
@@ -5871,6 +6356,7 @@ public class PlayerActivity extends Activity {
                         mp.start(); builtinHealthy = true;
                     }
                 } else if (player != null) player.play();
+                refirePendingDropLadder();
             }
         } catch (Exception ignored) { }
         showBar();
@@ -5911,6 +6397,8 @@ public class PlayerActivity extends Activity {
                     dd.dismiss();
                     speed = StartLogic.SPEEDS[w];
                     runtimeSpeedReset = false;
+                    lastSeekGraceAtMs =
+                            System.currentTimeMillis();
                     if (speedBtn != null)
                         speedBtn.setText(speedLabel());
                     setSpeedNow();
@@ -5996,6 +6484,7 @@ public class PlayerActivity extends Activity {
         // Not cyclic: stops at 2.00x, no wrap to 0.50x.
         speed = StartLogic.nextSpeed(speed);
         runtimeSpeedReset = false;
+        lastSeekGraceAtMs = System.currentTimeMillis();
         if (speedBtn != null) speedBtn.setText(speedLabel());
         setSpeedNow();
         showBar();
@@ -8891,6 +9380,7 @@ public class PlayerActivity extends Activity {
         // parallel refresh during playback = buffering).
         Learn.setPlaybackActive(true);
         Posters.setPlaybackPaused(true);
+        if (!userPaused) shiftDropClocksForPause();
         readyAt = startAt = lastAdvanceAt = System.currentTimeMillis();
         lastPos = -1;
         if (externalReturn) {
@@ -8932,6 +9422,7 @@ public class PlayerActivity extends Activity {
                     } else if (player != null) player.play();
                 } catch (Exception ignored) { }
             }
+            refirePendingDropLadder();
         }
     }
 
@@ -8971,7 +9462,7 @@ public class PlayerActivity extends Activity {
                         player.getPlayerError() != null, gaveUp)) {
             try {
                 player.removeListener(exoListener);
-                player.removeAnalyticsListener(analytics);
+                removeAnalytics();
                 player.clearVideoSurfaceView(surface);
             } catch (Exception ignored) { }
             Learn.handOver(player, loadControl,
@@ -8994,6 +9485,20 @@ public class PlayerActivity extends Activity {
             Learn.setCarrySafe(safePlayer, safePlayerDone,
                     silentFlipDone || runtimeFlipDone);
             Learn.setCarryFrozenFormDone(frozenFormDone);
+            Learn.setCarryDropState(dropEvidenceTotal,
+                    droppedFramesTotal,
+                    lastDropBurstAtMs > 0
+                            ? StartLogic.clockAgeMs(
+                                    System.currentTimeMillis(),
+                                    lastDropBurstAtMs) : -1,
+                    dropLadderDone, dropLadderPending,
+                    swDropSuspect,
+                    StartLogic.clockAgeMs(
+                            System.currentTimeMillis(),
+                            dropAttemptStartedAtMs),
+                    dropWindow.snapshot(
+                            System.currentTimeMillis()),
+                    bundledAudioFlip, audioFlipBackDone);
             Learn.setCarryRestart(StartLogic.handBackRestart(
                     gaveUp, reconnectPending,
                     player.getPlayerError() != null,
@@ -9039,6 +9544,19 @@ public class PlayerActivity extends Activity {
                     readyMs, firstFrameMs,
                     zapTotalUnknown ? 0 : zapOpenAtNano);
             Learn.setCarryDrift(liveDriftNow(curPosMs()));
+            Learn.setCarryDropState(dropEvidenceTotal,
+                    droppedFramesTotal,
+                    lastDropBurstAtMs > 0
+                            ? StartLogic.clockAgeMs(
+                                    System.currentTimeMillis(),
+                                    lastDropBurstAtMs) : -1,
+                    dropLadderDone, false, swDropSuspect,
+                    StartLogic.clockAgeMs(
+                            System.currentTimeMillis(),
+                            dropAttemptStartedAtMs),
+                    dropWindow.snapshot(
+                            System.currentTimeMillis()),
+                    bundledAudioFlip, audioFlipBackDone);
             handedBack = true;
             mp = null;
         }
@@ -9052,6 +9570,8 @@ public class PlayerActivity extends Activity {
                 player = null;
             }
         }
+        if (!inPip() && !isFinishing())
+            captureDropClocksForPause();
         if (!inPip()) {
             // Stamp backgrounding so onResume knows the scene
             // went stale (keep the earlier user-pause stamp).

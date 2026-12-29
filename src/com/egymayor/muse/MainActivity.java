@@ -1098,6 +1098,10 @@ public class MainActivity extends Activity {
     private androidx.media3.exoplayer.ExoPlayer
             previewListenerPlayer; // player listener installed on
     private int previewListenerGen; // generation of that listener
+    private androidx.media3.exoplayer.analytics
+            .AnalyticsListener previewAnalyticsListener;
+    private androidx.media3.common.Player.Listener
+            previewStateListener;
     private AdaptiveLoadControl previewLoadControl;
     private Item previewItem;
     private String previewClickKey = ""; // item whose preview a click started
@@ -1138,6 +1142,24 @@ public class MainActivity extends Activity {
     private androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
             previewBandwidth;
     private boolean previewVideoSw; // this channel: software video decoder
+    private long previewDroppedTotal; // info total, this attempt
+    // Eligible evidence only (fullscreen twin): join/
+    // surface/seek/starved/radio drops never accumulate.
+    private long previewDropEvidence;
+    private final StartLogic.DropWindow previewDropWindow =
+            new StartLogic.DropWindow();
+    private long previewLastDropBurstAtMs; // significant 10+
+    private boolean previewDropLadderDone;
+    private boolean previewDropPending; // claimed, delayed
+    private boolean previewSwDropSuspect; // SW cannot keep up
+    private long previewDropGraceAtMs; // surface/join grace
+    private long previewReadyAtMs;
+    private boolean previewGenuineAudioOnly; // radio/logo
+    private boolean previewBundledAudioFlip;
+    private boolean previewAudioFlipBackDone;
+    private boolean previewDropSeeded; // carry survives restart
+    private String previewListenerKey = "";
+    private int previewListenerPlayGen = -1;
     private boolean previewBuiltVideoSw; // mode baked into previewPlayer
     private boolean previewDecoderSuspect; // HW decoder failed/black
     private boolean previewAudioSuspect; // audio decoder rejected stream
@@ -1210,6 +1232,11 @@ public class MainActivity extends Activity {
         boolean passthroughOff, forceStereo, formBad;
         boolean safePlayer, safeDone;
         boolean frozenFormDone;
+        boolean bundledAudioFlip, audioFlipBackDone;
+        long dropEvidence, dropInfoTotal;
+        long dropBurstAgeMs = -1, dropAttemptAgeMs;
+        boolean dropLadderDone, swDropSuspect;
+        long[] dropWindow;
         String engineOverride = "";
         long retryDeadlineMs;
     }
@@ -1235,6 +1262,15 @@ public class MainActivity extends Activity {
     private boolean retainedPreviewSafePlayer;
     private boolean retainedPreviewSafeDone;
     private boolean retainedPreviewFrozenFormDone;
+    private boolean retainedPreviewBundledAudioFlip;
+    private boolean retainedPreviewAudioFlipBackDone;
+    private long retainedPreviewDropEvidence;
+    private long retainedPreviewDropInfoTotal;
+    private long retainedPreviewDropBurstAgeMs = -1;
+    private long retainedPreviewDropAttemptAgeMs;
+    private boolean retainedPreviewDropLadderDone;
+    private boolean retainedPreviewSwDropSuspect;
+    private long[] retainedPreviewDropWindow;
     private String retainedPreviewEngineOverride = "";
     private long retainedPreviewRetryRemainingMs;
     private boolean previewRestoreRetained;
@@ -1333,14 +1369,27 @@ public class MainActivity extends Activity {
                         || now - previewLastAdvanceAt > 4000)
                     previewHealthySince = now;
                 else if (now - previewHealthySince >= 10_000
+                        && StartLogic.droppedHealthyOk(
+                                previewDropEvidence,
+                                previewMsSinceSignificantDrop(now),
+                                now - previewHealthySince,
+                                previewDropWindow.count(
+                                        now, 10000))
                         && ((previewRendered
                                 && previewFrameProof(now, pos))
                             || previewAudioOnlyPlaying())) {
                     // SW video learned only after healthy
                     // advancing, not at claim time.
-                    if (previewVideoSw && previewItem != null)
+                    if (previewVideoSw && previewItem != null
+                            && StartLogic.swLearnOk(
+                                    previewDropEvidence,
+                                    previewDropWindow.count(
+                                            now, 30000),
+                                    previewMsSinceSignificantDrop(
+                                            now)))
                         Learn.rememberVideoSw(store,
                                 previewItem.key());
+                    clearPreviewDropEvidence();
                     previewRetries = 0;
                     previewUaRotations = 0;
                     previewComboStartFmt = previewComboAltFmt = -1;
@@ -1972,6 +2021,21 @@ public class MainActivity extends Activity {
         r.safePlayer = previewSafePlayer;
         r.safeDone = previewSafeDone;
         r.frozenFormDone = previewFrozenFormDone;
+        r.bundledAudioFlip = previewBundledAudioFlip;
+        r.audioFlipBackDone = previewAudioFlipBackDone;
+        r.dropEvidence = previewDropEvidence;
+        r.dropInfoTotal = previewDroppedTotal;
+        r.dropBurstAgeMs = previewLastDropBurstAtMs > 0
+                ? StartLogic.clockAgeMs(
+                        System.currentTimeMillis(),
+                        previewLastDropBurstAtMs) : -1;
+        r.dropAttemptAgeMs = StartLogic.clockAgeMs(
+                System.currentTimeMillis(),
+                previewAttemptStartedAtMs);
+        r.dropLadderDone = previewDropLadderDone;
+        r.swDropSuspect = previewSwDropSuspect;
+        r.dropWindow = previewDropWindow.snapshot(
+                System.currentTimeMillis());
         r.engineOverride =
                 previewKey.equals(previewEngineOverrideKey)
                         ? previewEngineOverride : "";
@@ -2012,6 +2076,19 @@ public class MainActivity extends Activity {
         retainedPreviewSafePlayer = r.safePlayer;
         retainedPreviewSafeDone = r.safeDone;
         retainedPreviewFrozenFormDone = r.frozenFormDone;
+        retainedPreviewBundledAudioFlip =
+                r.bundledAudioFlip;
+        retainedPreviewAudioFlipBackDone =
+                r.audioFlipBackDone;
+        retainedPreviewDropEvidence = r.dropEvidence;
+        retainedPreviewDropInfoTotal = r.dropInfoTotal;
+        retainedPreviewDropBurstAgeMs = r.dropBurstAgeMs;
+        retainedPreviewDropAttemptAgeMs =
+                r.dropAttemptAgeMs;
+        retainedPreviewDropLadderDone = r.dropLadderDone;
+        retainedPreviewSwDropSuspect = r.swDropSuspect;
+        retainedPreviewDropWindow = r.dropWindow == null
+                ? null : r.dropWindow.clone();
         retainedPreviewEngineOverride = r.engineOverride;
         retainedPreviewRetryRemainingMs = r.retryDeadlineMs > 0
                 ? Math.max(0, r.retryDeadlineMs
@@ -2066,6 +2143,16 @@ public class MainActivity extends Activity {
         previewSafeDone = retainedPreviewSafeDone;
         previewFrozenFormDone =
                 retainedPreviewFrozenFormDone;
+        seedPreviewDropState(
+                retainedPreviewDropEvidence,
+                retainedPreviewDropInfoTotal,
+                retainedPreviewDropBurstAgeMs,
+                retainedPreviewDropLadderDone, false,
+                retainedPreviewSwDropSuspect,
+                retainedPreviewDropAttemptAgeMs,
+                retainedPreviewDropWindow,
+                retainedPreviewBundledAudioFlip,
+                retainedPreviewAudioFlipBackDone);
         if (!retainedPreviewEngineOverride.isEmpty()) {
             previewEngineOverrideKey = retainedPreviewKey;
             previewEngineOverride =
@@ -2193,6 +2280,61 @@ public class MainActivity extends Activity {
         ui.postDelayed(previewStart, restoreDelayMs); // warm focused channel fast, still anti zap-storm
     }
 
+    private void clearPreviewDropEvidence() {
+        previewDropEvidence = 0;
+        previewDropWindow.clear();
+        previewLastDropBurstAtMs = 0;
+        previewDropLadderDone = false;
+        previewDropPending = false;
+        previewSwDropSuspect = false;
+    }
+
+    private long previewMsSinceSignificantDrop(long now) {
+        return previewLastDropBurstAtMs > 0
+                ? now - previewLastDropBurstAtMs
+                : Long.MAX_VALUE / 2;
+    }
+
+    /** Seed carried evidence at preview's clock (twin of
+     *  fullscreen seedDropState): totals/burst age/ladder/
+     *  window/attempt age preserved, surface grace now. */
+    private void seedPreviewDropState(long evidence,
+            long infoTotal, long burstAgeMs,
+            boolean ladderDone, boolean pending,
+            boolean swSuspect, long attemptAgeMs,
+            long[] window, boolean bundledFlip,
+            boolean flipBackDone) {
+        long now = System.currentTimeMillis();
+        previewDropEvidence = Math.max(0, evidence);
+        previewDroppedTotal = Math.max(0, infoTotal);
+        previewLastDropBurstAtMs = burstAgeMs < 0 ? 0
+                : StartLogic.reseededClockMs(now, burstAgeMs);
+        previewDropLadderDone = ladderDone;
+        previewDropPending = pending;
+        previewSwDropSuspect = swSuspect;
+        previewAttemptStartedAtMs =
+                StartLogic.reseededClockMs(now, attemptAgeMs);
+        previewDropWindow.restore(now, window);
+        previewBundledAudioFlip = bundledFlip;
+        previewAudioFlipBackDone = flipBackDone;
+        previewDropGraceAtMs = now;
+        previewDropSeeded = true;
+    }
+
+    /** Fire a claimed preview dropped ladder delayed by
+     *  carry/surface, identity-guarded by key. */
+    private void refirePreviewDropLadder(String key) {
+        if (!previewDropPending || previewRetryPending
+                || previewItem == null
+                || !key.equals(previewKey)
+                || !key.equals(previewItem.key())) return;
+        previewDropPending = false;
+        previewLastError = "preview decoder cannot "
+                + "keep up (dropped " + previewDropEvidence
+                + " frames; renderer hang)";
+        previewFailed();
+    }
+
     /** Cache the audio-only suspect for a preview item:
      *  category label from the label map (item.cat is
      *  an id). No selection-label fallback: a Favourites radio
@@ -2209,6 +2351,10 @@ public class MainActivity extends Activity {
         previewAudioOnlySuspect = it != null
                 && StartLogic.builtInAudioOnlyNoPicture(true,
                         false, true, it.kind, it.name, cat,
+                        StartLogic.addressExt(raw));
+        previewGenuineAudioOnly = it != null
+                && StartLogic.genuineAudioOnly(false,
+                        it.kind, it.name, cat,
                         StartLogic.addressExt(raw));
     }
 
@@ -2309,6 +2455,11 @@ public class MainActivity extends Activity {
             previewUaRotations = 0;
             previewComboStartFmt = previewComboAltFmt = -1;
             previewHealthySince = 0;
+            previewDroppedTotal = 0;
+            clearPreviewDropEvidence();
+            previewBundledAudioFlip = false;
+            previewAudioFlipBackDone = false;
+            previewDropSeeded = false;
             previewAttempt = 0;
             previewHttpCode = 0;
             previewEngine = "";
@@ -2419,10 +2570,18 @@ public class MainActivity extends Activity {
             androidx.media3.exoplayer.ExoPlayer pl) {
         if (pl == null) return;
         final int gen = previewPlayerGen;
+        final int playGen = previewPlayGen;
+        final String key = previewKey;
+        final androidx.media3.exoplayer.ExoPlayer owner = pl;
         try {
             pl.setVideoFrameMetadataListener(
                     (ptsUs, releaseNs, format, mediaFormat) -> {
-                        if (gen != previewPlayerGen) return;
+                        if (!StartLogic.dropCallbackCurrent(
+                                gen, previewPlayerGen,
+                                playGen, previewPlayGen,
+                                key, previewKey,
+                                owner == previewPlayer))
+                            return;
                         long now = System.currentTimeMillis();
                         if (now - previewLastFrameAtMs >= 200)
                             previewLastFrameAtMs = now;
@@ -2439,8 +2598,13 @@ public class MainActivity extends Activity {
     private void ensurePreviewListener(
             androidx.media3.exoplayer.ExoPlayer pl) {
         if (pl == null) return;
+        // Identity moved (zap/retry/hand-back): fresh
+        // listener, old removed + gen-inert. Same identity
+        // keeps the one listener (no accumulation).
         if (previewListenerPlayer != pl
-                || previewListenerGen != previewPlayerGen)
+                || previewListenerGen != previewPlayerGen
+                || !previewKey.equals(previewListenerKey)
+                || previewListenerPlayGen != previewPlayGen)
             addPreviewListener(pl);
         else installPreviewFrameListener(pl);
     }
@@ -2449,31 +2613,134 @@ public class MainActivity extends Activity {
      *  generation (handed to fullscreen) stays inert forever. */
     private void addPreviewListener(
             androidx.media3.exoplayer.ExoPlayer pl) {
+        if (previewListenerPlayer != null) {
+            try {
+                if (previewAnalyticsListener != null)
+                    previewListenerPlayer
+                            .removeAnalyticsListener(
+                                    previewAnalyticsListener);
+                if (previewStateListener != null)
+                    previewListenerPlayer.removeListener(
+                            previewStateListener);
+            } catch (Exception ignored) { }
+        }
         final int gen = ++previewPlayerGen;
+        final int playGen = previewPlayGen;
+        final String key = previewKey;
+        final androidx.media3.exoplayer.ExoPlayer owner = pl;
         previewListenerPlayer = pl;
         previewListenerGen = gen;
+        previewListenerKey = key;
+        previewListenerPlayGen = playGen;
         installPreviewFrameListener(pl);
-        pl.addAnalyticsListener(
+        previewAnalyticsListener =
                 new androidx.media3.exoplayer.analytics
                         .AnalyticsListener() {
             @Override public void onVideoDecoderInitialized(
                     EventTime t, String name, long a, long b) {
-                if (gen == previewPlayerGen) {
+                if (StartLogic.dropCallbackCurrent(gen,
+                        previewPlayerGen, playGen,
+                        previewPlayGen, key, previewKey,
+                        owner == previewPlayer)) {
                     previewVideoDecoder = name;
-                    previewDecoderKey = previewKey;
+                    previewDecoderKey = key;
                 }
             }
             @Override public void onAudioDecoderInitialized(
                     EventTime t, String name, long a, long b) {
-                if (gen == previewPlayerGen) {
+                if (StartLogic.dropCallbackCurrent(gen,
+                        previewPlayerGen, playGen,
+                        previewPlayGen, key, previewKey,
+                        owner == previewPlayer)) {
                     previewAudioDecoder = name;
-                    previewDecoderKey = previewKey;
+                    previewDecoderKey = key;
                 }
             }
-        });
-        pl.addListener(new androidx.media3.common.Player.Listener() {
+            @Override public void onDroppedVideoFrames(
+                    EventTime t, int droppedFrames,
+                    long elapsedMs) {
+                if (!StartLogic.dropCallbackCurrent(gen,
+                        previewPlayerGen, playGen,
+                        previewPlayGen, key, previewKey,
+                        owner == previewPlayer)
+                        || previewRetryPending) return;
+                previewDroppedTotal += droppedFrames;
+                long now = System.currentTimeMillis();
+                long aheadMs = -1;
+                float speedNow = 1f;
+                try {
+                    if (previewPlayer != null) {
+                        aheadMs = Math.max(0,
+                            previewPlayer.getBufferedPosition()
+                            - previewPlayer.getCurrentPosition());
+                        speedNow = previewPlayer
+                                .getPlaybackParameters().speed;
+                    }
+                } catch (Exception ignored) { }
+                long graceAt = Math.max(previewDropGraceAtMs,
+                        Math.max(previewReadyAtMs,
+                                previewRenderedAtMs));
+                boolean eligible = previewPlayer != null
+                        && StartLogic.dropEvidenceEligible(
+                                previewReadyOnce,
+                                previewRendered,
+                                previewSurfaceValidNow(),
+                                previewPlayer.getPlayWhenReady(),
+                                false, false,
+                                previewRetryPending, false,
+                                screen == SCR_HOME && tab == 0,
+                                Learn.ENGINE_MEDIA3.equals(
+                                        previewEngine),
+                                false,
+                                previewGenuineAudioOnly,
+                                speedNow, aheadMs,
+                                graceAt > 0 ? now - graceAt
+                                        : Long.MAX_VALUE / 2,
+                                elapsedMs);
+                if (!eligible) return;
+                previewDropEvidence += droppedFrames;
+                previewDropWindow.add(now, droppedFrames);
+                if (droppedFrames >= 10)
+                    previewLastDropBurstAtMs = now;
+                // Decoder cannot keep up, preview twin of
+                // fullscreen: HW -> SW suspect; SW -> flip
+                // back + unlearn in previewFailed. Explicit
+                // picks untouched, rolling window catches
+                // the sustained drip / residual burst.
+                if (previewDropLadderDone
+                        || !StartLogic.decoderCannotKeepUp(
+                                droppedFrames, elapsedMs,
+                                previewDropEvidence,
+                                previewAttemptStartedAtMs > 0
+                                        ? now
+                                          - previewAttemptStartedAtMs
+                                        : -1,
+                                previewDropWindow.count(
+                                        now, 30000),
+                                previewDropWindow.count(
+                                        now, 60000)))
+                    return;
+                previewDropLadderDone = true;
+                previewDropPending = true;
+                String setting = store.setting(
+                        "video_decoder", "Auto");
+                if (previewVideoSw
+                        && StartLogic.videoSwFlipAllowed(setting))
+                    previewSwDropSuspect = true;
+                else if (!previewVideoSw
+                        && StartLogic.videoSwFlipAllowed(setting))
+                    previewDecoderSuspect = true;
+                refirePreviewDropLadder(key);
+            }
+        };
+        pl.addAnalyticsListener(previewAnalyticsListener);
+        previewStateListener =
+                new androidx.media3.common.Player.Listener() {
             @Override public void onRenderedFirstFrame() {
-                if (gen == previewPlayerGen
+                if (StartLogic.dropCallbackCurrent(gen,
+                        previewPlayerGen, playGen,
+                        previewPlayGen, key, previewKey,
+                        owner == previewPlayer)
                         && !previewRetryPending) {
                     previewRendered = true;
                     if (previewRenderedAtMs == 0)
@@ -2506,7 +2773,10 @@ public class MainActivity extends Activity {
             }
             @Override public void onVideoSizeChanged(
                     androidx.media3.common.VideoSize vs) {
-                if (gen != previewPlayerGen
+                if (!StartLogic.dropCallbackCurrent(gen,
+                        previewPlayerGen, playGen,
+                        previewPlayGen, key, previewKey,
+                        owner == previewPlayer)
                         || previewRetryPending) return;
                 previewVideoW = vs.width; previewVideoH = vs.height;
                 rememberPreviewQuality(vs.width, vs.height);
@@ -2526,7 +2796,10 @@ public class MainActivity extends Activity {
             }
             @Override public void onTracksChanged(
                     androidx.media3.common.Tracks tracks) {
-                if (gen != previewPlayerGen
+                if (!StartLogic.dropCallbackCurrent(gen,
+                        previewPlayerGen, playGen,
+                        previewPlayGen, key, previewKey,
+                        owner == previewPlayer)
                         || previewRetryPending) return;
                 for (androidx.media3.common.Tracks.Group g
                         : tracks.getGroups()) {
@@ -2543,12 +2816,18 @@ public class MainActivity extends Activity {
             }
             @Override public void onAudioSessionIdChanged(
                     int sessionId) {
-                if (gen == previewPlayerGen)
+                if (StartLogic.dropCallbackCurrent(gen,
+                        previewPlayerGen, playGen,
+                        previewPlayGen, key, previewKey,
+                        owner == previewPlayer))
                     Normalize.apply(sessionId,
                             store.settingBool("normalize", false));
             }
             @Override public void onPlaybackStateChanged(int state) {
-                if (gen != previewPlayerGen
+                if (!StartLogic.dropCallbackCurrent(gen,
+                        previewPlayerGen, playGen,
+                        previewPlayGen, key, previewKey,
+                        owner == previewPlayer)
                         || previewRetryPending) return;
                 if (state == androidx.media3.common.Player.STATE_ENDED) {
                     // Clean stream end: no error fires, stall
@@ -2565,6 +2844,9 @@ public class MainActivity extends Activity {
                         == androidx.media3.common.Player.STATE_READY;
                 if (previewReady) {
                     previewReadyOnce = true;
+                    if (previewReadyAtMs == 0)
+                        previewReadyAtMs =
+                                System.currentTimeMillis();
                     if (previewRendered) {
                         ui.removeCallbacks(previewTimeout);
                         previewTimeoutDeadlineMs = 0;
@@ -2616,7 +2898,11 @@ public class MainActivity extends Activity {
             }
             @Override public void onPlayerError(
                     androidx.media3.common.PlaybackException e) {
-                if (gen != previewPlayerGen || previewPlayer == null
+                if (!StartLogic.dropCallbackCurrent(gen,
+                        previewPlayerGen, playGen,
+                        previewPlayGen, key, previewKey,
+                        owner == previewPlayer)
+                        || previewPlayer == null
                         || previewRetryPending)
                     return;
                 previewHttpCode = Ui.httpCodeOf(e);
@@ -2651,7 +2937,8 @@ public class MainActivity extends Activity {
                 ui.removeCallbacks(previewTimeout);
                 previewFailed();
             }
-        });
+        };
+        pl.addListener(previewStateListener);
     }
 
     /** Single player, return half (Ahmed): adopt the player
@@ -2706,6 +2993,8 @@ public class MainActivity extends Activity {
                 Learn.learnedVideoSw(store, key));
         previewBuiltVideoSw = previewVideoSw;
         previewAudioFlip = false;
+        previewBundledAudioFlip = false;
+        previewAudioFlipBackDone = false;
         previewSwAudio = StartLogic.swAudioFor(false,
                 store.setting("decoder",
                         StartLogic.DECODER_AUTO));
@@ -2777,6 +3066,18 @@ public class MainActivity extends Activity {
             long carriedDrift = Learn.carryDrift();
             boolean carriedFrozenForm =
                     Learn.carryFrozenFormDone();
+            long[] carriedDrop = {
+                    Learn.carryDropEvidence(),
+                    Learn.carryDropInfoTotal(),
+                    Learn.carryDropBurstAgeMs(),
+                    Learn.carryDropAttemptAgeMs() };
+            boolean[] carriedDropFlags = {
+                    Learn.carryDropLadderDone(),
+                    Learn.carrySwDropSuspect(),
+                    Learn.carryBundledAudioFlip(),
+                    Learn.carryAudioFlipBackDone() };
+            long[] carriedDropWindow =
+                    Learn.carryDropWindow();
             android.media.MediaPlayer backMp = Learn.adoptMp(it.key());
             if (backMp == null) return false;
             stopPreview(true); // any stale preview player goes first
@@ -2830,6 +3131,13 @@ public class MainActivity extends Activity {
                             (carriedFmtMask & (1 << k)) != 0;
                 previewComboStartFmt = carriedComboStart;
                 previewComboAltFmt = carriedComboAlt;
+                seedPreviewDropState(carriedDrop[0],
+                        carriedDrop[1], carriedDrop[2],
+                        carriedDropFlags[0], false,
+                        carriedDropFlags[1], carriedDrop[3],
+                        carriedDropWindow,
+                        carriedDropFlags[2],
+                        carriedDropFlags[3]);
                 previewKey = key;
                 restartCarriedPreview(it);
                 return true;
@@ -2901,6 +3209,15 @@ public class MainActivity extends Activity {
                     it.acctId);
             previewLastPosMs = -1;
             previewHealthySince = 0;
+            seedPreviewDropState(carriedDrop[0],
+                    carriedDrop[1], carriedDrop[2],
+                    carriedDropFlags[0], false,
+                    carriedDropFlags[1], carriedDrop[3],
+                    carriedDropWindow, carriedDropFlags[2],
+                    carriedDropFlags[3]);
+            previewDropSeeded = false; // adopted, no restart
+            previewReadyAtMs = previewReadyOnce
+                    ? System.currentTimeMillis() : 0;
             previewLastAdvanceAt = System.currentTimeMillis();
             Posters.setPlaybackPaused(true);
             Learn.setPreviewActive(true);
@@ -2976,6 +3293,18 @@ public class MainActivity extends Activity {
         boolean backFlipDone = Learn.carryAudioFlipDone();
         boolean backFrozenForm =
                 Learn.carryFrozenFormDone();
+        long[] backDrop = {
+                Learn.carryDropEvidence(),
+                Learn.carryDropInfoTotal(),
+                Learn.carryDropBurstAgeMs(),
+                Learn.carryDropAttemptAgeMs() };
+        boolean[] backDropFlags = {
+                Learn.carryDropLadderDone(),
+                Learn.carryDropPending(),
+                Learn.carrySwDropSuspect(),
+                Learn.carryBundledAudioFlip(),
+                Learn.carryAudioFlipBackDone() };
+        long[] backDropWindow = Learn.carryDropWindow();
         androidx.media3.exoplayer.ExoPlayer back = Learn.adopt(key);
         if (back == null) return false;
         stopPreview(true); // any stale preview player goes first
@@ -3048,6 +3377,11 @@ public class MainActivity extends Activity {
                 updatePreviewChip();
                 return true;
             }
+            seedPreviewDropState(backDrop[0], backDrop[1],
+                    backDrop[2], backDropFlags[0], false,
+                    backDropFlags[2], backDrop[3],
+                    backDropWindow, backDropFlags[3],
+                    backDropFlags[4]);
             previewKey = key;
             restartCarriedPreview(it);
             return true;
@@ -3147,8 +3481,14 @@ public class MainActivity extends Activity {
         previewCarriedRendered = backRendered;
         previewRenderedAtMs = backRendered
                 ? System.currentTimeMillis() : 0;
-        previewAttemptStartedAtMs =
-                System.currentTimeMillis();
+        seedPreviewDropState(backDrop[0], backDrop[1],
+                backDrop[2], backDropFlags[0],
+                backDropFlags[1], backDropFlags[2],
+                backDrop[3], backDropWindow,
+                backDropFlags[3], backDropFlags[4]);
+        previewDropSeeded = false; // adopted, no restart
+        previewReadyAtMs = previewReadyOnce
+                ? System.currentTimeMillis() : 0;
         previewInRebuffer = back.getPlaybackState()
                 == androidx.media3.common.Player.STATE_BUFFERING
                 && previewReadyOnce;
@@ -3178,6 +3518,12 @@ public class MainActivity extends Activity {
         ui.removeCallbacks(previewStallCheck);
         updatePreviewChip();
             ui.postDelayed(previewStallCheck, 2000);
+        if (previewDropPending) {
+            final String pendingKey = key;
+            ui.postDelayed(() ->
+                    refirePreviewDropLadder(pendingKey),
+                    500);
+        }
         return true;
     }
 
@@ -3693,6 +4039,23 @@ public class MainActivity extends Activity {
         previewDecoderSuspect = false;
         previewAudioSuspect = false;
         previewAudioTrackSuspect = false;
+        boolean dropSeeded = previewDropSeeded;
+        if (previewDropSeeded) {
+            // Carried/retained restart: evidence, window,
+            // ladder-spent and attempt age survive; the
+            // suspect was consumed by the claimed step.
+            previewDropSeeded = false;
+            previewSwDropSuspect = false;
+            previewDropPending = false;
+            previewDropGraceAtMs =
+                    System.currentTimeMillis();
+        } else {
+            previewDroppedTotal = 0;
+            clearPreviewDropEvidence();
+            previewBundledAudioFlip = false;
+            previewAudioFlipBackDone = false;
+        }
+        previewReadyAtMs = 0;
         previewManifestMalformed = false;
         previewContainerBad = false;
         previewHttpCode = 0;
@@ -3738,8 +4101,12 @@ public class MainActivity extends Activity {
             previewFrameStampSeen = 0;
             previewFramePosAnchorMs = -1;
             previewCarriedRendered = false;
-            previewAttemptStartedAtMs =
-                    System.currentTimeMillis();
+            if (!dropSeeded) {
+                previewAttemptStartedAtMs =
+                        System.currentTimeMillis();
+                previewDropGraceAtMs =
+                        previewAttemptStartedAtMs;
+            }
             previewGreenChecks = 0;
             previewReady = false;
             previewReadyOnce = false;
@@ -4170,6 +4537,15 @@ public class MainActivity extends Activity {
         ui.removeCallbacks(previewTimeout);
         if (previewItem == null
                 || !previewItem.key().equals(previewKey)) return;
+        previewDropPending = false; // this ladder is firing
+        if (previewSwDropSuspect
+                && !previewLastError.contains(
+                        "decoder cannot keep up")) {
+            // Stale suspect: unlearn the dropping SW even
+            // though another failure claimed this retry.
+            Learn.forgetVideoSw(store, previewItem.key());
+            previewSwDropSuspect = false;
+        }
         if (StartLogic.freshBuiltInOnRetry(
                 Learn.ENGINE_BUILTIN.equals(previewEngine), true))
             previewMpFreshNext = true;
@@ -4215,6 +4591,10 @@ public class MainActivity extends Activity {
         String allowed = allowedFormats(previewItem.acctId);
         String raw = url0(previewItem);
         if (previewRetries >= StartLogic.MAX_RECONNECTS) {
+            // SW dropping at dead: unlearn, next open HW.
+            if (previewSwDropSuspect)
+                Learn.forgetVideoSw(store, previewItem.key());
+            previewSwDropSuspect = false;
             Learn.setPreviewActive(false); // dead: stream idle
             Posters.setPlaybackPaused(false);
             shrinkStreamStartYield();
@@ -4361,8 +4741,8 @@ public class MainActivity extends Activity {
                 previewFmt = previewComboStartFmt;
                 previewUaRotations++;
                 if (previewUaIdx < 0) previewUaIdx = 0;
-                previewUaIdx = (previewUaIdx + 1)
-                        % StartLogic.UAS.length;
+                previewUaIdx = StartLogic.nextUaIndex(
+                        previewUaIdx);
                 comboHandled = true;
             } else if (combo
                     == StartLogic.COMBO_ALT_SAME_UA) {
@@ -4378,6 +4758,15 @@ public class MainActivity extends Activity {
         // AudioTrack init/write): first retry without it,
         // before software video / audio flip. AudioTrack
         // failure is not a form problem.
+        // SW-drop FIRST (fullscreen twin): a stale audio
+        // suspect / tunneling / decoder step preempted it
+        // and kept the dropping SW decoder for the retry.
+        boolean swDropFallback = !frozenForm
+                && previewSwDropSuspect && previewVideoSw
+                && StartLogic.videoSwFlipAllowed(
+                        store.setting("video_decoder", "Auto"))
+                && Learn.ENGINE_MEDIA3.equals(previewEngine);
+        if (swDropFallback) previewAudioSuspect = false;
         boolean previewTunneling = Learn.tunnelingSetting(store)
                 && !previewTunnelingOff
                 && !previewSwAudio && !previewVideoSw;
@@ -4385,6 +4774,7 @@ public class MainActivity extends Activity {
                 || (store.settingBool("passthrough", false)
                         && !previewPassthroughOff);
         boolean tunnelingFallback = !frozenForm
+                && !swDropFallback
                 && (previewDecoderSuspect
                 || previewAudioSuspect)
                 && sinkSuspect
@@ -4416,6 +4806,7 @@ public class MainActivity extends Activity {
         }
         boolean decoderFallback = !frozenForm
                 && previewDecoderSuspect
+                && !swDropFallback
                 && !tunnelingFallback
                 && !previewVideoSw
                 && StartLogic.videoSwFlipAllowed(
@@ -4434,29 +4825,65 @@ public class MainActivity extends Activity {
             previewVideoSw = true;
             // Learned only after healthy advancing.
         }
+        // Software decoder cannot keep up (dropped burst):
+        // back to hardware + unlearn SW, bundle audio flip
+        // (else safe) so a HW attempt that hung before the
+        // SW flip is not repeated identical. Hang label
+        // already suppresses form/UA; safe step below must
+        // not preempt this flip and keep the dropping SW.
+        previewSwDropSuspect = false;
+        if (swDropFallback) {
+            previewVideoSw = false;
+            Learn.forgetVideoSw(store, previewItem.key());
+            previewTunnelingOff = true;
+            previewPassthroughOff = true;
+            if (!previewAudioFlip) {
+                // Bundled flip: silent flip-back stays
+                // available (audio never proved bad).
+                previewAudioFlip = true;
+                previewBundledAudioFlip = true;
+            } else if (!previewSafeDone) {
+                previewSafePlayer = true;
+                previewSafeDone = true;
+                previewBundledAudioFlip = false;
+            }
+        }
         // Audio decoder rejected this channel: flip platform
         // <-> FFmpeg once (counts in the 3), same engine,
         // carried into fullscreen via previewSwAudio. Form
         // flip waits, like the video-decoder fallback.
+        boolean audioFlipBack = previewAudioFlip
+                && StartLogic.bundledFlipBackAllowed(
+                        previewBundledAudioFlip,
+                        previewAudioFlipBackDone);
         boolean audioFallback = !frozenForm
                 && previewAudioSuspect
-                && !previewAudioFlip && !decoderFallback
-                && !tunnelingFallback
+                && (!previewAudioFlip || audioFlipBack)
+                && !decoderFallback
+                && !swDropFallback && !tunnelingFallback
                 && Learn.ENGINE_MEDIA3.equals(previewEngine);
         previewAudioSuspect = false;
         previewAudioTrackSuspect = false;
-        if (audioFallback) previewAudioFlip = true;
+        if (audioFallback && audioFlipBack) {
+            previewAudioFlip = false;
+            previewBundledAudioFlip = false;
+            previewAudioFlipBackDone = true;
+            previewPassthroughOff = true;
+            previewTunnelingOff = true;
+        } else if (audioFallback)
+            previewAudioFlip = true;
         // Hang final material step: plain safe player.
         // After safe, remaining retry reconnects the same
         // material (form/UA suppressed below), exactly 3.
         boolean safeFallback = StartLogic.previewHangSafeStep(
                 hang, Learn.ENGINE_MEDIA3.equals(previewEngine),
-                tunnelingFallback, decoderFallback,
+                tunnelingFallback, decoderFallback || swDropFallback,
                 audioFallback, previewSafeDone);
         if (safeFallback) {
             previewSafePlayer = true;
             previewSafeDone = true;
             previewAudioFlip = true; // flip spent / plain audio
+            previewBundledAudioFlip = false;
             previewTunnelingOff = true;
             previewPassthroughOff = true;
         }
@@ -4521,8 +4948,8 @@ public class MainActivity extends Activity {
         if (uaRotation) {
             previewUaRotations++;
             if (previewUaIdx < 0) previewUaIdx = 0;
-            previewUaIdx = (previewUaIdx + 1)
-                    % StartLogic.UAS.length;
+            previewUaIdx = StartLogic.nextUaIndex(
+                    previewUaIdx);
         }
         previewRetries++;
         Item it = previewItem;
@@ -4595,6 +5022,12 @@ public class MainActivity extends Activity {
         previewRetryPending = false;
         previewRetryGen++; // pending retry runnable goes inert
         previewHealthySince = 0;
+        previewDroppedTotal = 0;
+        clearPreviewDropEvidence();
+        previewBundledAudioFlip = false;
+        previewAudioFlipBackDone = false;
+        previewDropSeeded = false;
+        previewReadyAtMs = 0;
         previewScheduledKey = "";
         previewKey = "";
         refreshAppliedRows();
@@ -5970,7 +6403,12 @@ public class MainActivity extends Activity {
                     // return false-laddered a healthy preview.
                     long nowMs = System.currentTimeMillis();
                     previewLastAdvanceAt = nowMs;
-                    previewAttemptStartedAtMs = nowMs;
+                    // Surface recreate grace for dropped
+                    // evidence (fullscreen twin); attempt
+                    // age itself is NOT reset, or the
+                    // first-minute/window evidence aged
+                    // backwards on every rotation.
+                    previewDropGraceAtMs = nowMs;
                     if (previewRendered) {
                         previewRenderedAtMs = nowMs;
                         // Surface gap is not frozen picture.
@@ -6127,6 +6565,11 @@ public class MainActivity extends Activity {
             previewComboStartFmt = previewComboAltFmt = -1;
             previewFrozenFormDone = false;
             previewHealthySince = 0;
+            previewDroppedTotal = 0;
+            clearPreviewDropEvidence();
+            previewBundledAudioFlip = false;
+            previewAudioFlipBackDone = false;
+            previewDropSeeded = false;
             previewRetryGen++; // supersede pending retry
             previewRetryPending = false;
             previewRetryDeadlineMs = 0;
@@ -11950,6 +12393,31 @@ public class MainActivity extends Activity {
                     previewComboStartFmt);
             i.putExtra("carryComboAlt", previewComboAltFmt);
             i.putExtra("carryAudioFlip", previewAudioFlip);
+            i.putExtra("carryBundledAudioFlip",
+                    previewBundledAudioFlip);
+            i.putExtra("carryAudioFlipBackDone",
+                    previewAudioFlipBackDone);
+            i.putExtra("carryDropEvidence",
+                    previewDropEvidence);
+            i.putExtra("carryDropInfoTotal",
+                    previewDroppedTotal);
+            i.putExtra("carryDropBurstAgeMs",
+                    previewLastDropBurstAtMs > 0
+                            ? StartLogic.clockAgeMs(
+                                    System.currentTimeMillis(),
+                                    previewLastDropBurstAtMs)
+                            : -1L);
+            i.putExtra("carryDropLadderDone",
+                    previewDropLadderDone);
+            i.putExtra("carrySwDropSuspect",
+                    previewSwDropSuspect);
+            i.putExtra("carryDropAttemptAgeMs",
+                    StartLogic.clockAgeMs(
+                            System.currentTimeMillis(),
+                            previewAttemptStartedAtMs));
+            i.putExtra("carryDropWindow",
+                    previewDropWindow.snapshot(
+                            System.currentTimeMillis()));
             i.putExtra("carryVideoSw", previewVideoSw);
             i.putExtra("carrySafePlayer", previewSafePlayer);
             i.putExtra("carrySafeDone", previewSafeDone);
@@ -11989,6 +12457,23 @@ public class MainActivity extends Activity {
                     previewSafeDone, previewAudioFlip);
             Learn.setCarryFrozenFormDone(
                     previewFrozenFormDone);
+            Learn.setCarryDropState(previewDropEvidence,
+                    previewDroppedTotal,
+                    previewLastDropBurstAtMs > 0
+                            ? StartLogic.clockAgeMs(
+                                    System.currentTimeMillis(),
+                                    previewLastDropBurstAtMs)
+                            : -1,
+                    previewDropLadderDone,
+                    previewDropPending,
+                    previewSwDropSuspect,
+                    StartLogic.clockAgeMs(
+                            System.currentTimeMillis(),
+                            previewAttemptStartedAtMs),
+                    previewDropWindow.snapshot(
+                            System.currentTimeMillis()),
+                    previewBundledAudioFlip,
+                    previewAudioFlipBackDone);
             i.putExtra("carryKey", it.key());
             previewPlayerGen++; // preview listener goes inert
             previewPlayer = null; previewLoadControl = null;
@@ -12039,6 +12524,22 @@ public class MainActivity extends Activity {
                     previewComboStartFmt, previewComboAltFmt);
             Learn.setCarryFrozenFormDone(
                     previewFrozenFormDone);
+            Learn.setCarryDropState(previewDropEvidence,
+                    previewDroppedTotal,
+                    previewLastDropBurstAtMs > 0
+                            ? StartLogic.clockAgeMs(
+                                    System.currentTimeMillis(),
+                                    previewLastDropBurstAtMs)
+                            : -1,
+                    previewDropLadderDone, false,
+                    previewSwDropSuspect,
+                    StartLogic.clockAgeMs(
+                            System.currentTimeMillis(),
+                            previewAttemptStartedAtMs),
+                    previewDropWindow.snapshot(
+                            System.currentTimeMillis()),
+                    previewBundledAudioFlip,
+                    previewAudioFlipBackDone);
             i.putExtra("carryKey", it.key());
             previewMp = null;
             previewKey = "";
@@ -12094,6 +12595,19 @@ public class MainActivity extends Activity {
                     Learn.carryAudioFlipDone();
             boolean backFrozenForm2 =
                     Learn.carryFrozenFormDone();
+            long[] backDrop2 = {
+                    Learn.carryDropEvidence(),
+                    Learn.carryDropInfoTotal(),
+                    Learn.carryDropBurstAgeMs(),
+                    Learn.carryDropAttemptAgeMs() };
+            boolean[] backDropFlags2 = {
+                    Learn.carryDropLadderDone(),
+                    Learn.carryDropPending(),
+                    Learn.carrySwDropSuspect(),
+                    Learn.carryBundledAudioFlip(),
+                    Learn.carryAudioFlipBackDone() };
+            long[] backDropWindow2 =
+                    Learn.carryDropWindow();
             androidx.media3.exoplayer.ExoPlayer back =
                     Learn.adopt(it.key());
             android.media.MediaPlayer backMp = back == null
@@ -12153,8 +12667,15 @@ public class MainActivity extends Activity {
                 previewCarriedRendered = backRendered;
                 previewRenderedAtMs = backRendered
                         ? System.currentTimeMillis() : 0;
-                previewAttemptStartedAtMs =
-                        System.currentTimeMillis();
+                seedPreviewDropState(backDrop2[0],
+                        backDrop2[1], backDrop2[2],
+                        backDropFlags2[0], backDropFlags2[1],
+                        backDropFlags2[2], backDrop2[3],
+                        backDropWindow2, backDropFlags2[3],
+                        backDropFlags2[4]);
+                previewDropSeeded = false;
+                previewReadyAtMs = backReadyOnce
+                        ? System.currentTimeMillis() : 0;
                 previewReady = back.getPlaybackState()
                         == androidx.media3.common.Player
                                 .STATE_READY;
@@ -12182,6 +12703,12 @@ public class MainActivity extends Activity {
                 ui.removeCallbacks(previewStallCheck);
                 updatePreviewChip();
             ui.postDelayed(previewStallCheck, 2000);
+                if (previewDropPending) {
+                    final String pendingKey = it.key();
+                    ui.postDelayed(() ->
+                            refirePreviewDropLadder(
+                                    pendingKey), 500);
+                }
             } else if (backMp != null && !backMpLive) {
                 // Dead/reset Built-in: listeners alone sit
                 // dead (no onPrepared, no timeout/stall).
@@ -12201,8 +12728,15 @@ public class MainActivity extends Activity {
                 previewCarriedRendered = backRendered;
                 previewRenderedAtMs = backRendered
                         ? System.currentTimeMillis() : 0;
-                previewAttemptStartedAtMs =
-                        System.currentTimeMillis();
+                seedPreviewDropState(backDrop2[0],
+                        backDrop2[1], backDrop2[2],
+                        backDropFlags2[0], false,
+                        backDropFlags2[2], backDrop2[3],
+                        backDropWindow2, backDropFlags2[3],
+                        backDropFlags2[4]);
+                previewDropSeeded = false;
+                previewReadyAtMs = backReadyOnce
+                        ? System.currentTimeMillis() : 0;
                 previewReady = backMpPrepared;
                 previewReadyOnce = backMpPrepared
                         || backReadyOnce;

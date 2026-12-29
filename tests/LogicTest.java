@@ -2349,6 +2349,149 @@ public final class LogicTest {
                 && !StartLogic.videoSwFlipAllowed("Software")
                 && StartLogic.videoDecoderLabel("junk")
                         .equals("Auto"));
+        check("UA rotation skips own unknown name (403 photo), "
+                + "dropped burst = decoder cannot keep up, "
+                + "healthy/SW-learn gated on drops",
+                StartLogic.nextUaIndex(3) == 1
+                && StartLogic.nextUaIndex(0) == 1
+                && StartLogic.nextUaIndex(1) == 2
+                && StartLogic.nextUaIndex(2) == 3
+                && StartLogic.decoderCannotKeepUp(511, 4000, 511, 6000)
+                && StartLogic.decoderCannotKeepUp(53, 2000, 53, 4000)
+                && StartLogic.decoderCannotKeepUp(10, 1000, 150, 30000)
+                && !StartLogic.decoderCannotKeepUp(10, 1000, 150, 3600000)
+                && !StartLogic.decoderCannotKeepUp(49, 1000, 49, 5000)
+                && !StartLogic.decoderCannotKeepUp(50, 20000, 50, 5000)
+                && !StartLogic.droppedHealthyOk(511, 1000, 5000)
+                && StartLogic.droppedHealthyOk(511, 10000, 16000)
+                && !StartLogic.droppedHealthyOk(49, 0, 5000)
+                && StartLogic.droppedHealthyOk(49, 10000, 5000)
+                && !StartLogic.swLearnOk(53)
+                && StartLogic.swLearnOk(49));
+        // v0.9.148 audit: eligible-only evidence, drip
+        // window, speed/radio/grace gates, stale identity,
+        // carry clock re-seed, bundled flip-back.
+        StartLogic.DropWindow drip =
+                new StartLogic.DropWindow();
+        long dripTotal = 0;
+        boolean dripEarly = false, dripLate = false;
+        for (int k = 0; k < 8; k++) {
+            long t = 120000 + k * 9000L; // after minute 1
+            drip.add(t, 49);
+            dripTotal += 49;
+            boolean hit = StartLogic.decoderCannotKeepUp(
+                    49, 9000, dripTotal, t,
+                    drip.count(t, 30000),
+                    drip.count(t, 60000));
+            if (k < 1 && hit) dripEarly = true;
+            if (k >= 1 && hit) dripLate = true;
+        }
+        StartLogic.DropWindow carried =
+                new StartLogic.DropWindow();
+        carried.restore(500000, drip.snapshot(183000));
+        check("drip 49/9s after minute ladders via window, "
+                + "residual burst counts, window carries",
+                !dripEarly && dripLate
+                && StartLogic.decoderCannotKeepUp(
+                        60, 15000, 200, 3600000,
+                        120, 120)
+                && !StartLogic.decoderCannotKeepUp(
+                        10, 1000, 150, 3600000, 20, 40)
+                && carried.count(500000, 60000) > 0
+                && carried.count(500000, 30000)
+                        <= carried.count(500000, 60000));
+        check("drop evidence eligible only ready/rendered/"
+                + "playing/banked/1x/no-grace-window, "
+                + "radio exempt, speed>1 never poisons",
+                StartLogic.dropEvidenceEligible(true, true,
+                        true, true, false, false, false,
+                        false, true, true, false, false,
+                        1f, 8000, 20000, 4000)
+                && !StartLogic.dropEvidenceEligible(false,
+                        true, true, true, false, false,
+                        false, false, true, true, false,
+                        false, 1f, 8000, 20000, 4000)
+                && !StartLogic.dropEvidenceEligible(true,
+                        false, true, true, false, false,
+                        false, false, true, true, false,
+                        false, 1f, 8000, 20000, 4000)
+                && !StartLogic.dropEvidenceEligible(true,
+                        true, true, true, true, false,
+                        false, false, true, true, false,
+                        false, 1f, 8000, 20000, 4000)
+                && !StartLogic.dropEvidenceEligible(true,
+                        true, true, true, false, true,
+                        false, false, true, true, false,
+                        false, 1f, 8000, 20000, 4000)
+                && !StartLogic.dropEvidenceEligible(true,
+                        true, true, true, false, false,
+                        false, false, true, true, false,
+                        false, 1.5f, 8000, 20000, 4000)
+                && !StartLogic.dropEvidenceEligible(true,
+                        true, true, true, false, false,
+                        false, false, true, true, false,
+                        false, 1f, 1000, 20000, 4000)
+                && !StartLogic.dropEvidenceEligible(true,
+                        true, true, true, false, false,
+                        false, false, true, true, false,
+                        false, 1f, 8000, 4000, 10000)
+                && !StartLogic.dropEvidenceEligible(true,
+                        true, true, true, false, false,
+                        false, false, true, true, false,
+                        true, 1f, 8000, 20000, 4000)
+                && StartLogic.dropEvidenceEligible(true,
+                        true, true, true, false, false,
+                        false, false, true, true, false,
+                        false, 0.5f, 8000, 20000, 4000));
+        check("genuine radio/audio-only exempt, untagged "
+                + "video and Radio movie not exempt",
+                StartLogic.genuineAudioOnly(false, 0,
+                        "Nile Radio", "", ".ts")
+                && StartLogic.genuineAudioOnly(false, 0,
+                        "Station", "Radios", "")
+                && StartLogic.genuineAudioOnly(false, 1,
+                        "Song", "", ".mp3")
+                && StartLogic.genuineAudioOnly(true, 0,
+                        "Reciter", "", "")
+                && !StartLogic.genuineAudioOnly(false, 0,
+                        "beIN Sports", "Sports", ".ts")
+                && !StartLogic.genuineAudioOnly(false, 1,
+                        "Radio Days", "", ".mkv")
+                && !StartLogic.genuineAudioOnly(false, 0,
+                        "Radiology HD", "", ".ts"));
+        check("healthy/learn blocked by recent drip, "
+                + "clean stretch re-earns, stale callback "
+                + "identity, carry age, bundled flip-back",
+                !StartLogic.droppedHealthyOk(49, 1000,
+                        20000, 49)
+                && !StartLogic.droppedHealthyOk(200, 9000,
+                        20000, 0)
+                && StartLogic.droppedHealthyOk(200, 10000,
+                        16000, 0)
+                && !StartLogic.swLearnOk(49, 49, 1000)
+                && !StartLogic.swLearnOk(49, 0, 1000)
+                && StartLogic.swLearnOk(49, 0, 10000)
+                && StartLogic.dropCallbackCurrent(3, 3,
+                        1, 1, "k", "k", true)
+                && !StartLogic.dropCallbackCurrent(2, 3,
+                        1, 1, "k", "k", true)
+                && !StartLogic.dropCallbackCurrent(3, 3,
+                        0, 1, "k", "k", true)
+                && !StartLogic.dropCallbackCurrent(3, 3,
+                        1, 1, "old", "k", true)
+                && !StartLogic.dropCallbackCurrent(3, 3,
+                        1, 1, "k", "k", false)
+                && StartLogic.clockAgeMs(10000, 4000)
+                        == 6000
+                && StartLogic.clockAgeMs(10000, 0) == 0
+                && StartLogic.reseededClockMs(50000, 6000)
+                        == 44000
+                && StartLogic.bundledFlipBackAllowed(
+                        true, false)
+                && !StartLogic.bundledFlipBackAllowed(
+                        true, true)
+                && !StartLogic.bundledFlipBackAllowed(
+                        false, false));
         check("preview UA: learned host wins, else Player name setting",
                 StartLogic.userAgent("VLC", -1).contains("VLC")
                 && StartLogic.userAgent("VLC", 1).contains("ExoPlayer")

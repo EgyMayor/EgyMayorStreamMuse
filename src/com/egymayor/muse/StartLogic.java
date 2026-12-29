@@ -3174,6 +3174,233 @@ final class StartLogic {
         return UAS[i];
     }
 
+    /** Next UA on a rotation retry. Index 0 is our own
+     *  unknown player name: panels whitelist known player
+     *  names (ExoPlayer/VLC/Browser) and refuse unknown
+     *  ones, so wrapping Mozilla -> EgyMayorStreamMuse
+     *  spent a counted retry on the name most likely to
+     *  get HTTP 403 (photo 2026-12-30: Mozilla picture,
+     *  403, retry on own UA, still Loading/403). Rotation
+     *  skips 0; an explicit default/learned 0 as the
+     *  STARTING name is unchanged. */
+    static int nextUaIndex(int cur) {
+        int n = (cur + 1) % UAS.length;
+        if (n <= 0) n = 1;
+        return n;
+    }
+
+    /** Rolling eligible-drop window, 5s buckets x 12 =
+     *  60s. A drip of 49 every 9s evaded every per-callback
+     *  burst rule and the first-minute total, then earned
+     *  a healthy budget reset while still dropping ~22%
+     *  of frames (audit 2026-12-30). Buckets are keyed by
+     *  epoch so a snapshot can be carried preview <->
+     *  fullscreen and re-seeded at the adopter's clock
+     *  without inventing or forgiving drops. Pure: callers
+     *  pass nowMs, tests drive it deterministically. */
+    static final class DropWindow {
+        static final long BUCKET_MS = 5000;
+        static final int BUCKETS = 12; // 60s
+        private final long[] epoch = new long[BUCKETS];
+        private final long[] count = new long[BUCKETS];
+        DropWindow() { clear(); }
+        void clear() {
+            for (int i = 0; i < BUCKETS; i++) {
+                epoch[i] = Long.MIN_VALUE; count[i] = 0;
+            }
+        }
+        void add(long nowMs, long drops) {
+            if (drops <= 0) return;
+            long e = Math.floorDiv(nowMs, BUCKET_MS);
+            int slot = (int) Math.floorMod(e, BUCKETS);
+            if (epoch[slot] != e) {
+                epoch[slot] = e; count[slot] = 0;
+            }
+            count[slot] += drops;
+        }
+        /** Drops in buckets overlapping (now-window, now]. */
+        long count(long nowMs, long windowMs) {
+            long sum = 0;
+            for (int i = 0; i < BUCKETS; i++) {
+                if (epoch[i] == Long.MIN_VALUE) continue;
+                long start = epoch[i] * BUCKET_MS;
+                if (start + BUCKET_MS > nowMs - windowMs
+                        && start <= nowMs)
+                    sum += count[i];
+            }
+            return sum;
+        }
+        /** Counts by age bucket, index 0 = current bucket. */
+        long[] snapshot(long nowMs) {
+            long[] out = new long[BUCKETS];
+            long cur = Math.floorDiv(nowMs, BUCKET_MS);
+            for (int i = 0; i < BUCKETS; i++) {
+                if (epoch[i] == Long.MIN_VALUE) continue;
+                long age = cur - epoch[i];
+                if (age >= 0 && age < BUCKETS)
+                    out[(int) age] += count[i];
+            }
+            return out;
+        }
+        void restore(long nowMs, long[] snap) {
+            clear();
+            if (snap == null) return;
+            long cur = Math.floorDiv(nowMs, BUCKET_MS);
+            for (int age = 0; age < snap.length
+                    && age < BUCKETS; age++) {
+                if (snap[age] <= 0) continue;
+                long e = cur - age;
+                int slot = (int) Math.floorMod(e, BUCKETS);
+                epoch[slot] = e; count[slot] = snap[age];
+            }
+        }
+    }
+
+    /** One dropped-frame callback may count as decoder
+     *  evidence only while genuinely playing a proven
+     *  picture: ready + rendered + surface + playWhenReady,
+     *  not paused/seeking/retry-pending/dead/backgrounded,
+     *  Media3, not Quran, not genuine radio/audio-only
+     *  (a static logo track dropping is not a hang), speed
+     *  at most 1.00x (faster playback drops by design and
+     *  must neither ladder nor poison healthy/learn), at
+     *  least 2s banked ahead (a starved buffer dropping to
+     *  catch up is network, not decoder proof), and the
+     *  callback's whole elapsed window after the last
+     *  join/seek/pause/surface/speed grace point, so
+     *  catch-up drops straddling that point never count. */
+    static boolean dropEvidenceEligible(boolean readyOnce,
+            boolean rendered, boolean surfaceReady,
+            boolean playWhenReady, boolean userPaused,
+            boolean seekPending, boolean retryPending,
+            boolean gaveUp, boolean resumed, boolean media3,
+            boolean quran, boolean genuineAudioOnly,
+            float speed, long aheadMs,
+            long msSinceGrace, long elapsedMs) {
+        if (!readyOnce || !rendered || !surfaceReady
+                || !playWhenReady || userPaused || seekPending
+                || retryPending || gaveUp || !resumed
+                || !media3 || quran || genuineAudioOnly)
+            return false;
+        if (speed > 1.001f) return false;
+        if (aheadMs < 2000) return false;
+        // Grace point must precede the drop window: a
+        // callback 4s after a seek reporting 10s of drops
+        // mostly describes the seek, not the decoder.
+        long windowMs = elapsedMs > 0 ? elapsedMs : 0;
+        return msSinceGrace > 3000
+                && msSinceGrace >= windowMs;
+    }
+
+    /** Decoder cannot keep up: a burst of dropped frames
+     *  with buffer banked is decode/pacing failure, not
+     *  network (photos 2026-12-30: software AVC dropped
+     *  511 frames ahead 12.1s, and 53 ahead 8.8s with
+     *  corrupt blocks, position still advancing on the
+     *  audio clock so stall/frozen never fired and
+     *  healthy proof could learn the software decoder).
+     *  Burst: 50+ in 10s or less (20%+ of 25fps). First
+     *  minute: 150+ eligible. Sustained drip at any age:
+     *  90+ in a rolling 30s or 150+ in a rolling 60s, so
+     *  49-every-9s and repeated 50+ bursts with elapsed
+     *  over 10s after the first minute still ladder,
+     *  while 150 spread over a whole movie (judder)
+     *  never does. Totals here are ELIGIBLE drops only
+     *  (dropEvidenceEligible), never join/seek/pause/
+     *  speed catch-up. */
+    static boolean decoderCannotKeepUp(int burst,
+            long burstElapsedMs, long totalThisAttempt,
+            long attemptAgeMs) {
+        return decoderCannotKeepUp(burst, burstElapsedMs,
+                totalThisAttempt, attemptAgeMs, 0, 0);
+    }
+
+    static boolean decoderCannotKeepUp(int burst,
+            long burstElapsedMs, long totalThisAttempt,
+            long attemptAgeMs, long recent30, long recent60) {
+        if (burst >= 50 && burstElapsedMs > 0
+                && burstElapsedMs <= 10000) return true;
+        if (totalThisAttempt >= 150 && attemptAgeMs >= 0
+                && attemptAgeMs <= 60000) return true;
+        return recent30 >= 90 || recent60 >= 150;
+    }
+
+    /** Healthy proof with dropped frames: audio-clock
+     *  advance is not health while the decoder is still
+     *  dropping. A significant drop (10+ in one callback,
+     *  so a 49-drip counts, a stray frame does not) in
+     *  the last 10s, 25+ eligible in the last 10s, or a
+     *  50+ attempt total without a 10s clean stretch all
+     *  block the budget reset / dead-mark clearing. */
+    static boolean droppedHealthyOk(long totalThisAttempt,
+            long msSinceSignificant, long advancingMs) {
+        return droppedHealthyOk(totalThisAttempt,
+                msSinceSignificant, advancingMs, 0);
+    }
+
+    static boolean droppedHealthyOk(long totalThisAttempt,
+            long msSinceSignificant, long advancingMs,
+            long recent10) {
+        if (recent10 >= 25) return false;
+        if (totalThisAttempt < 50)
+            return totalThisAttempt < 25
+                    || msSinceSignificant >= 10000;
+        return advancingMs >= 16000
+                && msSinceSignificant >= 10000;
+    }
+
+    /** Software-decoder learning: never from an attempt
+     *  that dropped 50+ eligible, 25+ in the last 30s, or
+     *  a significant drop inside 10s, or the dropping
+     *  decoder is pinned as winner for every open. */
+    static boolean swLearnOk(long totalThisAttempt) {
+        return swLearnOk(totalThisAttempt, 0,
+                Long.MAX_VALUE / 2);
+    }
+
+    static boolean swLearnOk(long totalThisAttempt,
+            long recent30, long msSinceSignificant) {
+        return totalThisAttempt < 50 && recent30 < 25
+                && msSinceSignificant >= 10000;
+    }
+
+    /** Stale dropped-frame callback identity: generation,
+     *  item index/key and player instance must all still
+     *  be current, or a zap's queued callback ladders the
+     *  fresh channel for the old channel's drops. */
+    static boolean dropCallbackCurrent(int gen, int curGen,
+            int at, int curAt, String key, String curKey,
+            boolean samePlayer) {
+        return gen == curGen && at == curAt && samePlayer
+                && key != null && key.equals(curKey);
+    }
+
+    /** Age of a clock stamp, clamped: unknown/future
+     *  stamps age 0, never negative evidence. */
+    static long clockAgeMs(long nowMs, long sinceMs) {
+        return sinceMs <= 0 || nowMs <= sinceMs ? 0
+                : nowMs - sinceMs;
+    }
+
+    /** Re-seed a carried clock at the adopter: same age,
+     *  adopter's wall clock, age clamped to a day so a
+     *  corrupt holder cannot poison timeouts. */
+    static long reseededClockMs(long nowMs, long ageMs) {
+        long age = Math.max(0, Math.min(ageMs, 86400000L));
+        return nowMs - age;
+    }
+
+    /** Bundled audio flip (flipped only as the material
+     *  change beside an SW-drop flip-back, never because
+     *  audio proved bad) keeps ONE silent flip-back: if
+     *  the flipped mode is silent/rejected, returning to
+     *  the original mode is the rescue, and marking the
+     *  flip spent at bundle time stranded it silent. */
+    static boolean bundledFlipBackAllowed(
+            boolean bundledFlip, boolean flipBackDone) {
+        return bundledFlip && !flipBackDone;
+    }
+
     /** Default player at every fresh start: Live Built-in,
      *  Movies/Series/Quran Media3. A normal Player-menu pick
      *  or rescue Switch is current item only. Ahmed
@@ -4783,19 +5010,41 @@ final class StartLogic {
         if (!liveFamily) return true; // VOD, kind unknown
         String n = (name == null ? "" : name) + " "
                 + (category == null ? "" : category);
-        String u = n.toUpperCase(java.util.Locale.US);
-        // RADIO as a word: "Radiology HD" is a video
-        // channel, substring exempted it forever.
-        if (hasWordToken(u, "RADIO")
+        if (radioToken(n)) return false;
+        return hasVideoQualityTag(n);
+    }
+
+    /** RADIO as a word: "Radiology HD" is a video
+     *  channel, substring exempted it forever. Arabic
+     *  stems cover the radio spellings/plurals. */
+    static boolean radioToken(String nameAndCategory) {
+        String u = (nameAndCategory == null ? ""
+                : nameAndCategory)
+                .toUpperCase(java.util.Locale.US);
+        return hasWordToken(u, "RADIO")
                 || hasWordToken(u, "RADIOS")
                 || hasWordToken(u, "WEBRADIO")
-                // Stem covers \u0625\u0630\u0627\u0639\u0629/\u0625\u0630\u0627\u0639\u0627\u062a/
-                // \u0625\u0630\u0627\u0639\u064a/\u0627\u0630\u0627\u0639\u0647 (plural category too).
                 || u.contains("\u0625\u0630\u0627\u0639")
                 || u.contains("\u0627\u0630\u0627\u0639")
-                || u.contains("\u0631\u0627\u062f\u064a\u0648"))
-            return false;
-        return hasVideoQualityTag(n);
+                || u.contains("\u0631\u0627\u062f\u064a\u0648");
+    }
+
+    /** Genuine radio / audio-only content, by its own
+     *  label only: Quran, an audio-file extension, or a
+     *  live item named/categorised radio. Such an item
+     *  may carry a static logo video track; its dropped
+     *  logo frames must never ladder it, block its
+     *  healthy proof or poison decoder learning. An
+     *  untagged video channel is NOT genuine audio-only
+     *  (no quality tag proves nothing), and a movie
+     *  named Radio is still a movie. */
+    static boolean genuineAudioOnly(boolean quran,
+            int contentKind, String name, String category,
+            String ext) {
+        if (quran || audioOnlyExt(ext)) return true;
+        if (contentKind != 0) return false;
+        return radioToken((name == null ? "" : name) + " "
+                + (category == null ? "" : category));
     }
 
     /** One short trace line for prepared Built-in tracks.

@@ -468,6 +468,15 @@ final class Learn {
             st.setSetting("learn_videosw_" + san(key), "1");
     }
 
+    /** Software decoder proved it cannot keep up on this
+     *  item (dropped-frame burst): unlearn it, or every
+     *  open starts on the dropping decoder forever and
+     *  hardware is never retried (photo 2026-12-30). */
+    static void forgetVideoSw(Store st, String key) {
+        if (key != null && key.length() > 0)
+            st.setSetting("learn_videosw_" + san(key), "");
+    }
+
     // ---- tunneling broken on THIS box -------------------------------
     /** AudioTrack init failed while tunneling was allowed and
      *  passthrough off: this box's tunneled AudioTrack (HW AV
@@ -848,6 +857,26 @@ final class Learn {
     // carried stream: other side must not spend it again
     // inside the same 3-retry budget. Set AFTER handOver.
     private static boolean carryFrozenFormDone;
+    // Dropped-frame evidence of the carried attempt
+    // (eligible total, info total, significant-drop age,
+    // ladder spent/pending, SW-drop suspect, attempt age,
+    // rolling-window snapshot) plus bundled-audio-flip
+    // flip-back state: carry wiped all of it, so a
+    // dropping SW decoder earned a fresh healthy/learn
+    // verdict and a second dropped ladder on the other
+    // surface (audit 2026-12-30). Ages, not wall stamps:
+    // the adopter re-seeds at its own clock. Set AFTER
+    // handOver/handOverMp, like carryZap.
+    private static long carryDropEvidence;
+    private static long carryDropInfoTotal;
+    private static long carryDropBurstAgeMs = -1;
+    private static boolean carryDropLadderDone;
+    private static boolean carryDropPending;
+    private static boolean carrySwDropSuspect;
+    private static long carryDropAttemptAgeMs;
+    private static long[] carryDropWindow;
+    private static boolean carryBundledAudioFlip;
+    private static boolean carryAudioFlipBackDone;
     // Identity of the live item fullscreen finished on,
     // even when no player could hand back (external/dead
     // instance gone): preview restarts THAT channel,
@@ -963,6 +992,7 @@ final class Learn {
         carrySafePlayer = false; carrySafeDone = false;
         carryAudioFlipDone = false;
         carryFrozenFormDone = false;
+        clearCarryDropLocked();
         carryMpLive = false;
     }
 
@@ -1023,6 +1053,7 @@ final class Learn {
         carrySafePlayer = false; carrySafeDone = false;
         carryAudioFlipDone = false;
         carryFrozenFormDone = false;
+        clearCarryDropLocked();
         carryKey = key == null ? "" : key;
         carryUrl = url == null ? "" : url;
     }
@@ -1130,6 +1161,70 @@ final class Learn {
         return carryFrozenFormDone;
     }
 
+    private static void clearCarryDropLocked() {
+        carryDropEvidence = 0;
+        carryDropInfoTotal = 0;
+        carryDropBurstAgeMs = -1;
+        carryDropLadderDone = false;
+        carryDropPending = false;
+        carrySwDropSuspect = false;
+        carryDropAttemptAgeMs = 0;
+        carryDropWindow = null;
+        carryBundledAudioFlip = false;
+        carryAudioFlipBackDone = false;
+    }
+
+    /** Set AFTER handOver/handOverMp, like setCarryZap. */
+    static synchronized void setCarryDropState(
+            long evidence, long infoTotal, long burstAgeMs,
+            boolean ladderDone, boolean pending,
+            boolean swDropSuspect, long attemptAgeMs,
+            long[] window, boolean bundledAudioFlip,
+            boolean flipBackDone) {
+        carryDropEvidence = Math.max(0, evidence);
+        carryDropInfoTotal = Math.max(0, infoTotal);
+        carryDropBurstAgeMs = burstAgeMs;
+        carryDropLadderDone = ladderDone;
+        carryDropPending = pending;
+        carrySwDropSuspect = swDropSuspect;
+        carryDropAttemptAgeMs = Math.max(0, attemptAgeMs);
+        carryDropWindow = window == null ? null
+                : window.clone();
+        carryBundledAudioFlip = bundledAudioFlip;
+        carryAudioFlipBackDone = flipBackDone;
+    }
+    static synchronized long carryDropEvidence() {
+        return carryDropEvidence;
+    }
+    static synchronized long carryDropInfoTotal() {
+        return carryDropInfoTotal;
+    }
+    static synchronized long carryDropBurstAgeMs() {
+        return carryDropBurstAgeMs;
+    }
+    static synchronized boolean carryDropLadderDone() {
+        return carryDropLadderDone;
+    }
+    static synchronized boolean carryDropPending() {
+        return carryDropPending;
+    }
+    static synchronized boolean carrySwDropSuspect() {
+        return carrySwDropSuspect;
+    }
+    static synchronized long carryDropAttemptAgeMs() {
+        return carryDropAttemptAgeMs;
+    }
+    static synchronized long[] carryDropWindow() {
+        return carryDropWindow == null ? null
+                : carryDropWindow.clone();
+    }
+    static synchronized boolean carryBundledAudioFlip() {
+        return carryBundledAudioFlip;
+    }
+    static synchronized boolean carryAudioFlipBackDone() {
+        return carryAudioFlipBackDone;
+    }
+
     static synchronized void setCarryZap(long waitingMs,
             long connectMs, long readyMs, long pictureMs,
             long openAtNano) {
@@ -1176,6 +1271,8 @@ final class Learn {
         carryRetries = 0; carryDead = false;
         carrySafePlayer = false; carrySafeDone = false;
         carryAudioFlipDone = false;
+        carryFrozenFormDone = false;
+        clearCarryDropLocked();
         return p;
     }
 
@@ -1216,6 +1313,8 @@ final class Learn {
         carryRetries = 0; carryDead = false;
         carrySafePlayer = false; carrySafeDone = false;
         carryAudioFlipDone = false;
+        carryFrozenFormDone = false;
+        clearCarryDropLocked();
         return p;
     }
 
@@ -1254,5 +1353,7 @@ final class Learn {
         carryRetries = 0; carryDead = false;
         carrySafePlayer = false; carrySafeDone = false;
         carryAudioFlipDone = false;
+        carryFrozenFormDone = false;
+        clearCarryDropLocked();
     }
 }
