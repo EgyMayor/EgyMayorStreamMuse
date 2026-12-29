@@ -190,6 +190,14 @@ public class PlayerActivity extends Activity {
     private int videoW, videoH;
     private long zapAt, readyAt, startAt, lastPos, lastAdvanceAt, lastLadderAt;
     private long renderedAtMs; // first frame this attempt (hang age)
+    // Frozen picture (voice only): last frame-render stamp
+    // (volatile: metadata listener fires off the main
+    // thread, writes only), tick-side stamp seen + position
+    // anchor at that stamp. No new frame 5s while position
+    // advanced 4s+ = frozen (StartLogic.frozenPicture).
+    private volatile long lastFrameAtMs;
+    private long lastFrameStampSeen, framePosAnchorMs = -1;
+    private boolean frozenFormDone; // form escape spent this open
     private int lastLadderGen = -1; // throttle keyed to attempt
     private long advancingMs, pendingSeekMs;
     private boolean initialSeekApplied; // resume baked into setMediaItem
@@ -243,6 +251,7 @@ public class PlayerActivity extends Activity {
     private int rebufferCount;
     private long rebufferTotalMs, peakBufferedAheadMs;
     private boolean rebufferSwitchShown; // one-tap line up
+    private boolean rebufferCounted; // episode counts/traces (not flap)
     // Buffer trace (Ahmed 2026-12-21: buffers after a
     // while): event ring + aggregates since open, shown
     // in Stream info. Snapshot numbers alone could not
@@ -483,6 +492,8 @@ public class PlayerActivity extends Activity {
             boolean carriedSafeDone = Learn.carrySafeDone();
             boolean carriedFlipDone =
                     Learn.carryAudioFlipDone();
+            boolean carriedFrozenForm =
+                    Learn.carryFrozenFormDone();
             ExoPlayer carried = carryKey != null && carryKey.equals(keys.get(idx))
                     ? Learn.adopt(carryKey) : null;
             android.media.MediaPlayer carriedMp = carried == null
@@ -501,7 +512,8 @@ public class PlayerActivity extends Activity {
                     carriedFmtMask, carriedComboStart,
                     carriedComboAlt,
                     carriedZap, carriedDrift, carriedSafe,
-                    carriedSafeDone, carriedFlipDone);
+                    carriedSafeDone, carriedFlipDone,
+                    carriedFrozenForm);
             else if (carriedMp != null)
                 adoptCarriedMp(carriedMp, carriedUrl,
                         carriedMpPrepared, carriedMpLive,
@@ -509,7 +521,8 @@ public class PlayerActivity extends Activity {
                         carriedRetries, carriedUaIdx,
                         carriedUaRotations, carriedFmtMask,
                         carriedComboStart, carriedComboAlt,
-                        carriedZap, carriedDrift);
+                        carriedZap, carriedDrift,
+                        carriedFrozenForm);
             else startFresh(idx);
             // Controls build tied to surfaceCreated (after
             // the pending Built-in/Media3 attach there), not
@@ -642,8 +655,11 @@ public class PlayerActivity extends Activity {
             int carriedComboAlt,
             long[] carriedZap, long carriedDrift,
             boolean carriedSafe, boolean carriedSafeDone,
-            boolean carriedFlipDone) {
+            boolean carriedFlipDone,
+            boolean carriedFrozenForm) {
         resetOpenState(idx);
+        // Frozen form escape spent in preview stays spent.
+        frozenFormDone = carriedFrozenForm;
         // Plain identity carried from preview: label it
         // plain (builtSafe below) so zap/fresh rebuilds
         // the full player and track prefs stay off; safe
@@ -737,6 +753,14 @@ public class PlayerActivity extends Activity {
         builtPassthrough = passthroughSetting();
         applyCushion(false); // retune adopted preview cushion in place
         player.addListener(exoListener);
+        // Frame listener BEFORE the error/idle/ended
+        // restart return: that restart reuses this same
+        // player (ensureExo fingerprint hit) and the
+        // preview listener is gen-inert, so installing
+        // only on the healthy path left a healthy
+        // restarted channel with no frame stamps and
+        // false-froze it through all 3 retries.
+        installFrameListener(player);
         if (player.getPlayerError() != null
                 || player.getPlaybackState() == Player.STATE_IDLE
                 || player.getPlaybackState() == Player.STATE_ENDED) {
@@ -769,6 +793,11 @@ public class PlayerActivity extends Activity {
         renderedFrame = carriedRendered;
         renderedAtMs = carriedRendered
                 ? System.currentTimeMillis() : 0;
+        // Frame age unknown across carry: grace from adopt,
+        // frozen check measures from here, never false-fires
+        // on the press itself.
+        lastFrameAtMs = renderedAtMs;
+        lastFrameStampSeen = 0; framePosAnchorMs = -1;
         if (readyOnce) readyAt = System.currentTimeMillis();
         if (readyOnce || carriedRendered) msg.setText("");
         else msg.setText("Loading…");
@@ -819,8 +848,13 @@ public class PlayerActivity extends Activity {
             int carriedUaIdx, int carriedUaRotations,
             int carriedFmtMask, int carriedComboStart,
             int carriedComboAlt,
-            long[] carriedZap, long carriedDrift) {
+            long[] carriedZap, long carriedDrift,
+            boolean carriedFrozenForm) {
         resetOpenState(idx);
+        // Spent in preview (either engine) stays spent:
+        // a later runtime switch to Media3 on this item
+        // must not spend the form escape a second time.
+        frozenFormDone = carriedFrozenForm;
         reconnects = Math.max(0, Math.min(
                 StartLogic.MAX_RECONNECTS, carriedRetries));
         attemptsThisItem = reconnects + 1;
@@ -960,6 +994,7 @@ public class PlayerActivity extends Activity {
                 if (readyOnce) readyAt = nowMs;
                 else startAt = nowMs;
                 if (renderedFrame) renderedAtMs = nowMs;
+                graceFrozenFrame();
                 if (Learn.ENGINE_BUILTIN.equals(engine)) {
                     if (pendingBuiltIn) { pendingBuiltIn = false; startBuiltIn(); }
                     else if (mp != null) try { mp.setSurface(h.getSurface()); }
@@ -1554,6 +1589,9 @@ public class PlayerActivity extends Activity {
         stereoDone = false;
         manifestMalformed = false;
         containerBad = false;
+        frozenFormDone = false;
+        lastFrameAtMs = 0; lastFrameStampSeen = 0;
+        framePosAnchorMs = -1;
         // Plain/safe player is ONLY runtime-recovery step 2, never
         // the default: as default it meant DefaultLoadControl
         // buffering, no FFmpeg (Media3 silent on AC3/EAC3/DTS,
@@ -1726,6 +1764,7 @@ public class PlayerActivity extends Activity {
         stereoDone = false;
         manifestMalformed = false;
         containerBad = false;
+        frozenFormDone = false;
         builtinSeekRetried = false;
         safePlayer = false;
         silentFlipDone = false;
@@ -1902,6 +1941,8 @@ public class PlayerActivity extends Activity {
         readyOnce = false;
         renderedFrame = false;
         renderedAtMs = 0;
+        lastFrameAtMs = 0; lastFrameStampSeen = 0;
+        framePosAnchorMs = -1;
         greenChecks = 0;
         mpBuffering = false;
         // builtinSeekRetried NOT reset here: the restart it
@@ -2263,6 +2304,11 @@ public class PlayerActivity extends Activity {
                 // startEngineInner (seekDone).
                 seekPending = true;
                 seekTargetMs = player.getCurrentPosition();
+                // Live-edge seek frame gap is not frozen
+                // picture (same grace as seekToMs): without
+                // it the pre-seek frame stamp + post-seek
+                // position advance false-froze healthy HLS.
+                graceFrozenFrame();
                 player.play();
                 msg.setText("");
                 return true;
@@ -2386,9 +2432,21 @@ public class PlayerActivity extends Activity {
      *  said rebuffers 0 on the exact channels Ahmed saw
      *  buffer. Seek buffering excluded by callers. */
     private void traceRebufferStart() {
+        traceRebufferStart(true);
+    }
+
+    /** counted=false: STATE_BUFFERING flap with absurd
+     *  ahead (frozen picture photo: 58 episodes, 0.8s
+     *  total, ahead 3933.9s) is renderer readiness, not
+     *  an empty buffer: no count, no trace flood, no
+     *  cushion/resume growth. inRebuffer still tracks
+     *  the state for drift/watchdog gates. */
+    private void traceRebufferStart(boolean counted) {
         if (inRebuffer) return;
         inRebuffer = true;
+        rebufferCounted = counted;
         rebufferSinceMs = System.currentTimeMillis();
+        if (!counted) return;
         rebufferCount++;
         traceLastRebufferAtMs = traceElapsedMs();
         cleanSinceMs = rebufferSinceMs;
@@ -2400,6 +2458,7 @@ public class PlayerActivity extends Activity {
         inRebuffer = false;
         long dur = Math.max(0, System.currentTimeMillis()
                 - rebufferSinceMs);
+        if (!rebufferCounted) { rebufferCounted = true; return; }
         rebufferTotalMs += dur;
         if (dur > traceLongestRebufferMs)
             traceLongestRebufferMs = dur;
@@ -2454,6 +2513,7 @@ public class PlayerActivity extends Activity {
         renderedFrame = true;
         if (renderedAtMs == 0)
             renderedAtMs = System.currentTimeMillis();
+        lastFrameAtMs = System.currentTimeMillis();
         // Yield tail: catalogue stays paused 3s past the
         // first frame while the cushion builds (photo:
         // rebuffer 2s after picture). Repeat rendering-start
@@ -2574,7 +2634,10 @@ public class PlayerActivity extends Activity {
             // no cushion grow (the cushion did not fail).
             if (readyOnce && !userPaused && !gaveUp && !seekPending
                     && state == Player.STATE_BUFFERING && !inRebuffer) {
-                traceRebufferStart();
+                boolean flap = StartLogic.absurdAheadMs(
+                        bufferedAheadMs());
+                traceRebufferStart(!flap);
+                if (flap) return;
                 // Grow NOW, in place: growing only on exit left
                 // the loader capped at the old cushion during
                 // the whole episode, resuming with the cushion
@@ -2588,8 +2651,9 @@ public class PlayerActivity extends Activity {
                 applyCushion(true);
             } else if (state == Player.STATE_READY && inRebuffer) {
                 long dur = System.currentTimeMillis() - rebufferSinceMs;
+                boolean counted = rebufferCounted;
                 traceRebufferEnd();
-                if (dur > 3000
+                if (counted && dur > 3000
                         && Learn.manualBufferMs(store) <= 0) {
                     cushionMs = StartLogic
                             .growCushionOnRebuffer(cushionMs, dur);
@@ -2637,8 +2701,10 @@ public class PlayerActivity extends Activity {
                             && pendingSeekMs > 0
                             && player.getDuration() > pendingSeekMs
                             && Math.abs(player.getCurrentPosition()
-                                    - pendingSeekMs) > 1000)
+                                    - pendingSeekMs) > 1000) {
+                        graceFrozenFrame();
                         player.seekTo(pendingSeekMs);
+                    }
                     if (StartLogic.resumeLanded(
                             player.getCurrentPosition(),
                             resumeGuardMs))
@@ -2739,6 +2805,36 @@ public class PlayerActivity extends Activity {
             if (playing) lastAdvanceAt = System.currentTimeMillis();
         }
     };
+
+    /** Frame-render stamps for frozen-picture detection.
+     *  Replaces any preview listener on carry (single
+     *  listener slot, so installing is idempotent and
+     *  safe on every reuse/restart path: adopt, ensureExo
+     *  fingerprint hit, both builds). Cheap volatile
+     *  write, throttled: per-frame work on the renderer
+     *  thread is pacing. */
+    private void installFrameListener(ExoPlayer p) {
+        if (p == null) return;
+        try {
+            p.setVideoFrameMetadataListener(
+                    (ptsUs, releaseNs, format, mediaFormat) -> {
+                        long now = System.currentTimeMillis();
+                        if (now - lastFrameAtMs >= 200)
+                            lastFrameAtMs = now;
+                    });
+        } catch (Throwable ignored) { }
+    }
+
+    /** Seek/surface frame gap is not frozen picture:
+     *  grace from now, position anchor re-seeds in tick.
+     *  Every seek path funnels here (seekToMs, live-edge
+     *  seek, resume seek, repeat-one, Built-in prepared
+     *  seek, surface recreate). */
+    private void graceFrozenFrame() {
+        lastFrameAtMs = System.currentTimeMillis();
+        lastFrameStampSeen = 0;
+        framePosAnchorMs = -1;
+    }
 
     private final AnalyticsListener analytics = new AnalyticsListener() {
         @Override public void onVideoDecoderInitialized(EventTime t, String name,
@@ -2850,8 +2946,14 @@ public class PlayerActivity extends Activity {
                 && builtPassthrough == passthroughSetting()
                 && builtCuesOff == cuesOff
                 && builtCatchup == catchup
-                && referer.equals(builtReferer))
+                && referer.equals(builtReferer)) {
+            // Reuse path (retry/zap/carried restart): the
+            // frame listener slot may still hold the
+            // preview listener (gen-inert) or a dead
+            // activity's. Reinstall ours, idempotent.
+            installFrameListener(player);
             return;
+        }
         if (player != null) player.release();
         buildPlayer(noRange);
         builtUa = uaIdx; builtSw = swAudio;
@@ -2998,6 +3100,7 @@ public class PlayerActivity extends Activity {
         probeInstalled = false;
         player.addListener(exoListener);
         player.addAnalyticsListener(analytics);
+        installFrameListener(player);
     }
 
     private void buildPlayer(boolean noRange) {
@@ -3118,6 +3221,7 @@ public class PlayerActivity extends Activity {
         probeInstalled = true;
         player.addListener(exoListener);
         player.addAnalyticsListener(analytics);
+        installFrameListener(player);
     }
 
 
@@ -3339,6 +3443,7 @@ public class PlayerActivity extends Activity {
                 // platform seek reset to 0:03.
                 seekPending = true;
                 seekTargetMs = pendingSeekMs;
+                graceFrozenFrame();
                 try { p.seekTo((int) pendingSeekMs); }
                 catch (Exception ignored) { }
             } else pendingSeekMs = 0;
@@ -4114,6 +4219,43 @@ public class PlayerActivity extends Activity {
                             fmtIdx, formLive(), allowedFormats()));
         containerBad = false;
 
+        // Frozen picture routing, before audio rescue (a
+        // stale audio suspect must not spend this retry):
+        // absurd ahead + form escape available = container
+        // form first (HLS window/timestamps lied, photo
+        // ahead 3933.9s), once per open, counts in the 3.
+        // Label without "renderer hang" is that form route
+        // decided at detection; honour it even if ahead
+        // dropped under the absurd line by ladder time.
+        // No form escape (sane ahead, spent, only-format,
+        // all tried, VOD): material SW video first via
+        // videoDecoderSuspect (tunneling branch bundles
+        // it), never an audio flip ahead of it. SW already
+        // on / Hardware setting: audio/safe steps below
+        // are the next material change.
+        boolean frozen = StartLogic.frozenPictureLabel(cleanWhy)
+                && !quran
+                && Learn.ENGINE_MEDIA3.equals(engine);
+        if (frozen && !frozenFormDone && formLive()
+                && (StartLogic.absurdAheadMs(bufferedAheadMs())
+                    || !StartLogic.rendererHangLabel(cleanWhy))
+                && StartLogic.frozenFormEscapeAvailable(
+                        urls.get(idx), fmtIdx, fmtTried,
+                        true, allowedFormats())
+                && nextFmt(true)) {
+            if (!claimRetry(cleanWhy)) return;
+            frozenFormDone = true;
+            if (!live && pendingSeekMs == 0)
+                pendingSeekMs = curPosMs();
+            msg.setText(StartLogic.retryStatus(readyOnce));
+            scheduleRetryStart(true, false);
+            return;
+        }
+        if (frozen && !videoSwFallback
+                && StartLogic.videoSwFlipAllowed(
+                        store.setting("video_decoder", "Auto")))
+            videoDecoderSuspect = true;
+
         // Audio sink/decoder rejected this stream (incl.
         // AudioTrack init/write 5001-5004): rescue steps in
         // order, each counts in the 3 retries, same engine.
@@ -4122,6 +4264,7 @@ public class PlayerActivity extends Activity {
         // HLS-malformed, UA, HLS-malformed and never changed
         // the audio sink (Ahmed video 2026-12-16).
         if (audioDecoderSuspect
+                && !(frozen && videoDecoderSuspect)
                 && Learn.ENGINE_MEDIA3.equals(engine)) {
             // Learn broken whenever tunneling was actually
             // enabled on the failed attempt, passthrough or
@@ -4223,7 +4366,8 @@ public class PlayerActivity extends Activity {
             // this same retry, or tunneling+SW+audio+safe
             // is 4 material steps in a 3-retry budget and
             // safe is never reached.
-            if (cleanWhy.contains("renderer hang")
+            if ((cleanWhy.contains("renderer hang")
+                    || StartLogic.frozenPictureLabel(cleanWhy))
                     && !videoSwFallback
                     && StartLogic.videoSwFlipAllowed(
                             store.setting("video_decoder",
@@ -4692,7 +4836,7 @@ public class PlayerActivity extends Activity {
         String dead = "";
         if (live && !quran && StartLogic.shouldMarkDead(why)) {
             Learn.markDead(store, keys.get(idx));
-            dead = " Marked dead — zapping will skip it (reset in Settings).";
+            dead = " Marked dead (label only: Previous/Next still lands on it; press it or reset in Settings to clear/retry).";
         }
         msg.setText("Dead after " + StartLogic.MAX_RECONNECTS
                 + " retries on " + engine + " (" + shortWhy(why) + ")."
@@ -4732,6 +4876,15 @@ public class PlayerActivity extends Activity {
         long now = System.currentTimeMillis();
         boolean playing = isPlayingNow();
         long pos = curPosMs();
+        // Frozen-picture anchor: position when the latest
+        // frame stamp was first seen. Stamp unchanged +
+        // position advancing = picture frozen, voice only.
+        long frameStamp = lastFrameAtMs;
+        if (frameStamp != lastFrameStampSeen) {
+            lastFrameStampSeen = frameStamp;
+            framePosAnchorMs = pos;
+        } else if (framePosAnchorMs < 0)
+            framePosAnchorMs = pos;
         // One ahead/behind read per tick, shared by the peak,
         // the trace sample and the drift check below.
         long tickAheadMs = -1, tickBehindMs = 0;
@@ -4938,7 +5091,36 @@ public class PlayerActivity extends Activity {
                             || (!healthDone
                                     && advancingMs >= 16000))
                     && audioTrackSelected();
-            boolean healthyProof = !silentSuspect
+            // Frame proof for the healthy budget reset.
+            // Built-in has no frame callback and tunneling
+            // frame metadata may not fire, so both are
+            // exempt from the stamp -- but advancing audio
+            // alone must not earn the reset while the
+            // ahead/window evidence is absurd (the frozen
+            // photo family): Built-in live duration far
+            // past position, Media3 tunneling absurd
+            // buffered-ahead. Sane evidence keeps the
+            // exemption (documented limit: a sane-ahead
+            // frozen picture on Built-in/tunneling still
+            // earns the reset; no safe frame proof exists
+            // there and inventing one false-fires healthy
+            // still-scene/radio-logo channels).
+            boolean absurdEvidence =
+                    StartLogic.absurdAheadMs(tickAheadMs)
+                    || (Learn.ENGINE_BUILTIN.equals(engine)
+                        && StartLogic.builtinAbsurdWindowMs(
+                                durMs(), pos, live && !quran));
+            boolean frameRecent = !renderedFrame || quran
+                    || (!Learn.ENGINE_MEDIA3.equals(engine)
+                        && !absurdEvidence)
+                    || (StartLogic.tunnelingAllowed(
+                            tunnelingSetting(),
+                            StartLogic.effectiveSpeed(speed,
+                                    runtimeSpeedReset), swAudio)
+                        && !absurdEvidence)
+                    || lastFrameAtMs == 0
+                    || now - lastFrameAtMs < 5000;
+            boolean healthyProof = !silentSuspect && frameRecent
                     && (StartLogic.pictureProven(
                     renderedFrame, quran)
                     || (readyOnce && !audioOnlySuspect
@@ -4994,6 +5176,7 @@ public class PlayerActivity extends Activity {
         // after long clean playback with plenty ahead; adjust for
         // network headroom. In place, never a restart.
         if (readyOnce && playing && !inRebuffer
+                && !StartLogic.absurdAheadMs(tickAheadMs)
                 && Learn.ENGINE_MEDIA3.equals(engine)
                 && Learn.manualBufferMs(store) == 0
                 && now - lastAdaptAt > 15000) {
@@ -5011,6 +5194,55 @@ public class PlayerActivity extends Activity {
                 applyCushion(true);
                 cleanSinceMs = now; // next shrink needs another clean stretch
             } else applyCushion(false); // byte cap follows real bitrate
+        }
+        // Frozen picture, voice only (photo 2026-12-29):
+        // ready, position advancing, no new frame 5s+.
+        // Stall below needs position frozen and never
+        // fired; healthy proof above is frame-gated so
+        // the budget was not reset by advancing audio.
+        // Tunneling exempt: frame metadata may not fire
+        // there, a silent listener is not a frozen frame.
+        if (!quran && !audioOnlySuspect && surfaceReady
+                && !seekPending && readyOnce
+                && Learn.ENGINE_MEDIA3.equals(engine)
+                && player != null && player.getPlayWhenReady()
+                && !StartLogic.tunnelingAllowed(
+                        tunnelingSetting(),
+                        StartLogic.effectiveSpeed(speed,
+                                runtimeSpeedReset), swAudio)
+                && lastFrameAtMs > 0
+                && StartLogic.frozenPicture(renderedFrame,
+                        readyOnce, now - lastFrameAtMs,
+                        framePosAnchorMs >= 0
+                                ? pos - framePosAnchorMs : 0)) {
+            boolean absurd = StartLogic.absurdAheadMs(
+                    tickAheadMs);
+            // Truthful route label: form escape only when
+            // it really exists (only-format/all-tried/VOD
+            // absurd froze with a form label, then wasted
+            // the retry on an audio flip). Material route
+            // carries the renderer-hang label + suspect.
+            boolean formEscape = absurd && !frozenFormDone
+                    && formLive()
+                    && StartLogic.frozenFormEscapeAvailable(
+                            urls.get(idx), fmtIdx, fmtTried,
+                            true, allowedFormats());
+            boolean materialFirst =
+                    StartLogic.frozenMaterialFirst(absurd,
+                            frozenFormDone, formEscape);
+            String why = "picture frozen, audio playing "
+                    + "(frozen picture"
+                    + (!materialFirst ? ")"
+                            : "; renderer hang)");
+            if (materialFirst && !videoSwFallback
+                    && StartLogic.videoSwFlipAllowed(
+                            store.setting("video_decoder",
+                                    "Auto")))
+                videoDecoderSuspect = true;
+            lastErrorHint = " " + why;
+            msg.setText(StartLogic.retryStatus(readyOnce));
+            ladder(why, KIND_RUNTIME);
+            return;
         }
         // Stall: playing (or stuck buffering) but position frozen.
         boolean buffering = mpBuffering || (player != null
@@ -5334,6 +5566,7 @@ public class PlayerActivity extends Activity {
         if (dur > 0) target = Math.min(target, dur);
         seekPending = true;
         seekTargetMs = target;
+        graceFrozenFrame(); // seek gap is not frozen
         // Intentional user seek ends resume protection; the
         // resume-landing retry seeks to the guard target
         // itself and keeps it until it lands.
@@ -5529,6 +5762,7 @@ public class PlayerActivity extends Activity {
             case StartLogic.END_REPEAT_ONE:
                 endedIdx = -1; // replaying: saves count again
                 try {
+                    graceFrozenFrame();
                     if (builtin && mp != null) { mp.seekTo(0); mp.start(); }
                     else if (player != null) {
                         player.seekTo(0); player.play();
@@ -5553,16 +5787,10 @@ public class PlayerActivity extends Activity {
     }
 
     private void zap(int dir) {
-        int n = idx;
-        for (int step = 0; step < urls.size(); step++) {
-            n += dir;
-            if (n < 0) n = urls.size() - 1;
-            if (n >= urls.size()) n = 0;
-            if (!live || quran || !Learn.isDead(store, keys.get(n))) break;
-            // Dead channel: keep stepping; if all are dead we land on
-            // the wrapped neighbour anyway rather than trapping the user.
-        }
-        zapTo(n);
+        // No dead-channel bypass (Ahmed 2026-12-29):
+        // Previous/Next lands on the neighbour, dead-marked
+        // or not. Manual play clears the mark if it revives.
+        zapTo(StartLogic.zapIndex(idx, dir, urls.size()));
     }
 
     private void zapTo(int n) {
@@ -7862,7 +8090,20 @@ public class PlayerActivity extends Activity {
                                         ? " \u00b7 rotation "
                                                 + f.rotationDegrees + "\u00b0"
                                         : "")
-                                + (f.colorInfo != null ? " \u00b7 HDR" : "");
+                                + (f.colorInfo != null
+                                        && !StartLogic.colorLabel(
+                                                f.colorInfo.colorSpace,
+                                                f.colorInfo.colorRange,
+                                                f.colorInfo.colorTransfer,
+                                                f.colorInfo.lumaBitdepth)
+                                                .isEmpty()
+                                        ? " \u00b7 " + StartLogic
+                                                .colorLabel(
+                                                f.colorInfo.colorSpace,
+                                                f.colorInfo.colorRange,
+                                                f.colorInfo.colorTransfer,
+                                                f.colorInfo.lumaBitdepth)
+                                        : "");
                     } else if (g.getType() == C.TRACK_TYPE_AUDIO) {
                         audioLine = emptyDash(f.sampleMimeType)
                                 + (f.codecs != null
@@ -7989,7 +8230,20 @@ public class PlayerActivity extends Activity {
                                 + ")"
                         : "platform" + (builtinBufferPct >= 0
                                 ? " " + builtinBufferPct + "%"
-                                : ""))
+                                : "")
+                                + (StartLogic
+                                        .builtinAbsurdWindowMs(
+                                                durMs(),
+                                                curPosMs(),
+                                                live && !quran)
+                                    ? " · window ahead "
+                                        + StartLogic
+                                                .formatSeconds(
+                                                durMs()
+                                                - curPosMs())
+                                        + " absurd, no frame"
+                                        + " check on Built-in"
+                                    : ""))
                 .append(media3 && capBytes > 0
                         ? " \u00b7 held "
                                 + StartLogic.formatMb(heldBytes)
@@ -8739,6 +8993,7 @@ public class PlayerActivity extends Activity {
                     builtinComboStartFmt, builtinComboAltFmt);
             Learn.setCarrySafe(safePlayer, safePlayerDone,
                     silentFlipDone || runtimeFlipDone);
+            Learn.setCarryFrozenFormDone(frozenFormDone);
             Learn.setCarryRestart(StartLogic.handBackRestart(
                     gaveUp, reconnectPending,
                     player.getPlayerError() != null,
@@ -8779,6 +9034,7 @@ public class PlayerActivity extends Activity {
                 if (fmtTried[k]) mask |= 1 << k;
             Learn.setCarryFmtState(mask,
                     builtinComboStartFmt, builtinComboAltFmt);
+            Learn.setCarryFrozenFormDone(frozenFormDone);
             Learn.setCarryZap(zapWaitingMs, zapConnectMs,
                     readyMs, firstFrameMs,
                     zapTotalUnknown ? 0 : zapOpenAtNano);

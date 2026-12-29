@@ -894,6 +894,69 @@ public final class LogicTest {
                         false, true, false, false, false, false)
                 && !StartLogic.previewHangSafeStep(
                         true, false, false, false, false, false));
+        check("frozen picture voice only + absurd ahead",
+                StartLogic.frozenPicture(true, true, 18000, 10000)
+                && StartLogic.frozenPicture(true, true, 5000, 4000)
+                && !StartLogic.frozenPicture(true, true, 4999, 10000)
+                && !StartLogic.frozenPicture(true, true, 18000, 3999)
+                && !StartLogic.frozenPicture(true, false, 18000, 10000)
+                && !StartLogic.frozenPicture(false, true, 18000, 10000)
+                && StartLogic.frozenPictureLabel(
+                        "picture frozen, audio playing (frozen picture)")
+                && !StartLogic.frozenPictureLabel("preview stall")
+                && StartLogic.absurdAheadMs(3933900)
+                && StartLogic.absurdAheadMs(180001)
+                && !StartLogic.absurdAheadMs(180000)
+                && !StartLogic.absurdAheadMs(30000)
+                && !StartLogic.absurdAheadMs(-1));
+        check("frozen route: form only when really available",
+                !StartLogic.frozenMaterialFirst(true, false, true)
+                && StartLogic.frozenMaterialFirst(true, true, true)
+                && StartLogic.frozenMaterialFirst(true, false, false)
+                && StartLogic.frozenMaterialFirst(false, false, true)
+                && StartLogic.frozenFormEscapeAvailable(
+                        "http://h/live/u/p/1.ts", 1,
+                        new boolean[6], true, "")
+                && !StartLogic.frozenFormEscapeAvailable(
+                        "http://h/live/u/p/1.ts", 1,
+                        new boolean[6], false, "")
+                && !StartLogic.frozenFormEscapeAvailable(
+                        "http://h/live/u/p/1.ts", 0,
+                        new boolean[] {true, true, true,
+                                true, true, true}, true, "")
+                && !StartLogic.frozenFormEscapeAvailable(
+                        "http://h/live/u/p/1.ts", 0,
+                        new boolean[6], true, "ts")
+                && !StartLogic.frozenFormEscapeAvailable(
+                        "http://h/movie/u/p/1.mkv", 0,
+                        new boolean[6], true, ""));
+        check("builtin absurd window gate only",
+                StartLogic.builtinAbsurdWindowMs(
+                        3944000, 10000, true)
+                && !StartLogic.builtinAbsurdWindowMs(
+                        70000, 10000, true)
+                && !StartLogic.builtinAbsurdWindowMs(
+                        3944000, 10000, false)
+                && !StartLogic.builtinAbsurdWindowMs(-1, 0, true)
+                && !StartLogic.builtinAbsurdWindowMs(
+                        3944000, -1, true));
+        check("colour label real: HDR only PQ/HLG",
+                StartLogic.colorLabel(1, 2, 3, 8)
+                        .equals("BT709 SDR limited 8-bit")
+                && StartLogic.colorLabel(6, 2, 6, 10)
+                        .equals("HDR BT2020 PQ limited 10-bit")
+                && StartLogic.colorLabel(6, 2, 7, 10)
+                        .equals("HDR BT2020 HLG limited 10-bit")
+                && StartLogic.colorLabel(2, 1, 3, 8)
+                        .equals("BT601 SDR full 8-bit")
+                && StartLogic.colorLabel(0, 0, 0, 0).isEmpty());
+        check("zap no dead bypass: neighbour + wrap",
+                StartLogic.zapIndex(5, 1, 10) == 6
+                && StartLogic.zapIndex(5, -1, 10) == 4
+                && StartLogic.zapIndex(9, 1, 10) == 0
+                && StartLogic.zapIndex(0, -1, 10) == 9
+                && StartLogic.zapIndex(0, 1, 1) == 0
+                && StartLogic.zapIndex(3, 1, 0) == 3);
         check("speed reset bundled into SW hang retry",
                 StartLogic.bundleSpeedResetOnSwHang(
                         "picture rendered but playback never "

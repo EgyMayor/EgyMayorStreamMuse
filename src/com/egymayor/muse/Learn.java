@@ -844,6 +844,10 @@ final class Learn {
     private static boolean carrySafePlayer;
     private static boolean carrySafeDone;
     private static boolean carryAudioFlipDone;
+    // Frozen-picture form escape already spent on the
+    // carried stream: other side must not spend it again
+    // inside the same 3-retry budget. Set AFTER handOver.
+    private static boolean carryFrozenFormDone;
     // Identity of the live item fullscreen finished on,
     // even when no player could hand back (external/dead
     // instance gone): preview restarts THAT channel,
@@ -958,6 +962,7 @@ final class Learn {
         carryRetries = 0; carryDead = false;
         carrySafePlayer = false; carrySafeDone = false;
         carryAudioFlipDone = false;
+        carryFrozenFormDone = false;
         carryMpLive = false;
     }
 
@@ -1017,6 +1022,7 @@ final class Learn {
         carryRetries = 0; carryDead = false;
         carrySafePlayer = false; carrySafeDone = false;
         carryAudioFlipDone = false;
+        carryFrozenFormDone = false;
         carryKey = key == null ? "" : key;
         carryUrl = url == null ? "" : url;
     }
@@ -1115,6 +1121,13 @@ final class Learn {
     }
     static synchronized boolean carryAudioFlipDone() {
         return carryAudioFlipDone;
+    }
+    static synchronized void setCarryFrozenFormDone(
+            boolean done) {
+        carryFrozenFormDone = done;
+    }
+    static synchronized boolean carryFrozenFormDone() {
+        return carryFrozenFormDone;
     }
 
     static synchronized void setCarryZap(long waitingMs,

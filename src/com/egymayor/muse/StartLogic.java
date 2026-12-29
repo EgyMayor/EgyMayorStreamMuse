@@ -4073,6 +4073,100 @@ final class StartLogic {
         return rendered && !readyOnce;
     }
 
+    /** Frozen picture, voice only (Ahmed photo 2026-12-29:
+     *  Media3 Live HLS, State Playing, position 0:10 of
+     *  1:05:44 advancing, picture rendered once at 7.4s
+     *  then fixed, dropped 0, rebuffers 58 totalling 0.8s,
+     *  buffer ahead 3933.9s on 0.3 MB held). Ready +
+     *  advancing position exempted it from every watchdog:
+     *  stall needs position frozen, no-picture needs no
+     *  frame ever, renderer hang needs never-ready, and
+     *  advancing audio earned healthy proof at 5s/16s.
+     *  Frame-render callbacks are the proof: no new frame
+     *  for 5s while position advanced 4s+ is frozen, not
+     *  a still scene (encoded stills still render frames
+     *  at stream fps). */
+    static boolean frozenPicture(boolean rendered,
+            boolean readyOnce, long frameAgeMs,
+            long posAdvanceSinceFrameMs) {
+        return rendered && readyOnce
+                && frameAgeMs >= 5000
+                && posAdvanceSinceFrameMs >= 4000;
+    }
+
+    static boolean frozenPictureLabel(String why) {
+        return why != null && why.contains("frozen picture");
+    }
+
+    /** Ahead no loader of ours can bank (max cushion
+     *  100s manual, 60s Auto VOD): a bigger number is a
+     *  timestamp/window lie (photo: 3933.9s ahead, 0.3 MB
+     *  held), not media in hand. It must not count as
+     *  rebuffering (STATE_BUFFERING flapped 58x on
+     *  renderer readiness, growing cushion/resume and
+     *  flooding the trace ring), must not shrink/grow
+     *  the cushion, and on a frozen picture it points at
+     *  the container form (HLS window/timestamps) before
+     *  the decoder. Raw value stays in Info as evidence. */
+    static boolean absurdAheadMs(long aheadMs) {
+        return aheadMs > 180_000;
+    }
+
+    /** Frozen form escape really available: live, the
+     *  current form is worth escaping, and an untried form
+     *  with a different URL exists (only-format server,
+     *  all forms tried, identical-URL direct link and VOD
+     *  all return false). Non-mutating: tried is cloned,
+     *  so detection can label/route truthfully before the
+     *  ladder spends the retry. */
+    static boolean frozenFormEscapeAvailable(String url,
+            int fmt, boolean[] tried, boolean live,
+            String allowed) {
+        return live && tried != null
+                && formEscapeWorth(url, AUTO_FORMAT, fmt,
+                        live, allowed)
+                && nextRescueFmt(url, AUTO_FORMAT, fmt,
+                        tried.clone(), live, allowed) >= 0;
+    }
+
+    /** Frozen route: absurd ahead + form escape available
+     *  + not yet spent = form escape once, counted in the
+     *  3. Every other frozen case (sane ahead, escape
+     *  spent/unavailable/only-format, VOD) is material
+     *  first (SW video), never an audio flip or an
+     *  identical reconnect ahead of it. */
+    static boolean frozenMaterialFirst(boolean absurd,
+            boolean formDone, boolean formAvailable) {
+        return !(absurd && !formDone && formAvailable);
+    }
+
+    /** Built-in absurd window: live duration far past the
+     *  position (photo family: 1:05:44 window, position
+     *  0:10) is the only ahead evidence MediaPlayer
+     *  exposes. Gate only, never a frozen verdict: a
+     *  long DVR window is legitimate, so this must not
+     *  ladder a healthy Built-in channel; it only stops
+     *  advancing audio alone earning the healthy budget
+     *  reset while the window itself is absurd. */
+    static boolean builtinAbsurdWindowMs(long durationMs,
+            long posMs, boolean live) {
+        return live && durationMs > 0 && posMs >= 0
+                && absurdAheadMs(durationMs - posMs);
+    }
+
+    /** Zap Previous/Next index, wrap only. Dead-marked
+     *  channels are NOT bypassed (Ahmed 2026-12-29:
+     *  disable dead channels bypass): zap lands on the
+     *  neighbour dead or not; the dead mark stays a list
+     *  label + manual clear/retry, never a skip. */
+    static int zapIndex(int idx, int dir, int size) {
+        if (size <= 0) return idx;
+        int n = idx + (dir < 0 ? -1 : 1);
+        if (n < 0) n = size - 1;
+        if (n >= size) n = 0;
+        return n;
+    }
+
     /** Hang labels (video + audio renderer hang): material
      *  failure, form/UA rotation can never fix it and must
      *  be suppressed in every ladder that sees the label. */
@@ -4099,7 +4193,8 @@ final class StartLogic {
      *  flip, safe = 4). */
     static boolean bundleSpeedResetOnSwHang(String why,
             float speed) {
-        return rendererHangLabel(why) && speed != 1f;
+        return (rendererHangLabel(why)
+                || frozenPictureLabel(why)) && speed != 1f;
     }
 
     /** Audio-only renderer hang (Quran/radio): no frame
@@ -4329,6 +4424,33 @@ final class StartLogic {
         if (Math.abs(fps - Math.round(fps)) < 0.01f)
             return Math.round(fps) + " fps";
         return String.format(java.util.Locale.US, "%.2f fps", fps);
+    }
+
+    /** Real colour label for Info (strange colours photo
+     *  2026-12-29: AVC line said HDR for ANY colour info,
+     *  incl. plain BT709 SDR -- label was invented, like
+     *  the old name-derived 4K pill). HDR only on PQ/HLG
+     *  transfer; space/range/bitdepth named so the next
+     *  photo proves BT2020/PQ/10-bit vs BT709/SDR/8-bit.
+     *  Media3 C values: space 1=BT709 2=BT601 6=BT2020,
+     *  transfer 3=SDR 6=PQ(ST2084) 7=HLG, range 1=full
+     *  2=limited. Unknown parts omitted, never guessed. */
+    static String colorLabel(int colorSpace, int colorRange,
+            int colorTransfer, int lumaBitdepth) {
+        StringBuilder sb = new StringBuilder();
+        if (colorTransfer == 6 || colorTransfer == 7)
+            sb.append("HDR ");
+        if (colorSpace == 6) sb.append("BT2020");
+        else if (colorSpace == 1) sb.append("BT709");
+        else if (colorSpace == 2) sb.append("BT601");
+        if (colorTransfer == 6) sb.append(" PQ");
+        else if (colorTransfer == 7) sb.append(" HLG");
+        else if (colorTransfer == 3) sb.append(" SDR");
+        if (colorRange == 1) sb.append(" full");
+        else if (colorRange == 2) sb.append(" limited");
+        if (lumaBitdepth > 0)
+            sb.append(' ').append(lumaBitdepth).append("-bit");
+        return sb.toString().trim();
     }
 
     /** Network headroom ratio label: "2.5x", unknown -> "—". */
