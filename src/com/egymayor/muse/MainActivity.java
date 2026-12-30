@@ -1182,6 +1182,19 @@ public class MainActivity extends Activity {
     // safe must rebuild the full player, never reuse plain
     // as if full).
     private boolean previewSafePlayer;
+    // Manual switch material carry (fullscreen twin):
+    // proven HW-bad/safe/flipped-audio/drop evidence
+    // survives Built-in preview + hand-back defaults.
+    private String previewSwitchCarryKey = "";
+    private boolean previewSwitchHwBad, previewSwitchVideoSw;
+    private boolean previewSwitchSafe, previewSwitchSafeDone;
+    private boolean previewSwitchSwAudio, previewSwitchAudioFlip;
+    private boolean previewSwitchMpegFlip, previewSwitchFlipBack;
+    private boolean previewSwitchBundled, previewSwitchAudioBad;
+    private boolean previewSwitchTunnelingOff;
+    private boolean previewSwitchPassthroughOff;
+    private boolean previewSwitchForceStereo;
+    private long previewSwitchDropEvidence, previewSwitchDropTotal;
     private boolean previewSafeDone;
     private boolean previewBuiltSafe;
     private int previewBuiltExtMode = -1;
@@ -1232,6 +1245,7 @@ public class MainActivity extends Activity {
     private boolean previewMpHashSampling;
     private String previewMpHashKey = "";
     private long previewAttemptStartedAtMs;
+    private long previewAttemptPeakAheadMs; // per attempt
     private boolean previewCarriedRendered; // adopt: frame on other surface
     // Browse-away retained dead/retry identity (item 12):
     // leaving a dead/retry-pending channel stashes it
@@ -1360,6 +1374,10 @@ public class MainActivity extends Activity {
             try {
                 if (previewPlayer != null) {
                     pos = previewPlayer.getCurrentPosition();
+                    long ahead = previewPlayer
+                            .getBufferedPosition() - pos;
+                    if (ahead > previewAttemptPeakAheadMs)
+                        previewAttemptPeakAheadMs = ahead;
                     // Should-be-playing: READY+playWhenReady
                     // suppressed counts, not only playing/
                     // buffering. Preview has no user pause;
@@ -1527,6 +1545,7 @@ public class MainActivity extends Activity {
             // ahead form escape once, then material ladder
             // (renderer-hang label suppresses form/UA).
             if (!previewRetryPending && previewPlayer != null
+                    && !previewGenuineAudioOnly
                     && active && previewRendered
                     && previewReadyOnce
                     && !(Learn.tunnelingSetting(store)
@@ -1584,6 +1603,7 @@ public class MainActivity extends Activity {
             // audio advancing, stall/drift blind (twin of
             // fullscreen). Hash sampled 1x/2s in this tick.
             if (!previewRetryPending && previewMp != null
+                    && !previewGenuineAudioOnly
                     && previewMpPrepared && previewRendered
                     && previewPlaying() && !previewMpBuffering
                     && !previewMpHashSampling
@@ -1838,8 +1858,35 @@ public class MainActivity extends Activity {
             // per-file software fallback as fullscreen.
             if (previewReadyOnce && previewPlayer != null)
                 previewDecoderSuspect = true;
+            // Timeout with bytes/tracks/decoder, second
+            // time: material hang (fullscreen twin), not
+            // form/UA rotation again.
+            long aheadNow = -1;
+            if (previewPlayer != null) try {
+                aheadNow = Math.max(0,
+                        previewPlayer.getBufferedPosition()
+                        - previewPlayer.getCurrentPosition());
+            } catch (Exception ignored) { }
+            boolean materialTimeout = previewPlayer != null
+                    && StartLogic.startTimeoutMaterial(
+                            previewReadyOnce, previewRendered,
+                            previewHasVideo(),
+                            previewVideoDecoder.length() > 0
+                                    || previewAudioDecoder
+                                            .length() > 0,
+                            Math.max(previewAttemptPeakAheadMs,
+                                    aheadNow),
+                            false, previewGenuineAudioOnly,
+                            previewRetries);
+            if (materialTimeout
+                    && !StartLogic.actualVideoSw(
+                            previewVideoDecoder, previewVideoSw))
+                previewDecoderSuspect = true;
             previewLastError = previewReadyOnce
                     ? "preview black (ready, no picture)"
+                    : materialTimeout
+                    ? "preview timed out waiting for the "
+                            + "stream (renderer hang)"
                     : "preview timed out waiting for the stream";
             previewFailed();
         }
@@ -3344,7 +3391,48 @@ public class MainActivity extends Activity {
      *  material returns to defaults + learned SW video
      *  for the RETURNED key (a later Media3 switch/carry
      *  must not inherit the previous channel's flips). */
+    private void snapshotPreviewSwitchCarry(String key) {
+        if (key == null || key.isEmpty()) return;
+        boolean same = key.equals(previewSwitchCarryKey);
+        // Only evidence-bearing state snapshots; Built-in
+        // defaults (no suspect/drops/flips) never erase.
+        if (!previewDecoderSuspect
+                && previewDropEvidence < 50
+                && previewDroppedTotal < 50
+                && !previewSafePlayer && !previewMpegFlipDone
+                && !previewAudioSuspect) return;
+        previewSwitchCarryKey = key;
+        previewSwitchHwBad = (same && previewSwitchHwBad)
+                || StartLogic.switchHwBad(
+                        previewDecoderSuspect,
+                        previewDropEvidence,
+                        previewDroppedTotal, previewVideoSw);
+        previewSwitchVideoSw = previewVideoSw;
+        previewSwitchSafe = previewSafePlayer;
+        previewSwitchSafeDone = previewSafeDone;
+        previewSwitchSwAudio = previewSwAudio;
+        previewSwitchAudioFlip = previewAudioFlip;
+        previewSwitchMpegFlip = previewMpegFlipDone;
+        previewSwitchFlipBack = previewAudioFlipBackDone;
+        previewSwitchBundled = previewBundledAudioFlip;
+        previewSwitchAudioBad = (same
+                && previewSwitchAudioBad)
+                || previewAudioSuspect
+                || previewMpegFlipDone
+                || previewBundledAudioFlip;
+        previewSwitchTunnelingOff = previewTunnelingOff;
+        previewSwitchPassthroughOff = previewPassthroughOff;
+        previewSwitchForceStereo = previewForceStereo;
+        previewSwitchDropEvidence = Math.max(
+                same ? previewSwitchDropEvidence : 0,
+                previewDropEvidence);
+        previewSwitchDropTotal = Math.max(
+                same ? previewSwitchDropTotal : 0,
+                previewDroppedTotal);
+    }
+
     private void resetPreviewMaterialDefaults(String key) {
+        snapshotPreviewSwitchCarry(key);
         previewVideoSw = StartLogic.videoSwFor(
                 store.setting("video_decoder", "Auto"),
                 Learn.learnedVideoSw(store, key));
@@ -4545,6 +4633,7 @@ public class MainActivity extends Activity {
             previewMpBuffering = false;
             previewLastPosMs = -1;
             previewHealthySince = 0;
+            previewAttemptPeakAheadMs = 0; // fresh evidence
             previewLastAdvanceAt = System.currentTimeMillis();
             // Learned cushion for this channel/account, tier
             // as floor: preview used a bare tier/default and
@@ -7351,6 +7440,7 @@ public class MainActivity extends Activity {
             // stored. Fullscreen carries this same player;
             // next channel uses Apply-to-all/default again.
             previewAttempt = 0;
+            snapshotPreviewSwitchCarry(previewItem.key());
             resetPreviewZap(previewItem.key()); // switch restart
             previewEngineOverrideKey = previewItem.key();
             previewEngineOverride = Learn.ENGINE_MEDIA3;
@@ -7372,6 +7462,60 @@ public class MainActivity extends Activity {
             previewRetryGen++; // supersede pending retry
             previewRetryPending = false;
             previewRetryDeadlineMs = 0;
+            // Return to Media3 with proven material:
+            // plain SW + flipped audio, cushion capped,
+            // drop evidence seeded (healthy gate).
+            if (previewItem.key()
+                    .equals(previewSwitchCarryKey)
+                    && (previewSwitchHwBad
+                        || previewSwitchAudioBad
+                        || previewSwitchSafe)) {
+                previewVideoSw = StartLogic.switchVideoSw(
+                        store.setting("video_decoder",
+                                "Auto"),
+                        Learn.learnedVideoSw(store,
+                                previewItem.key()),
+                        previewSwitchVideoSw,
+                        previewSwitchHwBad);
+                previewSafePlayer = StartLogic.switchSafe(
+                        previewSwitchSafe,
+                        previewSwitchHwBad,
+                        previewSwitchAudioBad);
+                previewSafeDone = previewSafePlayer
+                        || previewSwitchSafeDone;
+                previewSafeSameAudioDone =
+                        previewSafePlayer
+                        && !previewSwitchMpegFlip;
+                previewSwAudio = previewSwitchSwAudio;
+                previewAudioFlip = previewSwitchAudioFlip;
+                previewMpegFlipDone =
+                        previewSwitchMpegFlip;
+                previewAudioFlipBackDone =
+                        previewSwitchFlipBack;
+                previewBundledAudioFlip =
+                        previewSwitchBundled;
+                previewTunnelingOff =
+                        previewSwitchTunnelingOff
+                        || previewSafePlayer;
+                previewPassthroughOff =
+                        previewSwitchPassthroughOff
+                        || previewSafePlayer;
+                previewForceStereo =
+                        previewSwitchForceStereo;
+                previewCushionMs = StartLogic
+                        .switchCushionMs(previewCushionMs,
+                                Learn.manualBufferMs(store),
+                                true);
+                if (previewSwitchDropEvidence > 0
+                        || previewSwitchDropTotal > 0)
+                    seedPreviewDropState(
+                            previewSwitchDropEvidence,
+                            previewSwitchDropTotal, 0,
+                            previewSwitchDropEvidence >= 50,
+                            false, false, 0, null,
+                            previewBundledAudioFlip,
+                            previewAudioFlipBackDone);
+            }
             hidePreviewAudioLine();
             playPreviewUrl(previewItem);
         });

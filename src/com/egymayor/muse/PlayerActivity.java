@@ -273,6 +273,9 @@ public class PlayerActivity extends Activity {
     private boolean inRebuffer;
     private int rebufferCount;
     private long rebufferTotalMs, peakBufferedAheadMs;
+    // Per-attempt peak ahead (whole-watch peak above would
+    // misclassify a later network timeout as material).
+    private long attemptPeakAheadMs;
     private boolean rebufferSwitchShown; // one-tap line up
     private boolean rebufferCounted; // episode counts/traces (not flap)
     // Buffer trace (Ahmed 2026-12-21: buffers after a
@@ -339,6 +342,22 @@ public class PlayerActivity extends Activity {
     private boolean audioFlipBackDone;
     private boolean mpegFlipDone; // MPEG audio mode flipped once
     private boolean dropSeededForNextStart; // carry survives restart
+    // Manual engine-switch material carry, per item:
+    // proven HW-bad / safe / flipped-audio / drop
+    // evidence survives a Built-in interlude, so the
+    // return to Media3 never restarts full HW at a
+    // grown cushion (photo 2026-12-31). Snapshot only
+    // from Media3; Built-in defaults never overwrite.
+    private String switchCarryKey = "";
+    private boolean switchCarryHwBad, switchCarryVideoSw;
+    private boolean switchCarrySafe, switchCarrySafeDone;
+    private boolean switchCarrySwAudio, switchCarryMpegFlip;
+    private boolean switchCarryFlipBack, switchCarryBundled;
+    private boolean switchCarrySilentFlip, switchCarryRuntimeFlip;
+    private boolean switchCarryTunnelingOff, switchCarryPassthroughOff;
+    private boolean switchCarryForceStereo, switchCarryStereoDone;
+    private boolean switchCarryAudioBad;
+    private long switchCarryDropEvidence, switchCarryDropTotal;
     private long[] pausedDropWindow; // snapshot at pause
     private long pausedDropBurstAgeMs = -1;
     // Analytics identity: listener instance + generation
@@ -413,7 +432,7 @@ public class PlayerActivity extends Activity {
             // exempt, or they would tick 4x/s forever.
             boolean fast = !gaveUp && (!readyOnce
                     || (!renderedFrame && !quran
-                        && !audioOnlySuspect)
+                        && !genuineAudioOnly)
                     || inRebuffer || mpBuffering || seekPending);
             // Dedupe: a tick that re-armed the phase (zap)
             // must not leave two chains running.
@@ -1771,6 +1790,8 @@ public class PlayerActivity extends Activity {
         videoDecoderSuspect = false;
         audioDecoderSuspect = false;
         audioTrackSuspect = false;
+        switchCarryKey = ""; switchCarryHwBad = false;
+        switchCarryDropEvidence = switchCarryDropTotal = 0;
         runtimeFlipDone = safePlayerDone = altUrlDone = false;
         runtimeSpeedReset = false;
         tunnelingOff = false;
@@ -2217,6 +2238,7 @@ public class PlayerActivity extends Activity {
         learnedDone = healthDone = false;
         advancingMs = 0;
         zapAt = System.nanoTime();
+        attemptPeakAheadMs = 0; // new attempt, fresh evidence
         startAt = System.currentTimeMillis();
         lastPos = -1;
         lastAdvanceAt = startAt;
@@ -4085,8 +4107,9 @@ public class PlayerActivity extends Activity {
                 // auto-switch. Guards: a surface teardown /
                 // pause / already-rendered frame is not this.
                 // Radio/audio-file guard: 803 is TRUE for a
-                // genuine audio-only stream (no video track,
-                // no quality tag / radio name / audio ext);
+                // genuine audio-only stream (radio name /
+                // category, audio ext; Live is TV by
+                // default, untagged included);
                 // laddering it killed radio to dead + marked
                 // it dead. Only a video track present, or the
                 // audio-only suspect, is no-picture. Seek in
@@ -5910,6 +5933,8 @@ public class PlayerActivity extends Activity {
             tickAheadMs = bufferedAheadMs();
             if (tickAheadMs > peakBufferedAheadMs)
                 peakBufferedAheadMs = tickAheadMs;
+            if (tickAheadMs > attemptPeakAheadMs)
+                attemptPeakAheadMs = tickAheadMs;
             if (live && !quran) {
                 try {
                     tickDynamic = player.isCurrentMediaItemLive()
@@ -6272,7 +6297,12 @@ public class PlayerActivity extends Activity {
         // the budget was not reset by advancing audio.
         // Tunneling exempt: frame metadata may not fire
         // there, a silent listener is not a frozen frame.
-        if (!quran && !audioOnlySuspect && surfaceReady
+        // Genuine radio exempt, NOT the missing-video
+        // suspect: suspect is now every Live TV channel,
+        // and gating frozen on it disabled frozen
+        // detection exactly there (SW plain playing,
+        // ahead 15s, dropped 0, picture hung).
+        if (!quran && !genuineAudioOnly && surfaceReady
                 && !seekPending && readyOnce
                 && Learn.ENGINE_MEDIA3.equals(engine)
                 && player != null && player.getPlayWhenReady()
@@ -6322,7 +6352,12 @@ public class PlayerActivity extends Activity {
         // drift never fired and it hung on the old scene.
         // Frame-hash proof, sampled 1x/2s, ladder inside
         // the retry budget, never auto-switch.
-        if (!quran && !audioOnlySuspect && surfaceReady
+        // Genuine radio exempt, NOT the missing-video
+        // suspect: suspect is now every Live TV channel,
+        // and gating frozen on it disabled frozen
+        // detection exactly there (SW plain playing,
+        // ahead 15s, dropped 0, picture hung).
+        if (!quran && !genuineAudioOnly && surfaceReady
                 && !seekPending && readyOnce && renderedFrame
                 && playing && !mpBuffering
                 && Learn.ENGINE_BUILTIN.equals(engine)
@@ -6535,6 +6570,31 @@ public class PlayerActivity extends Activity {
                     videoDecoderSuspect = true;
                 String why = "picture rendered but playback "
                         + "never started (renderer hang)";
+                lastErrorHint = " " + why;
+                msg.setText(retryStatusText());
+                ladder(why, KIND_RUNTIME);
+                return;
+            }
+            // Timeout with bytes/tracks/decoder, second
+            // time: material hang, not network (photo
+            // 2026-12-31 TS ahead 3.7s then HLS, both
+            // timeouts, form/UA only). First earned the
+            // form escape; now SW/audio/plain steps.
+            if (Learn.ENGINE_MEDIA3.equals(engine)
+                    && StartLogic.startTimeoutMaterial(
+                            readyOnce, renderedFrame,
+                            hasVideoTrack(),
+                            videoDecoder.length() > 0
+                                    || audioDecoder.length() > 0,
+                            Math.max(attemptPeakAheadMs,
+                                    tickAheadMs),
+                            quran, genuineAudioOnly,
+                            reconnects)) {
+                if (!StartLogic.actualVideoSw(videoDecoder,
+                        videoSwFallback))
+                    videoDecoderSuspect = true;
+                String why = "timed out waiting for the "
+                        + "stream (renderer hang)";
                 lastErrorHint = " " + why;
                 msg.setText(retryStatusText());
                 ladder(why, KIND_RUNTIME);
@@ -7384,6 +7444,49 @@ public class PlayerActivity extends Activity {
                 .manualSwitchKeepsFormUa(fromDead,
                         readyOnce, renderedFrame);
         int keepFmt = fmtIdx, keepUa = uaIdx;
+        // Snapshot proven material BEFORE reset: only
+        // Media3 state is evidence. Switching away to
+        // Built-in stores it; Built-in healthy play
+        // (form/UA proof) does not clear HW-bad, and
+        // switching back must not overwrite the snapshot
+        // with Built-in defaults.
+        if (Learn.ENGINE_MEDIA3.equals(engine)
+                && keys != null && idx >= 0
+                && idx < keys.size()) {
+            boolean sameCarry = keys.get(idx)
+                    .equals(switchCarryKey);
+            switchCarryKey = keys.get(idx);
+            switchCarryHwBad = (sameCarry
+                    && switchCarryHwBad)
+                    || StartLogic.switchHwBad(
+                            videoDecoderSuspect,
+                            dropEvidenceTotal,
+                            droppedFramesTotal,
+                            videoSwFallback);
+            switchCarryVideoSw = videoSwFallback;
+            switchCarrySafe = safePlayer;
+            switchCarrySafeDone = safePlayerDone;
+            switchCarrySwAudio = swAudio;
+            switchCarryMpegFlip = mpegFlipDone;
+            switchCarryFlipBack = audioFlipBackDone;
+            switchCarryBundled = bundledAudioFlip;
+            switchCarrySilentFlip = silentFlipDone;
+            switchCarryRuntimeFlip = runtimeFlipDone;
+            switchCarryTunnelingOff = tunnelingOff;
+            switchCarryPassthroughOff = passthroughOff;
+            switchCarryForceStereo = forceStereo;
+            switchCarryStereoDone = stereoDone;
+            switchCarryAudioBad = (sameCarry
+                    && switchCarryAudioBad)
+                    || audioDecoderSuspect
+                    || mpegFlipDone || bundledAudioFlip;
+            switchCarryDropEvidence = Math.max(
+                    sameCarry ? switchCarryDropEvidence : 0,
+                    dropEvidenceTotal);
+            switchCarryDropTotal = Math.max(
+                    sameCarry ? switchCarryDropTotal : 0,
+                    droppedFramesTotal);
+        }
         resetRecovery();
         // Video decoder recomputed from setting/learned
         // on manual switch only (a runtime SW flip on the
@@ -7392,6 +7495,56 @@ public class PlayerActivity extends Activity {
         videoSwFallback = !quran && StartLogic.videoSwFor(
                 store.setting("video_decoder", "Auto"),
                 Learn.learnedVideoSw(store, keys.get(idx)));
+        // Return to Media3: restore proven material.
+        // HW-bad -> plain SW, flipped audio kept;
+        // explicit Hardware -> plain HW flipped-audio.
+        if (Learn.ENGINE_MEDIA3.equals(picked)
+                && !quran && keys != null && idx >= 0
+                && idx < keys.size()
+                && keys.get(idx).equals(switchCarryKey)) {
+            boolean materialBad = switchCarryHwBad
+                    || switchCarryAudioBad
+                    || switchCarrySafe;
+            videoSwFallback = StartLogic.switchVideoSw(
+                    store.setting("video_decoder", "Auto"),
+                    Learn.learnedVideoSw(store, keys.get(idx)),
+                    switchCarryVideoSw, switchCarryHwBad);
+            safePlayer = StartLogic.switchSafe(
+                    switchCarrySafe, switchCarryHwBad,
+                    switchCarryAudioBad);
+            safePlayerDone = safePlayer
+                    || switchCarrySafeDone;
+            swAudio = switchCarrySwAudio;
+            mpegFlipDone = switchCarryMpegFlip;
+            audioFlipBackDone = switchCarryFlipBack;
+            bundledAudioFlip = switchCarryBundled;
+            silentFlipDone = switchCarrySilentFlip
+                    || safePlayer;
+            runtimeFlipDone = switchCarryRuntimeFlip
+                    || safePlayer;
+            tunnelingOff = switchCarryTunnelingOff
+                    || safePlayer;
+            passthroughOff = switchCarryPassthroughOff
+                    || safePlayer;
+            forceStereo = switchCarryForceStereo;
+            stereoDone = switchCarryStereoDone;
+            cushionMs = StartLogic.switchCushionMs(
+                    cushionMs, Learn.manualBufferMs(store),
+                    materialBad);
+            if (switchCarryDropEvidence > 0
+                    || switchCarryDropTotal > 0)
+                seedDropState(switchCarryDropEvidence,
+                        switchCarryDropTotal, 0,
+                        switchCarryDropEvidence >= 50,
+                        false, false, 0, null,
+                        bundledAudioFlip,
+                        audioFlipBackDone);
+        }
+        // Live position resets in the new engine: old
+        // anchor read drift 55.5s in Info. Re-anchor on
+        // ready; cooldown from the switch.
+        liveAnchorAtMs = 0; liveDriftMs = 0;
+        lastLiveEdgeAtMs = System.currentTimeMillis();
         if (keepFormUa) {
             fmtIdx = keepFmt; uaIdx = keepUa;
             uaRotations = 0;

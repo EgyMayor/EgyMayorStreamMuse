@@ -4179,6 +4179,54 @@ final class StartLogic {
         return !fromDead && (readyOnce || renderedFrame);
     }
 
+    /** Manual engine switch carry (photos 2026-12-31):
+     *  Media3 HW decoding-failed, then HW dropped 186,
+     *  user switched to Built-in (played 1920x1088),
+     *  switched back and Media3 restarted FULL HW at
+     *  cushion 25s and decoding-failed again. Proven
+     *  incident material is per item, not per engine
+     *  visit: HW suspect / 50+ eligible drops while HW
+     *  ran is HW-bad; it survives a Built-in interlude
+     *  and the return starts plain SW (safe) with the
+     *  flipped audio clock if that flip/crash was
+     *  proven, never full HW again. Explicit Hardware
+     *  pick is never overridden (plain HW flipped-audio
+     *  then); explicit Software stays software. */
+    static boolean switchHwBad(boolean hwSuspect,
+            long dropEvidence, long dropTotal,
+            boolean videoSw) {
+        return !videoSw && (hwSuspect
+                || dropEvidence >= 50 || dropTotal >= 50);
+    }
+
+    static boolean switchVideoSw(String setting,
+            boolean learnedSw, boolean carryVideoSw,
+            boolean hwBad) {
+        if ("Hardware".equals(setting)) return false;
+        if ("Software".equals(setting)) return true;
+        return learnedSw || carryVideoSw || hwBad;
+    }
+
+    /** Plain on return when safe was already spent OR
+     *  HW/audio material proved bad: the untried matrix
+     *  cell is plain SW / plain flipped-audio, not a
+     *  full-player repeat. Healthy switch (no bad
+     *  material, safe unspent) stays full. */
+    static boolean switchSafe(boolean carrySafe,
+            boolean hwBad, boolean audioBad) {
+        return carrySafe || hwBad || audioBad;
+    }
+
+    /** Cushion grown on the other engine (Built-in
+     *  25s) must not seed a full Media3 bank when
+     *  material is bad; plain cap 12s, manual exact. */
+    static int switchCushionMs(int cushionMs,
+            int manualBufferMs, boolean materialBad) {
+        return materialBad && manualBufferMs == 0
+                ? dropSafeCushionMs(cushionMs, false)
+                : cushionMs;
+    }
+
     // Built-in frozen/old-scene ladder steps.
     static final int BUILTIN_FROZEN_FRESH = 1;
     static final int BUILTIN_FROZEN_FORM = 2;
@@ -5261,6 +5309,33 @@ final class StartLogic {
         return attempt <= 1 ? 12000 : 8000;
     }
 
+    /** Start timeout WITH bytes is not a network fault
+     *  (photo 2026-12-31: Media3 TS ahead 3.7s at
+     *  8.4 Mb/s, timed out 6s; HLS timed out too;
+     *  Built-in then played sound only, video track
+     *  dropped). Bytes banked / tracks known / a decoder
+     *  initialised prove the server and form delivered;
+     *  what never came is ready/render, a decoder or
+     *  audio-clock hang. First such timeout still earns
+     *  the form escape (a TS extractor hang HLS can
+     *  fix); the second is material (SW video, audio
+     *  flip, plain/safe), never more form/UA rotation.
+     *  No bytes/tracks/decoder = genuine network/form
+     *  failure, unchanged. Quran/genuine radio keep
+     *  their audio-hang path. retriesUsed = counted
+     *  retries already claimed this incident. */
+    static boolean startTimeoutMaterial(boolean readyOnce,
+            boolean renderedFrame, boolean hasVideoTrack,
+            boolean decoderKnown, long attemptPeakAheadMs,
+            boolean quran, boolean genuineAudioOnly,
+            int retriesUsed) {
+        if (readyOnce || renderedFrame || quran
+                || genuineAudioOnly || retriesUsed < 1)
+            return false;
+        return hasVideoTrack || decoderKnown
+                || attemptPeakAheadMs >= 2000;
+    }
+
     /** Renderer hang (Ahmed photo 2026-12-29: Media3 Live,
      *  picture rendered every attempt, buffer ahead grew
      *  to 18.0s at ~36 Mb/s, yet STATE_READY never came,
@@ -6042,17 +6117,22 @@ final class StartLogic {
      *  instead of exposing it, so hasVideo was false and the
      *  no-picture watchdog exempted exactly this audio-only
      *  channel forever. Movies/series/episodes are always
-     *  video; live (incl. catch-up of a live channel:
-     *  liveFamily, live=false there) only when name/category
-     *  carries a video quality tag, so a genuine radio
-     *  channel (no tag, or named radio, Arabic included)
-     *  keeps playing audio and is never laddered to dead.
-     *  An audio file in a movie catalogue (.mp3/.aac/...)
-     *  is audio by definition, never a suspect. Suspect =
-     *  no-picture: form escape (TS -> HLS, whose extractor
-     *  path differs) inside the same 3 retries, fresh
+     *  video, and so is the Live section by definition
+     *  (incl. catch-up of a live channel: liveFamily,
+     *  live=false there): suspect by default, quality tag
+     *  or not. The tag gate exempted every untagged TV
+     *  channel (photo 2026-12-31: Built-in TS ready 1.3s,
+     *  State Playing, tracks video 0 audio 1, 0x0, sound
+     *  only forever, and advancing audio earned healthy/
+     *  worked learning). Genuine radio stays exempt by
+     *  its own label (radio word in name/category, Arabic
+     *  included), Quran by section, an audio file
+     *  (.mp3/.aac/...) by extension. Suspect = no-picture:
+     *  form escape (TS -> HLS, whose extractor path
+     *  differs) inside the same retry budget, fresh
      *  Built-in instance per retry, then dead + the one-tap
-     *  Media3 line. Never an auto-switch. Cached per item
+     *  Media3 line. Never an auto-switch, never healthy/
+     *  worked learning from sound alone. Cached per item
      *  by callers: never computed on the watchdog tick. */
     static boolean builtInAudioOnlyNoPicture(boolean builtIn,
             boolean quran, boolean liveFamily, int contentKind,
@@ -6069,8 +6149,7 @@ final class StartLogic {
         if (!liveFamily) return true; // VOD, kind unknown
         String n = (name == null ? "" : name) + " "
                 + (category == null ? "" : category);
-        if (radioToken(n)) return false;
-        return hasVideoQualityTag(n);
+        return !radioToken(n);
     }
 
     /** RADIO as a word: "Radiology HD" is a video

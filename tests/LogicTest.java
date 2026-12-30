@@ -1823,8 +1823,13 @@ public final class LogicTest {
                         false, true, 0,
                         "\u0627\u0630\u0627\u0639\u0629 HD",
                         "", ".ts")
-                && !StartLogic.builtInAudioOnlyNoPicture(true,
+                // Untagged Live TV is TV by section: suspect
+                // (sound-only photo, tracks video 0 audio 1);
+                // radio by category label still exempt
+                && StartLogic.builtInAudioOnlyNoPicture(true,
                         false, true, 0, "Al Mahdi", "", ".ts")
+                && !StartLogic.builtInAudioOnlyNoPicture(true,
+                        false, true, 0, "Al Mahdi", "Radio", ".ts")
                 // audio file in movie catalogue: never suspect
                 && !StartLogic.builtInAudioOnlyNoPicture(true,
                         false, false, 1, "Audiobook", "", ".mp3")
@@ -1833,6 +1838,59 @@ public final class LogicTest {
                 // movie named Radio is still a movie
                 && StartLogic.builtInAudioOnlyNoPicture(true,
                         false, false, 1, "Radio", "", ".mp4"));
+        check("manual switch carry: HW-bad survives Built-in",
+                // HW decoding-failed + dropped 186, Built-in
+                // played, return must be plain SW capped,
+                // never full HW cushion 25s
+                StartLogic.switchHwBad(true, 186, 186, false)
+                && StartLogic.switchHwBad(false, 50, 0, false)
+                && !StartLogic.switchHwBad(true, 186, 186, true)
+                && !StartLogic.switchHwBad(false, 49, 49, false)
+                && StartLogic.switchVideoSw("Auto", false,
+                        false, true)
+                && StartLogic.switchVideoSw("Auto", false,
+                        true, false)
+                && !StartLogic.switchVideoSw("Hardware",
+                        false, true, true)
+                && StartLogic.switchVideoSw("Software",
+                        false, false, false)
+                && !StartLogic.switchVideoSw("Auto", false,
+                        false, false)
+                && StartLogic.switchSafe(false, true, false)
+                && StartLogic.switchSafe(false, false, true)
+                && StartLogic.switchSafe(true, false, false)
+                && !StartLogic.switchSafe(false, false, false)
+                && StartLogic.switchCushionMs(25000, 0, true)
+                        == StartLogic.CUSHION_DEFAULT_MS
+                && StartLogic.switchCushionMs(25000, 30000,
+                        true) == 25000
+                && StartLogic.switchCushionMs(25000, 0,
+                        false) == 25000);
+        check("start timeout with bytes: form first, then material",
+                // Photo: TS ahead 3.7s timeout (form escape),
+                // HLS timeout again (material, not form/UA)
+                !StartLogic.startTimeoutMaterial(false, false,
+                        false, false, 3700, false, false, 0)
+                && StartLogic.startTimeoutMaterial(false, false,
+                        false, false, 3700, false, false, 1)
+                && StartLogic.startTimeoutMaterial(false, false,
+                        true, false, 0, false, false, 1)
+                && StartLogic.startTimeoutMaterial(false, false,
+                        false, true, 0, false, false, 2)
+                // No bytes/tracks/decoder: network, unchanged
+                && !StartLogic.startTimeoutMaterial(false, false,
+                        false, false, 0, false, false, 1)
+                && !StartLogic.startTimeoutMaterial(false, false,
+                        false, false, 1999, false, false, 1)
+                // Ready/rendered/Quran/radio: other paths own it
+                && !StartLogic.startTimeoutMaterial(true, false,
+                        true, true, 9000, false, false, 1)
+                && !StartLogic.startTimeoutMaterial(false, true,
+                        true, true, 9000, false, false, 1)
+                && !StartLogic.startTimeoutMaterial(false, false,
+                        true, true, 9000, true, false, 1)
+                && !StartLogic.startTimeoutMaterial(false, false,
+                        true, true, 9000, false, true, 1));
         check("tag/radio tokens: HDR, codec, Radiology, 1720P",
                 StartLogic.hasVideoQualityTag("beIN HDR")
                 && StartLogic.hasVideoQualityTag("Channel HEVC")
