@@ -3059,7 +3059,9 @@ public class PlayerActivity extends Activity {
             // this file on the software video decoder instead of
             // retrying the failing hardware decoder unchanged.
             // Runtime check on a video item is suspect too.
-            videoDecoderSuspect = !quran && !videoSwFallback
+            videoDecoderSuspect = !quran
+                    && !StartLogic.actualVideoSw(videoDecoder,
+                            videoSwFallback)
                     && (StartLogic.videoDecoderFailure(e.errorCode,
                             e.getErrorCodeName(), lastErrorHint)
                         || (StartLogic.isRuntimeCheck(e.errorCode,
@@ -3347,7 +3349,10 @@ public class PlayerActivity extends Activity {
                             bufferedAheadMs(),
                             graceAt > 0 ? now - graceAt
                                     : Long.MAX_VALUE / 2,
-                            elapsedMs);
+                            elapsedMs, droppedFrames,
+                            lastSeekGraceAtMs > 0
+                                    ? now - lastSeekGraceAtMs
+                                    : Long.MAX_VALUE / 2);
             if (!eligible) return;
             dropEvidenceTotal += droppedFrames;
             dropWindow.add(now, droppedFrames);
@@ -3382,7 +3387,14 @@ public class PlayerActivity extends Activity {
                 // ladder routes explicit drops to the
                 // plain/safe player on the SAME decoder,
                 // never overriding the pick.
-                if (videoSwFallback) swDropSuspect = true;
+                // Actual decoder, not requested flag:
+                // HW init fallback to SW (or SW request
+                // with no SW decoder, HW running) keyed
+                // the suspect on the wrong decoder and
+                // repeated it unchanged.
+                if (StartLogic.actualVideoSw(videoDecoder,
+                        videoSwFallback))
+                    swDropSuspect = true;
                 else videoDecoderSuspect = true;
                 refirePendingDropLadder();
             }
@@ -4891,6 +4903,47 @@ public class PlayerActivity extends Activity {
         // Counts in exactly 3, never auto-switch engine.
         boolean droppedLabel = cleanWhy.contains(
                 "decoder cannot keep up");
+        // Actual material, not labels: mime from the
+        // decoder name when tracks have not landed it
+        // (unknown mime repeated HW+platform MP3), video
+        // SW/HW from the decoder actually running.
+        String effAudioMime = StartLogic
+                .effectiveAudioMime(audioMime, audioDecoder);
+        boolean actualVideoSw = StartLogic.actualVideoSw(
+                videoDecoder, videoSwFallback);
+        boolean materialLabel = !droppedLabel
+                && StartLogic.videoMaterialLabel(cleanWhy)
+                && StartLogic.rendererHangLabel(cleanWhy);
+        // Fourth safe combo before any repeat: safe SW
+        // failing after the audio flip flips the clock
+        // back inside safe SW (HW+flipped already failed).
+        if (!quran && Learn.ENGINE_MEDIA3.equals(engine)
+                && StartLogic.audioFlipBackStep(
+                        droppedLabel || materialLabel
+                                || (audioDecoderSuspect
+                                    && !audioTrackSuspect),
+                        safePlayer, actualVideoSw,
+                        mpegFlipDone, audioFlipBackDone,
+                        effAudioMime, audioDecoder, swAudio)) {
+            if (!claimRetry(cleanWhy)) return;
+            audioFlipBackDone = true;
+            bundledAudioFlip = false;
+            silentFlipDone = true;
+            runtimeFlipDone = true;
+            swAudio = StartLogic.audioFlipToSwAudio(
+                    audioDecoder, effAudioMime, swAudio);
+            passthroughOff = true;
+            tunnelingOff = true;
+            swDropSuspect = false;
+            videoDecoderSuspect = false;
+            audioDecoderSuspect = false;
+            audioTrackSuspect = false;
+            if (!live && pendingSeekMs == 0)
+                pendingSeekMs = curPosMs();
+            msg.setText(retryStatusText());
+            scheduleRetryStart(true, false);
+            return;
+        }
         // Hanging MPEG audio first, either decoder:
         // platform MP3 hung one photo, FFmpeg MP3 kept
         // all 5 attempts of the next (TS+HLS, HW+SW,
@@ -4910,7 +4963,14 @@ public class PlayerActivity extends Activity {
                     // many times. Flip+safe at once.
                     || (audioDecoderSuspect
                         && !audioTrackSuspect))
-                && StartLogic.hangAudioFlip(audioMime,
+                // SW dropping in Auto goes plain HW same
+                // audio first (dropStep below), flip
+                // unspent for the HW attempt.
+                && !StartLogic.swDropPreemptsAudioFlip(
+                        droppedLabel, swDropSuspect,
+                        actualVideoSw,
+                        store.setting("video_decoder", "Auto"))
+                && StartLogic.hangAudioFlip(effAudioMime,
                         mpegFlipDone, audioDecoder)) {
             if (!claimRetry(cleanWhy)) return;
             bundledAudioFlip = false;
@@ -4942,7 +5002,7 @@ public class PlayerActivity extends Activity {
                 // Auto MP2 already ran FFmpeg under ON, so
                 // toggling the label changed nothing.
                 swAudio = StartLogic.audioFlipToSwAudio(
-                        audioDecoder, audioMime, swAudio);
+                        audioDecoder, effAudioMime, swAudio);
             }
             passthroughOff = true;
             tunnelingOff = true;
@@ -4972,35 +5032,32 @@ public class PlayerActivity extends Activity {
         }
         // Frozen/hanging SW: same safe-HW step as SW
         // dropping, not audio flip / safe-still-SW.
-        boolean materialLabel = !droppedLabel
-                && StartLogic.videoMaterialLabel(cleanWhy)
-                && StartLogic.rendererHangLabel(cleanWhy);
         int dropStep = !quran
                 && Learn.ENGINE_MEDIA3.equals(engine)
                 ? materialLabel
                     ? StartLogic.materialRecoveryStep(true,
-                            safePlayer, videoSwFallback,
+                            safePlayer, actualVideoSw,
                             store.setting("video_decoder",
                                     "Auto"),
                             StartLogic.formPinned(
                                     pinnedFmt, fmtIdx),
-                            mpegFlipDone)
+                            mpegFlipDone, audioFlipBackDone)
                     : StartLogic.dropRecoveryStep(
                             droppedLabel, safePlayer,
-                            videoSwFallback,
+                            actualVideoSw,
                             store.setting("video_decoder",
                                     "Auto"),
                             swDropSuspect,
                             videoDecoderSuspect,
                             StartLogic.formPinned(
                                     pinnedFmt, fmtIdx),
-                            mpegFlipDone)
+                            mpegFlipDone, audioFlipBackDone)
                 : StartLogic.DROP_STEP_NONE;
         if (dropStep == StartLogic.DROP_STEP_SAFE_HW
                 || dropStep == StartLogic.DROP_STEP_SAFE_SW) {
             boolean unlearnSw = (swDropSuspect
                     || materialLabel)
-                    && videoSwFallback
+                    && actualVideoSw
                     && dropStep
                             == StartLogic.DROP_STEP_SAFE_HW;
             if (unlearnSw)
@@ -5019,8 +5076,12 @@ public class PlayerActivity extends Activity {
             silentFlipDone = true;
             runtimeFlipDone = true;
             bundledAudioFlip = false;
-            swAudio = StartLogic.safeAudioSw(audioMime,
-                    swAudio, mpegFlipDone);
+            // Plain HW/SW with the SAME actual audio
+            // clock: safeAudioSw forced FFmpeg for MPEG
+            // here, changing player+video+audio together
+            // and spending the flip untested.
+            swAudio = StartLogic.actualSwAudio(
+                    audioDecoder, swAudio);
             runtimeSpeedReset = speed != 1f;
             cushionMs = StartLogic.dropSafeCushionMs(
                     cushionMs,
@@ -6090,7 +6151,9 @@ public class PlayerActivity extends Activity {
             // is not healthy proof (decoder cannot keep up,
             // photo 2026-12-30). Clean stretch re-earns it.
             boolean droppedOk = StartLogic.droppedHealthyOk(
-                    dropEvidenceTotal,
+                    StartLogic.dropGateTotal(
+                            dropEvidenceTotal,
+                            droppedFramesTotal),
                     msSinceSignificantDrop(now),
                     advancingMs,
                     dropWindow.count(now, 10000));
@@ -6114,8 +6177,12 @@ public class PlayerActivity extends Activity {
                 // time pinned SW forever even when the SW
                 // attempt also hung and another step won.
                 if (videoSwFallback && !quran
+                        && StartLogic.actualVideoSw(
+                                videoDecoder, videoSwFallback)
                         && StartLogic.swLearnOk(
-                                dropEvidenceTotal,
+                                StartLogic.dropGateTotal(
+                                        dropEvidenceTotal,
+                                        droppedFramesTotal),
                                 dropWindow.count(now, 30000),
                                 msSinceSignificantDrop(now))
                         && Learn.ENGINE_MEDIA3.equals(engine))

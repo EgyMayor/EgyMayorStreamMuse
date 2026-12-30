@@ -3464,14 +3464,95 @@ final class StartLogic {
                 || retryPending || gaveUp || !resumed
                 || !media3 || quran || genuineAudioOnly)
             return false;
+        return dropEvidenceEligible(readyOnce, rendered,
+                surfaceReady, playWhenReady, userPaused,
+                seekPending, retryPending, gaveUp, resumed,
+                media3, quran, genuineAudioOnly, speed,
+                aheadMs, msSinceGrace, elapsedMs, 0, 0);
+    }
+
+    /** Early massive burst (photos 2026-12-31 02:09/
+     *  02:10): 184 frames dropped ~1.3s after ready,
+     *  12.8s banked, plain SW video -- the ready/rendered
+     *  grace discarded the whole burst, evidence stayed
+     *  0, no ladder fired, and healthy/learn gates read
+     *  evidence only, so the dropping SW could be learned
+     *  as winner and start first every open. A 50+ burst
+     *  with banked ahead is decoder proof even inside
+     *  the join grace, PROVIDED no seek/pause/surface/
+     *  speed grace point is recent (msSinceSeekGrace is
+     *  that clock alone, attempt start included): seek
+     *  catch-up drops stay excluded. Ahead under 2s
+     *  stays excluded (starved buffer, photo attempt 1
+     *  ahead 0.6s). */
+    static boolean dropEvidenceEligible(boolean readyOnce,
+            boolean rendered, boolean surfaceReady,
+            boolean playWhenReady, boolean userPaused,
+            boolean seekPending, boolean retryPending,
+            boolean gaveUp, boolean resumed, boolean media3,
+            boolean quran, boolean genuineAudioOnly,
+            float speed, long aheadMs,
+            long msSinceGrace, long elapsedMs,
+            int droppedFrames, long msSinceSeekGrace) {
+        if (!readyOnce || !rendered || !surfaceReady
+                || !playWhenReady || userPaused || seekPending
+                || retryPending || gaveUp || !resumed
+                || !media3 || quran || genuineAudioOnly)
+            return false;
         if (speed > 1.001f) return false;
         if (aheadMs < 2000) return false;
         // Grace point must precede the drop window: a
         // callback 4s after a seek reporting 10s of drops
         // mostly describes the seek, not the decoder.
         long windowMs = elapsedMs > 0 ? elapsedMs : 0;
-        return msSinceGrace > 3000
-                && msSinceGrace >= windowMs;
+        if (msSinceGrace > 3000
+                && msSinceGrace >= windowMs) return true;
+        return droppedFrames >= 50
+                && elapsedMs > 0 && elapsedMs <= 10000
+                && msSinceSeekGrace > 3000;
+    }
+
+    /** Healthy/learn gate total: eligible evidence OR
+     *  the Info total, whichever is larger. Early/join
+     *  drops the grace excluded from ladder evidence
+     *  must still block healthy proof and SW learning
+     *  at 5s advancing, or the dropping decoder is
+     *  pinned as winner (photo 2026-12-31 02:09). */
+    static long dropGateTotal(long evidence, long infoTotal) {
+        return Math.max(Math.max(0, evidence),
+                Math.max(0, infoTotal));
+    }
+
+    /** Video decoder ACTUALLY running, from its name:
+     *  software name = SW even when HW was requested
+     *  (init fallback), hardware name = HW even when SW
+     *  was requested (no software decoder to exclude
+     *  to), unknown keeps the requested mode. Suspect
+     *  classification keyed on the requested flag alone
+     *  repeated the actual decoder unchanged. */
+    static boolean actualVideoSw(String videoDecoder,
+            boolean requestedSw) {
+        String kind = decoderKind(videoDecoder);
+        if ("Software".equals(kind)) return true;
+        if ("Hardware".equals(kind)) return false;
+        return requestedSw;
+    }
+
+    /** SW video dropping in Auto: plain HW with the
+     *  SAME audio clock is the next material step, not
+     *  an audio flip that keeps the dropping SW decoder
+     *  for another attempt (photo 2026-12-31 02:09:
+     *  plain SW + FFmpeg AAC dropped 184; flipping to
+     *  platform AAC on the same SW cannot make it decode
+     *  1080p). Audio flip stays unspent for the HW
+     *  attempt. Explicit Software/Hardware picks never
+     *  preempt: their audio flip/safe step runs. */
+    static boolean swDropPreemptsAudioFlip(
+            boolean droppedLabel, boolean swDropSuspect,
+            boolean actualVideoSw, String videoDecoderSetting) {
+        return droppedLabel && swDropSuspect
+                && actualVideoSw
+                && videoSwFlipAllowed(videoDecoderSetting);
     }
 
     /** Decoder cannot keep up: a burst of dropped frames
@@ -3564,6 +3645,18 @@ final class StartLogic {
             String videoDecoderSetting,
             boolean swDropSuspect, boolean hwDropSuspect,
             boolean formPinned, boolean audioFlipDone) {
+        return dropRecoveryStep(droppedLabel, safePlayer,
+                videoSw, videoDecoderSetting, swDropSuspect,
+                hwDropSuspect, formPinned, audioFlipDone,
+                false);
+    }
+
+    static int dropRecoveryStep(boolean droppedLabel,
+            boolean safePlayer, boolean videoSw,
+            String videoDecoderSetting,
+            boolean swDropSuspect, boolean hwDropSuspect,
+            boolean formPinned, boolean audioFlipDone,
+            boolean audioFlipBackDone) {
         if (!droppedLabel) return DROP_STEP_NONE;
         boolean explicit = !videoSwFlipAllowed(
                 videoDecoderSetting);
@@ -3575,7 +3668,18 @@ final class StartLogic {
             // HW/SW/safe-HW all dropped, FFmpeg audio
             // was the untried clock). Explicit pick
             // never overridden.
-            if (videoSw && swDropSuspect && !explicit)
+            // Safe SW dropping BEFORE the audio flip:
+            // plain HW same audio. AFTER the flip and
+            // flip-back, HW with the flipped clock
+            // already dropped (that is how SW was
+            // reached): returning there repeats material.
+            // Between flip and flip-back the ladder
+            // flip-back step claims first where a clock
+            // flip-back exists; reaching here means none
+            // does (encoded FFmpeg), so plain HW with
+            // the flipped clock is still untried.
+            if (videoSw && swDropSuspect && !explicit
+                    && !(audioFlipDone && audioFlipBackDone))
                 return DROP_STEP_SAFE_HW;
             if (!videoSw && audioFlipDone && !explicit)
                 return DROP_STEP_SAFE_SW;
@@ -3620,9 +3724,19 @@ final class StartLogic {
             boolean safePlayer, boolean videoSw,
             String videoDecoderSetting,
             boolean formPinned, boolean audioFlipDone) {
+        return materialRecoveryStep(materialLabel,
+                safePlayer, videoSw, videoDecoderSetting,
+                formPinned, audioFlipDone, false);
+    }
+
+    static int materialRecoveryStep(boolean materialLabel,
+            boolean safePlayer, boolean videoSw,
+            String videoDecoderSetting,
+            boolean formPinned, boolean audioFlipDone,
+            boolean audioFlipBackDone) {
         return dropRecoveryStep(materialLabel, safePlayer,
                 videoSw, videoDecoderSetting, true, true,
-                formPinned, audioFlipDone);
+                formPinned, audioFlipDone, audioFlipBackDone);
     }
 
     /** Rendered start (Ahmed): first rendered frame is
@@ -3708,15 +3822,69 @@ final class StartLogic {
         return hangAudioFlip(mime, flipDone, null);
     }
 
+    /** Audio mime actually in use: selected-track mime
+     *  when known, else the decoder name. Mime is
+     *  cleared per attempt and set only on tracks-
+     *  changed; a hang/crash before that (or a null
+     *  sampleMimeType) left mime unknown, hangAudioFlip
+     *  refused, and the ladder repeated HW + platform
+     *  MP3 unchanged (photo 2026-12-31 02:10, decoder
+     *  name carried mp3, last error IllegalState).
+     *  The actual decoder name is evidence, like the
+     *  audio-clock rule itself. */
+    static String effectiveAudioMime(String mime,
+            String audioDecoder) {
+        if (mime != null && mime.trim().length() > 0)
+            return mime;
+        String n = audioDecoder == null ? ""
+                : audioDecoder.toLowerCase(
+                        java.util.Locale.US);
+        if (n.contains("mp3") || n.contains("mp2")
+                || n.contains("mp1")) return "audio/mpeg";
+        if (n.contains("aac")) return "audio/mp4a-latm";
+        if (n.contains("eac3")) return "audio/eac3";
+        if (n.contains("ac3")) return "audio/ac3";
+        if (n.contains("dts")) return "audio/vnd.dts";
+        if (n.contains("vorbis")) return "audio/vorbis";
+        if (n.contains("opus")) return "audio/opus";
+        if (n.contains("flac")) return "audio/flac";
+        if (n.contains("amr")) return "audio/amr";
+        return mime == null ? "" : mime;
+    }
+
     static boolean hangAudioFlip(String mime,
             boolean flipDone, String audioDecoder) {
         if (flipDone) return false;
-        if (audioClockFlipMime(mime)) return true;
-        if (!encodedAudioMime(mime)) return false;
+        String eff = effectiveAudioMime(mime, audioDecoder);
+        if (audioClockFlipMime(eff)) return true;
+        if (!encodedAudioMime(eff)) return false;
         return audioDecoder == null
                 || !audioDecoder.toLowerCase(
                         java.util.Locale.US)
                         .contains("ffmpeg");
+    }
+
+    /** Fourth safe combo: safe SW dropping/hanging/
+     *  crashing AFTER the audio flip, flip-back not yet
+     *  spent. HW with the flipped clock already failed
+     *  (that is how safe SW was reached), so HW again
+     *  repeats material; flipping the clock back inside
+     *  safe SW is the one untried plain combo. Encoded
+     *  audio on FFmpeg has no platform flip-back: the
+     *  target must differ from the actual clock. */
+    static boolean audioFlipBackStep(boolean materialLabel,
+            boolean safePlayer, boolean actualVideoSw,
+            boolean flipDone, boolean flipBackDone,
+            String mime, String audioDecoder,
+            boolean swAudioLabel) {
+        if (!materialLabel || !safePlayer || !actualVideoSw
+                || !flipDone || flipBackDone) return false;
+        String eff = effectiveAudioMime(mime, audioDecoder);
+        if (!audioClockFlipMime(eff)
+                && !encodedAudioMime(eff)) return false;
+        return audioFlipToSwAudio(audioDecoder, eff,
+                swAudioLabel)
+                != actualSwAudio(audioDecoder, swAudioLabel);
     }
 
     static boolean droppedLabel(String why) {
@@ -3906,14 +4074,15 @@ final class StartLogic {
                 && audioDecoder.toLowerCase(
                         java.util.Locale.US)
                         .contains("ffmpeg");
+        String eff = effectiveAudioMime(mime, audioDecoder);
         if (ffmpeg)
             // Back to platform only where platform can
             // decode it; AC3/DTS FFmpeg stays.
-            return encodedAudioMime(mime);
+            return encodedAudioMime(eff);
         if (audioDecoder != null
                 && audioDecoder.trim().length() > 0)
             return true;
-        return encodedAudioMime(mime)
+        return encodedAudioMime(eff)
                 ? true : !currentSwAudio;
     }
 

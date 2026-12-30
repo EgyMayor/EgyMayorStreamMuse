@@ -3625,6 +3625,107 @@ public final class LogicTest {
                         "ERROR_CODE_DECODING_FAILED",
                         "audio/mpeg", false,
                         "c2.android.mp3.decoder", false, false));
+        check("photos 02:09-02:11 early burst, SW-drop HW "
+                + "same audio, unknown-mime MP3 flip, "
+                + "flip-back fourth combo, no HW repeat",
+                // 02:09: 184 dropped 1.3s after ready,
+                // 12.8s banked, seek grace (attempt) 4s:
+                // eligible now; seek-recent and ahead<2s
+                // (02:10 attempt 1, ahead 0.6s) excluded.
+                StartLogic.dropEvidenceEligible(true, true,
+                        true, true, false, false, false,
+                        false, true, true, false, false,
+                        1f, 12800, 1300, 2000, 184, 4000)
+                && !StartLogic.dropEvidenceEligible(true,
+                        true, true, true, false, false,
+                        false, false, true, true, false,
+                        false, 1f, 12800, 1300, 2000, 184, 1000)
+                && !StartLogic.dropEvidenceEligible(true,
+                        true, true, true, false, false,
+                        false, false, true, true, false,
+                        false, 1f, 600, 1300, 2000, 50, 4000)
+                && StartLogic.decoderCannotKeepUp(184, 2000,
+                        184, 4000)
+                // Healthy/learn gate reads Info total:
+                // evidence 0 + total 184 blocks 5s proof
+                // and SW learning.
+                && StartLogic.dropGateTotal(0, 184) == 184
+                && !StartLogic.droppedHealthyOk(
+                        StartLogic.dropGateTotal(0, 184),
+                        1000, 5000)
+                && !StartLogic.swLearnOk(
+                        StartLogic.dropGateTotal(0, 184))
+                // Actual decoder wins over requested flag.
+                && StartLogic.actualVideoSw(
+                        "c2.android.avc.decoder", false)
+                && !StartLogic.actualVideoSw(
+                        "OMX.allwinner.video.decoder.avc", true)
+                && StartLogic.actualVideoSw("", true)
+                // SW dropping Auto preempts audio flip;
+                // explicit picks never preempted.
+                && StartLogic.swDropPreemptsAudioFlip(true,
+                        true, true, "Auto")
+                && !StartLogic.swDropPreemptsAudioFlip(true,
+                        true, true, "Software")
+                && !StartLogic.swDropPreemptsAudioFlip(true,
+                        true, true, "Hardware")
+                && !StartLogic.swDropPreemptsAudioFlip(true,
+                        true, false, "Auto")
+                // Matrix: safe SW pre-flip -> HW; safe HW
+                // post-flip -> SW; safe SW post-flip ->
+                // flip-back, never HW repeat.
+                && StartLogic.dropRecoveryStep(true, true,
+                        true, "Auto", true, false, true, false)
+                        == StartLogic.DROP_STEP_SAFE_HW
+                && StartLogic.dropRecoveryStep(true, true,
+                        false, "Auto", false, true, true, true)
+                        == StartLogic.DROP_STEP_SAFE_SW
+                && StartLogic.dropRecoveryStep(true, true,
+                        true, "Auto", true, false, true, true,
+                        true)
+                        == StartLogic.DROP_STEP_NONE
+                // Encoded FFmpeg: no flip-back exists, so
+                // plain HW flipped clock still untried.
+                && StartLogic.dropRecoveryStep(true, true,
+                        true, "Auto", true, false, true, true,
+                        false)
+                        == StartLogic.DROP_STEP_SAFE_HW
+                && StartLogic.audioFlipBackStep(true, true,
+                        true, true, false, "audio/mp4a-latm",
+                        "c2.android.aac.decoder", false)
+                && !StartLogic.audioFlipBackStep(true, true,
+                        true, true, true, "audio/mp4a-latm",
+                        "c2.android.aac.decoder", false)
+                && !StartLogic.audioFlipBackStep(true, true,
+                        true, true, false, "audio/ac3",
+                        "ffmpegLavc60-ac3", true)
+                // 02:10: mime unknown, decoder name mp3:
+                // flip/crash flip still fire.
+                && "audio/mpeg".equals(StartLogic
+                        .effectiveAudioMime("",
+                                "c2.android.mp3.decoder"))
+                && StartLogic.hangAudioFlip("", false,
+                        "c2.android.mp3.decoder")
+                && StartLogic.previewAudioFlip(
+                        "ERROR_CODE_DECODING_FAILED", "",
+                        false, "c2.android.mp3.decoder",
+                        true, false)
+                && StartLogic.audioFlipToSwAudio(
+                        "c2.android.mp3.decoder", "", false)
+                // 02:11: absurd ahead + pinned rendered
+                // form: no form flip; decoding-failed
+                // classification by cause name.
+                && StartLogic.absurdAheadMs(3890000)
+                && !StartLogic.materialFormFlipAllowed(1, 1,
+                        false)
+                && StartLogic.videoDecoderFailure(4003,
+                        "ERROR_CODE_DECODING_FAILED",
+                        "Decoder failed: OMX.allwinner"
+                                + ".video.decoder.avc")
+                && StartLogic.audioDecoderFailure(4003,
+                        "ERROR_CODE_DECODING_FAILED",
+                        "Decoder failed: c2.android"
+                                + ".mp3.decoder"));
         check("dropped full: safe same audio first, flip inside safe",
                 StartLogic.safeSameAudioFirst(false, false)
                 && !StartLogic.safeSameAudioFirst(true, false)

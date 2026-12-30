@@ -1404,7 +1404,9 @@ public class MainActivity extends Activity {
                     previewHealthySince = now;
                 else if (now - previewHealthySince >= 10_000
                         && StartLogic.droppedHealthyOk(
-                                previewDropEvidence,
+                                StartLogic.dropGateTotal(
+                                        previewDropEvidence,
+                                        previewDroppedTotal),
                                 previewMsSinceSignificantDrop(now),
                                 now - previewHealthySince,
                                 previewDropWindow.count(
@@ -1415,8 +1417,13 @@ public class MainActivity extends Activity {
                     // SW video learned only after healthy
                     // advancing, not at claim time.
                     if (previewVideoSw && previewItem != null
+                            && StartLogic.actualVideoSw(
+                                    previewVideoDecoder,
+                                    previewVideoSw)
                             && StartLogic.swLearnOk(
-                                    previewDropEvidence,
+                                    StartLogic.dropGateTotal(
+                                            previewDropEvidence,
+                                            previewDroppedTotal),
                                     previewDropWindow.count(
                                             now, 30000),
                                     previewMsSinceSignificantDrop(
@@ -2980,7 +2987,11 @@ public class MainActivity extends Activity {
                                 speedNow, aheadMs,
                                 graceAt > 0 ? now - graceAt
                                         : Long.MAX_VALUE / 2,
-                                elapsedMs);
+                                elapsedMs, droppedFrames,
+                                previewDropGraceAtMs > 0
+                                        ? now
+                                          - previewDropGraceAtMs
+                                        : Long.MAX_VALUE / 2);
                 if (!eligible) return;
                 previewDropEvidence += droppedFrames;
                 previewDropWindow.add(now, droppedFrames);
@@ -3006,7 +3017,8 @@ public class MainActivity extends Activity {
                     return;
                 previewDropLadderDone = true;
                 previewDropPending = true;
-                if (previewVideoSw)
+                if (StartLogic.actualVideoSw(
+                        previewVideoDecoder, previewVideoSw))
                     previewSwDropSuspect = true;
                 else previewDecoderSuspect = true;
                 refirePreviewDropLadder(key);
@@ -3238,7 +3250,9 @@ public class MainActivity extends Activity {
                         cause.append(": ").append(c.getMessage());
                     c = c.getCause();
                 }
-                previewDecoderSuspect = !previewVideoSw
+                previewDecoderSuspect = !StartLogic
+                        .actualVideoSw(previewVideoDecoder,
+                                previewVideoSw)
                         && (StartLogic.videoDecoderFailure(e.errorCode,
                                 e.getErrorCodeName(), cause.toString())
                             || StartLogic.isRuntimeCheck(e.errorCode,
@@ -5320,11 +5334,42 @@ public class MainActivity extends Activity {
         // not video SW / safe HW. FFmpeg kept all
         // attempts of photo 2026-12-30 23:38 fullscreen;
         // dropped label never reached the flip here.
+        // Actual material (fullscreen twin): mime from
+        // decoder name, video SW/HW from actual decoder.
+        String previewEffMime = StartLogic
+                .effectiveAudioMime(previewAudioMime,
+                        previewAudioDecoder);
+        boolean previewActualVideoSw = StartLogic
+                .actualVideoSw(previewVideoDecoder,
+                        previewVideoSw);
+        boolean previewFlipBackStep =
+                Learn.ENGINE_MEDIA3.equals(previewEngine)
+                && StartLogic.audioFlipBackStep(
+                        StartLogic.droppedLabel(previewLastError)
+                                || (hang && StartLogic
+                                        .videoMaterialLabel(
+                                                previewLastError))
+                                || (previewAudioSuspect
+                                    && !previewAudioTrackSuspect),
+                        previewSafePlayer,
+                        previewActualVideoSw,
+                        previewMpegFlipDone,
+                        previewAudioFlipBackDone,
+                        previewEffMime, previewAudioDecoder,
+                        previewSwAudio);
+        if (previewFlipBackStep)
+            previewAudioSuspect = true;
         boolean previewMp3Hang =
                 Learn.ENGINE_MEDIA3.equals(previewEngine)
+                && !previewFlipBackStep
+                && !StartLogic.swDropPreemptsAudioFlip(
+                        StartLogic.droppedLabel(previewLastError),
+                        previewSwDropSuspect,
+                        previewActualVideoSw,
+                        store.setting("video_decoder", "Auto"))
                 && StartLogic.previewAudioFlip(
                         previewLastError,
-                        previewAudioMime,
+                        previewEffMime,
                         previewMpegFlipDone,
                         previewAudioDecoder,
                         previewAudioSuspect,
@@ -5358,22 +5403,26 @@ public class MainActivity extends Activity {
         // beside it, or SW/safe preempted the flip and
         // the same audio mode kept dropping.
         int dropStep = !frozenForm && !previewMp3Hang
+                && !previewFlipBackStep
                 && Learn.ENGINE_MEDIA3.equals(previewEngine)
                 ? previewMaterial
                     && !previewLastError.contains(
                             "decoder cannot keep up")
                     ? StartLogic.materialRecoveryStep(true,
-                            previewSafePlayer, previewVideoSw,
+                            previewSafePlayer,
+                            previewActualVideoSw,
                             store.setting("video_decoder",
                                     "Auto"),
                             StartLogic.formPinned(
                                     previewPinnedFmt,
                                     previewFmt),
-                            previewMpegFlipDone)
+                            previewMpegFlipDone,
+                            previewAudioFlipBackDone)
                     : StartLogic.dropRecoveryStep(
                             previewLastError.contains(
                                     "decoder cannot keep up"),
-                            previewSafePlayer, previewVideoSw,
+                            previewSafePlayer,
+                            previewActualVideoSw,
                             store.setting("video_decoder",
                                     "Auto"),
                             previewSwDropSuspect,
@@ -5381,7 +5430,8 @@ public class MainActivity extends Activity {
                             StartLogic.formPinned(
                                     previewPinnedFmt,
                                     previewFmt),
-                            previewMpegFlipDone)
+                            previewMpegFlipDone,
+                            previewAudioFlipBackDone)
                 : StartLogic.DROP_STEP_NONE;
         boolean dropSafeFallback =
                 dropStep == StartLogic.DROP_STEP_SAFE_HW
@@ -5397,7 +5447,7 @@ public class MainActivity extends Activity {
                 || (store.settingBool("passthrough", false)
                         && !previewPassthroughOff);
         boolean tunnelingFallback = !frozenForm
-                && !previewMp3Hang
+                && !previewMp3Hang && !previewFlipBackStep
                 && !swDropFallback
                 && (previewDecoderSuspect
                 || previewAudioSuspect)
@@ -5429,7 +5479,7 @@ public class MainActivity extends Activity {
                 Learn.rememberTunnelingBroken(store);
         }
         boolean decoderFallback = !frozenForm
-                && !previewMp3Hang
+                && !previewMp3Hang && !previewFlipBackStep
                 && previewDecoderSuspect
                 && dropStep != StartLogic.DROP_STEP_FORM
                 && !swDropFallback
@@ -5459,7 +5509,7 @@ public class MainActivity extends Activity {
         // not preempt this flip and keep the dropping SW.
         previewSwDropSuspect = false;
         if (swDropFallback) {
-            if (previewVideoSw && dropStep
+            if (previewActualVideoSw && dropStep
                     == StartLogic.DROP_STEP_SAFE_HW)
                 Learn.forgetVideoSw(store, previewItem.key());
             previewVideoSw = dropStep
@@ -5468,8 +5518,18 @@ public class MainActivity extends Activity {
             previewPassthroughOff = true;
             previewSafePlayer = true;
             previewSafeDone = true;
-            if (!previewMpegFlipDone)
-                previewAudioFlip = true; // plain audio spent
+            // Plain HW/SW SAME actual audio clock (full-
+            // screen twin): bundling previewAudioFlip=true
+            // changed video+audio together and spent the
+            // flip untested. Preserve actual mode-vs-
+            // setting; flip stays for the HW attempt.
+            boolean settingSwAudio = StartLogic.swAudioFor(
+                    false, store.setting("decoder",
+                            StartLogic.DECODER_AUTO));
+            previewAudioFlip = StartLogic.actualSwAudio(
+                    previewAudioDecoder,
+                    settingSwAudio != previewAudioFlip)
+                    != settingSwAudio;
             previewBundledAudioFlip = false;
             previewCushionMs = StartLogic.dropSafeCushionMs(
                     previewCushionMs > 0 ? previewCushionMs
@@ -5480,10 +5540,11 @@ public class MainActivity extends Activity {
         // <-> FFmpeg once (counts in the 3), same engine,
         // carried into fullscreen via previewSwAudio. Form
         // flip waits, like the video-decoder fallback.
-        boolean audioFlipBack = previewAudioFlip
+        boolean audioFlipBack = previewFlipBackStep
+                || (previewAudioFlip
                 && StartLogic.bundledFlipBackAllowed(
                         previewBundledAudioFlip,
-                        previewAudioFlipBackDone);
+                        previewAudioFlipBackDone));
         boolean audioFallback = !frozenForm
                 && previewAudioSuspect
                 && (previewMp3Hang || audioFlipBack
@@ -5498,7 +5559,21 @@ public class MainActivity extends Activity {
                 && Learn.ENGINE_MEDIA3.equals(previewEngine);
         previewAudioSuspect = false;
         previewAudioTrackSuspect = false;
-        if (audioFallback && previewMp3Hang) {
+        if (audioFallback && previewFlipBackStep) {
+            // Fourth safe combo: clock back inside safe
+            // SW, mode-vs-setting from actual decoder.
+            boolean settingSw = StartLogic.swAudioFor(
+                    false, store.setting("decoder",
+                            StartLogic.DECODER_AUTO));
+            previewAudioFlip = StartLogic
+                    .audioFlipToSwAudio(previewAudioDecoder,
+                            previewEffMime, previewSwAudio)
+                    != settingSw;
+            previewBundledAudioFlip = false;
+            previewAudioFlipBackDone = true;
+            previewPassthroughOff = true;
+            previewTunnelingOff = true;
+        } else if (audioFallback && previewMp3Hang) {
             // Bundle plain/safe into the flip (fullscreen
             // twin): flip alone kept tee/Normalize/cushion
             // extras and flipped platform MP3 still hung.
@@ -5524,7 +5599,7 @@ public class MainActivity extends Activity {
                             != settingSw
                     : StartLogic.audioFlipToSwAudio(
                             previewAudioDecoder,
-                            previewAudioMime,
+                            previewEffMime,
                             settingSw != previewAudioFlip)
                             != settingSw;
             previewBundledAudioFlip = false;
