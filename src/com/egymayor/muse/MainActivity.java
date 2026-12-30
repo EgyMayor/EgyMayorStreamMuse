@@ -1162,6 +1162,7 @@ public class MainActivity extends Activity {
     private boolean previewBundledAudioFlip;
     private boolean previewAudioFlipBackDone;
     private boolean previewMpegFlipDone;
+    private boolean previewSafeSameAudioDone;
     private boolean previewDropSeeded; // carry survives restart
     private String previewListenerKey = "";
     private int previewListenerPlayGen = -1;
@@ -1251,6 +1252,7 @@ public class MainActivity extends Activity {
         int pinnedFmt = -1;
         boolean bundledAudioFlip, audioFlipBackDone;
         boolean mpegFlipDone;
+        boolean safeSameAudioDone;
         long dropEvidence, dropInfoTotal;
         long dropBurstAgeMs = -1, dropAttemptAgeMs;
         boolean dropLadderDone, swDropSuspect;
@@ -1286,6 +1288,7 @@ public class MainActivity extends Activity {
     private boolean retainedPreviewBundledAudioFlip;
     private boolean retainedPreviewAudioFlipBackDone;
     private boolean retainedPreviewMpegFlipDone;
+    private boolean retainedPreviewSafeSameAudioDone;
     private long retainedPreviewDropEvidence;
     private long retainedPreviewDropInfoTotal;
     private long retainedPreviewDropBurstAgeMs = -1;
@@ -2177,6 +2180,7 @@ public class MainActivity extends Activity {
         r.bundledAudioFlip = previewBundledAudioFlip;
         r.audioFlipBackDone = previewAudioFlipBackDone;
         r.mpegFlipDone = previewMpegFlipDone;
+        r.safeSameAudioDone = previewSafeSameAudioDone;
         r.dropEvidence = previewDropEvidence;
         r.dropInfoTotal = previewDroppedTotal;
         r.dropBurstAgeMs = previewLastDropBurstAtMs > 0
@@ -2242,6 +2246,8 @@ public class MainActivity extends Activity {
         retainedPreviewAudioFlipBackDone =
                 r.audioFlipBackDone;
         retainedPreviewMpegFlipDone = r.mpegFlipDone;
+        retainedPreviewSafeSameAudioDone =
+                r.safeSameAudioDone;
         retainedPreviewDropEvidence = r.dropEvidence;
         retainedPreviewDropInfoTotal = r.dropInfoTotal;
         retainedPreviewDropBurstAgeMs = r.dropBurstAgeMs;
@@ -2267,6 +2273,7 @@ public class MainActivity extends Activity {
         retainedPreviewFrozenFormDone = false;
         retainedPreviewPinnedFmt = -1;
         retainedPreviewMpegFlipDone = false;
+        retainedPreviewSafeSameAudioDone = false;
         retainedPreviewRetryRemainingMs = 0;
         previewRestoreRetained = false;
     }
@@ -2282,6 +2289,7 @@ public class MainActivity extends Activity {
             retainedPreviewFrozenFormDone = false;
             retainedPreviewPinnedFmt = -1;
             retainedPreviewMpegFlipDone = false;
+            retainedPreviewSafeSameAudioDone = false;
             retainedPreviewRetryRemainingMs = 0;
             previewRestoreRetained = false;
         }
@@ -2307,6 +2315,8 @@ public class MainActivity extends Activity {
         previewAudioFlip = retainedPreviewAudioFlip;
         previewMpegFlipDone =
                 retainedPreviewMpegFlipDone;
+        previewSafeSameAudioDone =
+                retainedPreviewSafeSameAudioDone;
         previewTunnelingOff = retainedPreviewTunnelingOff;
         previewPassthroughOff = retainedPreviewPassthroughOff;
         previewForceStereo = retainedPreviewForceStereo;
@@ -2661,6 +2671,7 @@ public class MainActivity extends Activity {
             previewBundledAudioFlip = false;
             previewAudioFlipBackDone = false;
             previewMpegFlipDone = false;
+            previewSafeSameAudioDone = false;
             previewDropSeeded = false;
             previewAttempt = 0;
             previewHttpCode = 0;
@@ -2698,6 +2709,10 @@ public class MainActivity extends Activity {
             previewSafePlayer = Learn.learnedSafe(
                     store, it.key());
             previewSafeDone = previewSafePlayer;
+            // Learned safe clock is proven material:
+            // preserve it, never force FFmpeg on
+            // retained MPEG mime.
+            previewSafeSameAudioDone = previewSafePlayer;
             previewPinnedFmt = -1; // fresh incident
             if (previewSafePlayer) {
                 previewTunnelingOff = true;
@@ -3261,6 +3276,7 @@ public class MainActivity extends Activity {
         previewBundledAudioFlip = false;
         previewAudioFlipBackDone = false;
         previewMpegFlipDone = false;
+        previewSafeSameAudioDone = false;
         previewSwAudio = StartLogic.swAudioFor(false,
                 store.setting("decoder",
                         StartLogic.DECODER_AUTO));
@@ -3273,6 +3289,7 @@ public class MainActivity extends Activity {
         // starts first, no re-hang ladder.
         previewSafePlayer = Learn.learnedSafe(store, key);
         previewSafeDone = previewSafePlayer;
+        previewSafeSameAudioDone = previewSafePlayer;
         if (Learn.learnedFfmpeg(store, key)) {
             previewAudioFlip = !previewSwAudio;
             previewSwAudio = true;
@@ -3649,6 +3666,8 @@ public class MainActivity extends Activity {
             // rebuilds only on a safe mismatch).
             previewSafePlayer = backSafe;
             previewMpegFlipDone = backMpegFlip;
+            previewSafeSameAudioDone = backSafe
+                    && !backMpegFlip;
             previewSafeDone = backSafeDone;
             previewFrozenFormDone = backFrozenForm;
             previewPinnedFmt = backPinnedFmt;
@@ -3751,6 +3770,8 @@ public class MainActivity extends Activity {
                 store.setting("decoder", StartLogic.DECODER_AUTO));
         previewSafePlayer = backSafe;
         previewMpegFlipDone = backMpegFlip;
+        previewSafeSameAudioDone = backSafe
+                && !backMpegFlip;
         previewSafeDone = backSafeDone;
         previewFrozenFormDone = backFrozenForm;
         previewPinnedFmt = backPinnedFmt;
@@ -4583,7 +4604,10 @@ public class MainActivity extends Activity {
                                 store.setting("decoder",
                                         StartLogic.DECODER_AUTO));
                 boolean swAudio = previewSafePlayer
-                        ? StartLogic.safeAudioSw(
+                        ? previewSafeSameAudioDone
+                                ? (settingSwAudio
+                                        != previewAudioFlip)
+                                : StartLogic.safeAudioSw(
                                 previewAudioMime,
                                 settingSwAudio
                                         != previewAudioFlip,
@@ -5190,11 +5214,26 @@ public class MainActivity extends Activity {
                         previewAudioDecoder,
                         previewAudioSuspect,
                         previewAudioTrackSuspect);
+        // One variable at a time (fullscreen twin):
+        // dropped/hang in full preview first goes
+        // plain/safe with SAME audio clock; flip
+        // unspent, safe still failing flips inside
+        // safe. Decoder crash flips+safe at once.
+        boolean previewSafeSameAudio = previewMp3Hang
+                && StartLogic.safeSameAudioFirst(
+                        previewSafePlayer,
+                        previewAudioSuspect
+                        && !previewAudioTrackSuspect
+                        && !StartLogic.droppedLabel(
+                                previewLastError)
+                        && !StartLogic.rendererHangLabel(
+                                previewLastError));
         if (previewMp3Hang) {
             previewDecoderSuspect = false;
             previewSwDropSuspect = false;
             previewAudioSuspect = true;
-            previewMpegFlipDone = true;
+            if (!previewSafeSameAudio)
+                previewMpegFlipDone = true;
         }
         boolean previewMaterial = hang
                 && !previewMp3Hang
@@ -5360,11 +5399,18 @@ public class MainActivity extends Activity {
             boolean settingSw = StartLogic.swAudioFor(
                     false, store.setting("decoder",
                             StartLogic.DECODER_AUTO));
-            previewAudioFlip = StartLogic
-                    .audioFlipToSwAudio(previewAudioDecoder,
+            if (previewSafeSameAudio)
+                previewSafeSameAudioDone = true;
+            previewAudioFlip = previewSafeSameAudio
+                    ? StartLogic.actualSwAudio(
+                            previewAudioDecoder,
+                            settingSw != previewAudioFlip)
+                            != settingSw
+                    : StartLogic.audioFlipToSwAudio(
+                            previewAudioDecoder,
                             previewAudioMime,
                             settingSw != previewAudioFlip)
-                    != settingSw;
+                            != settingSw;
             previewBundledAudioFlip = false;
             previewPassthroughOff = true;
             previewTunnelingOff = true;
@@ -5574,6 +5620,7 @@ public class MainActivity extends Activity {
         previewBundledAudioFlip = false;
         previewAudioFlipBackDone = false;
         previewMpegFlipDone = false;
+        previewSafeSameAudioDone = false;
         previewPinnedFmt = -1; // retained stash kept its pin
         previewDropSeeded = false;
         previewReadyAtMs = 0;
@@ -7125,6 +7172,7 @@ public class MainActivity extends Activity {
             previewBundledAudioFlip = false;
             previewAudioFlipBackDone = false;
             previewMpegFlipDone = false;
+            previewSafeSameAudioDone = false;
             previewDropSeeded = false;
             previewRetryGen++; // supersede pending retry
             previewRetryPending = false;

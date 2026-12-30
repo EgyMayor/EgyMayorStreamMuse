@@ -3829,6 +3829,37 @@ final class StartLogic {
                 ? true : !currentSwAudio;
     }
 
+    /** Audio mode ACTUALLY running, from decoder name:
+     *  FFmpeg name = FFmpeg, any other named decoder =
+     *  platform, unknown keeps the label. Auto MP2 ran
+     *  FFmpeg while swAudio said platform, so preserving
+     *  the label across a player rebuild flipped the
+     *  clock by accident. */
+    static boolean actualSwAudio(String audioDecoder,
+            boolean currentSwAudio) {
+        if (audioDecoder == null
+                || audioDecoder.trim().length() == 0)
+            return currentSwAudio;
+        return audioDecoder.toLowerCase(
+                java.util.Locale.US).contains("ffmpeg");
+    }
+
+    /** Dropped/hang/frozen first material step: plain/
+     *  safe player with the SAME audio clock, one
+     *  variable at a time. Bundling safe+flip changed
+     *  player and clock together and landed on the
+     *  crashing platform MP3 (photo 2026-12-31:
+     *  full+FFmpeg dropped 165, safe+platform MP3
+     *  IllegalState at once, Built-in played;
+     *  safe+FFmpeg was never tried). Safe same-audio
+     *  still failing flips the clock inside safe.
+     *  Audio decoder itself crashed: flip+safe at
+     *  once, same decoder would crash again plain. */
+    static boolean safeSameAudioFirst(boolean safePlayer,
+            boolean decoderFailureOnly) {
+        return !safePlayer && !decoderFailureOnly;
+    }
+
     /** Info audio-mode label from the mode actually
      *  built, never the setting label alone. */
     static String audioModeLabel(boolean safePlayer,

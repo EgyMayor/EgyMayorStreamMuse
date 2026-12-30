@@ -744,8 +744,10 @@ public class PlayerActivity extends Activity {
                 runtimeFlipDone = true;
                 tunnelingOff = true;
                 passthroughOff = true;
-                swAudio = StartLogic.safeAudioSw(audioMime,
-                        swAudio, mpegFlipDone);
+                // Preserve clock preview claimed:
+                // safeAudioSw forced FFmpeg on MPEG
+                // with flip unspent, undoing safe
+                // same-audio platform attempt.
             }
         }
         long remain = Math.max(0, in.getLongExtra(
@@ -4884,17 +4886,39 @@ public class PlayerActivity extends Activity {
             bundledAudioFlip = false;
             silentFlipDone = true;
             runtimeFlipDone = true;
-            mpegFlipDone = true;
-            // Flip from the decoder actually running:
-            // Auto MP2 already ran FFmpeg under ON, so
-            // toggling the label changed nothing.
-            swAudio = StartLogic.audioFlipToSwAudio(
-                    audioDecoder, audioMime, swAudio);
+            // One variable at a time: dropped/hang in
+            // the FULL player first goes plain/safe with
+            // the SAME audio clock (StartLogic.
+            // safeSameAudioFirst). Safe+flip together
+            // landed on crashing platform MP3 while
+            // safe+FFmpeg was never tried (photo
+            // 2026-12-31, Built-in played). Flip stays
+            // unspent: safe same-audio still failing
+            // flips the clock inside safe next retry.
+            // Decoder itself crashed: flip+safe at once.
+            boolean decoderFailureOnly =
+                    audioDecoderSuspect && !audioTrackSuspect
+                    && !droppedLabel
+                    && !StartLogic.videoMaterialLabel(cleanWhy)
+                    && !cleanWhy.contains(
+                            "audio renderer hang");
+            if (StartLogic.safeSameAudioFirst(safePlayer,
+                    decoderFailureOnly)) {
+                swAudio = StartLogic.actualSwAudio(
+                        audioDecoder, swAudio);
+            } else {
+                mpegFlipDone = true;
+                // Flip from the decoder actually running:
+                // Auto MP2 already ran FFmpeg under ON, so
+                // toggling the label changed nothing.
+                swAudio = StartLogic.audioFlipToSwAudio(
+                        audioDecoder, audioMime, swAudio);
+            }
             passthroughOff = true;
             tunnelingOff = true;
             audioDecoderSuspect = false;
             audioTrackSuspect = false;
-            // Bundle the plain/safe player into THIS flip:
+            // Plain/safe player in this step either way:
             // flip alone kept every full-player extra
             // (tee, Normalize On, cushion 19s, operating-
             // rate hint) and the flipped platform MP3

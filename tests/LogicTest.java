@@ -3615,6 +3615,27 @@ public final class LogicTest {
                         "ERROR_CODE_DECODING_FAILED",
                         "audio/mpeg", false,
                         "c2.android.mp3.decoder", false, false));
+        check("dropped full: safe same audio first, flip inside safe",
+                StartLogic.safeSameAudioFirst(false, false)
+                && !StartLogic.safeSameAudioFirst(true, false)
+                && !StartLogic.safeSameAudioFirst(false, true)
+                // Actual clock preserved across rebuild:
+                // FFmpeg running under platform label stays
+                // FFmpeg in safe; platform stays platform.
+                && StartLogic.actualSwAudio(
+                        "ffmpegLavc60.3.100-mp3", false)
+                && !StartLogic.actualSwAudio(
+                        "c2.android.mp3.decoder", true)
+                && StartLogic.actualSwAudio("", true)
+                && !StartLogic.actualSwAudio(null, false)
+                // Safe+FFmpeg is a real built mode, and
+                // flip from there reaches platform.
+                && StartLogic.extensionRendererMode(true,
+                        true, "audio/mpeg-L2")
+                        == StartLogic.EXT_PREFER
+                && !StartLogic.audioFlipToSwAudio(
+                        "ffmpegLavc60.3.100-mp3",
+                        "audio/mpeg-L2", true));
         check("audio track init rescues sink, HLS malformed marked",
                 StartLogic.isAudioTrackFailure(5001, "x")
                 && StartLogic.isAudioTrackFailure(5004, "x")
