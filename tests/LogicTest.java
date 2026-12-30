@@ -2551,7 +2551,7 @@ public final class LogicTest {
                         "audio/mpeg-L2", false)
                 && !StartLogic.mp3HangAudioFlip(
                         "audio/mpeg-L2", true)
-                && !StartLogic.mp3HangAudioFlip(
+                && StartLogic.mp3HangAudioFlip(
                         "audio/mp4a-latm", false)
                 && !StartLogic.mpegAudioMime(null)
                 // No flip yet: safe MPEG goes FFmpeg.
@@ -2569,11 +2569,11 @@ public final class LogicTest {
                         "audio/mp4a-latm", false, false)
                 // Safe extension: unknown mime at a
                 // learned safe+FFmpeg start trusts
-                // swAudio; known AAC stays platform.
+                // swAudio; flipped AAC keeps FFmpeg.
                 && StartLogic.safeFfmpegAudio(true, "")
                 && StartLogic.safeFfmpegAudio(
                         true, "audio/mpeg-L2")
-                && !StartLogic.safeFfmpegAudio(
+                && StartLogic.safeFfmpegAudio(
                         true, "audio/mp4a-latm")
                 && !StartLogic.safeFfmpegAudio(
                         false, "audio/mpeg-L2"));
@@ -2602,8 +2602,8 @@ public final class LogicTest {
                 && StartLogic.extensionRendererMode(false,
                         false, "")
                         == StartLogic.EXT_ON
-                // Safe: MPEG FFmpeg PREFER, platform OFF,
-                // known AAC OFF.
+                // Safe: MPEG/AAC FFmpeg PREFER,
+                // platform OFF.
                 && StartLogic.extensionRendererMode(true,
                         true, "audio/mpeg-L2")
                         == StartLogic.EXT_PREFER
@@ -2612,7 +2612,7 @@ public final class LogicTest {
                         == StartLogic.EXT_OFF
                 && StartLogic.extensionRendererMode(true,
                         true, "audio/mp4a-latm")
-                        == StartLogic.EXT_OFF
+                        == StartLogic.EXT_PREFER
                 && StartLogic.mpegLayer12Mime("audio/mpeg-L2")
                 && !StartLogic.mpegLayer12Mime("audio/mpeg")
                 && !StartLogic.mpegLayer12Mime(null)
@@ -2653,7 +2653,7 @@ public final class LogicTest {
                 && !StartLogic.previewMpegAudioFlip(
                         "decoder cannot keep up (dropped 511)",
                         "audio/mpeg-L2", true)
-                && !StartLogic.previewMpegAudioFlip(
+                && StartLogic.previewMpegAudioFlip(
                         "decoder cannot keep up (dropped 511)",
                         "audio/mp4a-latm", false)
                 && !StartLogic.previewMpegAudioFlip(
@@ -3563,6 +3563,58 @@ public final class LogicTest {
                 && StartLogic.dropRecoveryStep(true, true,
                         true, "Software", true, false, true)
                         == StartLogic.DROP_STEP_NONE);
+        check("AAC dropped: flip to FFmpeg safe, then safe SW, "
+                + "AC3 never flips back to platform",
+                StartLogic.audioClockFlipMime("audio/mp4a-latm")
+                && StartLogic.hangAudioFlip("audio/mp4a-latm",
+                        false, "c2.android.aac.decoder")
+                && StartLogic.audioFlipToSwAudio(
+                        "c2.android.aac.decoder",
+                        "audio/mp4a-latm", false)
+                && !StartLogic.audioFlipToSwAudio(
+                        "ffmpegLavc60-aac",
+                        "audio/mp4a-latm", true)
+                && StartLogic.safeAudioSw("audio/mp4a-latm",
+                        true, true)
+                && StartLogic.dropRecoveryStep(true, true,
+                        false, "Auto", false, true, true, true)
+                        == StartLogic.DROP_STEP_SAFE_SW
+                && StartLogic.dropRecoveryStep(true, true,
+                        false, "Hardware", false, true,
+                        true, true)
+                        == StartLogic.DROP_STEP_NONE
+                && StartLogic.materialRecoveryStep(true, true,
+                        false, "Auto", true, true)
+                        == StartLogic.DROP_STEP_SAFE_SW
+                && StartLogic.hangAudioFlip("audio/ac3",
+                        false, "c2.android.ac3.decoder")
+                && !StartLogic.hangAudioFlip("audio/ac3",
+                        false, "ffmpegLavc60-ac3")
+                && StartLogic.audioFlipToSwAudio(
+                        "ffmpegLavc60-ac3", "audio/ac3", true)
+                && !StartLogic.stereoStepSwAudio(
+                        "audio/mp4a-latm", false, true));
+        check("MP3 decoder failure flips+safe at once, sink keeps step",
+                StartLogic.previewAudioFlip(
+                        "ERROR_CODE_DECODING_FAILED",
+                        "audio/mpeg", false,
+                        "c2.android.mp3.decoder", true, false)
+                && StartLogic.previewAudioFlip(
+                        "ERROR_CODE_DECODING_FAILED",
+                        "audio/mpeg", false,
+                        "ffmpegLavc60-mp3", true, false)
+                && !StartLogic.previewAudioFlip(
+                        "ERROR_CODE_DECODING_FAILED",
+                        "audio/mpeg", true,
+                        "c2.android.mp3.decoder", true, false)
+                && !StartLogic.previewAudioFlip(
+                        "ERROR_CODE_AUDIO_TRACK_INIT_FAILED",
+                        "audio/mpeg", false,
+                        "c2.android.mp3.decoder", true, true)
+                && !StartLogic.previewAudioFlip(
+                        "ERROR_CODE_DECODING_FAILED",
+                        "audio/mpeg", false,
+                        "c2.android.mp3.decoder", false, false));
         check("audio track init rescues sink, HLS malformed marked",
                 StartLogic.isAudioTrackFailure(5001, "x")
                 && StartLogic.isAudioTrackFailure(5004, "x")

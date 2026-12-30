@@ -4872,9 +4872,14 @@ public class PlayerActivity extends Activity {
                 && (droppedLabel
                     || StartLogic.videoMaterialLabel(cleanWhy)
                     || cleanWhy.contains(
-                            "audio renderer hang"))
-                && StartLogic.mp3HangAudioFlip(audioMime,
-                        mpegFlipDone)) {
+                            "audio renderer hang")
+                    // MP3 decoder IllegalState: no hang
+                    // label, generic rescue reconnected
+                    // many times. Flip+safe at once.
+                    || (audioDecoderSuspect
+                        && !audioTrackSuspect))
+                && StartLogic.hangAudioFlip(audioMime,
+                        mpegFlipDone, audioDecoder)) {
             if (!claimRetry(cleanWhy)) return;
             bundledAudioFlip = false;
             silentFlipDone = true;
@@ -4883,8 +4888,8 @@ public class PlayerActivity extends Activity {
             // Flip from the decoder actually running:
             // Auto MP2 already ran FFmpeg under ON, so
             // toggling the label changed nothing.
-            swAudio = StartLogic.mpegFlipToSwAudio(
-                    audioDecoder, swAudio);
+            swAudio = StartLogic.audioFlipToSwAudio(
+                    audioDecoder, audioMime, swAudio);
             passthroughOff = true;
             tunnelingOff = true;
             audioDecoderSuspect = false;
@@ -4924,7 +4929,8 @@ public class PlayerActivity extends Activity {
                             store.setting("video_decoder",
                                     "Auto"),
                             StartLogic.formPinned(
-                                    pinnedFmt, fmtIdx))
+                                    pinnedFmt, fmtIdx),
+                            mpegFlipDone)
                     : StartLogic.dropRecoveryStep(
                             droppedLabel, safePlayer,
                             videoSwFallback,
@@ -4933,7 +4939,8 @@ public class PlayerActivity extends Activity {
                             swDropSuspect,
                             videoDecoderSuspect,
                             StartLogic.formPinned(
-                                    pinnedFmt, fmtIdx))
+                                    pinnedFmt, fmtIdx),
+                            mpegFlipDone)
                 : StartLogic.DROP_STEP_NONE;
         if (dropStep == StartLogic.DROP_STEP_SAFE_HW
                 || dropStep == StartLogic.DROP_STEP_SAFE_SW) {
@@ -6031,7 +6038,7 @@ public class PlayerActivity extends Activity {
                     Learn.rememberMaterial(store,
                             keys.get(idx), safePlayer,
                             swAudio && StartLogic
-                                    .mpegAudioMime(audioMime),
+                                    .audioClockFlipMime(audioMime),
                             audioMime.length() > 0);
             }
             if (advancingMs >= 16000 && !healthDone

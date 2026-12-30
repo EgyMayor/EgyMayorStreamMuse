@@ -3492,16 +3492,31 @@ final class StartLogic {
             String videoDecoderSetting,
             boolean swDropSuspect, boolean hwDropSuspect,
             boolean formPinned) {
+        return dropRecoveryStep(droppedLabel, safePlayer,
+                videoSw, videoDecoderSetting, swDropSuspect,
+                hwDropSuspect, formPinned, false);
+    }
+
+    static int dropRecoveryStep(boolean droppedLabel,
+            boolean safePlayer, boolean videoSw,
+            String videoDecoderSetting,
+            boolean swDropSuspect, boolean hwDropSuspect,
+            boolean formPinned, boolean audioFlipDone) {
         if (!droppedLabel) return DROP_STEP_NONE;
         boolean explicit = !videoSwFlipAllowed(
                 videoDecoderSetting);
         if (safePlayer) {
-            // MPEG flip now bundles plain player on the
+            // Audio flip bundles plain player on the
             // SAME decoder: safe SW dropping must still
-            // reach safe HW, never form/reconnect on the
-            // dropping SW. Explicit Software stays SW.
+            // reach safe HW, and safe HW dropping after
+            // the flip reaches safe SW (photo AAC:
+            // HW/SW/safe-HW all dropped, FFmpeg audio
+            // was the untried clock). Explicit pick
+            // never overridden.
             if (videoSw && swDropSuspect && !explicit)
                 return DROP_STEP_SAFE_HW;
+            if (!videoSw && audioFlipDone && !explicit)
+                return DROP_STEP_SAFE_SW;
             return formPinned
                     ? DROP_STEP_NONE : DROP_STEP_FORM;
         }
@@ -3534,9 +3549,18 @@ final class StartLogic {
             boolean safePlayer, boolean videoSw,
             String videoDecoderSetting,
             boolean formPinned) {
+        return materialRecoveryStep(materialLabel,
+                safePlayer, videoSw, videoDecoderSetting,
+                formPinned, false);
+    }
+
+    static int materialRecoveryStep(boolean materialLabel,
+            boolean safePlayer, boolean videoSw,
+            String videoDecoderSetting,
+            boolean formPinned, boolean audioFlipDone) {
         return dropRecoveryStep(materialLabel, safePlayer,
                 videoSw, videoDecoderSetting, true, true,
-                formPinned);
+                formPinned, audioFlipDone);
     }
 
     /** Rendered start (Ahmed): first rendered frame is
@@ -3578,9 +3602,59 @@ final class StartLogic {
                 || m.equals("mp3");
     }
 
+    /** Audio codecs with BOTH a platform decoder and
+     *  an FFmpeg decoder: either can be the clock that
+     *  hangs/drops. AAC photo 2026-12-31: HW dropped
+     *  204, SW 202, safe HW 208, cushion 12-30s,
+     *  Normalize/passthrough off in safe, Built-in
+     *  platform AAC played -- FFmpeg AAC was never
+     *  tried because the flip was MPEG-only and safe
+     *  forced platform AAC. */
+    static boolean audioClockFlipMime(String mime) {
+        if (mpegAudioMime(mime)) return true;
+        if (mime == null) return false;
+        String m = mime.trim().toLowerCase(
+                java.util.Locale.US);
+        return m.equals("audio/mp4a-latm")
+                || m.equals("audio/aac")
+                || m.equals("audio/x-aac")
+                || m.equals("aac")
+                || m.equals("audio/vorbis")
+                || m.equals("audio/opus")
+                || m.equals("audio/flac")
+                || m.equals("audio/alac")
+                || m.equals("audio/amr")
+                || m.equals("audio/3gpp");
+    }
+
+    /** Encoded audio platform may not decode at all:
+     *  flip only platform -> FFmpeg, never back. */
+    static boolean encodedAudioMime(String mime) {
+        if (mime == null) return false;
+        String m = mime.trim().toLowerCase(
+                java.util.Locale.US);
+        return m.equals("audio/ac3")
+                || m.equals("audio/eac3")
+                || m.equals("audio/eac3-joc")
+                || m.equals("audio/vnd.dts")
+                || m.equals("audio/vnd.dts.hd")
+                || m.equals("audio/vnd.dts.uhd");
+    }
+
     static boolean mp3HangAudioFlip(String mime,
             boolean flipDone) {
-        return mpegAudioMime(mime) && !flipDone;
+        return hangAudioFlip(mime, flipDone, null);
+    }
+
+    static boolean hangAudioFlip(String mime,
+            boolean flipDone, String audioDecoder) {
+        if (flipDone) return false;
+        if (audioClockFlipMime(mime)) return true;
+        if (!encodedAudioMime(mime)) return false;
+        return audioDecoder == null
+                || !audioDecoder.toLowerCase(
+                        java.util.Locale.US)
+                        .contains("ffmpeg");
     }
 
     static boolean droppedLabel(String why) {
@@ -3596,9 +3670,35 @@ final class StartLogic {
      *  (no renderer-hang label) stays a form step. */
     static boolean previewMpegAudioFlip(String why,
             String mime, boolean flipDone) {
-        return (rendererHangLabel(why)
+        return previewAudioFlip(why, mime, flipDone, null);
+    }
+
+    static boolean previewAudioFlip(String why,
+            String mime, boolean flipDone,
+            String audioDecoder) {
+        return previewAudioFlip(why, mime, flipDone,
+                audioDecoder, false, false);
+    }
+
+    /** Audio decoder itself failed (MP3 IllegalState
+     *  photo): error name carries no hang/dropped
+     *  label, so the bundled flip+safe step never ran
+     *  and generic audio rescue reconnected through
+     *  sink/flip/safe/stereo, safe re-forcing the
+     *  hanging MPEG mode. Decoder failure flips from
+     *  the actual decoder + plain player at once.
+     *  AudioTrack sink failure keeps its sink step. */
+    static boolean previewAudioFlip(String why,
+            String mime, boolean flipDone,
+            String audioDecoder,
+            boolean audioDecoderSuspect,
+            boolean audioTrackSuspect) {
+        return ((rendererHangLabel(why)
                 || droppedLabel(why))
-                && mp3HangAudioFlip(mime, flipDone);
+                || (audioDecoderSuspect
+                    && !audioTrackSuspect))
+                && hangAudioFlip(mime, flipDone,
+                        audioDecoder);
     }
 
     /** Stereo-track step audio mode: FFmpeg, except a
@@ -3608,7 +3708,7 @@ final class StartLogic {
      *  itself is still the material step. */
     static boolean stereoStepSwAudio(String mime,
             boolean currentSwAudio, boolean flipDone) {
-        if (flipDone && mpegAudioMime(mime)
+        if (flipDone && audioClockFlipMime(mime)
                 && !currentSwAudio) return false;
         return true;
     }
@@ -3650,7 +3750,8 @@ final class StartLogic {
             String mime) {
         return swAudio && (mime == null
                 || mime.trim().length() == 0
-                || mpegAudioMime(mime));
+                || audioClockFlipMime(mime)
+                || encodedAudioMime(mime));
     }
 
     /** MPEG Layer I/II only (not MP3 / audio/mpeg):
@@ -3707,11 +3808,25 @@ final class StartLogic {
      *  FFmpeg; unknown name -> toggle the label. */
     static boolean mpegFlipToSwAudio(String audioDecoder,
             boolean currentSwAudio) {
+        return audioFlipToSwAudio(audioDecoder, null,
+                currentSwAudio);
+    }
+
+    static boolean audioFlipToSwAudio(String audioDecoder,
+            String mime, boolean currentSwAudio) {
+        boolean ffmpeg = audioDecoder != null
+                && audioDecoder.toLowerCase(
+                        java.util.Locale.US)
+                        .contains("ffmpeg");
+        if (ffmpeg)
+            // Back to platform only where platform can
+            // decode it; AC3/DTS FFmpeg stays.
+            return encodedAudioMime(mime);
         if (audioDecoder != null
                 && audioDecoder.trim().length() > 0)
-            return !audioDecoder.toLowerCase(
-                    java.util.Locale.US).contains("ffmpeg");
-        return !currentSwAudio;
+            return true;
+        return encodedAudioMime(mime)
+                ? true : !currentSwAudio;
     }
 
     /** Info audio-mode label from the mode actually

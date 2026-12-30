@@ -1427,7 +1427,7 @@ public class MainActivity extends Activity {
                                 previewSafePlayer,
                                 previewSwAudio
                                         && StartLogic
-                                                .mpegAudioMime(
+                                                .audioClockFlipMime(
                                                         previewAudioMime),
                                         previewAudioMime
                                                 .length() > 0);
@@ -5183,10 +5183,13 @@ public class MainActivity extends Activity {
         // dropped label never reached the flip here.
         boolean previewMp3Hang =
                 Learn.ENGINE_MEDIA3.equals(previewEngine)
-                && StartLogic.previewMpegAudioFlip(
+                && StartLogic.previewAudioFlip(
                         previewLastError,
                         previewAudioMime,
-                        previewMpegFlipDone);
+                        previewMpegFlipDone,
+                        previewAudioDecoder,
+                        previewAudioSuspect,
+                        previewAudioTrackSuspect);
         if (previewMp3Hang) {
             previewDecoderSuspect = false;
             previewSwDropSuspect = false;
@@ -5211,7 +5214,8 @@ public class MainActivity extends Activity {
                                     "Auto"),
                             StartLogic.formPinned(
                                     previewPinnedFmt,
-                                    previewFmt))
+                                    previewFmt),
+                            previewMpegFlipDone)
                     : StartLogic.dropRecoveryStep(
                             previewLastError.contains(
                                     "decoder cannot keep up"),
@@ -5222,7 +5226,8 @@ public class MainActivity extends Activity {
                             previewDecoderSuspect,
                             StartLogic.formPinned(
                                     previewPinnedFmt,
-                                    previewFmt))
+                                    previewFmt),
+                            previewMpegFlipDone)
                 : StartLogic.DROP_STEP_NONE;
         boolean dropSafeFallback =
                 dropStep == StartLogic.DROP_STEP_SAFE_HW
@@ -5270,6 +5275,7 @@ public class MainActivity extends Activity {
                 Learn.rememberTunnelingBroken(store);
         }
         boolean decoderFallback = !frozenForm
+                && !previewMp3Hang
                 && previewDecoderSuspect
                 && dropStep != StartLogic.DROP_STEP_FORM
                 && !swDropFallback
@@ -5355,7 +5361,8 @@ public class MainActivity extends Activity {
                     false, store.setting("decoder",
                             StartLogic.DECODER_AUTO));
             previewAudioFlip = StartLogic
-                    .mpegFlipToSwAudio(previewAudioDecoder,
+                    .audioFlipToSwAudio(previewAudioDecoder,
+                            previewAudioMime,
                             settingSw != previewAudioFlip)
                     != settingSw;
             previewBundledAudioFlip = false;
