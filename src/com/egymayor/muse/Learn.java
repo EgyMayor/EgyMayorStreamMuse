@@ -518,6 +518,41 @@ final class Learn {
             st.setSetting("learn_worked_" + enc(key), "1");
     }
 
+    /** Sustained healthy proof ON THIS ENGINE (same
+     *  gated sites as rememberWorked): dead on the other
+     *  engine then always offers the one-tap switch to
+     *  the proven engine. Row/engine choice untouched:
+     *  never a pre-pick, never an auto-switch. */
+    static void rememberWorkedEngine(Store st, String key,
+            String engine) {
+        if (key == null || key.isEmpty()
+                || !isEngine(engine)) return;
+        String k = "learn_worked_" + enc(key) + "_"
+                + ("Media3".equals(engine) ? "m3" : "bi");
+        if (!"1".equals(st.setting(k, "")))
+            st.setSetting(k, "1");
+    }
+
+    static boolean workedOnEngine(Store st, String key,
+            String engine) {
+        if (key == null || key.isEmpty()
+                || !isEngine(engine)) return false;
+        return "1".equals(st.setting("learn_worked_"
+                + enc(key) + "_"
+                + ("Media3".equals(engine) ? "m3" : "bi"),
+                ""));
+    }
+
+    /** Other engine proven for this item: confirmed
+     *  needs mark wins, else worked-on proof; "" none. */
+    static String provenOtherEngine(Store st, String key,
+            String engine) {
+        String other = "Built-in".equals(engine)
+                ? ENGINE_MEDIA3 : ENGINE_BUILTIN;
+        if (other.equals(needsEngine(st, key))) return other;
+        return workedOnEngine(st, key, other) ? other : "";
+    }
+
     // ---- audio decoder mode per mime --------------------------------
     /** "SW" (FFmpeg) or "HW" (platform MediaCodec); "" when unknown. */
     static String learnedAmode(Store st, String mime) {
@@ -981,6 +1016,7 @@ final class Learn {
     // carried stream: other side must not spend it again
     // inside the same 3-retry budget. Set AFTER handOver.
     private static boolean carryFrozenFormDone;
+    private static int carryBuiltinFrozenStep;
     // Form that rendered a picture this incident
     // (pin transport): material retries on the other
     // surface keep it. -1 = nothing rendered yet.
@@ -1046,6 +1082,7 @@ final class Learn {
         carryAudioFlipDone = false;
         carryMpegFlipDone = false;
         carryFrozenFormDone = false;
+        carryBuiltinFrozenStep = 0;
         carryPinnedFmt = -1;
         clearCarryDropLocked();
     }
@@ -1325,6 +1362,13 @@ final class Learn {
     }
     static synchronized boolean carryFrozenFormDone() {
         return carryFrozenFormDone;
+    }
+    static synchronized void setCarryBuiltinFrozenStep(
+            int step) {
+        carryBuiltinFrozenStep = step;
+    }
+    static synchronized int carryBuiltinFrozenStep() {
+        return carryBuiltinFrozenStep;
     }
     static synchronized void setCarryPinnedFmt(int fmt) {
         carryPinnedFmt = fmt;

@@ -1147,11 +1147,21 @@ public final class LogicTest {
                 && StartLogic.rebufferResumeMs(30000, 3) == 4500
                 && StartLogic.rebufferResumeMs(30000, 10) == 6000
                 && StartLogic.rebufferResumeMs(8000, 10) == 4000);
-        check("http timeouts short for live failover",
-                StartLogic.connectTimeoutMs(true) == 3500
-                && StartLogic.readTimeoutMs(true) == 8000
+        check("live http patience, segment-only retry",
+                StartLogic.connectTimeoutMs(true) == 5000
+                && StartLogic.readTimeoutMs(true) == 12000
                 && StartLogic.loadRetryCount(true) == 0
-                && StartLogic.loadRetryCount(false) == 0);
+                && StartLogic.loadRetryCount(false) == 0
+                // Segment (1) one internal retry; manifest
+                // (4), init (2), progressive-live (7) none.
+                && StartLogic.segmentLoadRetryCount(1) == 1
+                && StartLogic.segmentLoadRetryCount(4) == 0
+                && StartLogic.segmentLoadRetryCount(2) == 0
+                && StartLogic.segmentLoadRetryCount(7) == 0
+                // Dead detection unchanged: start watchdog
+                // still caps live attempts at 6s/4s.
+                && StartLogic.startTimeoutMs(true, 1) == 6000
+                && StartLogic.startTimeoutMs(true, 2) == 4000);
 
         System.out.println("QuranLogic details / download (v0.9.15)");
         check("v3 server maps to recitation code",
@@ -3746,8 +3756,14 @@ public final class LogicTest {
                         "try:Media3", "Media3"))
                 && "".equals(StartLogic.needsAfterHealthy(
                         "try:Media3", "Built-in"))
-                && "Media3".equals(StartLogic.needsAfterHealthy(
+                // Confirmed mark clears on healthy proof
+                // on the other engine, keeps on its own.
+                && "".equals(StartLogic.needsAfterHealthy(
                         "Media3", "Built-in"))
+                && "Media3".equals(StartLogic.needsAfterHealthy(
+                        "Media3", "Media3"))
+                && "".equals(StartLogic.needsAfterHealthy(
+                        "Built-in", "Media3"))
                 && StartLogic.previewDeadLine("Built-in",
                         "Built-in player error -38/0", 34)
                         .contains("switch to Media3")
@@ -3755,6 +3771,109 @@ public final class LogicTest {
                         "HTTP 403", 34))
                 && "".equals(StartLogic.previewDeadLine("Built-in",
                         "Built-in player error -38/0", 25)));
+        check("proven other engine always offers dead switch",
+                // Live timeout/HTTP death: no line without
+                // proof, always one tap with proof.
+                "Built-in".equals(StartLogic.deadSwitchTarget(
+                        "Media3", "timed out", false, false,
+                        34, "Built-in"))
+                && "Media3".equals(StartLogic.deadSwitchTarget(
+                        "Built-in", "HTTP 403", false, false,
+                        34, "Media3"))
+                && "".equals(StartLogic.deadSwitchTarget(
+                        "Media3", "timed out", false, false,
+                        34, ""))
+                && "".equals(StartLogic.deadSwitchTarget(
+                        "Media3", "timed out", true, false,
+                        34, "Built-in"))
+                && "".equals(StartLogic.deadSwitchTarget(
+                        "Built-in", "timed out", false, false,
+                        25, "Media3"))
+                && StartLogic.previewDeadLine("Media3",
+                        "timed out", 34, "Built-in")
+                        .contains("switch to Built-in"));
+        check("live extension OFF unknown, encoded ON, VOD ON",
+                StartLogic.extensionRendererMode(false,
+                        false, "", true)
+                        == StartLogic.EXT_OFF
+                && StartLogic.extensionRendererMode(false,
+                        false, "audio/mp4a-latm", true)
+                        == StartLogic.EXT_OFF
+                && StartLogic.extensionRendererMode(false,
+                        false, "audio/mpeg-L2", true)
+                        == StartLogic.EXT_OFF
+                && StartLogic.extensionRendererMode(false,
+                        false, "audio/ac3", true)
+                        == StartLogic.EXT_ON
+                && StartLogic.extensionRendererMode(false,
+                        false, "audio/vnd.dts", true)
+                        == StartLogic.EXT_ON
+                && StartLogic.extensionRendererMode(false,
+                        true, "", true)
+                        == StartLogic.EXT_PREFER
+                && StartLogic.extensionRendererMode(false,
+                        false, "", false)
+                        == StartLogic.EXT_ON);
+        check("media3 vod rescue original HLS TS MPEG",
+                StartLogic.nextMedia3VodFmt(
+                        "http://h/movie/u/p/1.mkv", "Auto", 0,
+                        new boolean[6], "", false) == 2
+                && StartLogic.nextMedia3VodFmt(
+                        "http://h/movie/u/p/1.mkv", "Auto", 2,
+                        new boolean[]{true, false, true,
+                                false, false, false},
+                        "", false) == 1
+                && StartLogic.nextMedia3VodFmt(
+                        "http://h/movie/u/p/1.mkv", "Auto", 1,
+                        new boolean[]{true, true, true,
+                                false, false, false},
+                        "", false) == 3
+                // Declared/sniffed TS keeps TS before HLS.
+                && StartLogic.nextMedia3VodFmt(
+                        "http://h/movie/u/p/1.mkv", "Auto", 0,
+                        new boolean[6], "ts", true) == 1
+                && StartLogic.declaredOrSniffedTs(
+                        "http://h/movie/u/p/1.ts", "", "",
+                        "")
+                && StartLogic.declaredOrSniffedTs(
+                        "http://h/movie/u/p/1.mkv", ".ts",
+                        "bytes", "")
+                && StartLogic.declaredOrSniffedTs(
+                        "http://h/movie/u/p/1.mkv", "", "",
+                        "ts")
+                && !StartLogic.declaredOrSniffedTs(
+                        "http://h/movie/u/p/1.mkv", "", "",
+                        "ts,m3u8"));
+        check("builtin frozen fresh form UA, manual keep, gates",
+                StartLogic.builtinFrozenStep(0, true)
+                        == StartLogic.BUILTIN_FROZEN_FRESH
+                && StartLogic.builtinFrozenStep(1, true)
+                        == StartLogic.BUILTIN_FROZEN_FORM
+                && StartLogic.builtinFrozenStep(2, true)
+                        == StartLogic.BUILTIN_FROZEN_UA
+                && StartLogic.builtinFrozenStep(3, true)
+                        == StartLogic.BUILTIN_FROZEN_NONE
+                && StartLogic.manualSwitchKeepsFormUa(
+                        false, true, false)
+                && StartLogic.manualSwitchKeepsFormUa(
+                        false, false, true)
+                && !StartLogic.manualSwitchKeepsFormUa(
+                        true, true, true)
+                && !StartLogic.manualSwitchKeepsFormUa(
+                        false, false, false)
+                && StartLogic.boostEffective(5, false)
+                && !StartLogic.boostEffective(5, true)
+                && !StartLogic.boostEffective(0, false)
+                && StartLogic.afrSeamlessAllowed(
+                        true, false, true)
+                && !StartLogic.afrSeamlessAllowed(
+                        true, false, false)
+                && !StartLogic.afrSeamlessAllowed(
+                        true, true, true)
+                && StartLogic.probeSilent(true, 1000, 0)
+                && !StartLogic.probeSilent(true, 0, 0)
+                && !StartLogic.probeSilent(true, 1000, 100)
+                && !StartLogic.probeSilent(false, 1000, 0));
         check("AFR integer multiple, never up-switch resolution",
                 StartLogic.refreshRateMatches(25f, 50f)
                 && StartLogic.refreshRateMatches(30f, 60f)
@@ -3921,7 +4040,7 @@ public final class LogicTest {
                 && StartLogic.startTimeoutMs(true, 1, false) == 6000
                 && StartLogic.connectTimeoutMs(true, true) == 8000
                 && StartLogic.readTimeoutMs(true, true) == 15000
-                && StartLogic.connectTimeoutMs(true, false) == 3500);
+                && StartLogic.connectTimeoutMs(true, false) == 5000);
         check("catchup timeouts between live and VOD",
                 StartLogic.connectTimeoutMs(false, false, true)
                         == 5000

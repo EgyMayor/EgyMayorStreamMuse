@@ -637,6 +637,54 @@ final class StartLogic {
         return -1;
     }
 
+    /** Next Media3 VOD rescue form: original, then HLS,
+     *  then TS, then MPEG -- matching Built-in
+     *  (nextBuiltInVodFmt) plus MPEG last. The shared
+     *  rescue order was original/TS/HLS/MPEG, so a movie
+     *  Built-in rescued via HLS burned Media3's first
+     *  rescue retry on an invented .ts panels often do
+     *  not serve. Declared/sniffed TS (address or bytes
+     *  prove TS, or the panel declares ts only) keeps
+     *  TS before HLS: that TS is real, not invented. */
+    static int nextMedia3VodFmt(String url, String format,
+            int currentFmt, boolean[] tried, String allowed,
+            boolean declaredOrSniffedTs) {
+        if (tried == null || tried.length == 0) return -1;
+        if (currentFmt >= 0 && currentFmt < tried.length)
+            tried[currentFmt] = true;
+        String cur = streamVariant(url, format, currentFmt,
+                false, allowed);
+        int forms = Math.min(tried.length,
+                liveFormExts(format, false, allowed).length);
+        String[] order = declaredOrSniffedTs
+                ? new String[]{"", ".ts", ".m3u8", ".mpeg"}
+                : new String[]{"", ".m3u8", ".ts", ".mpeg"};
+        for (String want : order)
+            for (int k = 0; k < forms; k++) {
+                if (!want.equals(formExt(format, k, false,
+                        allowed))) continue;
+                if (!tried[k]
+                        && !streamVariant(url, format, k,
+                                false, allowed).equals(cur))
+                    return k;
+                tried[k] = true;
+            }
+        return -1;
+    }
+
+    /** TS is declared/sniffed, not invented: the address
+     *  itself is .ts, the playing bytes sniffed TS, or
+     *  the panel declares ts as its only stream form. */
+    static boolean declaredOrSniffedTs(String url,
+            String detectedExt, String detectedSource,
+            String allowed) {
+        if (".ts".equals(addressExt(url))) return true;
+        if ("bytes".equals(detectedSource)
+                && ".ts".equals(detectedExt)) return true;
+        String n = normalizeServerFormats(allowed);
+        return n.equals("ts");
+    }
+
     /** Next Built-in LIVE rescue form, skipping MPEG:
      *  .mpeg is the same TS bytes with a different label;
      *  stagefright sniffs by extension and hangs loading
@@ -2195,7 +2243,14 @@ final class StartLogic {
             boolean catchup) {
         if (catchup) return 5000;
         if (quran) return 8000;
-        return live ? 3500 : 10000;
+        // Live 5s (was 3.5s): Built-in/platform patience
+        // on slow panels. Dead detection does NOT slow:
+        // the start watchdog (6s first / 4s retries)
+        // still caps every attempt and stops the player,
+        // so a hung connect dies on the watchdog, not on
+        // this timeout; 5s only lets a slow-but-alive
+        // first connect finish inside the 6s window.
+        return live ? 5000 : 10000;
     }
 
     /** HTTP read timeout: a silent segment should not hang 30 s. */
@@ -2209,7 +2264,14 @@ final class StartLogic {
             boolean catchup) {
         if (catchup) return 12000;
         if (quran) return 15000;
-        return live ? 8000 : 20000;
+        // Live read 12s (was 8s): a slow segment after
+        // ready gets platform-like patience instead of
+        // an IO timeout into the ladder. Pre-ready the
+        // 6s/4s start watchdog still bounds the attempt,
+        // so dead detection is unchanged; post-ready the
+        // stall watchdog (position frozen) still bounds
+        // a truly hung read before 12s in most cases.
+        return live ? 12000 : 20000;
     }
 
     // ---- engine choice: per type, manual only ------------------
@@ -3794,9 +3856,35 @@ final class StartLogic {
      *  for MPEG as safeFfmpegAudio decides, else OFF. */
     static int extensionRendererMode(boolean safePlayer,
             boolean swAudio, String mime) {
+        return extensionRendererMode(safePlayer, swAudio,
+                mime, false);
+    }
+
+    /** Live-family first attempt: mime is UNKNOWN at
+     *  build (tracks not read), and ON let the FFmpeg
+     *  clock win MP1/MP2 (HANDLED beats remapped
+     *  platform EXCEEDS) -- the exact clock Built-in
+     *  never uses. Live platform audio is the parity
+     *  default, so Live + not-encoded-surround is OFF
+     *  (unknown, MP1/MP2, MP3, AAC alike: no fingerprint
+     *  rebuild when the mime lands). Known AC3/EAC3/DTS
+     *  keeps ON (FFmpeg fallback, platform first); an
+     *  UNKNOWN-mime AC3/DTS channel builds OFF, the
+     *  selected track reports unsupported at
+     *  onTracksChanged, and the silent/unsupported
+     *  ladder flips to FFmpeg (fullscreen checkAudio,
+     *  preview twin) inside the same retry budget --
+     *  one counted flip, then FFmpeg with the tee
+     *  probe proving sound. VOD/Quran keep ON: AC3 is
+     *  common there and a flip would lose seek place.
+     *  Explicit/learned FFmpeg (swAudio) stays PREFER. */
+    static int extensionRendererMode(boolean safePlayer,
+            boolean swAudio, String mime, boolean liveFamily) {
         if (safePlayer) return safeFfmpegAudio(swAudio,
                 mime) ? EXT_PREFER : EXT_OFF;
         if (swAudio) return EXT_PREFER;
+        if (liveFamily && !encodedAudioMime(mime))
+            return EXT_OFF;
         return mpegLayer12Mime(mime) ? EXT_OFF : EXT_ON;
     }
 
@@ -3864,8 +3952,14 @@ final class StartLogic {
      *  built, never the setting label alone. */
     static String audioModeLabel(boolean safePlayer,
             boolean swAudio, String mime) {
+        return audioModeLabel(safePlayer, swAudio, mime,
+                false);
+    }
+
+    static String audioModeLabel(boolean safePlayer,
+            boolean swAudio, String mime, boolean liveFamily) {
         int mode = extensionRendererMode(safePlayer,
-                swAudio, mime);
+                swAudio, mime, liveFamily);
         return mode == EXT_PREFER ? " (FFmpeg first)"
                 : mode == EXT_OFF ? " (platform only)"
                 : " (hardware first)";
@@ -3885,6 +3979,70 @@ final class StartLogic {
     static boolean normalizeEffective(boolean setting,
             boolean safePlayer) {
         return setting && !safePlayer;
+    }
+
+    /** Boost LoudnessEnhancer is a vendor audio effect
+     *  in the clock path, like Normalize: the plain/safe
+     *  recovery step bypasses it for this incident only,
+     *  the user's boost value untouched. */
+    static boolean boostEffective(int boostDb,
+            boolean safePlayer) {
+        return boostDb > 0 && !safePlayer;
+    }
+
+    /** Seamless AFR strategy: only after the first
+     *  rendered frame, never at attempt start (a rate
+     *  switch during prepare/decoder init is one more
+     *  variable in a hang), never preview/plain/safe. */
+    static boolean afrSeamlessAllowed(boolean afrSetting,
+            boolean safePlayer, boolean renderedFrame) {
+        return afrSetting && !safePlayer && renderedFrame;
+    }
+
+    /** Manual engine switch from a PLAYING stream
+     *  (ready or rendered) keeps the proven form/UA:
+     *  resetting them made the other engine restart on
+     *  an unproven form/name and fail where this engine
+     *  played. Dead switch (fromDead) and a switch
+     *  before any proof keep the reset + VOD-original. */
+    static boolean manualSwitchKeepsFormUa(boolean fromDead,
+            boolean readyOnce, boolean renderedFrame) {
+        return !fromDead && (readyOnce || renderedFrame);
+    }
+
+    // Built-in frozen/old-scene ladder steps.
+    static final int BUILTIN_FROZEN_FRESH = 1;
+    static final int BUILTIN_FROZEN_FORM = 2;
+    static final int BUILTIN_FROZEN_UA = 3;
+    static final int BUILTIN_FROZEN_NONE = 0;
+
+    /** Built-in frozen picture / old scene: fresh
+     *  MediaPlayer instance once (the wedged pooled
+     *  decoder is the suspect), then form escape once
+     *  (unpin for this verdict: the rendered form is
+     *  the frozen one), then UA once. Never the
+     *  Media3-only swAudio/safe runtime steps, which
+     *  spent Built-in retries flipping flags Built-in
+     *  does not have. stepDone = last step spent. */
+    static int builtinFrozenStep(int stepDone,
+            boolean formEscapeAvailable) {
+        if (stepDone < BUILTIN_FROZEN_FRESH)
+            return BUILTIN_FROZEN_FRESH;
+        if (stepDone < BUILTIN_FROZEN_FORM
+                && formEscapeAvailable)
+            return BUILTIN_FROZEN_FORM;
+        if (stepDone < BUILTIN_FROZEN_UA)
+            return BUILTIN_FROZEN_UA;
+        return BUILTIN_FROZEN_NONE;
+    }
+
+    /** Preview silent-audio probe verdict: tee installed
+     *  and decoded bytes flowing at near-zero peak.
+     *  Bytes==0 proves nothing here (tunneling/
+     *  passthrough bypass the tap). */
+    static boolean probeSilent(boolean installed,
+            long bytes, int peak) {
+        return installed && bytes > 0 && peak < 32;
     }
 
     /** Auto cushion cap on the drop-safe step: a grown
@@ -4540,17 +4698,48 @@ final class StartLogic {
     }
 
     /** Stored needs value after a healthy play on engine:
-     *  "try:X" + healthy X confirms "X"; "try:X" + healthy
-     *  other clears (that engine plays it, no need); a
-     *  confirmed value is untouched here (picture alone on
-     *  Built-in must not clear a Media3-audio mark). */
+     *  "try:X" + healthy X confirms "X"; healthy on the
+     *  OTHER engine clears candidate AND confirmed alike
+     *  (that engine now proves it plays this item, so
+     *  "X only" is stale). Callers gate this on the same
+     *  audio/silent proof as the candidate path
+     *  (fullscreen: healthyProof + no silent line up;
+     *  preview: frame proof + no silent line + probe
+     *  not silent), so picture alone on Built-in still
+     *  cannot clear a Media3-audio mark. Healthy on X
+     *  keeps the confirmed X mark. */
     static String needsAfterHealthy(String stored, String engine) {
         if (stored == null) return "";
         if (stored.startsWith("try:")) {
             String cand = stored.substring(4);
             return cand.equals(engine) ? cand : "";
         }
+        if (("Media3".equals(stored)
+                || "Built-in".equals(stored))
+                && !stored.equals(engine))
+            return "";
         return stored;
+    }
+
+    /** Dead-screen switch target when the OTHER engine
+     *  is proven for this item (confirmed needs mark, or
+     *  sustained healthy proof recorded on that engine):
+     *  always offer the one tap, whatever the death text
+     *  (live timeout/HTTP death hid the line on a channel
+     *  Built-in plays and Media3 does not). Never an
+     *  auto-switch; Quran/old-Android rules unchanged.
+     *  No proof: the engine-specific rule above. */
+    static String deadSwitchTarget(String engine, String why,
+            boolean quran, boolean vod, int sdk,
+            String provenOther) {
+        if (!quran && engine != null
+                && (("Built-in".equals(engine)
+                        && "Media3".equals(provenOther)
+                        && media3Supported(sdk))
+                    || ("Media3".equals(engine)
+                        && "Built-in".equals(provenOther))))
+            return provenOther;
+        return deadSwitchTarget(engine, why, quran, vod, sdk);
     }
 
     /** Preview dead title naming both engines when the death
@@ -4558,8 +4747,13 @@ final class StartLogic {
      *  keeps the plain dead title for server-side death. */
     static String previewDeadLine(String engine, String why,
             int sdk) {
+        return previewDeadLine(engine, why, sdk, "");
+    }
+
+    static String previewDeadLine(String engine, String why,
+            int sdk, String provenOther) {
         String target = deadSwitchTarget(engine, why, false,
-                false, sdk);
+                false, sdk, provenOther);
         if (target.isEmpty()) return "";
         return engine + " cannot play this preview"
                 + " · OK for fullscreen, switch to "
@@ -5093,10 +5287,29 @@ final class StartLogic {
                 rebufferResumeMs(cushionMs, rebuffers));
     }
 
-    /** Media3 internal load-error retries: none. The visible
-     *  ladder owns the exact 3-retry budget; hidden internal
-     *  retries only add silent buffering and multiply attempts. */
+    /** Media3 internal load-error retries: none for
+     *  manifest/init/progressive loads. The visible ladder
+     *  owns the exact retry budget; a hidden retry there
+     *  would hold the one-connection slot past the start
+     *  watchdog's verdict and delay form/UA escape. */
     static int loadRetryCount(boolean live) { return 0; }
+
+    /** ONE internal retry for segment loads only
+     *  (DATA_TYPE_MEDIA=1: HLS/DASH segments). A single
+     *  dropped segment request is the common transient
+     *  Built-in rides over; surfacing it spent a visible
+     *  retry + reconnect. It cannot hold the slot past
+     *  our start timeout: manifest/init stay 0 (start
+     *  errors surface at once) and the start/stall
+     *  watchdogs stop the player on their own clocks
+     *  regardless of an in-flight segment retry. It does
+     *  not double-count visible retries: reconnects is
+     *  untouched, and a second segment error surfaces to
+     *  the ladder exactly as before. Progressive-live
+     *  (7) is the whole stream, not a segment: 0. */
+    static int segmentLoadRetryCount(int dataType) {
+        return dataType == 1 ? 1 : 0;
+    }
 
     /** Preview debounce: first version had no preview churn at
      *  all and direct play was fast. 80 ms started a stream +

@@ -1221,6 +1221,8 @@ public class MainActivity extends Activity {
     private volatile long previewLastFrameAtMs;
     private long previewFrameStampSeen, previewFramePosAnchorMs = -1;
     private boolean previewFrozenFormDone;
+    private int previewBuiltinFrozenStepDone;
+    private boolean previewUnsupportedFlipDone;
     // Built-in preview old scene: frame-hash samples,
     // fullscreen twin. Fired hash suppresses repeat.
     private long previewMpHash, previewMpHashFired;
@@ -1249,6 +1251,7 @@ public class MainActivity extends Activity {
         boolean passthroughOff, forceStereo, formBad;
         boolean safePlayer, safeDone;
         boolean frozenFormDone;
+        int builtinFrozenStepDone;
         int pinnedFmt = -1;
         boolean bundledAudioFlip, audioFlipBackDone;
         boolean mpegFlipDone;
@@ -1284,6 +1287,7 @@ public class MainActivity extends Activity {
     private boolean retainedPreviewSafePlayer;
     private boolean retainedPreviewSafeDone;
     private boolean retainedPreviewFrozenFormDone;
+    private int retainedPreviewBuiltinFrozenStepDone;
     private int retainedPreviewPinnedFmt = -1;
     private boolean retainedPreviewBundledAudioFlip;
     private boolean retainedPreviewAudioFlipBackDone;
@@ -1424,7 +1428,13 @@ public class MainActivity extends Activity {
                     // unlearn safe/FFmpeg Media3 needs.
                     if (previewItem != null
                             && Learn.ENGINE_MEDIA3.equals(
-                                    previewEngine))
+                                    previewEngine)
+                            && !(Learn.ENGINE_MEDIA3.equals(
+                                    previewEngine)
+                                && StartLogic.probeSilent(
+                                    Ui.PROBE.installed,
+                                    Ui.PROBE.bytes,
+                                    Ui.PROBE.peak)))
                         Learn.rememberMaterial(store,
                                 previewItem.key(),
                                 previewSafePlayer,
@@ -1437,11 +1447,21 @@ public class MainActivity extends Activity {
                     clearPreviewDropEvidence();
                     // Sustained healthy proof only earns
                     // worked (valid frame/audio gated above).
-                    if (StartLogic.workedEarned(true, true)) {
+                    if (StartLogic.workedEarned(true, true)
+                            && !(Learn.ENGINE_MEDIA3.equals(
+                                    previewEngine)
+                                && StartLogic.probeSilent(
+                                    Ui.PROBE.installed,
+                                    Ui.PROBE.bytes,
+                                    Ui.PROBE.peak))) {
                         previewWorkedThisOpen = true;
-                        if (previewItem != null)
+                        if (previewItem != null) {
                             Learn.rememberWorked(store,
                                     previewItem.key());
+                            Learn.rememberWorkedEngine(store,
+                                    previewItem.key(),
+                                    previewEngine);
+                        }
                     }
                     previewRetries = 0;
                     previewUaRotations = 0;
@@ -1452,6 +1472,16 @@ public class MainActivity extends Activity {
                     // needs-engine candidate from a dead other
                     // engine (row mark only, never pre-pick).
                     if (previewItem != null
+                            && (previewAudioLine == null
+                                || previewAudioLine
+                                        .getVisibility()
+                                        != View.VISIBLE)
+                            && !(Learn.ENGINE_MEDIA3.equals(
+                                    previewEngine)
+                                && StartLogic.probeSilent(
+                                    Ui.PROBE.installed,
+                                    Ui.PROBE.bytes,
+                                    Ui.PROBE.peak))
                             && !(previewItem.key() + "|"
                                     + previewEngine).equals(
                                     previewHealthConfirmed)) {
@@ -2176,6 +2206,8 @@ public class MainActivity extends Activity {
         r.safePlayer = previewSafePlayer;
         r.safeDone = previewSafeDone;
         r.frozenFormDone = previewFrozenFormDone;
+        r.builtinFrozenStepDone =
+                previewBuiltinFrozenStepDone;
         r.pinnedFmt = previewPinnedFmt;
         r.bundledAudioFlip = previewBundledAudioFlip;
         r.audioFlipBackDone = previewAudioFlipBackDone;
@@ -2240,6 +2272,8 @@ public class MainActivity extends Activity {
         retainedPreviewSafePlayer = r.safePlayer;
         retainedPreviewSafeDone = r.safeDone;
         retainedPreviewFrozenFormDone = r.frozenFormDone;
+        retainedPreviewBuiltinFrozenStepDone =
+                r.builtinFrozenStepDone;
         retainedPreviewPinnedFmt = r.pinnedFmt;
         retainedPreviewBundledAudioFlip =
                 r.bundledAudioFlip;
@@ -2271,6 +2305,7 @@ public class MainActivity extends Activity {
         retainedPreviewDead = false;
         retainedPreviewFatal = false;
         retainedPreviewFrozenFormDone = false;
+        retainedPreviewBuiltinFrozenStepDone = 0;
         retainedPreviewPinnedFmt = -1;
         retainedPreviewMpegFlipDone = false;
         retainedPreviewSafeSameAudioDone = false;
@@ -2287,6 +2322,7 @@ public class MainActivity extends Activity {
             retainedPreviewDead = false;
             retainedPreviewFatal = false;
             retainedPreviewFrozenFormDone = false;
+        retainedPreviewBuiltinFrozenStepDone = 0;
             retainedPreviewPinnedFmt = -1;
             retainedPreviewMpegFlipDone = false;
             retainedPreviewSafeSameAudioDone = false;
@@ -2325,6 +2361,8 @@ public class MainActivity extends Activity {
         previewSafeDone = retainedPreviewSafeDone;
         previewFrozenFormDone =
                 retainedPreviewFrozenFormDone;
+        previewBuiltinFrozenStepDone =
+                retainedPreviewBuiltinFrozenStepDone;
         previewPinnedFmt = retainedPreviewPinnedFmt;
         seedPreviewDropState(
                 retainedPreviewDropEvidence,
@@ -2719,6 +2757,8 @@ public class MainActivity extends Activity {
                 previewPassthroughOff = true;
             }
             previewFrozenFormDone = false;
+            previewBuiltinFrozenStepDone = 0;
+            previewUnsupportedFlipDone = false;
             previewReady = false;
             previewReadyOnce = false;
             previewRenderedAtMs = 0;
@@ -3052,17 +3092,40 @@ public class MainActivity extends Activity {
                         previewPlayGen, key, previewKey,
                         owner == previewPlayer)
                         || previewRetryPending) return;
+                boolean anyAudio = false, selAudio = false;
+                boolean supported = false;
                 for (androidx.media3.common.Tracks.Group g
                         : tracks.getGroups()) {
                     if (g.getType() != androidx.media3.common.C
                             .TRACK_TYPE_AUDIO) continue;
+                    anyAudio = true;
                     for (int i = 0; i < g.length; i++)
-                        if (g.isTrackSelected(i)
-                                && g.getTrackFormat(i)
+                        if (g.isTrackSelected(i)) {
+                            selAudio = true;
+                            if (g.isTrackSupported(i))
+                                supported = true;
+                            if (g.getTrackFormat(i)
                                         .sampleMimeType != null)
-                        { previewAudioMime = g.getTrackFormat(i)
+                            { previewAudioMime = g
+                                    .getTrackFormat(i)
                                     .sampleMimeType;
-                          previewDecoderKey = previewKey; }
+                              previewDecoderKey = previewKey; }
+                        }
+                }
+                // Unknown-mime Live builds platform-only
+                // (extension OFF): AC3/DTS the platform
+                // cannot decode reports unsupported here,
+                // flip to FFmpeg inside the same budget
+                // (fullscreen checkAudio twin). Once only;
+                // FFmpeg already running cannot help.
+                if (anyAudio && selAudio && !supported
+                        && !previewUnsupportedFlipDone
+                        && !previewSwAudio) {
+                    previewUnsupportedFlipDone = true;
+                    previewAudioSuspect = true;
+                    previewLastError = "audio codec "
+                            + "unsupported on Media3";
+                    previewFailed();
                 }
             }
             @Override public void onAudioSessionIdChanged(
@@ -3299,6 +3362,8 @@ public class MainActivity extends Activity {
             previewPassthroughOff = true;
         }
         previewFrozenFormDone = false;
+        previewBuiltinFrozenStepDone = 0;
+        previewUnsupportedFlipDone = false;
         previewPinnedFmt = -1;
         previewBuiltSafe = false;
     }
@@ -3395,6 +3460,8 @@ public class MainActivity extends Activity {
                 resetPreviewIncidentFlags();
                 resetPreviewMaterialDefaults(key);
                 previewFrozenFormDone = carriedFrozenForm;
+                previewBuiltinFrozenStepDone =
+                        Learn.carryBuiltinFrozenStep();
                 previewPinnedFmt = carriedPinnedFmt;
                 previewRetries = carriedDead && !carriedFatal
                         ? StartLogic.MAX_RECONNECTS
@@ -3494,6 +3561,8 @@ public class MainActivity extends Activity {
             resetPreviewIncidentFlags();
             resetPreviewMaterialDefaults(key);
             previewFrozenFormDone = carriedFrozenForm;
+                previewBuiltinFrozenStepDone =
+                        Learn.carryBuiltinFrozenStep();
             previewPinnedFmt = carriedPinnedFmt;
             // Before the adopt pin below / green check:
             // stale flag from a previous channel decided
@@ -3670,6 +3739,8 @@ public class MainActivity extends Activity {
                     && !backMpegFlip;
             previewSafeDone = backSafeDone;
             previewFrozenFormDone = backFrozenForm;
+                previewBuiltinFrozenStepDone =
+                        Learn.carryBuiltinFrozenStep();
             previewPinnedFmt = backPinnedFmt;
             previewLastFrameAtMs =
                     System.currentTimeMillis();
@@ -3678,7 +3749,7 @@ public class MainActivity extends Activity {
             previewBuiltExtMode = StartLogic
                     .extensionRendererMode(backSafe,
                             previewSwAudio,
-                            previewAudioMime);
+                            previewAudioMime, true);
             resetPreviewIncidentFlags();
             previewFmt = StartLogic.fmtForLiveUrl(url0(it),
                     StartLogic.AUTO_FORMAT, url, previewFmt,
@@ -3774,6 +3845,8 @@ public class MainActivity extends Activity {
                 && !backMpegFlip;
         previewSafeDone = backSafeDone;
         previewFrozenFormDone = backFrozenForm;
+                previewBuiltinFrozenStepDone =
+                        Learn.carryBuiltinFrozenStep();
         previewPinnedFmt = backPinnedFmt;
         previewPinProvenBeforeFrame =
                 StartLogic.formPinned(
@@ -3790,7 +3863,7 @@ public class MainActivity extends Activity {
             previewBuiltExtMode = StartLogic
                     .extensionRendererMode(backSafe,
                             previewSwAudio,
-                            previewAudioMime);
+                            previewAudioMime, true);
         resetPreviewIncidentFlags();
         previewPassthroughOff = backPassthroughOff;
         previewForceStereo = backForceStereo;
@@ -4354,14 +4427,10 @@ public class MainActivity extends Activity {
      *  reused preview player must follow the channel). */
     private void applyPreviewTrackPrefs(Item it) {
         if (previewPlayer == null || it == null) return;
-        if (previewBuiltSafe) {
-            // Plain player stays plain: only browsing must
-            // not switch the display.
-            previewPlayer.setVideoChangeFrameRateStrategy(
-                    androidx.media3.common.C
-                            .VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF);
-            return;
-        }
+        // Plain/safe applies the parity subset below
+        // (language, text-off, cap, force-stereo) with
+        // tunneling off; no blind early-return. AFR
+        // stays OFF in preview/plain alike.
         String tracks = Learn.learnedTracks(store, it.key());
         String[] parts = tracks.split("\\|", -1);
         String audio = parts.length > 0 && parts[0].length() > 0
@@ -4379,12 +4448,18 @@ public class MainActivity extends Activity {
         // the ladder blamed it and burned a retry turning it
         // "off" (identical retry). forceStereo carried from
         // fullscreen must keep the stereo cap in preview.
+        int[] maxMode = Ui.displayMaxSize(this);
+        int capH = StartLogic.videoCapHeightForDisplay(
+                getResources().getDisplayMetrics().widthPixels,
+                getResources().getDisplayMetrics().heightPixels,
+                maxMode[0], maxMode[1]);
         Ui.applyMedia3TrackPrefs(previewPlayer, audio, text,
-                Learn.tunnelingSetting(store)
+                !previewBuiltSafe
+                        && Learn.tunnelingSetting(store)
                         && !previewTunnelingOff
                         && !previewSwAudio && !previewVideoSw,
                 StartLogic.initialSpeed(), previewSwAudio,
-                previewForceStereo);
+                previewForceStereo, capH);
     }
 
     private void playPreviewUrl(Item it) {
@@ -4625,7 +4700,7 @@ public class MainActivity extends Activity {
                 int extMode = StartLogic
                         .extensionRendererMode(
                                 previewSafePlayer, swAudio,
-                                previewAudioMime);
+                                previewAudioMime, true);
                 if (previewPlayer != null && (swAudio != previewSwAudio
                         || extMode != previewBuiltExtMode
                         || previewVideoSw != previewBuiltVideoSw
@@ -4653,14 +4728,8 @@ public class MainActivity extends Activity {
                                             previewAudioMime))
                             : Ui.media3Renderers(this, swAudio,
                                     previewVideoSw, passthrough,
-                                    new androidx.media3.exoplayer.audio
-                                            .TeeAudioProcessor
-                                            .AudioBufferSink() {
-                                        @Override public void flush(
-                                                int r, int c, int e) { }
-                                        @Override public void handleBuffer(
-                                                java.nio.ByteBuffer b) { }
-                                    }, previewAudioMime);
+                                    Ui.PROBE.sink(),
+                                    previewAudioMime, true);
                     int pc = previewCushionMs > 0 ? previewCushionMs
                             : StartLogic.PREVIEW_CUSHION_MS;
                     previewLoadControl = previewSafePlayer ? null
@@ -4681,9 +4750,6 @@ public class MainActivity extends Activity {
                             getResources().getDisplayMetrics().widthPixels,
                             getResources().getDisplayMetrics().heightPixels,
                             maxMode[0], maxMode[1]);
-                    pts.setParameters(pts.buildUponParameters()
-                            .setAllowVideoNonSeamlessAdaptiveness(false)
-                            .setAllowAudioNonSeamlessAdaptiveness(false));
                     if (capH > 0) pts.setParameters(
                             pts.buildUponParameters()
                                     .setMaxVideoSize(capH * 16 / 9, capH));
@@ -4697,8 +4763,12 @@ public class MainActivity extends Activity {
                     if (previewSafePlayer) {
                         int[] sd = StartLogic
                                 .previewBufferDurationsMs(pc);
+                        // Plain keeps track selector (cap
+                        // here, language/text/stereo in
+                        // applyPreviewTrackPrefs).
                         previewPlayer = Ui.media3Builder(this,
                                         renderers)
+                                .setTrackSelector(pts)
                                 .setLoadControl(
                                         new androidx.media3.exoplayer
                                                 .DefaultLoadControl
@@ -4769,14 +4839,11 @@ public class MainActivity extends Activity {
                         new androidx.media3.exoplayer.source
                                 .DefaultMediaSourceFactory(this,
                                         Ui.media3Extractors(true))
-                                .setDataSourceFactory(previewSafePlayer
-                                        ? http
-                                        : Ui.sniffFactory(http,
+                                .setDataSourceFactory(
+                                        Ui.sniffFactory(http,
                                                 this::onPreviewSniff))
                                 .setLoadErrorHandlingPolicy(
-                                        new androidx.media3.exoplayer.upstream
-                                                .DefaultLoadErrorHandlingPolicy(
-                                                        StartLogic.loadRetryCount(true)))
+                                        Ui.segmentRetryPolicy())
                                 .createMediaSource(itemB.build());
                 if (previewLoadControl != null)
                     previewLoadControl.update(
@@ -4802,6 +4869,9 @@ public class MainActivity extends Activity {
                 try { previewPlayer.setPlaybackSpeed(
                         StartLogic.initialSpeed()); }
                 catch (Exception ignored) { }
+                // New preview attempt: probe counters fresh
+                // (safe/plain has no tee).
+                Ui.PROBE.reset(!previewSafePlayer);
                 previewPlayer.setMediaSource(src);
                 previewLastExoUrl = url;
                 stampPreviewZapPrepare();
@@ -5042,7 +5112,10 @@ public class MainActivity extends Activity {
             // pretending. Server-side death keeps plain text.
             String deadLine = StartLogic.previewDeadLine(
                     previewEngine, previewLastError,
-                    android.os.Build.VERSION.SDK_INT);
+                    android.os.Build.VERSION.SDK_INT,
+                    Learn.provenOtherEngine(store,
+                            previewItem.key(),
+                            previewEngine));
             if (previewTitle != null) previewTitle.setText(
                     previewItem.name + "  \u00b7  "
                     + (!deadLine.isEmpty() ? deadLine
@@ -5078,6 +5151,48 @@ public class MainActivity extends Activity {
             previewManifestMalformed = false;
             previewContainerBad = false;
             previewHttpCode = 0;
+        }
+        // Built-in frozen/old-scene (fullscreen twin):
+        // fresh instance once (previewMpFreshNext above),
+        // form escape once (unpin for this verdict), then
+        // UA once. Never Media3-only swAudio/safe steps.
+        boolean builtinFrozen =
+                Learn.ENGINE_BUILTIN.equals(previewEngine)
+                && StartLogic.frozenPictureLabel(
+                        previewLastError);
+        boolean builtinFrozenHold = false;
+        boolean builtinFrozenUa = false;
+        if (builtinFrozen) {
+            previewManifestMalformed = false;
+            previewContainerBad = false;
+            previewHttpCode = 0;
+            int step = StartLogic.builtinFrozenStep(
+                    previewBuiltinFrozenStepDone, true);
+            if (step == StartLogic.BUILTIN_FROZEN_FORM) {
+                previewPinnedFmt = -1; // unpin this verdict
+                int nf = StartLogic.nextBuiltInLiveFmt(
+                        raw, lf, previewFmt,
+                        previewFmtTried, allowed);
+                if (nf >= 0 && nf != previewFmt) {
+                    previewFmt = nf;
+                    previewFrozenFormDone = true;
+                    previewBuiltinFrozenStepDone = step;
+                    builtinFrozenHold = true;
+                } else step = StartLogic.BUILTIN_FROZEN_UA;
+            }
+            if (step == StartLogic.BUILTIN_FROZEN_FRESH
+                    || step == StartLogic.BUILTIN_FROZEN_NONE) {
+                previewBuiltinFrozenStepDone =
+                        step == StartLogic.BUILTIN_FROZEN_FRESH
+                                ? step
+                                : previewBuiltinFrozenStepDone;
+                builtinFrozenHold = true; // same form/UA
+            } else if (step
+                    == StartLogic.BUILTIN_FROZEN_UA) {
+                previewBuiltinFrozenStepDone = step;
+                builtinFrozenUa = previewUaRotations < 3;
+                builtinFrozenHold = !builtinFrozenUa;
+            }
         }
         // Manifest malformed: this form is proven bad. Alt
         // HLS malformed -> revert to original form and never
@@ -5372,6 +5487,7 @@ public class MainActivity extends Activity {
         boolean audioFallback = !frozenForm
                 && previewAudioSuspect
                 && (previewMp3Hang || audioFlipBack
+                        || previewUnsupportedFlipDone
                         || (!previewAudioFlip
                             && !previewMpegFlipDone
                             && !previewAudioFlipBackDone
@@ -5447,19 +5563,21 @@ public class MainActivity extends Activity {
         // UA rotation, same rule as fullscreen: HTTP auth/limit
         // (401/403/429/511) rotates the player name FIRST --
         // form flips with a rejected UA are wasted retries.
-        boolean uaRotation = !hang && !frozenForm
+        boolean uaRotation = builtinFrozenUa
+                || (!hang && !frozenForm
+                && !builtinFrozenHold
                 && previewUaRotations < 3
                 && StartLogic.httpAuthOrLimit(previewHttpCode)
                 && !decoderFallback && !audioFallback
                 && !tunnelingFallback && !skipForm && !comboHandled
-                && !safeFallback;
+                && !safeFallback);
         // Built-in pinned form: combo gated off by the
         // pin and Built-in hides the HTTP code, so no
         // UA step ever ran (fullscreen rotates UA on
         // the pinned form). Material steps above keep
         // their ladder; rescue form keeps its escape.
         if (!uaRotation && !skipForm && !comboHandled
-                && !rescueForm
+                && !rescueForm && !builtinFrozenHold
                 && StartLogic.pinnedFormUaRotation(
                         Learn.ENGINE_BUILTIN.equals(
                                 previewEngine),
@@ -5481,7 +5599,7 @@ public class MainActivity extends Activity {
         // Pin transport: generic/frozen/drop form flips
         // keep the rendered form; rescueForm (404/
         // container) and malformed revert may move it.
-        if ((!hang || dropFormFallback) && !safeFallback && !comboHandled && !decoderFallback && !audioFallback && !uaRotation
+        if ((!hang || dropFormFallback) && !builtinFrozenHold && !safeFallback && !comboHandled && !decoderFallback && !audioFallback && !uaRotation
                 && !tunnelingFallback && !skipForm && !previewFormBad
                 && StartLogic.materialFormFlipAllowed(
                         previewPinnedFmt, previewFmt,
@@ -5515,7 +5633,7 @@ public class MainActivity extends Activity {
             }
             // Rescue exhausted under "only": stay on the last
             // rescue form, never revert to the proven-bad one.
-        } else if (!hang && !safeFallback && !comboHandled && !decoderFallback && !audioFallback && !uaRotation
+        } else if (!hang && !builtinFrozenHold && !safeFallback && !comboHandled && !decoderFallback && !audioFallback && !uaRotation
                 && !tunnelingFallback && previewFmt != 0
                 && previewFormBad
                 && StartLogic.liveAltAllowed(lf)) {
@@ -5525,7 +5643,7 @@ public class MainActivity extends Activity {
                                     previewPinnedFmt, previewFmt))
                 previewFmt = 0;
             if (previewUaRotations < 3) uaRotation = true;
-        } else if (!hang && !safeFallback && !comboHandled && !decoderFallback && !audioFallback && !uaRotation
+        } else if (!hang && !builtinFrozenHold && !safeFallback && !comboHandled && !decoderFallback && !audioFallback && !uaRotation
                 && !tunnelingFallback && previewFormBad
                 && previewUaRotations < 3) {
             uaRotation = true;
@@ -7165,6 +7283,8 @@ public class MainActivity extends Activity {
             previewUaRotations = 0;
             previewComboStartFmt = previewComboAltFmt = -1;
             previewFrozenFormDone = false;
+            previewBuiltinFrozenStepDone = 0;
+            previewUnsupportedFlipDone = false;
             previewPinnedFmt = -1;
             previewHealthySince = 0;
             previewDroppedTotal = 0;
@@ -13071,6 +13191,8 @@ public class MainActivity extends Activity {
                     previewMpegFlipDone);
             Learn.setCarryFrozenFormDone(
                     previewFrozenFormDone);
+            Learn.setCarryBuiltinFrozenStep(
+                    previewBuiltinFrozenStepDone);
             Learn.setCarryPinnedFmt(previewPinnedFmt);
             Learn.setCarryDropState(previewDropEvidence,
                     previewDroppedTotal,
@@ -13140,6 +13262,8 @@ public class MainActivity extends Activity {
                     previewComboStartFmt, previewComboAltFmt);
             Learn.setCarryFrozenFormDone(
                     previewFrozenFormDone);
+            Learn.setCarryBuiltinFrozenStep(
+                    previewBuiltinFrozenStepDone);
             Learn.setCarryPinnedFmt(previewPinnedFmt);
             Learn.setCarryDropState(previewDropEvidence,
                     previewDroppedTotal,
@@ -13263,6 +13387,8 @@ public class MainActivity extends Activity {
                 previewMpegFlipDone = backMpegFlip2;
                 previewSafeDone = backSafeDone2;
                 previewFrozenFormDone = backFrozenForm2;
+                previewBuiltinFrozenStepDone =
+                        Learn.carryBuiltinFrozenStep();
                 previewPinnedFmt = backPinnedFmt2;
                 if (backRendered && previewPinnedFmt < 0)
                     previewPinnedFmt = previewFmt;
@@ -13273,7 +13399,7 @@ public class MainActivity extends Activity {
             previewBuiltExtMode = StartLogic
                     .extensionRendererMode(backSafe2,
                             previewSwAudio,
-                            previewAudioMime);
+                            previewAudioMime, true);
                 resetPreviewIncidentFlags();
                 previewPassthroughOff = backPassthroughOff2;
                 previewForceStereo = backForceStereo2;
@@ -13378,6 +13504,8 @@ public class MainActivity extends Activity {
                 resetPreviewIncidentFlags();
                 resetPreviewMaterialDefaults(it.key());
                 previewFrozenFormDone = backFrozenForm2;
+                previewBuiltinFrozenStepDone =
+                        Learn.carryBuiltinFrozenStep();
                 previewPinnedFmt = backPinnedFmt2;
                 if (backRendered && previewPinnedFmt < 0)
                     previewPinnedFmt = previewFmt;

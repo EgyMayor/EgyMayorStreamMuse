@@ -1284,12 +1284,99 @@ final class Ui {
      *  sink for the whole session (passthrough setting ignored,
      *  silent-audio probe dead). sink = fullscreen probe tap;
      *  preview passes a no-op sink, same chain either way. */
+    /** Shared silent-audio probe counters. Preview's tee
+     *  sink was a no-op, so a preview player carried into
+     *  fullscreen had probeInstalled=false and silent
+     *  detection was dead for the whole watch. ONE holder
+     *  both surfaces' sinks write (one player/one
+     *  connection, never both at once): preview counts
+     *  real bytes/peak, adopt seeds fullscreen from it,
+     *  and the carried sink keeps writing it after adopt
+     *  (fullscreen tick syncs its fields from here). */
+    static final class ProbeHolder {
+        volatile long bytes;
+        volatile int peak, encoding;
+        volatile boolean installed;
+        void reset(boolean teeInstalled) {
+            bytes = 0; peak = 0; encoding = 0;
+            installed = teeInstalled;
+        }
+        androidx.media3.exoplayer.audio.TeeAudioProcessor
+                .AudioBufferSink sink() {
+            return new androidx.media3.exoplayer.audio
+                    .TeeAudioProcessor.AudioBufferSink() {
+                @Override public void flush(int sampleRate,
+                        int channelCount, int enc) {
+                    encoding = enc;
+                }
+                @Override public void handleBuffer(
+                        java.nio.ByteBuffer buf) {
+                    java.nio.ByteBuffer b = buf.duplicate();
+                    int n = b.remaining();
+                    bytes += n;
+                    // Peak proven: stop scanning every
+                    // buffer on the renderer thread.
+                    if (peak >= 32) return;
+                    int scanned = 0;
+                    if (encoding == android.media.AudioFormat
+                            .ENCODING_PCM_16BIT) {
+                        while (b.remaining() >= 2
+                                && scanned++ < 4096) {
+                            int v = Math.abs(
+                                    (int) b.getShort());
+                            if (v > peak) peak = v;
+                        }
+                    } else if (encoding
+                            == android.media.AudioFormat
+                                    .ENCODING_PCM_FLOAT) {
+                        while (b.remaining() >= 4
+                                && scanned++ < 4096) {
+                            int v = (int) (Math.abs(
+                                    b.getFloat()) * 32768f);
+                            if (v > peak) peak = v;
+                        }
+                    } else if (n > 0 && peak == 0) {
+                        peak = 32768; // encoded flowing
+                    }
+                }
+            };
+        }
+    }
+
+    static final ProbeHolder PROBE = new ProbeHolder();
+
+    /** Segment-only internal retry policy
+     *  (StartLogic.segmentLoadRetryCount): one retry
+     *  for DATA_TYPE_MEDIA segments, none for manifest/
+     *  init/progressive loads the visible ladder owns. */
+    static androidx.media3.exoplayer.upstream
+            .LoadErrorHandlingPolicy segmentRetryPolicy() {
+        return new androidx.media3.exoplayer.upstream
+                .DefaultLoadErrorHandlingPolicy(0) {
+            @Override public int getMinimumLoadableRetryCount(
+                    int dataType) {
+                return StartLogic.segmentLoadRetryCount(
+                        dataType);
+            }
+        };
+    }
+
     static androidx.media3.exoplayer.DefaultRenderersFactory
             media3Renderers(Context ctx, boolean swAudio,
                     boolean videoSw, boolean passthrough,
                     androidx.media3.exoplayer.audio
                             .TeeAudioProcessor.AudioBufferSink sink,
                     String audioMime) {
+        return media3Renderers(ctx, swAudio, videoSw,
+                passthrough, sink, audioMime, false);
+    }
+
+    static androidx.media3.exoplayer.DefaultRenderersFactory
+            media3Renderers(Context ctx, boolean swAudio,
+                    boolean videoSw, boolean passthrough,
+                    androidx.media3.exoplayer.audio
+                            .TeeAudioProcessor.AudioBufferSink sink,
+                    String audioMime, boolean liveFamily) {
         final androidx.media3.exoplayer.audio.TeeAudioProcessor tee =
                 new androidx.media3.exoplayer.audio.TeeAudioProcessor(sink);
         androidx.media3.exoplayer.DefaultRenderersFactory renderers =
@@ -1498,7 +1585,8 @@ final class Ui {
         // (StartLogic.extensionRendererMode).
         renderers.setExtensionRendererMode(
                         StartLogic.extensionRendererMode(
-                                false, swAudio, audioMime))
+                                false, swAudio, audioMime,
+                                liveFamily))
                 .setEnableDecoderFallback(true)
                 .setMediaCodecSelector(decoderSelector(videoSw));
         return renderers;
@@ -1746,6 +1834,22 @@ final class Ui {
             String audioLang, String textLang,
             boolean tunneling, float speed, boolean ffmpegFirst,
             boolean forceStereo) {
+        applyMedia3TrackPrefs(player, audioLang, textLang,
+                tunneling, speed, ffmpegFirst, forceStereo, -1);
+    }
+
+    /** capH: display size cap height, 0 = no cap (clear),
+     *  -1 = leave as built. Safe/plain applies the same
+     *  subset (language, text-off, cap, force-stereo)
+     *  with tunneling off: plain must not mean wrong
+     *  audio language, subtitles forced on, a 4K variant
+     *  on a 1080p panel, or the rejected surround track
+     *  reselected -- Built-in honours all of those. */
+    static void applyMedia3TrackPrefs(
+            androidx.media3.exoplayer.ExoPlayer player,
+            String audioLang, String textLang,
+            boolean tunneling, float speed, boolean ffmpegFirst,
+            boolean forceStereo, int capH) {
         if (player == null || !(player.getTrackSelector()
                 instanceof androidx.media3.exoplayer.trackselection
                         .DefaultTrackSelector)) return;
@@ -1763,13 +1867,18 @@ final class Ui {
                 "off".equals(textLang));
         b.setTunnelingEnabled(StartLogic.tunnelingAllowed(
                 tunneling, speed, ffmpegFirst));
-        // Seamless ABR switches only: Media3 allows
-        // non-seamless adaptiveness by default, so an HLS
-        // variant switch can reconfigure/reinit the decoder
-        // mid-play (judder/black flash on weak boxes).
-        // Seamless switches (same mime, adaptive codec) stay.
-        b.setAllowVideoNonSeamlessAdaptiveness(false);
-        b.setAllowAudioNonSeamlessAdaptiveness(false);
+        // Stock adaptiveness (allow non-seamless, the
+        // Media3 default every other player ships):
+        // forbidding it pinned ABR to the starting
+        // variant on panels whose variants differ in
+        // codec/profile, so Media3 stuck on a bad/low
+        // variant Built-in adapts away from. Set true
+        // explicitly: a reused player built under the
+        // old false must not keep it.
+        b.setAllowVideoNonSeamlessAdaptiveness(true);
+        b.setAllowAudioNonSeamlessAdaptiveness(true);
+        if (capH > 0) b.setMaxVideoSize(capH * 16 / 9, capH);
+        else if (capH == 0) b.clearVideoSizeConstraints();
         // Audio rescue last step: stereo track only. A
         // surround track whose channel configuration the
         // box's AudioTrack rejects (init failed through
