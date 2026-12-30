@@ -3493,10 +3493,18 @@ final class StartLogic {
             boolean swDropSuspect, boolean hwDropSuspect,
             boolean formPinned) {
         if (!droppedLabel) return DROP_STEP_NONE;
-        if (safePlayer) return formPinned
-                ? DROP_STEP_NONE : DROP_STEP_FORM;
         boolean explicit = !videoSwFlipAllowed(
                 videoDecoderSetting);
+        if (safePlayer) {
+            // MPEG flip now bundles plain player on the
+            // SAME decoder: safe SW dropping must still
+            // reach safe HW, never form/reconnect on the
+            // dropping SW. Explicit Software stays SW.
+            if (videoSw && swDropSuspect && !explicit)
+                return DROP_STEP_SAFE_HW;
+            return formPinned
+                    ? DROP_STEP_NONE : DROP_STEP_FORM;
+        }
         if (videoSw && (swDropSuspect || explicit))
             return explicit ? DROP_STEP_SAFE_SW
                     : DROP_STEP_SAFE_HW;
@@ -4153,13 +4161,38 @@ final class StartLogic {
     /** Decoder failure is about video, not audio: cause text naming
      *  an audio mime only (AC3/AAC...) must not flip the video
      *  decoder; unknown cause on a video item is treated as video. */
+    /** Decoder NAME in cause text: MediaCodecDecoderException
+     *  message is "Decoder failed: c2.android.mp3.decoder"
+     *  with NO mime, so mime-only classification called an
+     *  audio failure video (photo 2026-12-31: platform MP3
+     *  IllegalState, audio suspect never set, same HW+MP3
+     *  retry). Names carry audio/video or codec tokens. */
+    static boolean audioDecoderNameInCause(String c) {
+        return c.contains("audio.decoder")
+                || c.contains(".mp3.decoder")
+                || c.contains("-mp3") || c.contains("-mp2")
+                || c.contains("-aac") || c.contains("-ac3")
+                || c.contains("-eac3") || c.contains("-dts")
+                || c.contains("audio.codec");
+    }
+
+    static boolean videoDecoderNameInCause(String c) {
+        return c.contains("video.decoder")
+                || c.contains(".avc.decoder")
+                || c.contains(".hevc.decoder")
+                || c.contains("-h264") || c.contains("-hevc")
+                || c.contains("video.codec");
+    }
+
     static boolean videoDecoderFailure(int errorCode,
             String errorCodeName, String causeText) {
         if (!isDecoderFailure(errorCode, errorCodeName)) return false;
         String c = causeText == null ? ""
                 : causeText.toLowerCase(java.util.Locale.US);
-        if (c.contains("video/")) return true;
-        if (c.contains("audio/")) return false;
+        if (c.contains("video/")
+                || videoDecoderNameInCause(c)) return true;
+        if (c.contains("audio/")
+                || audioDecoderNameInCause(c)) return false;
         return true;
     }
 
@@ -4193,7 +4226,10 @@ final class StartLogic {
         if (!isDecoderFailure(errorCode, errorCodeName)) return false;
         String c = causeText == null ? ""
                 : causeText.toLowerCase(java.util.Locale.US);
-        return c.contains("audio/") && !c.contains("video/");
+        return (c.contains("audio/")
+                || audioDecoderNameInCause(c))
+                && !c.contains("video/")
+                && !videoDecoderNameInCause(c);
     }
 
     /** HLS manifest itself is malformed (3002): that URL form
@@ -4763,6 +4799,18 @@ final class StartLogic {
                 && posAdvanceSinceFrameMs >= 4000;
     }
 
+    /** Built-in old scene: identical frame hash over
+     *  4+ samples spanning 8s+ while position advanced
+     *  6s+. A still scene can trip this once; callers
+     *  suppress a repeat fire on the same hash until a
+     *  different hash is seen, so a static logo/slide
+     *  channel restarts at most once per open. */
+    static boolean builtinOldSceneFrozen(int sameSamples,
+            long spanMs, long posAdvanceMs) {
+        return sameSamples >= 4 && spanMs >= 8000
+                && posAdvanceMs >= 6000;
+    }
+
     static boolean frozenPictureLabel(String why) {
         return why != null && why.contains("frozen picture");
     }
@@ -5287,19 +5335,53 @@ final class StartLogic {
      *  well above the floor, wide variation). Samples are
      *  ARGB ints from a grid over the surface; too few
      *  samples is no verdict. */
+    static boolean pureGreenPixel(int px) {
+        int r = (px >> 16) & 0xFF;
+        int g = (px >> 8) & 0xFF;
+        int b = px & 0xFF;
+        return g >= 140 && r <= 32 && b <= 32
+                && g - r >= 110 && g - b >= 110;
+    }
+
     static boolean isUniformGreenFrame(int[] argb) {
         if (argb == null || argb.length < 12) return false;
         int minG = 255, maxG = 0;
         for (int px : argb) {
-            int r = (px >> 16) & 0xFF;
+            if (!pureGreenPixel(px)) return false;
             int g = (px >> 8) & 0xFF;
-            int b = px & 0xFF;
-            if (g < 140 || r > 32 || b > 32
-                    || g - r < 110 || g - b < 110) return false;
             if (g < minG) minG = g;
             if (g > maxG) maxG = g;
         }
         return maxG - minG <= 24;
+    }
+
+    /** Green curtains (Ahmed 2026-12-31, HLS hanging):
+     *  decoder stride failure as vertical pure-green
+     *  stripes beside picture/black, so uniform check
+     *  passed it as real, pinned HLS and hung. Grid is
+     *  row-major cols x rows. Curtain = at least 35%
+     *  pure-green samples with at least 3 mostly-green
+     *  columns and 2 mostly-not columns (stripes), or
+     *  60%+ pure green overall. A pitch is not pure
+     *  green (red/blue above the floor), safe. */
+    static boolean isGreenCurtainFrame(int[] argb,
+            int cols, int rows) {
+        if (argb == null || cols < 4 || rows < 3
+                || argb.length < cols * rows) return false;
+        int green = 0, greenCols = 0, clearCols = 0;
+        for (int x = 0; x < cols; x++) {
+            int colGreen = 0;
+            for (int y = 0; y < rows; y++)
+                if (pureGreenPixel(argb[y * cols + x]))
+                    colGreen++;
+            green += colGreen;
+            if (colGreen * 5 >= rows * 4) greenCols++;
+            else if (colGreen * 5 <= rows) clearCols++;
+        }
+        int total = cols * rows;
+        return green * 5 >= total * 3
+                || (green * 20 >= total * 7
+                    && greenCols >= 3 && clearCols >= 2);
     }
 
     /** Built-in video track to select explicitly on prepared,

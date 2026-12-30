@@ -1220,6 +1220,14 @@ public class MainActivity extends Activity {
     private volatile long previewLastFrameAtMs;
     private long previewFrameStampSeen, previewFramePosAnchorMs = -1;
     private boolean previewFrozenFormDone;
+    // Built-in preview old scene: frame-hash samples,
+    // fullscreen twin. Fired hash suppresses repeat.
+    private long previewMpHash, previewMpHashFired;
+    private long previewMpHashSinceMs, previewMpHashPosMs;
+    private long previewMpHashSampleAtMs;
+    private int previewMpHashSamples;
+    private boolean previewMpHashSampling;
+    private String previewMpHashKey = "";
     private long previewAttemptStartedAtMs;
     private boolean previewCarriedRendered; // adopt: frame on other surface
     // Browse-away retained dead/retry identity (item 12):
@@ -1532,6 +1540,61 @@ public class MainActivity extends Activity {
                 previewFailed();
                 return;
             }
+            // Built-in preview old scene: frozen picture,
+            // audio advancing, stall/drift blind (twin of
+            // fullscreen). Hash sampled 1x/2s in this tick.
+            if (!previewRetryPending && previewMp != null
+                    && previewMpPrepared && previewRendered
+                    && previewPlaying() && !previewMpBuffering
+                    && !previewMpHashSampling
+                    && now - previewMpHashSampleAtMs >= 2000) {
+                previewMpHashSampleAtMs = now;
+                previewMpHashSampling = true;
+                final android.media.MediaPlayer owner = previewMp;
+                final String atKey = previewKey;
+                Ui.sampleFrameHash(previewSurface, ui, hash -> {
+                    previewMpHashSampling = false;
+                    if (hash == 0 || previewMp != owner
+                            || !atKey.equals(previewKey)
+                            || previewRetryPending
+                            || screen != SCR_HOME || tab != 0)
+                        return;
+                    long t = System.currentTimeMillis();
+                    long p2;
+                    try { p2 = owner.getCurrentPosition(); }
+                    catch (Exception e) { return; }
+                    if (!atKey.equals(previewMpHashKey)) {
+                        previewMpHashKey = atKey;
+                        previewMpHash = 0;
+                        previewMpHashFired = 0;
+                        previewMpHashSamples = 0;
+                    }
+                    if (hash != previewMpHash) {
+                        if (hash != previewMpHashFired)
+                            previewMpHashFired = 0;
+                        previewMpHash = hash;
+                        previewMpHashSinceMs = t;
+                        previewMpHashPosMs = p2;
+                        previewMpHashSamples = 1;
+                        return;
+                    }
+                    previewMpHashSamples++;
+                    if (hash != previewMpHashFired
+                            && StartLogic.builtinOldSceneFrozen(
+                                    previewMpHashSamples,
+                                    t - previewMpHashSinceMs,
+                                    p2 - previewMpHashPosMs)) {
+                        previewMpHashFired = hash;
+                        previewMpHash = 0;
+                        previewMpHashSamples = 0;
+                        previewLastError = "preview picture "
+                                + "frozen, audio playing "
+                                + "(frozen picture; old scene)";
+                        previewLastAdvanceAt = t;
+                        previewFailed();
+                    }
+                });
+            }
             // Old-scene drift return (preview): rebuffer time
             // is never made up at 1.00x. Past the stale line
             // while playing, restart preview at live edge,
@@ -1792,7 +1855,7 @@ public class MainActivity extends Activity {
                     if (previewPlayer != null)
                         previewDecoderSuspect = true;
                     previewLastError =
-                            "preview no picture (green screen)";
+                            "preview no picture (green curtains)";
                     ui.removeCallbacks(previewTimeout);
                     previewTimeoutDeadlineMs = 0;
                     previewFailed();
@@ -1825,10 +1888,16 @@ public class MainActivity extends Activity {
                         previewTimeoutDeadlineMs = 0;
                     }
                     previewZapPictureUnproven = false;
-                    learnPreviewSuccess(engineForLearn);
+                    // Curtains can develop after first real
+                    // frame: second sample before learning.
+                    if (verdict == 0
+                            && previewGreenChecks == 1)
+                        schedulePreviewGreenCheck(
+                                engineForLearn);
+                    else learnPreviewSuccess(engineForLearn);
                 }
             });
-        }, previewGreenChecks <= 1 ? 400 : 1200);
+        }, previewGreenChecks <= 1 ? 400 : 2000);
     }
 
     private void learnPreviewSuccess(String engineForLearn) {
@@ -2712,7 +2781,12 @@ public class MainActivity extends Activity {
             else if (previewMp != null && previewMpPrepared)
                 durMs = previewMp.getDuration();
         } catch (Exception ignored) { }
-        return !StartLogic.absurdAheadMs(aheadMs)
+        boolean hashOk = previewPlayer != null
+                || previewMpHash == 0
+                || previewMpHash == previewMpHashFired
+                || previewMpHashSamples < 2
+                || now - previewMpHashSinceMs < 4000;
+        return hashOk && !StartLogic.absurdAheadMs(aheadMs)
                 && !StartLogic.builtinAbsurdWindowMs(
                         durMs, pos, true);
     }
@@ -5264,6 +5338,15 @@ public class MainActivity extends Activity {
         previewAudioSuspect = false;
         previewAudioTrackSuspect = false;
         if (audioFallback && previewMp3Hang) {
+            // Bundle plain/safe into the flip (fullscreen
+            // twin): flip alone kept tee/Normalize/cushion
+            // extras and flipped platform MP3 still hung.
+            previewSafePlayer = true;
+            previewSafeDone = true;
+            previewCushionMs = StartLogic.dropSafeCushionMs(
+                    previewCushionMs > 0 ? previewCushionMs
+                            : StartLogic.PREVIEW_CUSHION_MS,
+                    Learn.manualBufferMs(store) > 0);
             // Flip from the decoder actually running:
             // Auto MP2 already ran FFmpeg under ON, so
             // toggling the label changed nothing.
@@ -5298,6 +5381,10 @@ public class MainActivity extends Activity {
         if (safeFallback) {
             previewSafePlayer = true;
             previewSafeDone = true;
+            previewCushionMs = StartLogic.dropSafeCushionMs(
+                    previewCushionMs > 0 ? previewCushionMs
+                            : StartLogic.PREVIEW_CUSHION_MS,
+                    Learn.manualBufferMs(store) > 0);
             if (!previewMpegFlipDone)
                 previewAudioFlip = true; // flip spent
             previewBundledAudioFlip = false;

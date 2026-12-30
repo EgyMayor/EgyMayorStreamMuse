@@ -18,6 +18,7 @@ final class Ui {
     interface StrAction { void run(String s); }
     interface StrFn { String get(); }
     interface IntAction { void run(int i); }
+    interface LongAction { void run(long v); }
     interface CharAction { void run(char[] c); }
 
     /** Sample the video surface for a uniform green frame
@@ -40,21 +41,26 @@ final class Ui {
         final android.graphics.Bitmap bmp;
         try {
             bmp = android.graphics.Bitmap.createBitmap(
-                    64, 36, android.graphics.Bitmap.Config.ARGB_8888);
+                    128, 72, android.graphics.Bitmap.Config.ARGB_8888);
         } catch (Throwable t) { done.run(-1); return; }
         try {
             android.view.PixelCopy.request(sv, bmp, result -> {
                 int verdict = -1;
                 try {
                     if (result == android.view.PixelCopy.SUCCESS) {
-                        int[] samples = new int[40];
+                        // Dense grid: green curtains are
+                        // narrow vertical stripes a sparse
+                        // 8x5 grid blended/missed.
+                        int[] samples = new int[32 * 18];
                         int n = 0;
-                        for (int gy = 0; gy < 5; gy++)
-                            for (int gx = 0; gx < 8; gx++)
+                        for (int gy = 0; gy < 18; gy++)
+                            for (int gx = 0; gx < 32; gx++)
                                 samples[n++] = bmp.getPixel(
-                                        4 + gx * 8, 3 + gy * 7);
+                                        2 + gx * 4, 2 + gy * 4);
                         verdict = StartLogic
                                 .isUniformGreenFrame(samples)
+                                || StartLogic.isGreenCurtainFrame(
+                                        samples, 32, 18)
                                 ? 1 : 0;
                     }
                 } catch (Throwable ignored) { verdict = -1; }
@@ -64,6 +70,53 @@ final class Ui {
         } catch (Throwable t) {
             try { bmp.recycle(); } catch (Throwable ignored) { }
             done.run(-1);
+        }
+    }
+
+    /** Coarse frame hash for Built-in old-scene proof:
+     *  MediaPlayer has no frame callback, so a frozen
+     *  picture with advancing audio tripped no watchdog
+     *  (stall needs frozen position, drift needs lag).
+     *  PixelCopy 96x54, 24x12 grid, colours quantised
+     *  >>3 so encoder dither does not fake motion.
+     *  0 = no verdict (API<26, copy refused). */
+    static void sampleFrameHash(android.view.SurfaceView sv,
+            android.os.Handler handler, LongAction done) {
+        if (sv == null || android.os.Build.VERSION.SDK_INT < 26
+                || sv.getWidth() <= 0 || sv.getHeight() <= 0) {
+            done.run(0);
+            return;
+        }
+        final android.graphics.Bitmap bmp;
+        try {
+            bmp = android.graphics.Bitmap.createBitmap(
+                    96, 54, android.graphics.Bitmap.Config.ARGB_8888);
+        } catch (Throwable t) { done.run(0); return; }
+        try {
+            android.view.PixelCopy.request(sv, bmp, result -> {
+                long hash = 0;
+                try {
+                    if (result == android.view.PixelCopy.SUCCESS) {
+                        hash = 1469598103934665603L;
+                        for (int gy = 0; gy < 12; gy++)
+                            for (int gx = 0; gx < 24; gx++) {
+                                int px = bmp.getPixel(
+                                        2 + gx * 4, 2 + gy * 4);
+                                int q = ((px >> 19) & 0x1F) << 10
+                                        | ((px >> 11) & 0x1F) << 5
+                                        | ((px >> 3) & 0x1F);
+                                hash ^= q;
+                                hash *= 1099511628211L;
+                            }
+                        if (hash == 0) hash = 1;
+                    }
+                } catch (Throwable ignored) { hash = 0; }
+                try { bmp.recycle(); } catch (Throwable ignored) { }
+                done.run(hash);
+            }, handler);
+        } catch (Throwable t) {
+            try { bmp.recycle(); } catch (Throwable ignored) { }
+            done.run(0);
         }
     }
 
@@ -1430,18 +1483,14 @@ final class Ui {
         // FFmpeg-first plain AAC paced FHD live unevenly on a
         // weak box (audio clock = frame clock) and blocked
         // tunneling, while Built-in platform AAC was smooth.
-        // Asynchronous MediaCodec queueing: Media3's default
-        // enables it only on SDK 31+, so on Ahmed's Android 9
-        // box (and every pre-12 box) Media3 used SYNCHRONOUS
-        // dequeue on the playback thread, while Built-in's
-        // platform pipeline queues asynchronously. Sync
-        // dequeue blocks frame release behind decoder waits
-        // on weak Allwinner OMX = uneven pacing on some
-        // media, smooth on Built-in, same decoder. Force it
-        // (internally still sync below SDK 23). If a box's
-        // async path is broken, the ladder's plain safe
-        // player (bare factory, sync) is the recovery.
-        renderers.forceEnableMediaCodecAsynchronousQueueing();
+        // NO forced asynchronous MediaCodec queueing:
+        // Media3 enables it only on SDK 31+; forcing it on
+        // Ahmed's Android 9 Allwinner box was our extra,
+        // in every hang photo (HW/SW, FFmpeg/platform MP3,
+        // dropped frames, then c2.mp3 IllegalState), while
+        // Built-in and other ExoPlayer apps play the same
+        // channel on the stock path. Plain first: stock
+        // queueing, like every other Media3 app.
         // MP1/MP2 platform attempt is OFF, not ON:
         // FFmpeg HANDLED beats remapped platform MP3
         // EXCEEDS under ON and PREFER alike, so the

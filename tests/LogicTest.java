@@ -40,6 +40,16 @@ public final class LogicTest {
         return greenSamples(r, g, b, false);
     }
 
+    private static int[] curtainSamples(int r, int g, int b) {
+        int[] out = new int[32 * 18];
+        for (int y = 0; y < 18; y++)
+            for (int x = 0; x < 32; x++)
+                out[y * 32 + x] = x % 2 == 0
+                        ? 0xFF000000 | (r << 16) | (g << 8) | b
+                        : 0xFF202830;
+        return out;
+    }
+
     private static int[] greenSamples(int r, int g, int b,
             boolean oneRealPixel) {
         int[] px = new int[40];
@@ -975,7 +985,12 @@ public final class LogicTest {
                 && StartLogic.absurdAheadMs(180001)
                 && !StartLogic.absurdAheadMs(180000)
                 && !StartLogic.absurdAheadMs(30000)
-                && !StartLogic.absurdAheadMs(-1));
+                && !StartLogic.absurdAheadMs(-1)
+                && StartLogic.builtinOldSceneFrozen(4, 8000, 6000)
+                && StartLogic.builtinOldSceneFrozen(5, 10000, 9000)
+                && !StartLogic.builtinOldSceneFrozen(3, 8000, 6000)
+                && !StartLogic.builtinOldSceneFrozen(4, 7999, 6000)
+                && !StartLogic.builtinOldSceneFrozen(4, 8000, 5999));
         check("frozen route: form only when really available",
                 !StartLogic.frozenMaterialFirst(true, false, true)
                 && StartLogic.frozenMaterialFirst(true, true, true)
@@ -1704,7 +1719,12 @@ public final class LogicTest {
                 && !StartLogic.isUniformGreenFrame(greenSamples(40, 140, 40))
                 && !StartLogic.isUniformGreenFrame(greenSamples(0, 255, 0, true))
                 && !StartLogic.isUniformGreenFrame(new int[4])
-                && !StartLogic.isUniformGreenFrame(null));
+                && !StartLogic.isUniformGreenFrame(null)
+                && StartLogic.isGreenCurtainFrame(
+                        curtainSamples(0, 255, 0), 32, 18)
+                && !StartLogic.isGreenCurtainFrame(
+                        curtainSamples(40, 140, 40), 32, 18)
+                && !StartLogic.isGreenCurtainFrame(null, 32, 18));
         check("no-picture never cuts before full five",
                 !StartLogic.shouldExhaustNoPicture(999999, false, 0,
                         true, false)
@@ -3517,7 +3537,32 @@ public final class LogicTest {
                         "audio/ac3 video/avc")
                 && !StartLogic.audioDecoderFailure(2004,
                         "ERROR_CODE_IO_BAD_HTTP_STATUS",
-                        "audio/mpeg-L2"));
+                        "audio/mpeg-L2")
+                // Name-only cause, no mime (photo
+                // 2026-12-31 c2.mp3 IllegalState): audio,
+                // never video; video name stays video.
+                && StartLogic.audioDecoderFailure(4001, "x",
+                        "MediaCodecDecoderException: Decoder "
+                        + "failed: c2.android.mp3.decoder "
+                        + "IllegalStateException")
+                && !StartLogic.videoDecoderFailure(4001, "x",
+                        "Decoder failed: "
+                        + "c2.android.mp3.decoder")
+                && StartLogic.videoDecoderFailure(4001, "x",
+                        "Decoder failed: OMX.allwinner"
+                        + ".video.decoder.avc")
+                && !StartLogic.audioDecoderFailure(4001, "x",
+                        "Decoder failed: OMX.allwinner"
+                        + ".video.decoder.avc")
+                // Plain bundled into MPEG flip on SW:
+                // safe SW dropping still reaches safe HW;
+                // explicit Software never overridden.
+                && StartLogic.dropRecoveryStep(true, true,
+                        true, "Auto", true, false, true)
+                        == StartLogic.DROP_STEP_SAFE_HW
+                && StartLogic.dropRecoveryStep(true, true,
+                        true, "Software", true, false, true)
+                        == StartLogic.DROP_STEP_NONE);
         check("audio track init rescues sink, HLS malformed marked",
                 StartLogic.isAudioTrackFailure(5001, "x")
                 && StartLogic.isAudioTrackFailure(5004, "x")

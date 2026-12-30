@@ -207,6 +207,13 @@ public class PlayerActivity extends Activity {
     private volatile long lastFrameAtMs;
     private long lastFrameStampSeen, framePosAnchorMs = -1;
     private boolean frozenFormDone; // form escape spent this open
+    // Built-in old scene: periodic frame-hash samples
+    // (no frame callback on MediaPlayer). Fired hash
+    // suppresses a repeat on the same static scene.
+    private long mpHash, mpHashFired, mpHashSinceMs, mpHashPosMs;
+    private long mpHashSampleAtMs;
+    private int mpHashSamples;
+    private boolean mpHashSampling;
     private int pinnedFmt = -1; // form that rendered (pin transport)
     private boolean pinProvenBeforeFrame; // green verdict guard
     // firstFrameMs came from a frame whose green
@@ -1758,6 +1765,9 @@ public class PlayerActivity extends Activity {
         manifestMalformed = false;
         containerBad = false;
         frozenFormDone = false;
+        mpHash = mpHashFired = mpHashSinceMs = mpHashPosMs = 0;
+        mpHashSampleAtMs = 0; mpHashSamples = 0;
+        mpHashSampling = false;
         pinnedFmt = -1;
         droppedFramesTotal = 0; lastDroppedNoteAt = 0;
         clearDropEvidence();
@@ -2859,13 +2869,20 @@ public class PlayerActivity extends Activity {
                                     videoDecoder))
                         videoDecoderSuspect = true;
                     msg.setText(retryStatusText());
-                    ladder("no picture (green screen)",
+                    ladder("no picture (green curtains)",
                             KIND_NOPICTURE);
                 } else if (verdict < 0 && greenChecks < 2
                         && !gaveUp && !userPaused) {
                     // Overlay copy refused once: one resample
                     // at 1200ms; still unknown = no learn.
                     scheduleGreenCheck(1200);
+                } else if (verdict == 0 && greenChecks == 1
+                        && !gaveUp && !userPaused) {
+                    // Green curtains can develop after the
+                    // first real frame (HLS hang): one more
+                    // sample at 2s before learning the form.
+                    firstFrameUnproven = false;
+                    scheduleGreenCheck(2000);
                 } else if (verdict == 0
                         || (verdict < 0 && greenChecks >= 2)) {
                     // Proven not-green, or copy refused twice
@@ -4872,6 +4889,22 @@ public class PlayerActivity extends Activity {
             tunnelingOff = true;
             audioDecoderSuspect = false;
             audioTrackSuspect = false;
+            // Bundle the plain/safe player into THIS flip:
+            // flip alone kept every full-player extra
+            // (tee, Normalize On, cushion 19s, operating-
+            // rate hint) and the flipped platform MP3
+            // still dropped 50 then IllegalState (photo
+            // 2026-12-31), Built-in plain played. Plain:
+            // sync queueing, stereo sink, no tee/Normalize,
+            // stock pacing, Auto cushion capped 12s.
+            // Same video decoder; safe-SW dropping still
+            // reaches safe-HW (dropRecoveryStep).
+            safePlayerDone = true;
+            safePlayer = true;
+            runtimeSpeedReset = speed != 1f;
+            cushionMs = StartLogic.dropSafeCushionMs(
+                    cushionMs,
+                    Learn.manualBufferMs(store) > 0);
             if (!live && pendingSeekMs == 0)
                 pendingSeekMs = curPosMs();
             msg.setText(retryStatusText());
@@ -5918,7 +5951,17 @@ public class PlayerActivity extends Activity {
                     || (Learn.ENGINE_BUILTIN.equals(engine)
                         && StartLogic.builtinAbsurdWindowMs(
                                 durMs(), pos, live && !quran));
-            boolean frameRecent = !renderedFrame || quran
+            // Built-in static-hash suspect: advancing audio
+            // must not earn healthy/worked before the 8s
+            // old-scene verdict. Suppressed fired hash
+            // (static scene already restarted once) is ok.
+            boolean builtinHashOk =
+                    !Learn.ENGINE_BUILTIN.equals(engine)
+                    || mpHash == 0 || mpHash == mpHashFired
+                    || mpHashSamples < 2
+                    || now - mpHashSinceMs < 4000;
+            boolean frameRecent = builtinHashOk
+                    && (!renderedFrame || quran
                     || (!Learn.ENGINE_MEDIA3.equals(engine)
                         && !absurdEvidence)
                     || (StartLogic.tunnelingAllowed(
@@ -5927,7 +5970,7 @@ public class PlayerActivity extends Activity {
                                     runtimeSpeedReset), swAudio)
                         && !absurdEvidence)
                     || lastFrameAtMs == 0
-                    || now - lastFrameAtMs < 5000;
+                    || now - lastFrameAtMs < 5000);
             // Dropped 50+ this attempt: audio-clock advance
             // is not healthy proof (decoder cannot keep up,
             // photo 2026-12-30). Clean stretch re-earns it.
@@ -6089,6 +6132,55 @@ public class PlayerActivity extends Activity {
             msg.setText(retryStatusText());
             ladder(why, KIND_RUNTIME);
             return;
+        }
+        // Built-in old scene (Ahmed 2026-12-31): picture
+        // frozen, audio/position advancing, so stall and
+        // drift never fired and it hung on the old scene.
+        // Frame-hash proof, sampled 1x/2s, ladder inside
+        // the retry budget, never auto-switch.
+        if (!quran && !audioOnlySuspect && surfaceReady
+                && !seekPending && readyOnce && renderedFrame
+                && playing && !mpBuffering
+                && Learn.ENGINE_BUILTIN.equals(engine)
+                && mp != null && mpPrepared && !mpHashSampling
+                && now - mpHashSampleAtMs >= 2000) {
+            mpHashSampleAtMs = now;
+            mpHashSampling = true;
+            final android.media.MediaPlayer owner = mp;
+            final int atIdx = idx;
+            Ui.sampleFrameHash(surface, ui, hash -> {
+                mpHashSampling = false;
+                if (hash == 0 || gaveUp || !resumed
+                        || userPaused || reconnectPending
+                        || mp != owner || idx != atIdx
+                        || !Learn.ENGINE_BUILTIN.equals(engine))
+                    return;
+                long t = System.currentTimeMillis();
+                long p2 = curPosMs();
+                if (hash != mpHash) {
+                    if (hash != mpHashFired) mpHashFired = 0;
+                    mpHash = hash; mpHashSinceMs = t;
+                    mpHashPosMs = p2; mpHashSamples = 1;
+                    return;
+                }
+                mpHashSamples++;
+                if (hash != mpHashFired
+                        && StartLogic.builtinOldSceneFrozen(
+                                mpHashSamples,
+                                t - mpHashSinceMs,
+                                p2 - mpHashPosMs)) {
+                    mpHashFired = hash;
+                    mpHash = 0; mpHashSamples = 0;
+                    String why = "picture frozen, audio "
+                            + "playing (frozen picture; "
+                            + "old scene)";
+                    lastErrorHint = " " + why;
+                    trace("old scene frozen picture "
+                            + "(Built-in)");
+                    msg.setText(retryStatusText());
+                    ladder(why, KIND_RUNTIME);
+                }
+            });
         }
         // Stall: playing (or stuck buffering) but position frozen.
         boolean buffering = mpBuffering || (player != null
