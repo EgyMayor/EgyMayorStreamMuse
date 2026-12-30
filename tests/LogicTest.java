@@ -981,6 +981,10 @@ public final class LogicTest {
                 && StartLogic.frozenMaterialFirst(true, true, true)
                 && StartLogic.frozenMaterialFirst(true, false, false)
                 && StartLogic.frozenMaterialFirst(false, false, true)
+                && StartLogic.frozenMaterialFirst(
+                        true, false, true, true)
+                && !StartLogic.frozenMaterialFirst(
+                        true, false, true, false)
                 && StartLogic.frozenFormEscapeAvailable(
                         "http://h/live/u/p/1.ts", 1,
                         new boolean[6], true, "")
@@ -2466,6 +2470,28 @@ public final class LogicTest {
                 && StartLogic.dropRecoveryStep(false, false,
                         true, "Auto", true, false)
                         == StartLogic.DROP_STEP_NONE
+                && StartLogic.dropRecoveryStep(true, true,
+                        false, "Auto", false, true, true)
+                        == StartLogic.DROP_STEP_NONE
+                && StartLogic.materialRecoveryStep(true,
+                        true, false, "Auto", true)
+                        == StartLogic.DROP_STEP_NONE
+                && StartLogic.formPinned(1, 1)
+                && !StartLogic.formPinned(1, 0)
+                && !StartLogic.formPinned(-1, 0)
+                && !StartLogic.materialFormFlipAllowed(
+                        1, 1, false)
+                && StartLogic.materialFormFlipAllowed(
+                        1, 1, true)
+                && StartLogic.materialFormFlipAllowed(
+                        1, 0, false)
+                && StartLogic.startProven(false, true)
+                && StartLogic.startProven(true, false)
+                && !StartLogic.startProven(false, false)
+                && StartLogic.startProofMs(-1, 1200) == 1200
+                && StartLogic.startProofMs(800, -1) == 800
+                && StartLogic.startProofMs(800, 1200) == 800
+                && StartLogic.startProofMs(-1, -1) == -1
                 && StartLogic.normalizeEffective(true, false)
                 && !StartLogic.normalizeEffective(true, true)
                 && StartLogic.dropSafeCushionMs(30000, false)
@@ -2497,8 +2523,8 @@ public final class LogicTest {
                 && !StartLogic.videoMaterialLabel(
                         "audio buffered but playback never"
                         + " started (audio renderer hang)"));
-        check("hanging mp3 decoder: MPEG platform flips"
-                + " FFmpeg, FFmpeg/AAC never",
+        check("hanging MPEG audio: flip once either mode,"
+                + " safe preserves flipped mode",
                 StartLogic.mpegAudioMime("audio/mpeg-L2")
                 && StartLogic.mpegAudioMime("audio/mpeg")
                 && StartLogic.mp3HangAudioFlip(
@@ -2507,7 +2533,98 @@ public final class LogicTest {
                         "audio/mpeg-L2", true)
                 && !StartLogic.mp3HangAudioFlip(
                         "audio/mp4a-latm", false)
-                && !StartLogic.mpegAudioMime(null));
+                && !StartLogic.mpegAudioMime(null)
+                // No flip yet: safe MPEG goes FFmpeg.
+                && StartLogic.safeAudioSw(
+                        "audio/mpeg-L2", false, false)
+                // Flipped to platform: safe must not
+                // re-force FFmpeg (photo 23:38).
+                && !StartLogic.safeAudioSw(
+                        "audio/mpeg-L2", false, true)
+                // Flipped to FFmpeg: safe keeps FFmpeg.
+                && StartLogic.safeAudioSw(
+                        "audio/mpeg-L2", true, true)
+                // Non-MPEG keeps current mode.
+                && !StartLogic.safeAudioSw(
+                        "audio/mp4a-latm", false, false)
+                // Safe extension: unknown mime at a
+                // learned safe+FFmpeg start trusts
+                // swAudio; known AAC stays platform.
+                && StartLogic.safeFfmpegAudio(true, "")
+                && StartLogic.safeFfmpegAudio(
+                        true, "audio/mpeg-L2")
+                && !StartLogic.safeFfmpegAudio(
+                        true, "audio/mp4a-latm")
+                && !StartLogic.safeFfmpegAudio(
+                        false, "audio/mpeg-L2"));
+        check("preview dropped MPEG flips audio once, "
+                + "stereo keeps flipped platform, pinned "
+                + "Built-in UA, safe cushion cap",
+                // Dropped label reaches the MPEG flip in
+                // preview, not only renderer hang.
+                StartLogic.previewMpegAudioFlip(
+                        "decoder cannot keep up (dropped 511)",
+                        "audio/mpeg-L2", false)
+                && StartLogic.previewMpegAudioFlip(
+                        "picture rendered but playback never"
+                                + " started (renderer hang)",
+                        "audio/mpeg", false)
+                && !StartLogic.previewMpegAudioFlip(
+                        "decoder cannot keep up (dropped 511)",
+                        "audio/mpeg-L2", true)
+                && !StartLogic.previewMpegAudioFlip(
+                        "decoder cannot keep up (dropped 511)",
+                        "audio/mp4a-latm", false)
+                && !StartLogic.previewMpegAudioFlip(
+                        "preview stall", "audio/mpeg", false)
+                && !StartLogic.previewMpegAudioFlip(
+                        null, "audio/mpeg", false)
+                && StartLogic.droppedLabel(
+                        "decoder cannot keep up")
+                && !StartLogic.droppedLabel(null)
+                // Stereo step: flipped MPEG on platform
+                // stays platform; every other case FFmpeg.
+                && !StartLogic.stereoStepSwAudio(
+                        "audio/mpeg-L2", false, true)
+                && StartLogic.stereoStepSwAudio(
+                        "audio/mpeg-L2", true, true)
+                && StartLogic.stereoStepSwAudio(
+                        "audio/mpeg-L2", false, false)
+                && StartLogic.stereoStepSwAudio(
+                        "audio/ac3", false, true)
+                && StartLogic.stereoStepSwAudio(
+                        "", false, true)
+                // Pinned Built-in preview UA rotation:
+                // only Built-in + pinned + rotations left
+                // + no hang/frozen/material step.
+                && StartLogic.pinnedFormUaRotation(
+                        true, true, 0, false, false, false)
+                && StartLogic.pinnedFormUaRotation(
+                        true, true, 2, false, false, false)
+                && !StartLogic.pinnedFormUaRotation(
+                        true, true, 3, false, false, false)
+                && !StartLogic.pinnedFormUaRotation(
+                        false, true, 0, false, false, false)
+                && !StartLogic.pinnedFormUaRotation(
+                        true, false, 0, false, false, false)
+                && !StartLogic.pinnedFormUaRotation(
+                        true, true, 0, true, false, false)
+                && !StartLogic.pinnedFormUaRotation(
+                        true, true, 0, false, true, false)
+                && !StartLogic.pinnedFormUaRotation(
+                        true, true, 0, false, false, true)
+                // Safe cushion cap: safe + Auto only,
+                // manual exact, non-safe untouched.
+                && StartLogic.safePreviewCushionMs(
+                        30000, true, 0) == 12000
+                && StartLogic.safePreviewCushionMs(
+                        20000, true, 0) == 12000
+                && StartLogic.safePreviewCushionMs(
+                        8000, true, 0) == 8000
+                && StartLogic.safePreviewCushionMs(
+                        30000, true, 30000) == 30000
+                && StartLogic.safePreviewCushionMs(
+                        30000, false, 0) == 30000);
         // v0.9.148 audit: eligible-only evidence, drip
         // window, speed/radio/grace gates, stale identity,
         // carry clock re-seed, bundled flip-back.

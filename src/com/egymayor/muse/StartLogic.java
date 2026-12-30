@@ -3460,12 +3460,41 @@ final class StartLogic {
     static final int DROP_STEP_SAFE_SW = 3;
     static final int DROP_STEP_FORM = 4;
 
+    /** Pin transport (Ahmed): once a form rendered a
+     *  picture this incident, hang/frozen/dropped
+     *  retries keep that form; a form flip is only for
+     *  a proven-bad form (404 / malformed manifest /
+     *  container / no bytes), never a material step.
+     *  Absurd-ahead frozen is material too once
+     *  rendered (absurd still blocks healthy/cushion
+     *  learning). A rescue move away from the pin
+     *  (proven-bad) unpins the current form. */
+    static boolean formPinned(int pinnedFmt, int fmt) {
+        return pinnedFmt >= 0 && pinnedFmt == fmt;
+    }
+
+    static boolean materialFormFlipAllowed(int pinnedFmt,
+            int fmt, boolean provenBadForm) {
+        return provenBadForm || !formPinned(pinnedFmt, fmt);
+    }
+
     static int dropRecoveryStep(boolean droppedLabel,
             boolean safePlayer, boolean videoSw,
             String videoDecoderSetting,
             boolean swDropSuspect, boolean hwDropSuspect) {
+        return dropRecoveryStep(droppedLabel, safePlayer,
+                videoSw, videoDecoderSetting, swDropSuspect,
+                hwDropSuspect, false);
+    }
+
+    static int dropRecoveryStep(boolean droppedLabel,
+            boolean safePlayer, boolean videoSw,
+            String videoDecoderSetting,
+            boolean swDropSuspect, boolean hwDropSuspect,
+            boolean formPinned) {
         if (!droppedLabel) return DROP_STEP_NONE;
-        if (safePlayer) return DROP_STEP_FORM;
+        if (safePlayer) return formPinned
+                ? DROP_STEP_NONE : DROP_STEP_FORM;
         boolean explicit = !videoSwFlipAllowed(
                 videoDecoderSetting);
         if (videoSw && (swDropSuspect || explicit))
@@ -3488,17 +3517,46 @@ final class StartLogic {
     static int materialRecoveryStep(boolean materialLabel,
             boolean safePlayer, boolean videoSw,
             String videoDecoderSetting) {
-        return dropRecoveryStep(materialLabel, safePlayer,
-                videoSw, videoDecoderSetting, true, true);
+        return materialRecoveryStep(materialLabel,
+                safePlayer, videoSw, videoDecoderSetting,
+                false);
     }
 
-    /** MPEG audio (MP1/MP2/MP3): platform MP3 decoder
-     *  hangs on some MP2 streams (Ahmed 2026-12-30
-     *  "hanging mp3 decoder"), audio clock freezes
-     *  picture, video ladder never changes it, safe
-     *  player reset back to platform MP3. Hang/frozen/
-     *  dropped with platform MPEG audio flips to FFmpeg
-     *  first; safe player keeps FFmpeg for MPEG only. */
+    static int materialRecoveryStep(boolean materialLabel,
+            boolean safePlayer, boolean videoSw,
+            String videoDecoderSetting,
+            boolean formPinned) {
+        return dropRecoveryStep(materialLabel, safePlayer,
+                videoSw, videoDecoderSetting, true, true,
+                formPinned);
+    }
+
+    /** Rendered start (Ahmed): first rendered frame is
+     *  start proof for timing/status, like READY. It
+     *  is NOT healthy/worked proof alone: green,
+     *  frozen and dropped guards and the sustained
+     *  healthy tick still decide learning/worked. */
+    static boolean startProven(boolean readyOnce,
+            boolean renderedFrame) {
+        return readyOnce || renderedFrame;
+    }
+
+    static long startProofMs(long readyMs, long pictureMs) {
+        if (readyMs < 0) return pictureMs;
+        if (pictureMs < 0) return readyMs;
+        return Math.min(readyMs, pictureMs);
+    }
+
+    /** MPEG audio (MP1/MP2/MP3): EITHER audio decoder
+     *  can hang the clock. Platform MP3 hung on MP2
+     *  (Ahmed 2026-12-30 "hanging mp3 decoder"); FFmpeg
+     *  MP3 then kept every retry of the next photo
+     *  (TS+HLS, HW+SW video, renderer hang x4, other
+     *  apps played on platform audio) because the flip
+     *  was one-way and safe player re-forced FFmpeg.
+     *  Hang/frozen/dropped flips MPEG audio mode ONCE,
+     *  whichever mode is current; safe player preserves
+     *  the flipped mode, never re-forces FFmpeg. */
     static boolean mpegAudioMime(String mime) {
         if (mime == null) return false;
         String m = mime.trim().toLowerCase(
@@ -3513,8 +3571,78 @@ final class StartLogic {
     }
 
     static boolean mp3HangAudioFlip(String mime,
-            boolean effectiveSwAudio) {
-        return mpegAudioMime(mime) && !effectiveSwAudio;
+            boolean flipDone) {
+        return mpegAudioMime(mime) && !flipDone;
+    }
+
+    static boolean droppedLabel(String why) {
+        return why != null && why.contains(
+                "decoder cannot keep up");
+    }
+
+    /** Preview MPEG flip labels: renderer hang AND the
+     *  dropped-frame label (fullscreen twin). Preview
+     *  keyed the flip on hang only, so a dropping MPEG
+     *  channel went SW/safe with the same audio mode
+     *  that was stalling the clock. Frozen-form escape
+     *  (no renderer-hang label) stays a form step. */
+    static boolean previewMpegAudioFlip(String why,
+            String mime, boolean flipDone) {
+        return (rendererHangLabel(why)
+                || droppedLabel(why))
+                && mp3HangAudioFlip(mime, flipDone);
+    }
+
+    /** Stereo-track step audio mode: FFmpeg, except a
+     *  flipped MPEG mode already on platform audio.
+     *  Forcing FFmpeg there undid the one MPEG flip
+     *  (the mode that hung); the stereo track change
+     *  itself is still the material step. */
+    static boolean stereoStepSwAudio(String mime,
+            boolean currentSwAudio, boolean flipDone) {
+        if (flipDone && mpegAudioMime(mime)
+                && !currentSwAudio) return false;
+        return true;
+    }
+
+    /** Built-in preview on a pinned (rendered) form:
+     *  the form x UA combo is gated off by the pin, so
+     *  UA rotation on the pinned form is the remaining
+     *  matrix step, mirroring fullscreen generic UA
+     *  rotation after the blocked form flip. Hang /
+     *  frozen / material steps keep their own ladder. */
+    static boolean pinnedFormUaRotation(boolean builtIn,
+            boolean formPinned, int uaRotations,
+            boolean hang, boolean frozen,
+            boolean materialStep) {
+        return builtIn && formPinned && uaRotations < 3
+                && !hang && !frozen && !materialStep;
+    }
+
+    /** Safe/plain audio mode: MPEG with no flip yet
+     *  goes FFmpeg (platform MP3 suspect); after a flip
+     *  the flipped mode is the material change and is
+     *  preserved. Non-MPEG keeps current mode. */
+    static boolean safeAudioSw(String mime,
+            boolean currentSwAudio, boolean flipDone) {
+        if (flipDone) return currentSwAudio;
+        return mpegAudioMime(mime) ? true : currentSwAudio;
+    }
+
+    /** Safe renderer extension: FFmpeg only for MPEG,
+     *  but mime is unknown at a learned safe+FFmpeg
+     *  fresh start (tracks not read yet). Gating on a
+     *  known MPEG mime there built platform MP3 while
+     *  swAudio said FFmpeg, and the hang flip then
+     *  toggled the label with no material change.
+     *  Unknown mime trusts swAudio (learned FFmpeg /
+     *  explicit pick / flipped mode); a known non-MPEG
+     *  mime keeps safe on platform audio. */
+    static boolean safeFfmpegAudio(boolean swAudio,
+            String mime) {
+        return swAudio && (mime == null
+                || mime.trim().length() == 0
+                || mpegAudioMime(mime));
     }
 
     static boolean videoMaterialLabel(String why) {
@@ -3540,6 +3668,18 @@ final class StartLogic {
             boolean manual) {
         return manual ? cushionMs
                 : Math.min(cushionMs, CUSHION_DEFAULT_MS);
+    }
+
+    /** Safe-player cushion cap wherever a cushion is
+     *  (re)computed for preview: build, Back hand-back
+     *  and the video-size quality tier all recomputed
+     *  learned/tier values and undid the ladder cap.
+     *  Manual buffer stays exact. */
+    static int safePreviewCushionMs(int cushionMs,
+            boolean safePlayer, int manualBufferMs) {
+        return safePlayer && manualBufferMs == 0
+                ? dropSafeCushionMs(cushionMs, false)
+                : cushionMs;
     }
 
     /** Healthy proof with dropped frames: audio-clock
@@ -4594,7 +4734,15 @@ final class StartLogic {
      *  identical reconnect ahead of it. */
     static boolean frozenMaterialFirst(boolean absurd,
             boolean formDone, boolean formAvailable) {
-        return !(absurd && !formDone && formAvailable);
+        return frozenMaterialFirst(absurd, formDone,
+                formAvailable, false);
+    }
+
+    static boolean frozenMaterialFirst(boolean absurd,
+            boolean formDone, boolean formAvailable,
+            boolean formPinned) {
+        return formPinned
+                || !(absurd && !formDone && formAvailable);
     }
 
     /** Built-in absurd window: live duration far past the

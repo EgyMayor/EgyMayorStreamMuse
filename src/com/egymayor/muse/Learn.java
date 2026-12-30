@@ -569,15 +569,22 @@ final class Learn {
                         .contains("ffmpeg");
     }
 
+    /** Healthy material is authoritative, not additive:
+     *  a channel proven healthy on platform audio /
+     *  full player must unlearn FFmpeg / safe, or the
+     *  stale token starts every later open on the mode
+     *  that now hangs (photo 2026-12-30 23:38). Callers
+     *  pass ffmpeg only with a known MPEG mime; an
+     *  unknown mime keeps the old ffmpeg token. */
     static void rememberMaterial(Store st, String key,
-            boolean safe, boolean ffmpeg) {
-        if (key == null || key.length() == 0
-                || (!safe && !ffmpeg)) return;
-        String v = st.setting("learn_mat_" + enc(key), "");
-        if (safe && !v.contains("safe"))
-            v = v.length() > 0 ? v + ",safe" : "safe";
-        if (ffmpeg && !v.contains("ffmpeg"))
-            v = v.length() > 0 ? v + ",ffmpeg" : "ffmpeg";
+            boolean safe, boolean ffmpeg,
+            boolean audioKnown) {
+        if (key == null || key.length() == 0) return;
+        String old = st.setting("learn_mat_" + enc(key), "");
+        boolean ff = audioKnown ? ffmpeg
+                : old.contains("ffmpeg");
+        String v = safe ? "safe" : "";
+        if (ff) v = v.length() > 0 ? v + ",ffmpeg" : "ffmpeg";
         st.setSetting("learn_mat_" + enc(key), v);
     }
 
@@ -969,10 +976,16 @@ final class Learn {
     private static boolean carrySafePlayer;
     private static boolean carrySafeDone;
     private static boolean carryAudioFlipDone;
+    private static boolean carryMpegFlipDone;
     // Frozen-picture form escape already spent on the
     // carried stream: other side must not spend it again
     // inside the same 3-retry budget. Set AFTER handOver.
     private static boolean carryFrozenFormDone;
+    // Form that rendered a picture this incident
+    // (pin transport): material retries on the other
+    // surface keep it. -1 = nothing rendered yet.
+    // Set AFTER handOver/handOverMp.
+    private static int carryPinnedFmt = -1;
     // Dropped-frame evidence of the carried attempt
     // (eligible total, info total, significant-drop age,
     // ladder spent/pending, SW-drop suspect, attempt age,
@@ -1031,7 +1044,9 @@ final class Learn {
         carryRetryRemainingMs = 0; carryFatal = false;
         carrySafePlayer = false; carrySafeDone = false;
         carryAudioFlipDone = false;
+        carryMpegFlipDone = false;
         carryFrozenFormDone = false;
+        carryPinnedFmt = -1;
         clearCarryDropLocked();
     }
 
@@ -1285,10 +1300,12 @@ final class Learn {
     }
     /** Set AFTER handOver, like setCarryZap. */
     static synchronized void setCarrySafe(boolean safe,
-            boolean safeDone, boolean audioFlipDone) {
+            boolean safeDone, boolean audioFlipDone,
+            boolean mpegFlipDone) {
         carrySafePlayer = safe;
         carrySafeDone = safeDone || safe;
         carryAudioFlipDone = audioFlipDone;
+        carryMpegFlipDone = mpegFlipDone;
     }
     static synchronized boolean carrySafePlayer() {
         return carrySafePlayer;
@@ -1299,12 +1316,21 @@ final class Learn {
     static synchronized boolean carryAudioFlipDone() {
         return carryAudioFlipDone;
     }
+    static synchronized boolean carryMpegFlipDone() {
+        return carryMpegFlipDone;
+    }
     static synchronized void setCarryFrozenFormDone(
             boolean done) {
         carryFrozenFormDone = done;
     }
     static synchronized boolean carryFrozenFormDone() {
         return carryFrozenFormDone;
+    }
+    static synchronized void setCarryPinnedFmt(int fmt) {
+        carryPinnedFmt = fmt;
+    }
+    static synchronized int carryPinnedFmt() {
+        return carryPinnedFmt;
     }
 
     private static void clearCarryDropLocked() {

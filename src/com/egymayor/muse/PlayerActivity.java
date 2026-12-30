@@ -207,6 +207,13 @@ public class PlayerActivity extends Activity {
     private volatile long lastFrameAtMs;
     private long lastFrameStampSeen, framePosAnchorMs = -1;
     private boolean frozenFormDone; // form escape spent this open
+    private int pinnedFmt = -1; // form that rendered (pin transport)
+    private boolean pinProvenBeforeFrame; // green verdict guard
+    // firstFrameMs came from a frame whose green
+    // verdict has not landed: green clears it (that
+    // frame was no picture); an earlier proven
+    // frame's time stands.
+    private boolean firstFrameUnproven;
     private int lastLadderGen = -1; // throttle keyed to attempt
     private long advancingMs, pendingSeekMs;
     private boolean initialSeekApplied; // resume baked into setMediaItem
@@ -322,6 +329,7 @@ public class PlayerActivity extends Activity {
     // silentFlipDone at bundle time stranded it silent).
     private boolean bundledAudioFlip;
     private boolean audioFlipBackDone;
+    private boolean mpegFlipDone; // MPEG audio mode flipped once
     private boolean dropSeededForNextStart; // carry survives restart
     private long[] pausedDropWindow; // snapshot at pause
     private long pausedDropBurstAgeMs = -1;
@@ -535,8 +543,11 @@ public class PlayerActivity extends Activity {
             boolean carriedSafeDone = Learn.carrySafeDone();
             boolean carriedFlipDone =
                     Learn.carryAudioFlipDone();
+            boolean carriedMpegFlip =
+                    Learn.carryMpegFlipDone();
             boolean carriedFrozenForm =
                     Learn.carryFrozenFormDone();
+            int carriedPinnedFmt = Learn.carryPinnedFmt();
             long[] carriedDrop = {
                     Learn.carryDropEvidence(),
                     Learn.carryDropInfoTotal(),
@@ -569,7 +580,9 @@ public class PlayerActivity extends Activity {
                     carriedComboAlt,
                     carriedZap, carriedDrift, carriedSafe,
                     carriedSafeDone, carriedFlipDone,
-                    carriedFrozenForm, carriedDrop,
+                    carriedMpegFlip,
+                    carriedFrozenForm, carriedPinnedFmt,
+                    carriedDrop,
                     carriedDropFlags, carriedDropWindow);
             else if (carriedMp != null)
                 adoptCarriedMp(carriedMp, carriedUrl,
@@ -579,7 +592,8 @@ public class PlayerActivity extends Activity {
                         carriedUaRotations, carriedFmtMask,
                         carriedComboStart, carriedComboAlt,
                         carriedZap, carriedDrift,
-                        carriedFrozenForm, carriedDrop,
+                        carriedFrozenForm, carriedPinnedFmt,
+                        carriedDrop,
                         carriedDropFlags,
                         carriedDropWindow);
             else startFresh(idx);
@@ -659,6 +673,14 @@ public class PlayerActivity extends Activity {
                 in.getIntExtra("carryComboStart", -1);
         builtinComboAltFmt =
                 in.getIntExtra("carryComboAlt", -1);
+        mpegFlipDone = in.getBooleanExtra(
+                "carryMpegFlipDone", false);
+        if (in.hasExtra("carryPinnedFmt"))
+            pinnedFmt = in.getIntExtra("carryPinnedFmt", -1);
+        String carryMime = in.getStringExtra(
+                "carryAudioMime");
+        if (carryMime != null && carryMime.length() > 0)
+            audioMime = carryMime;
         if (in.hasExtra("carryAudioFlip"))
             swAudio = StartLogic.swAudioFor(quran,
                     store.setting("decoder",
@@ -677,7 +699,10 @@ public class PlayerActivity extends Activity {
             silentFlipDone = false;
             runtimeFlipDone = true;
         } else if (in.getBooleanExtra(
-                "carryAudioFlip", false)) {
+                "carryAudioFlip", false) || mpegFlipDone) {
+            // MPEG flip claimed in preview (incl. flip
+            // TO platform, carryAudioFlip=false): silent/
+            // runtime flips must not flip it back.
             silentFlipDone = true;
             runtimeFlipDone = true;
         }
@@ -711,7 +736,8 @@ public class PlayerActivity extends Activity {
                 runtimeFlipDone = true;
                 tunnelingOff = true;
                 passthroughOff = true;
-                swAudio = StartLogic.mpegAudioMime(audioMime);
+                swAudio = StartLogic.safeAudioSw(audioMime,
+                        swAudio, mpegFlipDone);
             }
         }
         long remain = Math.max(0, in.getLongExtra(
@@ -739,17 +765,24 @@ public class PlayerActivity extends Activity {
             long[] carriedZap, long carriedDrift,
             boolean carriedSafe, boolean carriedSafeDone,
             boolean carriedFlipDone,
-            boolean carriedFrozenForm, long[] carriedDrop,
+            boolean carriedMpegFlip,
+            boolean carriedFrozenForm, int carriedPinnedFmt,
+            long[] carriedDrop,
             boolean[] carriedDropFlags,
             long[] carriedDropWindow) {
         resetOpenState(idx);
+        // Mime before the error-restart return below:
+        // safe/flip decisions there read it.
+        audioMime = carriedAMime == null ? "" : carriedAMime;
         seedDropState(carriedDrop[0], carriedDrop[1],
                 carriedDrop[2], carriedDropFlags[0],
                 carriedDropFlags[1], carriedDropFlags[2],
                 carriedDrop[3], carriedDropWindow,
                 carriedDropFlags[3], carriedDropFlags[4]);
+        mpegFlipDone = carriedMpegFlip;
         // Frozen form escape spent in preview stays spent.
         frozenFormDone = carriedFrozenForm;
+        pinnedFmt = carriedPinnedFmt;
         // Plain identity carried from preview: label it
         // plain (builtSafe below) so zap/fresh rebuilds
         // the full player and track prefs stay off; safe
@@ -764,7 +797,8 @@ public class PlayerActivity extends Activity {
             // stays available, runtime flip stays spent.
             silentFlipDone = false;
             runtimeFlipDone = true;
-        } else if (carriedFlipDone || carriedSwAudio
+        } else if (carriedFlipDone || carriedMpegFlip
+                || carriedSwAudio
                 != StartLogic.swAudioFor(quran,
                         store.setting("decoder",
                                 StartLogic.DECODER_AUTO))) {
@@ -809,6 +843,16 @@ public class PlayerActivity extends Activity {
                 urls.get(idx),
                 StartLogic.AUTO_FORMAT,
                 carriedUrl, fmtIdx, allowedFormats());
+        // Before the adopt pin below / green check:
+        // stale flag from a previous item decided
+        // whether green unpinned this form.
+        pinProvenBeforeFrame = StartLogic.formPinned(
+                pinnedFmt, fmtIdx);
+        firstFrameUnproven = carriedRendered
+                && firstFrameMs >= 0
+                && !pinProvenBeforeFrame;
+        if (carriedRendered && pinnedFmt < 0 && !quran)
+            pinnedFmt = fmtIdx; // rendered form stays pinned
         engine = Learn.ENGINE_MEDIA3;
         adopted = true;
         player = carried;
@@ -952,7 +996,8 @@ public class PlayerActivity extends Activity {
             int carriedFmtMask, int carriedComboStart,
             int carriedComboAlt,
             long[] carriedZap, long carriedDrift,
-            boolean carriedFrozenForm, long[] carriedDrop,
+            boolean carriedFrozenForm, int carriedPinnedFmt,
+            long[] carriedDrop,
             boolean[] carriedDropFlags,
             long[] carriedDropWindow) {
         resetOpenState(idx);
@@ -965,6 +1010,7 @@ public class PlayerActivity extends Activity {
         // a later runtime switch to Media3 on this item
         // must not spend the form escape a second time.
         frozenFormDone = carriedFrozenForm;
+        pinnedFmt = carriedPinnedFmt;
         reconnects = Math.max(0, carriedRetries);
         workedThisOpen |= Learn.carryWorked();
         attemptsThisItem = reconnects + 1;
@@ -983,6 +1029,13 @@ public class PlayerActivity extends Activity {
                 StartLogic.AUTO_FORMAT,
                 carriedUrl, fmtIdx, allowedFormats());
         refreshDetectedFromFmt();
+        pinProvenBeforeFrame = StartLogic.formPinned(
+                pinnedFmt, fmtIdx);
+        firstFrameUnproven = carriedRendered
+                && firstFrameMs >= 0
+                && !pinProvenBeforeFrame;
+        if (carriedRendered && pinnedFmt < 0 && !quran)
+            pinnedFmt = fmtIdx;
         engine = Learn.ENGINE_BUILTIN;
         adopted = true;
         mp = carried;
@@ -1671,6 +1724,7 @@ public class PlayerActivity extends Activity {
             zapPrepareAtNano = 0;
             zapWaitingMs = zapConnectMs = -1;
             readyMs = firstFrameMs = -1;
+            firstFrameUnproven = false;
             zapTotalUnknown = false;
         } else resetZap();
         host = Learn.hostOf(urls.get(idx));
@@ -1701,12 +1755,21 @@ public class PlayerActivity extends Activity {
         manifestMalformed = false;
         containerBad = false;
         frozenFormDone = false;
+        pinnedFmt = -1;
         droppedFramesTotal = 0; lastDroppedNoteAt = 0;
         clearDropEvidence();
         dropAttemptStartedAtMs = System.currentTimeMillis();
         lastSeekGraceAtMs = dropAttemptStartedAtMs;
         bundledAudioFlip = false;
         audioFlipBackDone = false;
+        mpegFlipDone = false;
+        // Previous item's mime must not decide this
+        // item's safe extension / MPEG flip (zap built
+        // the safe player before startEngine cleared
+        // it). Retries never call resetOpenState, so
+        // the incident mime survives the ladder;
+        // adoptCarried re-seeds the carried mime.
+        audioMime = "";
         dropSeededForNextStart = false;
         lastFrameAtMs = 0; lastFrameStampSeen = 0;
         framePosAnchorMs = -1;
@@ -1840,6 +1903,7 @@ public class PlayerActivity extends Activity {
         zapPrepareAtNano = 0;
         zapWaitingMs = zapConnectMs = -1;
         readyMs = firstFrameMs = -1;
+        firstFrameUnproven = false;
         zapTotalUnknown = false;
     }
 
@@ -1855,6 +1919,7 @@ public class PlayerActivity extends Activity {
             zapConnectMs = zap[1];
             readyMs = zap[2];
             firstFrameMs = zap[3];
+            firstFrameUnproven = false;
             zapOpenAtNano = zap[4];
             zapTotalUnknown = false;
         } else if (rendered || ready) {
@@ -1904,6 +1969,7 @@ public class PlayerActivity extends Activity {
         manifestMalformed = false;
         containerBad = false;
         frozenFormDone = false;
+        pinnedFmt = -1; // manual restart: new incident
         builtinSeekRetried = false;
         safePlayer = !quran
                 && Learn.learnedSafe(store, keys.get(idx));
@@ -1914,6 +1980,7 @@ public class PlayerActivity extends Activity {
         passthroughOff = safePlayer;
         bundledAudioFlip = false;
         audioFlipBackDone = false;
+        mpegFlipDone = false;
         swAudio = StartLogic.swAudioFor(quran,
                 store.setting("decoder", StartLogic.DECODER_AUTO))
                 || (!quran && Learn.learnedFfmpeg(store,
@@ -2320,6 +2387,16 @@ public class PlayerActivity extends Activity {
             // Auto cushion for when he returns to Auto.
             cushionMs = manual;
             remember = false;
+        } else if (safePlayer) {
+            // Plain player cushion stays capped: quality/
+            // start/network adaptation grew 12s -> 15s in
+            // the hang photo and learned the bigger bank.
+            // Capped value is not learned either (manual
+            // rule): it would shrink the full player's
+            // proven cushion for the next open.
+            cushionMs = StartLogic.dropSafeCushionMs(
+                    cushionMs, false);
+            remember = false;
         }
         if (traceOpenAtMs > 0
                 && cushionMs != traceLastCushionMs) {
@@ -2692,6 +2769,15 @@ public class PlayerActivity extends Activity {
     private void onFirstFrame() {
         boolean firstPicture = !renderedFrame;
         renderedFrame = true;
+        // Rendered start proof + pin this form. Green
+        // verdict below can still unpin a first-ever
+        // frame; worked/healthy still need sustained
+        // advancing proof, never this frame alone.
+        if (firstPicture && !quran) {
+            pinProvenBeforeFrame = StartLogic.formPinned(
+                    pinnedFmt, fmtIdx);
+            pinnedFmt = fmtIdx;
+        }
         // First frame alone is not worked proof (green/
         // frozen frame): sustained healthy tick earns it.
         if (renderedAtMs == 0)
@@ -2706,6 +2792,7 @@ public class PlayerActivity extends Activity {
         if (firstFrameMs < 0 && zapOpenAtNano > 0) {
             firstFrameMs = (System.nanoTime() - zapOpenAtNano)
                     / 1_000_000;
+            firstFrameUnproven = true;
             // Slow start: never raise the startup threshold (next zap
             // would be slower); only keep a bigger cushion behind.
             // Attempt-relative (zapAt), as before: the anchor
@@ -2755,6 +2842,13 @@ public class PlayerActivity extends Activity {
                         && !reconnectPending && !seekPending) {
                     trace("green picture (decoder)");
                     renderedFrame = false;
+                    if (!pinProvenBeforeFrame
+                            && pinnedFmt == fmtIdx)
+                        pinnedFmt = -1; // green is no picture
+                    if (firstFrameUnproven) {
+                        firstFrameMs = -1;
+                        firstFrameUnproven = false;
+                    }
                     renderedAtMs = 0;
                     builtinHealthy = false;
                     if (Learn.ENGINE_MEDIA3.equals(engine)
@@ -2780,6 +2874,7 @@ public class PlayerActivity extends Activity {
                             && renderedAtMs == 0)
                         renderedAtMs =
                                 System.currentTimeMillis();
+                    firstFrameUnproven = false;
                     learnFormUa();
                 }
             });
@@ -3458,10 +3553,13 @@ public class PlayerActivity extends Activity {
                 }
             }
         };
-        // MPEG audio: FFmpeg preferred in safe player
-        // too, never back to hanging platform MP3.
+        // Safe audio mode is swAudio as decided by
+        // StartLogic.safeAudioSw at safe entry: FFmpeg
+        // only when that mode is on. Re-forcing FFmpeg
+        // from the mime undid the MPEG flip-back.
         renderers.setExtensionRendererMode(
-                        StartLogic.mpegAudioMime(audioMime)
+                        StartLogic.safeFfmpegAudio(
+                                swAudio, audioMime)
                         ? DefaultRenderersFactory
                                 .EXTENSION_RENDERER_MODE_PREFER
                         : DefaultRenderersFactory
@@ -3474,6 +3572,9 @@ public class PlayerActivity extends Activity {
         loadControl = null;
         int safeManual = Learn.manualBufferMs(store);
         if (safeManual > 0) cushionMs = safeManual;
+        else cushionMs = StartLogic.dropSafeCushionMs(
+                cushionMs, false); // cap baked durations,
+                // not only the field applyCushion retunes
         int[] safeD = StartLogic.adaptiveDurationsMs(cushionMs,
                 live, quran, safeManual > 0);
         DefaultExtractorsFactory safeExtractors = Ui.media3Extractors(
@@ -4489,7 +4590,10 @@ public class PlayerActivity extends Activity {
     }
 
     private String retryStatusText() {
-        return StartLogic.retryStatus(readyOnce, reconnects,
+        return StartLogic.retryStatus(
+                StartLogic.startProven(readyOnce,
+                        renderedFrame || firstFrameMs >= 0),
+                reconnects,
                 retryForever());
     }
 
@@ -4731,23 +4835,28 @@ public class PlayerActivity extends Activity {
         // Counts in exactly 3, never auto-switch engine.
         boolean droppedLabel = cleanWhy.contains(
                 "decoder cannot keep up");
-        // Hanging MP3 decoder first: MPEG audio on
-        // platform decoder + hang/frozen/dropped/audio
-        // hang = flip FFmpeg audio, counts in exactly 3,
+        // Hanging MPEG audio first, either decoder:
+        // platform MP3 hung one photo, FFmpeg MP3 kept
+        // all 5 attempts of the next (TS+HLS, HW+SW,
+        // renderer hang, other apps played). Flip the
+        // audio mode ONCE, counts in the retries,
         // before blaming video decoder / safe HW.
-        if (!quran && !safePlayer
+        // Safe start included: learned safe+FFmpeg
+        // must still flip, or it hangs forever.
+        if (!quran
                 && Learn.ENGINE_MEDIA3.equals(engine)
                 && (droppedLabel
                     || StartLogic.videoMaterialLabel(cleanWhy)
                     || cleanWhy.contains(
                             "audio renderer hang"))
                 && StartLogic.mp3HangAudioFlip(audioMime,
-                        swAudio)) {
+                        mpegFlipDone)) {
             if (!claimRetry(cleanWhy)) return;
             bundledAudioFlip = false;
             silentFlipDone = true;
             runtimeFlipDone = true;
-            swAudio = true; // FFmpeg mp3
+            mpegFlipDone = true;
+            swAudio = !swAudio; // flip MPEG audio mode
             passthroughOff = true;
             tunnelingOff = true;
             audioDecoderSuspect = false;
@@ -4769,14 +4878,18 @@ public class PlayerActivity extends Activity {
                     ? StartLogic.materialRecoveryStep(true,
                             safePlayer, videoSwFallback,
                             store.setting("video_decoder",
-                                    "Auto"))
+                                    "Auto"),
+                            StartLogic.formPinned(
+                                    pinnedFmt, fmtIdx))
                     : StartLogic.dropRecoveryStep(
                             droppedLabel, safePlayer,
                             videoSwFallback,
                             store.setting("video_decoder",
                                     "Auto"),
                             swDropSuspect,
-                            videoDecoderSuspect)
+                            videoDecoderSuspect,
+                            StartLogic.formPinned(
+                                    pinnedFmt, fmtIdx))
                 : StartLogic.DROP_STEP_NONE;
         if (dropStep == StartLogic.DROP_STEP_SAFE_HW
                 || dropStep == StartLogic.DROP_STEP_SAFE_SW) {
@@ -4801,7 +4914,8 @@ public class PlayerActivity extends Activity {
             silentFlipDone = true;
             runtimeFlipDone = true;
             bundledAudioFlip = false;
-            swAudio = StartLogic.mpegAudioMime(audioMime);
+            swAudio = StartLogic.safeAudioSw(audioMime,
+                    swAudio, mpegFlipDone);
             runtimeSpeedReset = speed != 1f;
             cushionMs = StartLogic.dropSafeCushionMs(
                     cushionMs,
@@ -4841,6 +4955,8 @@ public class PlayerActivity extends Activity {
                 && !quran
                 && Learn.ENGINE_MEDIA3.equals(engine);
         if (frozen && !frozenFormDone && formLive()
+                && StartLogic.materialFormFlipAllowed(
+                        pinnedFmt, fmtIdx, rescueForm)
                 && (StartLogic.absurdAheadMs(bufferedAheadMs())
                     || !StartLogic.rendererHangLabel(cleanWhy))
                 && StartLogic.frozenFormEscapeAvailable(
@@ -4926,7 +5042,8 @@ public class PlayerActivity extends Activity {
                     runtimeFlipDone = true;
                     tunnelingOff = true;
                     passthroughOff = true;
-                    swAudio = StartLogic.mpegAudioMime(audioMime);
+                    swAudio = StartLogic.safeAudioSw(audioMime,
+                            swAudio, mpegFlipDone);
                     runtimeSpeedReset = speed != 1f;
                     msg.setText(retryStatusText());
                 } else {
@@ -4935,7 +5052,10 @@ public class PlayerActivity extends Activity {
                     // tunneling/passthrough off, FFmpeg audio
                     // (platform already rejected it, or the
                     // flip landed on FFmpeg and plain reset
-                    // it). Never form/UA: same surround
+                    // it) -- except flipped MPEG already on
+                    // platform: forcing FFmpeg undid the
+                    // flip, stereo change is still material.
+                    // Never form/UA: same surround
                     // AudioTrack would be re-opened and die.
                     bundledAudioFlip = false;
                     stereoDone = true;
@@ -4945,7 +5065,9 @@ public class PlayerActivity extends Activity {
                     runtimeFlipDone = true;
                     tunnelingOff = true;
                     passthroughOff = true;
-                    swAudio = true;
+                    swAudio = StartLogic.stereoStepSwAudio(
+                            audioMime, swAudio,
+                            mpegFlipDone);
                     msg.setText(retryStatusText());
                 }
                 scheduleRetryStart(true, false); // material, no HTTP delay
@@ -5061,7 +5183,8 @@ public class PlayerActivity extends Activity {
                 bundledAudioFlip = false;
                 safePlayerDone = true;
                 safePlayer = true;
-                swAudio = StartLogic.mpegAudioMime(audioMime);
+                swAudio = StartLogic.safeAudioSw(audioMime,
+                        swAudio, mpegFlipDone);
                 // Plain player may pass AC3/DTS through encoded;
                 // stored speed != 1 there runtime-checks again.
                 runtimeSpeedReset = speed != 1f;
@@ -5117,7 +5240,10 @@ public class PlayerActivity extends Activity {
                 silentFlipDone = true;
                 tunnelingOff = true;
                 passthroughOff = true;
-                swAudio = true; // FFmpeg
+                // FFmpeg, except flipped MPEG on platform
+                // (stereo change still material).
+                swAudio = StartLogic.stereoStepSwAudio(
+                        audioMime, swAudio, mpegFlipDone);
                 if (!live && pendingSeekMs == 0)
                     pendingSeekMs = curPosMs();
                 msg.setText(retryStatusText());
@@ -5156,6 +5282,8 @@ public class PlayerActivity extends Activity {
         // was never tried; Media3 rotated UA, learned it,
         // and switch-back then worked (Ahmed 2026-12-26).
         if (!quran && formLive() && !readyOnce && !skipForm
+                && StartLogic.materialFormFlipAllowed(
+                        pinnedFmt, fmtIdx, rescueForm)
                 && Learn.ENGINE_BUILTIN.equals(engine)
                 && (kind == KIND_ERROR || kind == KIND_NOPICTURE
                     || kind == KIND_ENDED)) {
@@ -5199,6 +5327,8 @@ public class PlayerActivity extends Activity {
             // reconnecting the same black form until dead.
             // Same engine, counts in the 3, never auto-switch.
             if (!quran && !renderedFrame
+                    && StartLogic.materialFormFlipAllowed(
+                            pinnedFmt, fmtIdx, rescueForm)
                     // VOD original container black: decoder flip
                     // above / reconnect, never invented forms
                     // (TS -> HLS malformed cycle, 2026-12-17).
@@ -5251,7 +5381,8 @@ public class PlayerActivity extends Activity {
         // itself; flipping a playing combo on a network
         // blip burned retries on unproven forms. Built-in
         // errors carry no classifiable code: unchanged.
-        if (readyOnce && reconnects == 0 && !skipForm
+        if (StartLogic.startProven(readyOnce, renderedFrame)
+                && reconnects == 0 && !skipForm
                 && !rescueForm && lastHttpCode == 0
                 && (kind == KIND_ENDED
                     || (kind == KIND_ERROR
@@ -5267,7 +5398,14 @@ public class PlayerActivity extends Activity {
             revertAltFormForUa();
             if (tryUaRotation(cleanWhy)) return;
         }
-        if (!quran && !skipForm && nextFmt(rescueForm)) {
+        // Pin transport: material/generic retries keep
+        // the rendered form; only proven-bad (rescueForm
+        // 404/container, malformed via skipForm revert)
+        // may move form. UA/reconnect same form instead.
+        if (!quran && !skipForm
+                && StartLogic.materialFormFlipAllowed(
+                        pinnedFmt, fmtIdx, rescueForm)
+                && nextFmt(rescueForm)) {
             if (!claimRetry(cleanWhy)) return;
             if (!live && pendingSeekMs == 0)
                 pendingSeekMs = curPosMs();
@@ -5292,6 +5430,8 @@ public class PlayerActivity extends Activity {
      *  once every form was tried. */
     private void revertAltFormForUa() {
         if (quran) return;
+        if (StartLogic.formPinned(pinnedFmt, fmtIdx))
+            return; // UA retry keeps the rendered form
         // Live "only" list type: current form is a
         // proven-bad-form rescue; the preferred form is the
         // one that just proved unservable, never revert to
@@ -5837,7 +5977,8 @@ public class PlayerActivity extends Activity {
                     Learn.rememberMaterial(store,
                             keys.get(idx), safePlayer,
                             swAudio && StartLogic
-                                    .mpegAudioMime(audioMime));
+                                    .mpegAudioMime(audioMime),
+                            audioMime.length() > 0);
             }
             if (advancingMs >= 16000 && !healthDone
                     && healthyProof) {
@@ -5914,13 +6055,16 @@ public class PlayerActivity extends Activity {
             // the retry on an audio flip). Material route
             // carries the renderer-hang label + suspect.
             boolean formEscape = absurd && !frozenFormDone
+                    && !StartLogic.formPinned(pinnedFmt, fmtIdx)
                     && formLive()
                     && StartLogic.frozenFormEscapeAvailable(
                             urls.get(idx), fmtIdx, fmtTried,
                             true, allowedFormats());
             boolean materialFirst =
                     StartLogic.frozenMaterialFirst(absurd,
-                            frozenFormDone, formEscape);
+                            frozenFormDone, formEscape,
+                            StartLogic.formPinned(
+                                    pinnedFmt, fmtIdx));
             String why = "picture frozen, audio playing "
                     + "(frozen picture"
                     + (!materialFirst ? ")"
@@ -6894,8 +7038,12 @@ public class PlayerActivity extends Activity {
             changed = true;
         }
         if (startTv != null) {
-            String start = StartLogic.startLabel(readyMs >= 0
-                    ? StartLogic.formatSeconds(readyMs) : "");
+            long startProof = StartLogic.startProofMs(
+                    readyMs, firstFrameMs);
+            String start = StartLogic.startLabel(
+                    startProof >= 0
+                    ? StartLogic.formatSeconds(startProof)
+                    : "");
             if (!start.equals(lastStartShown)) {
                 lastStartShown = start;
                 startTv.setText(start);
@@ -9734,8 +9882,10 @@ public class PlayerActivity extends Activity {
             Learn.setCarryFmtState(mask,
                     builtinComboStartFmt, builtinComboAltFmt);
             Learn.setCarrySafe(safePlayer, safePlayerDone,
-                    silentFlipDone || runtimeFlipDone);
+                    silentFlipDone || runtimeFlipDone,
+                    mpegFlipDone);
             Learn.setCarryFrozenFormDone(frozenFormDone);
+            Learn.setCarryPinnedFmt(pinnedFmt);
             Learn.setCarryDropState(dropEvidenceTotal,
                     droppedFramesTotal,
                     lastDropBurstAtMs > 0
@@ -9797,6 +9947,7 @@ public class PlayerActivity extends Activity {
             Learn.setCarryFmtState(mask,
                     builtinComboStartFmt, builtinComboAltFmt);
             Learn.setCarryFrozenFormDone(frozenFormDone);
+            Learn.setCarryPinnedFmt(pinnedFmt);
             Learn.setCarryZap(zapWaitingMs, zapConnectMs,
                     readyMs, firstFrameMs,
                     zapTotalUnknown ? 0 : zapOpenAtNano);
