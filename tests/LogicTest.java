@@ -991,6 +991,15 @@ public final class LogicTest {
                 && !StartLogic.builtinOldSceneFrozen(3, 8000, 6000)
                 && !StartLogic.builtinOldSceneFrozen(4, 7999, 6000)
                 && !StartLogic.builtinOldSceneFrozen(4, 8000, 5999));
+        check("stale frame cover zap retry switch carry",
+                StartLogic.staleFrameCover(true, false, false, false)
+                && !StartLogic.staleFrameCover(true, true, false, false)
+                && !StartLogic.staleFrameCover(true, false, true, false)
+                && !StartLogic.staleFrameCover(true, false, false, true)
+                && !StartLogic.staleFrameCover(false, false, false, false)
+                && StartLogic.surfaceSampleProvesPicture(true, false)
+                && StartLogic.surfaceSampleProvesPicture(false, true)
+                && !StartLogic.surfaceSampleProvesPicture(false, false));
         check("frozen route: form only when really available",
                 !StartLogic.frozenMaterialFirst(true, false, true)
                 && StartLogic.frozenMaterialFirst(true, true, true)
@@ -1726,15 +1735,28 @@ public final class LogicTest {
         check("uniform green frame is decoder failure, pitch is not",
                 StartLogic.isUniformGreenFrame(greenSamples(0, 255, 0))
                 && StartLogic.isUniformGreenFrame(greenSamples(4, 160, 8))
-                && !StartLogic.isUniformGreenFrame(greenSamples(40, 140, 40))
+                // Dark green screen missed by old floor.
+                && StartLogic.isUniformGreenFrame(greenSamples(10, 110, 10))
+                && !StartLogic.isUniformGreenFrame(greenSamples(70, 140, 60))
                 && !StartLogic.isUniformGreenFrame(greenSamples(0, 255, 0, true))
                 && !StartLogic.isUniformGreenFrame(new int[4])
                 && !StartLogic.isUniformGreenFrame(null)
                 && StartLogic.isGreenCurtainFrame(
                         curtainSamples(0, 255, 0), 32, 18)
                 && !StartLogic.isGreenCurtainFrame(
-                        curtainSamples(40, 140, 40), 32, 18)
-                && !StartLogic.isGreenCurtainFrame(null, 32, 18));
+                        curtainSamples(70, 140, 60), 32, 18)
+                && !StartLogic.isGreenCurtainFrame(null, 32, 18)
+                // Green HW -> plain SW same audio; explicit
+                // pick flips audio, never overridden.
+                && StartLogic.greenMatrixStep(false, false,
+                        false, "Auto", true)
+                        == StartLogic.DECODE_STEP_PLAIN_SW
+                && StartLogic.greenMatrixStep(true, false,
+                        false, "Auto", true)
+                        == StartLogic.DECODE_STEP_PLAIN_HW
+                && StartLogic.greenMatrixStep(false, false,
+                        false, "Hardware", true)
+                        == StartLogic.DECODE_STEP_FLIP_AUDIO);
         check("no-picture never cuts before full five",
                 !StartLogic.shouldExhaustNoPicture(999999, false, 0,
                         true, false)
@@ -2548,7 +2570,7 @@ public final class LogicTest {
                         == StartLogic.DROP_STEP_SAFE_HW
                 && StartLogic.dropRecoveryStep(true, true,
                         false, "Auto", false, true)
-                        == StartLogic.DROP_STEP_FORM
+                        == StartLogic.DROP_STEP_SAFE_SW
                 && StartLogic.dropRecoveryStep(true, false,
                         false, "Hardware", false, true)
                         == StartLogic.DROP_STEP_SAFE_HW
@@ -2560,10 +2582,10 @@ public final class LogicTest {
                         == StartLogic.DROP_STEP_NONE
                 && StartLogic.dropRecoveryStep(true, true,
                         false, "Auto", false, true, true)
-                        == StartLogic.DROP_STEP_NONE
+                        == StartLogic.DROP_STEP_SAFE_SW
                 && StartLogic.materialRecoveryStep(true,
                         true, false, "Auto", true)
-                        == StartLogic.DROP_STEP_NONE
+                        == StartLogic.DROP_STEP_SAFE_SW
                 && StartLogic.formPinned(1, 1)
                 && !StartLogic.formPinned(1, 0)
                 && !StartLogic.formPinned(-1, 0)
@@ -2598,7 +2620,7 @@ public final class LogicTest {
                         == StartLogic.DROP_STEP_SAFE_SW
                 && StartLogic.materialRecoveryStep(true,
                         true, false, "Auto")
-                        == StartLogic.DROP_STEP_FORM
+                        == StartLogic.DROP_STEP_SAFE_SW
                 && StartLogic.materialRecoveryStep(true,
                         false, false, "Auto")
                         == StartLogic.DROP_STEP_SW
@@ -3784,6 +3806,75 @@ public final class LogicTest {
                         "ERROR_CODE_DECODING_FAILED",
                         "Decoder failed: c2.android"
                                 + ".mp3.decoder"));
+        check("decoding failed matrix no UA repeat, HW drop plain SW",
+                // 02:41: plain HW platform MP3 decoding
+                // failed -> flip -> SW -> flip-back -> none.
+                StartLogic.decodingFailedLabel(
+                        "decoding failed")
+                && StartLogic.decodingFailedLabel(
+                        "ERROR_CODE_DECODING_FAILED (4003)")
+                && !StartLogic.decodingFailedLabel(
+                        "network timed out")
+                && StartLogic.decodingMatrixStep(false,
+                        false, false, false, "Auto", true)
+                        == StartLogic.DECODE_STEP_PLAIN_SAME
+                && StartLogic.decodingMatrixStep(true,
+                        false, false, false, "Auto", true)
+                        == StartLogic.DECODE_STEP_FLIP_AUDIO
+                && StartLogic.decodingMatrixStep(true,
+                        false, true, false, "Auto", true)
+                        == StartLogic.DECODE_STEP_PLAIN_SW
+                && StartLogic.decodingMatrixStep(true,
+                        true, true, false, "Auto", true)
+                        == StartLogic.DECODE_STEP_FLIP_BACK
+                && StartLogic.decodingMatrixStep(true,
+                        true, true, true, "Auto", true)
+                        == StartLogic.DECODE_STEP_NONE
+                // SW start: plain HW same, then flip/SW/back.
+                && StartLogic.decodingMatrixStep(true,
+                        true, false, false, "Auto", true)
+                        == StartLogic.DECODE_STEP_PLAIN_HW
+                // Explicit picks never overridden.
+                && StartLogic.decodingMatrixStep(true,
+                        false, true, false, "Hardware", true)
+                        == StartLogic.DECODE_STEP_FLIP_BACK
+                && StartLogic.decodingMatrixStep(true,
+                        true, false, false, "Software", true)
+                        == StartLogic.DECODE_STEP_FLIP_AUDIO
+                // No flip available: video change, no loop.
+                && StartLogic.decodingMatrixStep(true,
+                        false, false, false, "Auto", false)
+                        == StartLogic.DECODE_STEP_PLAIN_SW
+                && StartLogic.decodingMatrixStep(true,
+                        true, true, false, "Auto", false)
+                        == StartLogic.DECODE_STEP_NONE
+                // AAC photo: plain HW FFmpeg dropped 194 ->
+                // plain SW same audio, not flip repeat HW.
+                && StartLogic.hwDropPreemptsAudioFlip(true,
+                        true, false, true, "Auto")
+                && !StartLogic.hwDropPreemptsAudioFlip(true,
+                        true, false, false, "Auto")
+                && !StartLogic.hwDropPreemptsAudioFlip(true,
+                        true, false, true, "Hardware")
+                && StartLogic.dropRecoveryStep(true, true,
+                        false, "Auto", false, true, true,
+                        false)
+                        == StartLogic.DROP_STEP_SAFE_SW
+                // HLS photo: SW + FFmpeg MP3 labelled
+                // platform only; actual decoder wins.
+                && " (FFmpeg first)".equals(StartLogic
+                        .audioModeLabelForBuiltMode(
+                                StartLogic.EXT_OFF,
+                                "ffmpegLavc60.3.100-mp3"))
+                && " (platform only)".equals(StartLogic
+                        .audioModeLabelForBuiltMode(
+                                StartLogic.EXT_OFF,
+                                "c2.android.mp3.decoder"))
+                // SW+FFmpeg renderer hang: flip-back to
+                // platform inside safe SW, never HW repeat.
+                && StartLogic.audioFlipBackStep(true, true,
+                        true, true, false, "audio/mpeg-L2",
+                        "ffmpegLavc60.3.100-mp3", true));
         check("dropped full: safe same audio first, flip inside safe",
                 StartLogic.safeSameAudioFirst(false, false)
                 && !StartLogic.safeSameAudioFirst(true, false)

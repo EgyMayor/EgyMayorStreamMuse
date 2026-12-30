@@ -108,6 +108,7 @@ public class PlayerActivity extends Activity {
     private ExoPlayer player;
     private MediaPlayer mp;
     private SurfaceView surface;
+    private View staleCover; // black until this attempt renders
     // Deferred controls (faster start): minimal surface+msg
     // first, playback starts, full controls build on the next
     // looper turn. State set before controls exist is replayed
@@ -969,6 +970,8 @@ public class PlayerActivity extends Activity {
                 || player.getPlaybackState()
                         == Player.STATE_READY;
         renderedFrame = carriedRendered;
+        if (carriedRendered) hideStaleCover();
+        else showStaleCover();
         // Frame already rendered in preview: seamless AFR
         // may engage now (never at attempt start).
         applyAfrStrategy();
@@ -1130,6 +1133,8 @@ public class PlayerActivity extends Activity {
         readyOnce = mpPrepared || carriedReadyOnce;
         if (readyOnce) readyAt = System.currentTimeMillis();
         renderedFrame = carriedRendered;
+        if (carriedRendered) hideStaleCover();
+        else showStaleCover();
         renderedAtMs = carriedRendered
                 ? System.currentTimeMillis() : 0;
         if (playing) {
@@ -1180,6 +1185,21 @@ public class PlayerActivity extends Activity {
      *  dimView, msg); control helpers are null-guarded and
      *  title/switch-line/show-hide state is replayed when
      *  buildControls lands a looper turn later. */
+    private void showStaleCover() {
+        if (staleCover != null && StartLogic.staleFrameCover(
+                true, renderedFrame, quran || genuineAudioOnly,
+                false))
+            staleCover.setVisibility(View.VISIBLE);
+        else if (staleCover != null
+                && (quran || genuineAudioOnly))
+            staleCover.setVisibility(View.GONE);
+    }
+
+    private void hideStaleCover() {
+        if (staleCover != null)
+            staleCover.setVisibility(View.GONE);
+    }
+
     private void buildMinimalUi() {
         FrameLayout root = new FrameLayout(this);
         rootView = root;
@@ -1226,6 +1246,19 @@ public class PlayerActivity extends Activity {
         });
         root.addView(surface, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER));
+        // Stale-frame cover above the surface, below dim/
+        // msg/controls: SurfaceView retains the previous
+        // channel's last frame across zap/retry/switch
+        // until the new attempt renders. Shown at every
+        // attempt start, hidden on this attempt's first
+        // frame; healthy carry hides it before first draw.
+        staleCover = new View(this);
+        staleCover.setBackgroundColor(0xFF000000);
+        staleCover.setClickable(false);
+        staleCover.setFocusable(false);
+        root.addView(staleCover, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
 
         // Dim overlay for brightness (TV boxes often cannot change
         // the real backlight): black, alpha up to 85% at 0%.
@@ -2225,6 +2258,13 @@ public class PlayerActivity extends Activity {
         }
         readyOnce = false;
         renderedFrame = false;
+        showStaleCover(); // zap/retry/switch: no old frame
+        // Old-scene hash evidence is per attempt: samples
+        // of the retained frame must not count toward
+        // this attempt (fired-hash suppression per open
+        // stands, static logo restarts at most once).
+        mpHash = 0; mpHashSamples = 0;
+        mpHashSinceMs = mpHashPosMs = 0;
         renderedAtMs = 0;
         lastFrameAtMs = 0; lastFrameStampSeen = 0;
         framePosAnchorMs = -1;
@@ -2822,6 +2862,7 @@ public class PlayerActivity extends Activity {
     private void onFirstFrame() {
         boolean firstPicture = !renderedFrame;
         renderedFrame = true;
+        hideStaleCover(); // this attempt's frame is up
         if (Learn.ENGINE_MEDIA3.equals(engine))
             applyAfrStrategy(); // after first frame only
         // Rendered start proof + pin this form. Green
@@ -2880,7 +2921,7 @@ public class PlayerActivity extends Activity {
     private void scheduleGreenCheck(long delayMs) {
         // Samples spent with no verdict: unknown is not a
         // proven picture, never learn form/UA from it.
-        if (greenChecks >= 2) return;
+        if (greenChecks >= 3) return;
         greenChecks++;
         final int gen = attemptGen, at = idx;
         ui.postDelayed(() -> {
@@ -2905,6 +2946,7 @@ public class PlayerActivity extends Activity {
                         firstFrameUnproven = false;
                     }
                     renderedAtMs = 0;
+                    showStaleCover(); // green frame is no picture
                     builtinHealthy = false;
                     if (Learn.ENGINE_MEDIA3.equals(engine)
                             && StartLogic.hardwareDecoderName(
@@ -2913,20 +2955,20 @@ public class PlayerActivity extends Activity {
                     msg.setText(retryStatusText());
                     ladder("no picture (green curtains)",
                             KIND_NOPICTURE);
-                } else if (verdict < 0 && greenChecks < 2
+                } else if (verdict < 0 && greenChecks < 3
                         && !gaveUp && !userPaused) {
-                    // Overlay copy refused once: one resample
-                    // at 1200ms; still unknown = no learn.
                     scheduleGreenCheck(1200);
-                } else if (verdict == 0 && greenChecks == 1
+                } else if (verdict == 0 && greenChecks < 3
                         && !gaveUp && !userPaused) {
-                    // Green curtains can develop after the
-                    // first real frame (HLS hang): one more
-                    // sample at 2s before learning the form.
+                    // Green can develop seconds after the
+                    // first real frame (HW plain renderer
+                    // hang photo): samples at 0.4s, +2s,
+                    // +3s before learning the form.
                     firstFrameUnproven = false;
-                    scheduleGreenCheck(2000);
+                    scheduleGreenCheck(greenChecks == 1
+                            ? 2000 : 3000);
                 } else if (verdict == 0
-                        || (verdict < 0 && greenChecks >= 2)) {
+                        || (verdict < 0 && greenChecks >= 3)) {
                     // Proven not-green, or copy refused twice
                     // (overlay/Android 5-7): learn as before.
                     // Unknown twice after adopt: carried
@@ -4725,6 +4767,8 @@ public class PlayerActivity extends Activity {
      *  reconnectPending blocks duplicate error/watchdog claims
      *  for the same failure while waiting. */
     private void scheduleRetryStart(boolean releaseConnection) {
+        renderedFrame = false;
+        showStaleCover(); // backoff never shows old frame
         scheduleRetryStart(releaseConnection, true);
     }
 
@@ -4937,6 +4981,95 @@ public class PlayerActivity extends Activity {
         boolean materialLabel = !droppedLabel
                 && StartLogic.videoMaterialLabel(cleanWhy)
                 && StartLogic.rendererHangLabel(cleanWhy);
+        // Decoding failure: monotonic material matrix from
+        // ACTUAL decoder state, before suspect-keyed
+        // branches. Suspect cleared by an earlier rescue
+        // step / SW requested but HW running / flip already
+        // spent all fell through to form/UA rotation on
+        // identical HW + platform MP3 (photo 02:41,
+        // attempts 3-5 UA VLC/Dalvik/Smarters, same
+        // material). Matrix exhausted: reconnect same
+        // material under the retry policy, never UA.
+        if (!quran && Learn.ENGINE_MEDIA3.equals(engine)
+                && (StartLogic.decodingFailedLabel(cleanWhy)
+                    || StartLogic.greenPictureLabel(
+                            cleanWhy))) {
+            boolean flipAvailable = StartLogic.hangAudioFlip(
+                    effAudioMime, false, audioDecoder);
+            int decodeStep = StartLogic.greenPictureLabel(
+                    cleanWhy)
+                    ? StartLogic.greenMatrixStep(
+                            actualVideoSw, mpegFlipDone,
+                            audioFlipBackDone,
+                            store.setting("video_decoder",
+                                    "Auto"),
+                            flipAvailable)
+                    : StartLogic.decodingMatrixStep(
+                            safePlayer, actualVideoSw,
+                            mpegFlipDone, audioFlipBackDone,
+                            store.setting("video_decoder",
+                                    "Auto"),
+                            flipAvailable);
+            if (decodeStep == StartLogic.DECODE_STEP_NONE) {
+                reconnect(cleanWhy);
+                return;
+            }
+            if (!claimRetry(cleanWhy)) return;
+            if (decodeStep
+                    == StartLogic.DECODE_STEP_FLIP_AUDIO) {
+                mpegFlipDone = true;
+                swAudio = StartLogic.audioFlipToSwAudio(
+                        audioDecoder, effAudioMime, swAudio);
+            } else if (decodeStep
+                    == StartLogic.DECODE_STEP_FLIP_BACK) {
+                audioFlipBackDone = true;
+                swAudio = StartLogic.audioFlipToSwAudio(
+                        audioDecoder, effAudioMime, swAudio);
+            } else {
+                // Plain same / video change: same actual
+                // audio clock, one variable at a time.
+                swAudio = StartLogic.actualSwAudio(
+                        audioDecoder, swAudio);
+                if (!flipAvailable
+                        && decodeStep != StartLogic
+                                .DECODE_STEP_PLAIN_SAME)
+                    mpegFlipDone = true; // no ping-pong
+            }
+            if (decodeStep == StartLogic.DECODE_STEP_PLAIN_SW)
+                videoSwFallback = true;
+            else if (decodeStep
+                    == StartLogic.DECODE_STEP_PLAIN_HW) {
+                videoSwFallback = false;
+                Learn.forgetVideoSw(store, keys.get(idx));
+            } else if (decodeStep
+                    == StartLogic.DECODE_STEP_PLAIN_SAME
+                    && StartLogic.videoSwFlipAllowed(
+                            store.setting("video_decoder",
+                                    "Auto")))
+                // Auto SW actual -> plain HW; HW actual
+                // stays HW. Explicit pick untouched.
+                videoSwFallback = false;
+            safePlayerDone = true;
+            safePlayer = true;
+            silentFlipDone = true;
+            runtimeFlipDone = true;
+            bundledAudioFlip = false;
+            tunnelingOff = true;
+            passthroughOff = true;
+            swDropSuspect = false;
+            videoDecoderSuspect = false;
+            audioDecoderSuspect = false;
+            audioTrackSuspect = false;
+            runtimeSpeedReset = speed != 1f;
+            cushionMs = StartLogic.dropSafeCushionMs(
+                    cushionMs,
+                    Learn.manualBufferMs(store) > 0);
+            if (!live && pendingSeekMs == 0)
+                pendingSeekMs = curPosMs();
+            msg.setText(retryStatusText());
+            scheduleRetryStart(true, false);
+            return;
+        }
         // Fourth safe combo before any repeat: safe SW
         // failing after the audio flip flips the clock
         // back inside safe SW (HW+flipped already failed).
@@ -4992,6 +5125,10 @@ public class PlayerActivity extends Activity {
                 && !StartLogic.swDropPreemptsAudioFlip(
                         droppedLabel, swDropSuspect,
                         actualVideoSw,
+                        store.setting("video_decoder", "Auto"))
+                && !StartLogic.hwDropPreemptsAudioFlip(
+                        droppedLabel, videoDecoderSuspect,
+                        actualVideoSw, safePlayer,
                         store.setting("video_decoder", "Auto"))
                 && StartLogic.hangAudioFlip(effAudioMime,
                         mpegFlipDone, audioDecoder)) {
@@ -5855,6 +5992,8 @@ public class PlayerActivity extends Activity {
         reconnectPending = false;
         reconnectDeadlineMs = 0;
         gaveUp = true;
+        renderedFrame = false;
+        showStaleCover(); // dead screen never shows old frame
         hideAudioLine();
         if (player != null) {
             player.stop();
@@ -9516,10 +9655,18 @@ public class PlayerActivity extends Activity {
         sb.append("A decoder: ")
                 .append(StartLogic.decoderLabel(audioDecoder))
                 .append(Learn.ENGINE_MEDIA3.equals(engine)
-                        ? StartLogic.audioModeLabel(
-                                        safePlayer, swAudio,
-                                        audioMime,
-                                        formLive() && !quran)
+                        ? StartLogic
+                                .audioModeLabelForBuiltMode(
+                                        builtExtMode >= 0
+                                                ? builtExtMode
+                                                : StartLogic
+                                                        .extensionRendererMode(
+                                                                safePlayer,
+                                                                swAudio,
+                                                                audioMime,
+                                                                formLive()
+                                                                        && !quran),
+                                        audioDecoder)
                         : "")
                 .append(" \u00b7 Passthrough ")
                 .append(passthroughSetting() ? "On" : "Off")

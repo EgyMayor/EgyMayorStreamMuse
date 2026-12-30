@@ -3555,6 +3555,23 @@ final class StartLogic {
                 && videoSwFlipAllowed(videoDecoderSetting);
     }
 
+    /** HW dropping in Auto, plain player already: plain
+     *  SW with the SAME audio clock is next, not an audio
+     *  flip repeating plain HW (photo: plain HW + FFmpeg
+     *  AAC dropped 194, flipped plain HW dropped 50;
+     *  learned cushion 12s banked ahead, not the cause).
+     *  Full player HW dropping still goes plain HW same
+     *  audio first (one variable). Explicit picks never
+     *  preempt. Flip stays unspent for the SW attempt. */
+    static boolean hwDropPreemptsAudioFlip(
+            boolean droppedLabel, boolean hwDropSuspect,
+            boolean actualVideoSw, boolean safePlayer,
+            String videoDecoderSetting) {
+        return droppedLabel && hwDropSuspect
+                && !actualVideoSw && safePlayer
+                && videoSwFlipAllowed(videoDecoderSetting);
+    }
+
     /** Decoder cannot keep up: a burst of dropped frames
      *  with buffer banked is decode/pacing failure, not
      *  network (photos 2026-12-30: software AVC dropped
@@ -3681,7 +3698,13 @@ final class StartLogic {
             if (videoSw && swDropSuspect && !explicit
                     && !(audioFlipDone && audioFlipBackDone))
                 return DROP_STEP_SAFE_HW;
-            if (!videoSw && audioFlipDone && !explicit)
+            // HW dropping in plain player: SW same audio
+            // next, flip or no flip (photo: plain HW +
+            // FFmpeg AAC dropped 194, audio flip repeated
+            // plain HW and dropped 50 again; cushion 12s
+            // banked, decoder not buffer). Flip stays
+            // unspent for the SW attempt.
+            if (!videoSw && hwDropSuspect && !explicit)
                 return DROP_STEP_SAFE_SW;
             return formPinned
                     ? DROP_STEP_NONE : DROP_STEP_FORM;
@@ -3890,6 +3913,61 @@ final class StartLogic {
     static boolean droppedLabel(String why) {
         return why != null && why.contains(
                 "decoder cannot keep up");
+    }
+
+    /** Decoding/init failure is material, never form/UA
+     *  (photo 2026-12-31 02:41: plain HW + platform MP3
+     *  decoding-failed, then UA Dalvik/Smarters on the
+     *  same HW + platform MP3, cushion 12s). Fullscreen
+     *  describe() says "decoding failed"; preview keeps
+     *  the Media3 error-code name. Both are this label. */
+    static boolean decodingFailedLabel(String why) {
+        return why != null
+                && (why.contains("decoding failed")
+                    || why.contains("decoder could not start")
+                    || why.contains(
+                            "ERROR_CODE_DECODING_FAILED")
+                    || why.contains(
+                            "ERROR_CODE_DECODER_INIT_FAILED"));
+    }
+
+    static final int DECODE_STEP_NONE = 0;
+    static final int DECODE_STEP_PLAIN_SAME = 1;
+    static final int DECODE_STEP_FLIP_AUDIO = 2;
+    static final int DECODE_STEP_PLAIN_SW = 3;
+    static final int DECODE_STEP_PLAIN_HW = 4;
+    static final int DECODE_STEP_FLIP_BACK = 5;
+
+    /** Monotonic plain x video x audio matrix for a
+     *  decoding failure, from ACTUAL decoder state, not
+     *  suspect flags (a suspect cleared by an earlier
+     *  audio-rescue step, or SW requested but HW actually
+     *  running, fell through to UA rotation on identical
+     *  material). HW start: plain HW same clock -> plain
+     *  HW flipped clock -> plain SW flipped -> plain SW
+     *  flip-back -> none (reconnect same, never UA).
+     *  SW start: plain HW same -> flip -> SW -> flip-back.
+     *  Explicit Hardware/Software never overridden: plain
+     *  same pick -> flip -> flip-back. No flip available
+     *  (unknown/non-flip mime): video change spends the
+     *  flip slot (caller sets flipDone) so HW/SW cannot
+     *  ping-pong, and flip-back does not exist. */
+    static int decodingMatrixStep(boolean safePlayer,
+            boolean actualVideoSw, boolean flipDone,
+            boolean flipBackDone, String videoDecoderSetting,
+            boolean flipAvailable) {
+        if (!safePlayer) return DECODE_STEP_PLAIN_SAME;
+        boolean explicit = !videoSwFlipAllowed(
+                videoDecoderSetting);
+        if (actualVideoSw && !explicit && !flipDone)
+            return DECODE_STEP_PLAIN_HW;
+        if (!flipDone && flipAvailable)
+            return DECODE_STEP_FLIP_AUDIO;
+        if (!actualVideoSw && !explicit)
+            return DECODE_STEP_PLAIN_SW;
+        if (flipAvailable && !flipBackDone)
+            return DECODE_STEP_FLIP_BACK;
+        return DECODE_STEP_NONE;
     }
 
     /** Preview MPEG flip labels: renderer hang AND the
@@ -4129,6 +4207,22 @@ final class StartLogic {
             boolean swAudio, String mime, boolean liveFamily) {
         int mode = extensionRendererMode(safePlayer,
                 swAudio, mime, liveFamily);
+        return audioModeLabelForBuiltMode(mode, null);
+    }
+
+    /** Info label from the extension mode actually BUILT
+     *  into the player, with the actual decoder winning
+     *  over a stale mode: recomputing from current
+     *  safe/swAudio/mime after the mime landed labelled
+     *  a running FFmpeg MP3 decoder "(platform only)"
+     *  (photo HLS SW + FFmpeg, renderer hang). Actual
+     *  FFmpeg can never be platform only. */
+    static String audioModeLabelForBuiltMode(int mode,
+            String audioDecoder) {
+        if (audioDecoder != null && audioDecoder
+                .toLowerCase(java.util.Locale.US)
+                .contains("ffmpeg"))
+            return " (FFmpeg first)";
         return mode == EXT_PREFER ? " (FFmpeg first)"
                 : mode == EXT_OFF ? " (platform only)"
                 : " (hardware first)";
@@ -5395,6 +5489,33 @@ final class StartLogic {
                 && posAdvanceMs >= 6000;
     }
 
+    /** Stale-frame cover: a SurfaceView keeps the last
+     *  frame of the previous channel/attempt until the
+     *  new attempt renders, so a dead new channel showed
+     *  the old channel's picture (Ahmed 2026-12-31).
+     *  Cover every attempt start (zap/retry/switch) until
+     *  THIS attempt renders; a healthy same-item carry
+     *  never covers (no flash), genuine audio has no
+     *  picture to stale. */
+    static boolean staleFrameCover(boolean attemptStarted,
+            boolean renderedThisAttempt,
+            boolean genuineAudioOnly,
+            boolean healthyCarry) {
+        return attemptStarted && !renderedThisAttempt
+                && !genuineAudioOnly && !healthyCarry;
+    }
+
+    /** A surface sample (green/hash) proves picture only
+     *  when a frame of THIS attempt rendered, or a
+     *  healthy same-item carry is re-proving on the new
+     *  surface. Sampling before either reads the previous
+     *  channel's retained frame and must prove nothing. */
+    static boolean surfaceSampleProvesPicture(
+            boolean renderedThisAttempt,
+            boolean healthyCarry) {
+        return renderedThisAttempt || healthyCarry;
+    }
+
     static boolean frozenPictureLabel(String why) {
         return why != null && why.contains("frozen picture");
     }
@@ -5942,8 +6063,36 @@ final class StartLogic {
         int r = (px >> 16) & 0xFF;
         int g = (px >> 8) & 0xFF;
         int b = px & 0xFF;
-        return g >= 140 && r <= 32 && b <= 32
-                && g - r >= 110 && g - b >= 110;
+        // Darker green screens (photo HW plain FFmpeg
+        // renderer hang, green missed) sit below the old
+        // g>=140/r,b<=32 floor. Pitch green carries
+        // red/blue well above 48 and a smaller gap.
+        return g >= 100 && r <= 48 && b <= 48
+                && g - r >= 70 && g - b >= 70;
+    }
+
+    static boolean greenPictureLabel(String why) {
+        return why != null && why.contains("green");
+    }
+
+    /** Green picture is a video-decoder fault: other
+     *  video decoder, plain player, SAME audio clock
+     *  first (never audio flip repeating the green HW,
+     *  never form/UA). Explicit pick: flip audio inside
+     *  plain, then flip-back, then none. */
+    static int greenMatrixStep(boolean actualVideoSw,
+            boolean flipDone, boolean flipBackDone,
+            String videoDecoderSetting,
+            boolean flipAvailable) {
+        if (videoSwFlipAllowed(videoDecoderSetting))
+            return actualVideoSw
+                    ? DECODE_STEP_PLAIN_HW
+                    : DECODE_STEP_PLAIN_SW;
+        if (!flipDone && flipAvailable)
+            return DECODE_STEP_FLIP_AUDIO;
+        if (flipAvailable && !flipBackDone)
+            return DECODE_STEP_FLIP_BACK;
+        return DECODE_STEP_NONE;
     }
 
     static boolean isUniformGreenFrame(int[] argb) {
