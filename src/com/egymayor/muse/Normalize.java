@@ -38,26 +38,69 @@ final class Normalize {
     private static int session = -1;
     private static Object effect; // DynamicsProcessing (API 28+)
 
+    // Pure session-machine decision (host-tested in
+    // tests/AuditTest.java; apply() below is its only
+    // effectful shell). Passthrough/tunneling deliberately
+    // do not enter the decision: encoded passthrough may
+    // bypass the effect on some boxes, it must never block
+    // creating it for the sessions that do pass through
+    // the mixer, and a creation failure is swallowed.
+    static final int DECIDE_RELEASE = 0;  // setting off / no support
+    static final int DECIDE_IGNORE = 1;   // on, but no session yet
+    static final int DECIDE_REENABLE = 2; // same session, keep effect
+    static final int DECIDE_CREATE = 3;   // new session, replace
+
+    static int decide(boolean on, int sessionId, int sdkInt,
+            boolean hasEffect, int effectSession) {
+        if (!on) return DECIDE_RELEASE;
+        // On with an unknown session (Media3 reports 0
+        // before a session exists, a stale callback can
+        // carry -1) is NOT off: the old code released the
+        // live effect on the real session here, so one
+        // bogus callback silently killed normalize until
+        // the next READY re-applied it. Keep state, apply
+        // nothing; the next real session decides again.
+        if (sessionId <= 0) return DECIDE_IGNORE;
+        // Android 9+ only. Release too (defensive: no
+        // effect can exist below 28 in one process, but
+        // the machine must never report a live effect
+        // where DynamicsProcessing cannot load).
+        if (!StartLogic.normalizeSupported(sdkInt))
+            return DECIDE_RELEASE;
+        if (hasEffect && effectSession == sessionId)
+            return DECIDE_REENABLE;
+        return DECIDE_CREATE;
+    }
+
     /** Apply (or remove) normalize on this audio session.
-     *  Returns true when the effect is live on the session. */
+     *  Returns true when the effect is live on the session.
+     *  Default is the callers' settingBool("normalize",
+     *  false) everywhere (pinned by tests/manifest_test.py);
+     *  this class only ever sees the resolved boolean. */
     static synchronized boolean apply(int sessionId, boolean on) {
-        if (!on || sessionId <= 0) {
+        int decision = decide(on, sessionId,
+                android.os.Build.VERSION.SDK_INT,
+                effect != null, session);
+        if (decision == DECIDE_RELEASE) {
             releaseLocked();
             return false;
         }
-        if (!StartLogic.normalizeSupported(
-                android.os.Build.VERSION.SDK_INT))
-            return false;
-        if (effect != null && session == sessionId) {
+        if (decision == DECIDE_IGNORE) return false;
+        if (decision == DECIDE_REENABLE) {
             try {
                 Api28.setEnabled(effect, true);
-                return Api28.enabled(effect);
+                if (Api28.enabled(effect)) return true;
+                // Vendor/system disabled it under us and
+                // re-enabling did not stick: drop it and
+                // recreate once below instead of keeping a
+                // dead effect that activeOn() called live.
             } catch (Throwable t) {
-                releaseLocked();
-                return false;
+                // Fall through to one recreate attempt.
             }
+            releaseLocked();
+        } else {
+            releaseLocked(); // DECIDE_CREATE: old session first
         }
-        releaseLocked();
         try {
             Object dp = Api28.create(sessionId);
             if (dp == null) return false;
@@ -73,8 +116,15 @@ final class Normalize {
     }
 
     static synchronized boolean activeOn(int sessionId) {
-        return effect != null && session == sessionId
-                && sessionId > 0;
+        if (effect == null || session != sessionId
+                || sessionId <= 0) return false;
+        // effect != null implies it was created on API 28+,
+        // so touching Api28 here cannot load it below 9.
+        // Enabled state is part of "active": a vendor-
+        // disabled effect must read "On (not applied)" in
+        // Info, not "On".
+        try { return Api28.enabled(effect); }
+        catch (Throwable t) { return false; }
     }
 
     private static void releaseLocked() {

@@ -23,6 +23,7 @@ import java.util.Random;
      src/com/egymayor/muse/CacheLogic.java \
      src/com/egymayor/muse/NameLogic.java \
      src/com/egymayor/muse/Qr.java \
+     src/com/egymayor/muse/Models.java \
  *     tests/LogicTest.java
  *   java -cp /tmp/muse-test com.egymayor.muse.LogicTest
  * Exits non-zero if any check fails.
@@ -2352,10 +2353,16 @@ public final class LogicTest {
         check("UA rotation skips own unknown name (403 photo), "
                 + "dropped burst = decoder cannot keep up, "
                 + "healthy/SW-learn gated on drops",
-                StartLogic.nextUaIndex(3) == 1
-                && StartLogic.nextUaIndex(0) == 1
-                && StartLogic.nextUaIndex(1) == 2
-                && StartLogic.nextUaIndex(2) == 3
+                StartLogic.nextUaIndex(0) == 4
+                && StartLogic.nextUaIndex(4) == 1
+                && StartLogic.nextUaIndex(1) == 3
+                && StartLogic.nextUaIndex(3) == 2
+                && StartLogic.nextUaIndex(2) == 5
+                && StartLogic.nextUaIndex(5) == 4
+                && StartLogic.defaultUaIndex("Smarters") == 4
+                && StartLogic.defaultUaIndex("Dalvik") == 5
+                && StartLogic.UAS[4].contains("Smarters")
+                && StartLogic.UAS[5].contains("Dalvik")
                 && StartLogic.decoderCannotKeepUp(511, 4000, 511, 6000)
                 && StartLogic.decoderCannotKeepUp(53, 2000, 53, 4000)
                 && StartLogic.decoderCannotKeepUp(10, 1000, 150, 30000)
@@ -2525,7 +2532,11 @@ public final class LogicTest {
                 && StartLogic.audioNeedsMedia3Line("audio/eac3")
                         .equals("EAC3 audio needs Media3 player")
                 && StartLogic.audioNeedsMedia3Line("")
-                        .equals("Audio needs Media3 player"));
+                        .equals("Audio needs Media3 player")
+                && StartLogic.audioNeedsMedia3("audio/mpeg-L2", false)
+                && !StartLogic.audioNeedsMedia3("audio/mpeg-L2", true)
+                && StartLogic.audioNeedsMedia3Line("audio/mpeg-L2")
+                        .equals("MP2 audio needs Media3 player"));
         check("platform decoder present or AAC: no Media3 line",
                 !StartLogic.audioNeedsMedia3("audio/ac3", true)
                 && !StartLogic.audioNeedsMedia3("audio/mp4a-latm", false)
@@ -4027,6 +4038,196 @@ public final class LogicTest {
                         .equals("Media3 \u00b7 HLS \u00b7 buffer 8s")
                 && ScrollLogic.previewChip("", "", 0)
                         .equals("Preview \u00b7 buffer 0s"));
+
+        System.out.println("Models + ScrollLogic gaps (all-app unit test)");
+        Item it = new Item();
+        it.acctId = "a1"; it.kind = 1; it.id = "42";
+        String k1 = it.key();
+        it.id = "43";
+        String k2 = it.key();
+        it.acctId = ""; it.kind = 0; it.id = "7";
+        check("item key cache invalidates on identity change",
+                k1.equals("a1:1:42") && k2.equals("a1:1:43")
+                && it.key().equals("0:7")
+                && it.key() == it.key());
+        Account ac = new Account();
+        ac.server = " host.example:8080/// ";
+        boolean baseOk = ac.base().equals("http://host.example:8080");
+        ac.server = "https://host.example/";
+        baseOk &= ac.base().equals("https://host.example");
+        ac.server = "http://host.example";
+        baseOk &= ac.base().equals("http://host.example");
+        check("account base scheme + trailing slashes", baseOk);
+        ac.m3u = null;
+        boolean m3uOk = !ac.isM3u();
+        ac.m3u = "";
+        m3uOk &= !ac.isM3u();
+        ac.m3u = "http://host.example/list.m3u";
+        m3uOk &= ac.isM3u();
+        check("account isM3u null/empty/set", m3uOk);
+        check("episode stem SxxExx / NxNN / Episode / Part / Arabic",
+                ScrollLogic.episodeStem("Show Name S01E02 Title")
+                        .equals("show name")
+                && ScrollLogic.episodeStem("Show.Name.1x02")
+                        .equals("show name")
+                && ScrollLogic.episodeStem("Show Name Episode 5")
+                        .equals("show name")
+                && ScrollLogic.episodeStem("Show-Name_Part 2")
+                        .equals("show name")
+                && ScrollLogic.episodeStem("\u0645\u0633\u0644\u0633\u0644 S01E03")
+                        .equals("\u0645\u0633\u0644\u0633\u0644")
+                && ScrollLogic.episodeStem(null).isEmpty()
+                && ScrollLogic.episodeStem("  ").isEmpty());
+        check("preview remaining width arithmetic",
+                ScrollLogic.previewRemainingDp(1280) == 942
+                && ScrollLogic.previewRemainingDp(338) == 0
+                && ScrollLogic.previewRemainingDp(0) == -338);
+        check("type scale constants ordered, quran lines fit row",
+                ScrollLogic.catCountSp() < ScrollLogic.catNameSp()
+                && ScrollLogic.catNameSp() < ScrollLogic.statusSp()
+                && ScrollLogic.statusSp() < ScrollLogic.countSp()
+                && ScrollLogic.quranTitleDp() > ScrollLogic.quranSubDp()
+                && ScrollLogic.quranTitleDp()
+                        + ScrollLogic.quranSubDp()
+                        <= ScrollLogic.quranRowDp(false));
+
+        // Audit 2026-12-30: redirect/credential gate. Catalogue
+        // URLs carry credentials: cross-host hop refused, same
+        // host http->https allowed, downgrade never, stream
+        // (non-credential) cross-host token redirect allowed.
+        check("redirect gate credential vs stream",
+                !UpdateLogic.redirectAllowed(
+                        "http://panel.example/player_api.php?username=u&password=p",
+                        "http://other.example/player_api.php", true)
+                && UpdateLogic.redirectAllowed(
+                        "http://panel.example/player_api.php",
+                        "https://panel.example/player_api.php", true)
+                && !UpdateLogic.redirectAllowed(
+                        "https://panel.example/x",
+                        "http://panel.example/x", true)
+                && UpdateLogic.redirectAllowed(
+                        "http://panel.example/live/1.ts",
+                        "http://token.example:2095/1.ts?t=x", false)
+                && !UpdateLogic.redirectAllowed(
+                        "http://panel.example/x",
+                        "ftp://panel.example/x", false)
+                && UpdateLogic.redirectAllowed(
+                        "http://panel.example./x",
+                        "http://panel.example/y", true));
+        check("url carries credentials detection",
+                UpdateLogic.urlCarriesCredentials(
+                        "http://h/player_api.php?username=u&password=p")
+                && UpdateLogic.urlCarriesCredentials("http://u:p@h/x")
+                && !UpdateLogic.urlCarriesCredentials(
+                        "http://h/live/1.ts?token=abc"));
+        check("path segment encoding, space is %20 not +",
+                UpdateLogic.encPathSegment("a b+c/d")
+                        .equals("a%20b%2Bc%2Fd")
+                && UpdateLogic.encPathSegment("clean-1_2.ts")
+                        .equals("clean-1_2.ts"));
+        check("percent decode UTF-8 Arabic, plus/stray literal",
+                UpdateLogic.percentDecodeUtf8("%D8%A7")
+                        .equals("\u0627")
+                && UpdateLogic.percentDecodeUtf8("a+b%zz")
+                        .equals("a+b%zz"));
+        check("scheme check case-insensitive",
+                UpdateLogic.hasHttpScheme("HTTP://h/x.jpg")
+                && UpdateLogic.hasAbsoluteScheme("DATA:image/png;base64,AA")
+                && !UpdateLogic.hasHttpScheme("ftp://h/x"));
+        check("mask url reveals nothing usable",
+                UpdateLogic.maskUrl("http://un420040.cfd:2095/live/u/p/1.ts")
+                        .equals("un4****.cfd:2095")
+                && UpdateLogic.maskUrl("http://192.168.1.5:8080/x")
+                        .equals("****:8080")
+                && UpdateLogic.maskUrl("https://localhost/x")
+                        .equals("****")
+                && UpdateLogic.maskUrl("HTTP://user:pass@panel.example:80/x?y=1")
+                        .equals("p****.example")
+                && UpdateLogic.maskUrl(null).equals("****")
+                && UpdateLogic.maskUrl("ab.example").equals("****.example"));
+        check("same server exact host+port+path",
+                UpdateLogic.sameServerUrl("http://h.example:80/",
+                        "http://h.example/")
+                && !UpdateLogic.sameServerUrl("http://h.example:8080/",
+                        "http://h.example/")
+                && !UpdateLogic.sameServerUrl("http://h.example/a",
+                        "http://h.example/b")
+                && UpdateLogic.usableServerUrl("http://h.example")
+                && !UpdateLogic.usableServerUrl("ftp://h.example")
+                && !UpdateLogic.usableServerUrl("h.example"));
+        check("probe classification branches",
+                UpdateLogic.probeHttpClass(200) == 0
+                && UpdateLogic.probeHttpClass(429) == -1
+                && UpdateLogic.probeHttpClass(503) == -1
+                && UpdateLogic.probeHttpClass(403) == -3
+                && UpdateLogic.probeAuthClass(false, false, "") == -1
+                && UpdateLogic.probeAuthClass(true, false, "") == -3
+                && UpdateLogic.probeAuthClass(true, true, "Expired") == -2
+                && UpdateLogic.probeAuthClass(true, true, "Active") == 0);
+        check("range matches resume offset and total",
+                UpdateLogic.rangeMatches("bytes 100-199/200", 100, 200)
+                && UpdateLogic.rangeMatches("bytes 100-199/*", 100, 0)
+                && !UpdateLogic.rangeMatches("bytes 0-199/200", 100, 200)
+                && !UpdateLogic.rangeMatches("bytes 100-199/300", 100, 200)
+                && !UpdateLogic.rangeMatches("junk", 100, 200)
+                && !UpdateLogic.rangeMatches("bytes 100-200/200", 100, 200));
+        check("update host allow-list exact only",
+                UpdateLogic.allowedUpdateHost("api.github.com", true)
+                && !UpdateLogic.allowedUpdateHost(
+                        "objects.githubusercontent.com", true)
+                && UpdateLogic.allowedUpdateHost(
+                        "objects.githubusercontent.com", false)
+                && !UpdateLogic.allowedUpdateHost("github.com.evil.example", false)
+                && !UpdateLogic.allowedUpdateHost("github.com.", false)
+                && !UpdateLogic.allowedUpdateHost("sub.github.com", false));
+        String sha64 = "0123456789abcdef0123456789abcdef"
+                + "0123456789abcdef0123456789abcdef";
+        check("release tag/sha/apk name strict",
+                "0.9.148".equals(UpdateLogic.releaseVersion(
+                        "distribution-v0.9.148"))
+                && UpdateLogic.releaseVersion("v0.9.148") == null
+                && UpdateLogic.releaseVersion(
+                        "distribution-v0.9.148-beta") == null
+                && sha64.equals(UpdateLogic.releaseSha(
+                        "notes SHA-256: " + sha64))
+                && UpdateLogic.isSha256(sha64)
+                && !UpdateLogic.isSha256(sha64.substring(1))
+                && UpdateLogic.isReleaseApkName(
+                        "EgyMayorStreamMuse-v0.9.148.apk", "0.9.148")
+                && !UpdateLogic.isReleaseApkName(
+                        "EgyMayorStreamMuse-v0.9.147.apk", "0.9.148"));
+        check("error text strips addresses",
+                !UpdateLogic.sanitizeError(
+                        "Unable to resolve host panel.example:8080")
+                        .contains("panel")
+                && !UpdateLogic.sanitizeError(
+                        "connect http://192.168.1.5:2095/x failed")
+                        .contains("192")
+                && UpdateLogic.friendlyError(
+                        "java.net.UnknownHostException",
+                        "Unable to resolve host x.example")
+                        .equals("No internet connection.")
+                && UpdateLogic.sanitizeError("Server returned an error.")
+                        .equals("Server returned an error."));
+        check("m3u kind from path only, query cannot reclassify",
+                UpdateLogic.m3uKind("http://h/live/1.ts?f=.mp4") == 0
+                && UpdateLogic.m3uKind("http://h/live/1?next=/movie/2") == 0
+                && UpdateLogic.m3uKind("http://h/movie/u/p/1.mp4") == 1
+                && UpdateLogic.m3uKind("http://h/series/u/p/1.mkv") == 2
+                && UpdateLogic.m3uKind("http://movie.example.com/live/1") == 0);
+        check("m3u relative resolve and safe ext",
+                UpdateLogic.resolveRelative(
+                        "http://h/list/get.php", "ch/1.ts")
+                        .equals("http://h/list/ch/1.ts")
+                && UpdateLogic.resolveRelative(
+                        "http://h/list.m3u", "//cdn.example/1.ts")
+                        .equals("http://cdn.example/1.ts")
+                && UpdateLogic.resolveRelative(
+                        "http://h/list.m3u", "http://x.example/1.ts")
+                        .equals("http://x.example/1.ts")
+                && UpdateLogic.safeExt(".mkv").equals("mkv")
+                && UpdateLogic.safeExt("ts?x=1").equals("ts")
+                && UpdateLogic.safeExt("../x").equals("ts"));
 
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");

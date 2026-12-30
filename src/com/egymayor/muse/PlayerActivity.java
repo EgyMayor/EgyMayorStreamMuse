@@ -640,7 +640,7 @@ public class PlayerActivity extends Activity {
         int carryUa = in.getIntExtra("carryUaIdx", -1);
         if (carryUa >= 0 && carryUa < UAS.length)
             uaIdx = carryUa;
-        uaRotations = Math.max(0, Math.min(2,
+        uaRotations = Math.max(0, Math.min(3,
                 in.getIntExtra("carryUaRotations", 0)));
         int mask = in.getIntExtra("carryFmtTriedMask", 0);
         for (int k = 0; k < fmtTried.length; k++)
@@ -772,7 +772,7 @@ public class PlayerActivity extends Activity {
         attemptsThisItem = reconnects + 1;
         if (carriedUaIdx >= 0 && carriedUaIdx < UAS.length)
             uaIdx = carriedUaIdx;
-        uaRotations = Math.max(0, Math.min(2,
+        uaRotations = Math.max(0, Math.min(3,
                 carriedUaRotations));
         for (int k = 0; k < fmtTried.length; k++)
             fmtTried[k] = (carriedFmtMask & (1 << k)) != 0;
@@ -963,7 +963,7 @@ public class PlayerActivity extends Activity {
         attemptsThisItem = reconnects + 1;
         if (carriedUaIdx >= 0 && carriedUaIdx < UAS.length)
             uaIdx = carriedUaIdx;
-        uaRotations = Math.max(0, Math.min(2,
+        uaRotations = Math.max(0, Math.min(3,
                 carriedUaRotations));
         for (int k = 0; k < fmtTried.length; k++)
             fmtTried[k] = (carriedFmtMask & (1 << k)) != 0;
@@ -1734,7 +1734,7 @@ public class PlayerActivity extends Activity {
         // picked form is still the first rescue retry.
         if (!live && !quran && !formLive()) fmtIdx = 0;
         refreshDetectedFromFmt();
-        int learnedUa = Learn.learnedUa(store, host);
+        int learnedUa = Learn.learnedUa(store, keys.get(idx), host);
         uaIdx = learnedUa >= 0 && learnedUa < UAS.length ? learnedUa : defaultUaIdx;
         cushionMs = Learn.learnedCushionMs(store, keys.get(idx), acctKey);
         // Quality tier seed from the name (SD/HD/FHD/4K) so the
@@ -1920,7 +1920,7 @@ public class PlayerActivity extends Activity {
                 ? "address" : srcOut[0];
         if (!live && !quran && !formLive()) fmtIdx = 0;
         refreshDetectedFromFmt();
-        int learnedUa = Learn.learnedUa(store, host);
+        int learnedUa = Learn.learnedUa(store, keys.get(idx), host);
         uaIdx = learnedUa >= 0 && learnedUa < UAS.length
                 ? learnedUa : defaultUaIdx;
     }
@@ -2753,7 +2753,7 @@ public class PlayerActivity extends Activity {
                     StartLogic.AUTO_FORMAT, fmtIdx,
                     formLive(), allowedFormats(), engine);
         }
-        Learn.rememberUa(store, host, uaIdx);
+        Learn.rememberUa(store, keys.get(idx), host, uaIdx);
     }
 
     // ------------------------------------------------------------------
@@ -5190,7 +5190,7 @@ public class PlayerActivity extends Activity {
      *  player rebuilds on UA change (builtUa fingerprint), so
      *  the new name really goes on the wire. */
     private boolean tryUaRotation(String cleanWhy) {
-        if (uaRotations >= 2) return false;
+        if (uaRotations >= 3) return false;
         if (!claimRetry(cleanWhy)) return true; // dead shown
         uaRotations++;
         uaIdx = StartLogic.nextUaIndex(uaIdx);

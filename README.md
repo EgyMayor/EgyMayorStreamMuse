@@ -1,4 +1,4 @@
-# EgyMayorStreamMuse v0.9.147
+# EgyMayorStreamMuse v0.9.149
 
 Clean-room IPTV player built from studying EgyMayor Stream and
 applying the enhancement + performance plans. Original code
@@ -89,8 +89,33 @@ targetSdk 34. Performance first: it is built to stay fast on cheap
 
 ## Build
 
+### Test / debug build (Gradle)
+
+Needs JDK 17 and Android SDK platform 34. From a fresh clone:
+
+```sh
+./gradlew test           # pure-logic tests, 393 checks, no emulator
+./gradlew assembleDebug  # debug APK: app/build/outputs/apk/debug/
+```
+
+The app module (`app/build.gradle`) compiles the existing layout
+in place: sources in `src/`, resources in `res/`, manifest in
+`AndroidManifest.xml` (also the single source for versionCode /
+versionName), FFmpeg native libs in `audio-engine/jniLibs/`.
+Dependencies (Media3 1.11.2, AndroidX Core) come from Google
+Maven. The debug APK uses your own debug key; it is not the
+release build and will not install over a release install.
+
+`./gradlew test` runs `tests/LogicTest.java`, a plain `main()`
+harness (not JUnit) over the pure-logic classes, exactly like
+the `build.sh` test gate. It needs no device, emulator, account
+or credentials, and exits non-zero if any check fails.
+
+### Release build (manual pipeline)
+
 Needs JDK 17 and Android SDK platform 34 / build-tools 34, plus
-the AAR/JAR dependencies in `libs/` (Media3 1.11.2 modules and
+the AAR/JAR dependencies in `libs/` (Media3 1.11.2 modules,
+fetched and SHA-256 verified by `fetch-media3.sh`, and
 AndroidX/Guava jars; the FFmpeg audio engine is prebuilt under
 `audio-engine/`). Then:
 
@@ -98,28 +123,10 @@ AndroidX/Guava jars; the FFmpeg audio engine is prebuilt under
 ./build.sh
 ```
 
-This runs a manual aapt2 + javac + d8 + zipalign + apksigner
-pipeline and produces the signed APK in the repo root. It signs
-with a local debug key (`muse-debug.keystore`, created on first
-build) — generate your own release key before distributing, and
+This runs the logic tests first, then a manual aapt2 + javac +
+R8 + zipalign + apksigner pipeline and produces the signed APK
+in the repo root. It signs with a local debug key
+(`muse-debug.keystore`, created on first build, never in the
+repo) — generate your own release key before distributing, and
 keep the same key for every release or forced updates will not
 install over the old version.
-
-Pure-logic proof harness (backup crypto, fingerprints, Arabic
-title normalisation), runnable on any JVM:
-
-```sh
-javac -encoding UTF-8 -d /tmp/muse-test \
-  src/com/egymayor/muse/BackupCrypto.java \
-  src/com/egymayor/muse/SearchIndex.java \
-  src/com/egymayor/muse/QuranLogic.java \
-  src/com/egymayor/muse/UpdateLogic.java \
-  src/com/egymayor/muse/StartLogic.java \
-  src/com/egymayor/muse/ThemeLogic.java \
-  src/com/egymayor/muse/ScrollLogic.java \
-  src/com/egymayor/muse/HighlightLogic.java \
-  src/com/egymayor/muse/AspectLogic.java \
-  src/com/egymayor/muse/StorageLogic.java \
-  tests/LogicTest.java
-java -cp /tmp/muse-test com.egymayor.muse.LogicTest
-```

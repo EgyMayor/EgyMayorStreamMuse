@@ -97,7 +97,7 @@ final class Store {
         // copies the whole prefs map (getAll), and Store is built
         // on every Main/Player open. Nothing can re-create lock
         // data (backup import excludes lock_*).
-        if (!sp.getBoolean("pin_purged_v84", false)) {
+        if (!safeBoolPref("pin_purged_v84", false)) {
             android.content.SharedPreferences.Editor e = sp.edit()
                     .remove("pin_hash")
                     .putBoolean("pin_purged_v84", true);
@@ -110,7 +110,7 @@ final class Store {
         // so existing installs switch too; afterwards any Fit
         // picked in Settings/player persists untouched.
         if (AspectLogic.migrateToFill(
-                sp.getBoolean("set_aspect_fill_v33", false))) {
+                safeBoolPref("set_aspect_fill_v33", false))) {
             sp.edit().putString("set_aspect", AspectLogic.FILL)
                     .putBoolean("set_aspect_fill_v33", true).apply();
         }
@@ -250,18 +250,8 @@ final class Store {
             return;
         }
         SharedPreferences.Editor e = sp.edit();
-        // Resume from 10 s for everything (Ahmed: episodes showed
-        // no continue mark — the old 120 s floor meant a short
-        // watch stored nothing). Movies/episodes auto-resume
-        // from it with no prompt (Ahmed); storing early is
-        // what makes a short watch continue correctly.
         boolean watchedNow = dur > 0 && pos * 10 >= dur * 9;
-        // >=90% marks the poster watched, but must NOT delete
-        // the resume point before dur-60s: 90% of a 2h movie
-        // still has 12 min left, and stopping there lost the
-        // place. Resume is dropped only in the last 60s.
-        boolean nearEnd = dur > 0 && pos >= dur - 60_000;
-        long storedPos = pos > 10_000 && !nearEnd ? pos : 0;
+        long storedPos = resumeStoredPos(pos, dur);
         if (storedPos > 0)
             e.putLong("pos_" + key, pos);
         else e.remove("pos_" + key);
@@ -274,6 +264,30 @@ final class Store {
         // the editor above, as before.
         if (watchedNow && watched.add(key))
             saveSet("watched", watched);
+    }
+
+    /** Resume point to store, or 0 for "no point" (near the
+     *  start, or near the end where restarting is right).
+     *  Resume from 10 s for everything (Ahmed: episodes showed
+     *  no continue mark — the old 120 s floor meant a short
+     *  watch stored nothing); >=90% marks watched (caller) but
+     *  must NOT delete the point before dur-60s: 90% of a 2h
+     *  movie still has 12 min left. Those fixed 10s/60s edges
+     *  made every clip under ~70s unstorable (pos>10s and
+     *  pos<dur-60s cannot both hold), so each edge is capped
+     *  at 10% of the duration: long VOD/Quran keep exactly
+     *  10s/60s, a 30s clip stores its middle (3s..27s).
+     *  Unknown duration keeps the plain 10s start edge. */
+    static long resumeStoredPos(long pos, long dur) {
+        if (pos <= 0) return 0;
+        long startEdge = dur > 0
+                ? Math.min(10_000L, dur / 10) : 10_000L;
+        if (pos <= startEdge) return 0;
+        if (dur > 0) {
+            long endEdge = Math.min(60_000L, dur / 10);
+            if (pos >= dur - endEdge) return 0;
+        }
+        return pos;
     }
 
     /** Finished: watched check + no resume point. Called on true
@@ -555,7 +569,12 @@ final class Store {
         if (id.equals(activeId())) setActiveId(list.isEmpty() ? "" : list.get(0).id);
     }
 
-    String activeId() { return sp.getString("active", ""); }
+    String activeId() {
+        try {
+            String v = sp.getString("active", "");
+            return v == null ? "" : v;
+        } catch (ClassCastException e) { return ""; }
+    }
     void setActiveId(String id) { sp.edit().putString("active", id).apply(); }
 
     Account account() {
@@ -773,7 +792,73 @@ final class Store {
     }
 
     // ---- Settings ----
-    String setting(String k, String def) { return sp.getString("set_" + k, def); }
+    // Crash-safe typed reads: a wrong-typed value already in
+    // prefs (old backup import stored a Boolean under a string
+    // key, a String under a boolean key) made getString/
+    // getBoolean throw ClassCastException on every read.
+    // Coerce what is unambiguous (number -> canonical string,
+    // "true"/"false"/1/0 -> boolean), else the default. The
+    // getAll() copy runs only on the wrong-type path, never
+    // on a normal read.
+    private Object rawPref(String key) {
+        try { return sp.getAll().get(key); }
+        catch (Exception e) { return null; }
+    }
+
+    private boolean safeBoolPref(String key, boolean def) {
+        try { return sp.getBoolean(key, def); }
+        catch (ClassCastException e) {
+            Boolean b = coerceBoolSetting(rawPref(key));
+            return b == null ? def : b;
+        }
+    }
+
+    String setting(String k, String def) {
+        try {
+            String v = sp.getString("set_" + k, def);
+            return v == null ? def : v;
+        } catch (ClassCastException e) {
+            String v = coerceStringSetting(rawPref("set_" + k));
+            return v == null ? def : v;
+        }
+    }
+
+    /** Boolean for a backup/import value, or null when the
+     *  value cannot mean one (caller keeps the old value /
+     *  default instead of storing a crash). */
+    static Boolean coerceBoolSetting(Object v) {
+        if (v instanceof Boolean) return (Boolean) v;
+        if (v instanceof String) {
+            String s = ((String) v).trim();
+            if ("true".equalsIgnoreCase(s)) return Boolean.TRUE;
+            if ("false".equalsIgnoreCase(s)) return Boolean.FALSE;
+            return null;
+        }
+        if (v instanceof Number) {
+            double d = ((Number) v).doubleValue();
+            if (d == 1.0) return Boolean.TRUE;
+            if (d == 0.0) return Boolean.FALSE;
+        }
+        return null;
+    }
+
+    /** String for a backup/import value, or null when storing
+     *  it would poison a string setting (Boolean, map, list,
+     *  NaN...). Numbers canonicalise: 4.0 -> "4" (grid_cols),
+     *  0.5 -> "0.5" (brightness), never "45000.0". */
+    static String coerceStringSetting(Object v) {
+        if (v instanceof String) return (String) v;
+        if (v instanceof Number) {
+            double d = ((Number) v).doubleValue();
+            if (Double.isNaN(d) || Double.isInfinite(d))
+                return null;
+            if (d == Math.rint(d)
+                    && Math.abs(d) < 9.0e15)
+                return Long.toString((long) d);
+            return String.valueOf(v);
+        }
+        return null;
+    }
 
     /** Poster network mode: "Off" / "Idle" (default) / "Always". */
     String posterMode() {
@@ -842,6 +927,18 @@ final class Store {
                     "theme_colour", "tunneling", "ua",
                     "video_decoder"));
 
+    // The boolean-typed backup settings (every other
+    // allowlisted key, incl. view_*/grid_cols_*, is a string
+    // setting). Import must store each key in its real type:
+    // a Boolean under a string key (or the reverse) crashed
+    // every later getter with ClassCastException.
+    private static final java.util.Set<String> BOOLEAN_SETTINGS =
+            new HashSet<>(java.util.Arrays.asList(
+                    "afr", "boot_autostart", "daily_update",
+                    "dashboard", "dedupe_titles", "live_preview",
+                    "normalize", "passthrough", "resume_prompt",
+                    "tunneling"));
+
     private static boolean backupSetting(String k) {
         if (k == null) return false;
         if (k.startsWith("learn_") || k.startsWith("resp_")
@@ -888,13 +985,27 @@ final class Store {
                         canon > 0 ? String.valueOf(canon) : "");
                 continue;
             }
-            if (v instanceof Boolean) ed.putBoolean("set_" + e.getKey(), (Boolean) v);
-            else if (v != null) ed.putString("set_" + e.getKey(), String.valueOf(v));
+            // Store in the key's real type or not at all: a
+            // value that cannot coerce (Boolean for a string
+            // key, "yes"/map/list for a boolean key) is
+            // skipped, keeping the current good value,
+            // instead of poisoning prefs for every reader.
+            if (BOOLEAN_SETTINGS.contains(e.getKey())) {
+                Boolean b = coerceBoolSetting(v);
+                if (b != null)
+                    ed.putBoolean("set_" + e.getKey(), b);
+            } else {
+                String s = coerceStringSetting(v);
+                if (s != null)
+                    ed.putString("set_" + e.getKey(), s);
+            }
         }
         ed.apply();
     }
 
-    boolean settingBool(String k, boolean def) { return sp.getBoolean("set_" + k, def); }
+    boolean settingBool(String k, boolean def) {
+        return safeBoolPref("set_" + k, def);
+    }
     void setSettingBool(String k, boolean v) {
         String key = "set_" + k;
         try {

@@ -1,0 +1,158 @@
+// App module over the existing layout: sources stay in ../src,
+// resources in ../res, manifest in ../AndroidManifest.xml, so the
+// manual release pipeline (../build.sh) keeps working unchanged.
+// Gradle is for compiling and testing a fresh clone:
+//   ./gradlew test           pure-logic tests, no emulator
+//   ./gradlew assembleDebug  debug APK (own debug key, not release)
+plugins {
+    id 'com.android.application'
+}
+
+// Single source of truth for the version: AndroidManifest.xml,
+// the same file build.sh ships. No second copy to drift.
+def manifestText = file('../AndroidManifest.xml').text
+def versionCodeMatch = manifestText =~ /android:versionCode="(\d+)"/
+def versionNameMatch = manifestText =~ /android:versionName="([^"]+)"/
+if (!versionCodeMatch || !versionNameMatch) {
+    throw new GradleException('versionCode/versionName not found in ../AndroidManifest.xml')
+}
+
+android {
+    namespace 'com.egymayor.muse'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.egymayor.muse'
+        minSdk 21
+        targetSdk 34
+        versionCode versionCodeMatch[0][1].toInteger()
+        versionName versionNameMatch[0][1]
+        // FFmpeg audio engine ships arm64 + armv7 only (same as build.sh).
+        ndk {
+            abiFilters 'arm64-v8a', 'armeabi-v7a'
+        }
+    }
+
+    buildTypes {
+        release {
+            // Same R8 rules as build.sh (-dontoptimize, Media3 names kept).
+            // Unsigned: release signing stays with build.sh and its local
+            // key; no keystore or password in the repo.
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'),
+                    '../proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    sourceSets {
+        main {
+            manifest.srcFile '../AndroidManifest.xml'
+            java.srcDirs = ['../src']
+            res.srcDirs = ['../res']
+            jniLibs.srcDirs = ['../audio-engine/jniLibs']
+            assets.srcDirs = []
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // Stored, page-aligned .so, same as build.sh zip -0.
+            useLegacyPackaging true
+        }
+    }
+
+    lint {
+        abortOnError false
+    }
+}
+
+dependencies {
+    // Media3 1.11.2, the same modules fetch-media3.sh pins for build.sh.
+    def media3 = '1.11.2'
+    implementation "androidx.media3:media3-common:$media3"
+    implementation "androidx.media3:media3-container:$media3"
+    implementation "androidx.media3:media3-database:$media3"
+    implementation "androidx.media3:media3-datasource:$media3"
+    implementation "androidx.media3:media3-decoder:$media3"
+    implementation "androidx.media3:media3-exoplayer:$media3"
+    implementation "androidx.media3:media3-exoplayer-hls:$media3"
+    implementation "androidx.media3:media3-exoplayer-dash:$media3"
+    implementation "androidx.media3:media3-exoplayer-rtsp:$media3"
+    implementation "androidx.media3:media3-exoplayer-smoothstreaming:$media3"
+    implementation "androidx.media3:media3-extractor:$media3"
+    // FileProvider (updater APK install) only; framework UI otherwise.
+    implementation 'androidx.core:core:1.13.1'
+}
+
+// Pure-logic tests: tests/LogicTest.java is a plain main() harness
+// (393 checks, exits non-zero on failure), not JUnit. Compile only
+// the pure classes it covers, exactly like the build.sh test gate,
+// and run it. Wired into `test` and `check` so the standard
+// commands run it; no emulator, no device, no credentials.
+def logicTestClasses = layout.buildDirectory.dir('logic-test-classes')
+def pureLogicSources = [
+        'BackupCrypto', 'SearchIndex', 'QuranLogic', 'UpdateLogic',
+        'StartLogic', 'ThemeLogic', 'ScrollLogic', 'HighlightLogic',
+        'AspectLogic', 'StorageLogic', 'HangLogic', 'CacheLogic',
+        'NameLogic', 'Qr', 'Models',
+].collect { "../src/com/egymayor/muse/${it}.java" }
+
+tasks.register('compileLogicTest', Exec) {
+    description = 'Compiles the pure-logic test harness (tests/LogicTest.java).'
+    def sources = files(pureLogicSources + ['../tests/LogicTest.java'])
+    inputs.files(sources)
+    outputs.dir(logicTestClasses)
+    doFirst { logicTestClasses.get().asFile.mkdirs() }
+    commandLine "${System.getProperty('java.home')}/bin/javac",
+            '-encoding', 'UTF-8', '--release', '17',
+            '-d', logicTestClasses.get().asFile.absolutePath,
+            *sources.files.collect { it.absolutePath }
+}
+
+tasks.register('logicTest', JavaExec) {
+    description = 'Runs the pure-logic tests (393 checks, no emulator).'
+    group = 'verification'
+    dependsOn tasks.named('compileLogicTest')
+    classpath = files(logicTestClasses)
+    mainClass = 'com.egymayor.muse.LogicTest'
+}
+
+tasks.named('test') { dependsOn tasks.named('logicTest') }
+tasks.named('check') { dependsOn tasks.named('logicTest') }
+
+// Static pins + host-SQLite fixture (audit): same scripts the
+// build.sh test gate and logic-test.yml run. python3 only,
+// no emulator, no Android runtime.
+tasks.register('manifestTest', Exec) {
+    description = 'Pins manifest version/permissions/sdk/cleartext/backup + opt-in defaults.'
+    group = 'verification'
+    workingDir = rootProject.projectDir
+    inputs.files('../AndroidManifest.xml',
+            '../tests/manifest_test.py')
+    commandLine 'python3', 'tests/manifest_test.py'
+}
+
+tasks.register('dbSqlFixtureTest', Exec) {
+    description = 'Executes Db page/pageAfter/count/cats SQL shapes on host SQLite.'
+    group = 'verification'
+    workingDir = rootProject.projectDir
+    inputs.files('../tests/db_sql_fixture_test.py',
+            '../src/com/egymayor/muse/Db.java',
+            '../src/com/egymayor/muse/MainActivity.java',
+            '../src/com/egymayor/muse/ScrollLogic.java')
+    commandLine 'python3', 'tests/db_sql_fixture_test.py'
+}
+
+tasks.named('test') {
+    dependsOn tasks.named('manifestTest'),
+            tasks.named('dbSqlFixtureTest')
+}
+tasks.named('check') {
+    dependsOn tasks.named('manifestTest'),
+            tasks.named('dbSqlFixtureTest')
+}

@@ -1199,7 +1199,7 @@ public class MainActivity extends Activity {
     }
     private int initialPreviewUa(Item it, String raw) {
         int learned = Learn.learnedUa(store,
-                Learn.hostOf(raw));
+                it == null ? "" : it.key(), Learn.hostOf(raw));
         return learned >= 0 && learned < StartLogic.UAS.length
                 ? learned : StartLogic.defaultUaIndex(
                         store.setting("ua", "EgyMayorStreamMuse"));
@@ -1412,8 +1412,9 @@ public class MainActivity extends Activity {
                             // learn form/UA like a rendered
                             // frame does, or every open repeats
                             // the form ladder that won here.
-                            Learn.rememberUa(store, Learn.hostOf(
-                                    url0(previewItem)),
+                            Learn.rememberUa(store,
+                                    previewItem.key(),
+                                    Learn.hostOf(url0(previewItem)),
                                     previewUaIdx);
                             Learn.rememberSuccessFmt(store,
                                     previewItem.key(),
@@ -1779,8 +1780,9 @@ public class MainActivity extends Activity {
         if (previewItem == null
                 || !previewItem.key().equals(previewKey)) return;
         if (previewUaIdx >= 0)
-            Learn.rememberUa(store, Learn.hostOf(
-                    url0(previewItem)), previewUaIdx);
+            Learn.rememberUa(store, previewItem.key(),
+                    Learn.hostOf(url0(previewItem)),
+                    previewUaIdx);
         Learn.rememberSuccessFmt(store, previewItem.key(),
                 previewItem.acctId, url0(previewItem),
                 StartLogic.AUTO_FORMAT, previewFmt, true,
@@ -4891,7 +4893,7 @@ public class MainActivity extends Activity {
         // (401/403/429/511) rotates the player name FIRST --
         // form flips with a rejected UA are wasted retries.
         boolean uaRotation = !hang && !frozenForm
-                && previewUaRotations < 2
+                && previewUaRotations < 3
                 && StartLogic.httpAuthOrLimit(previewHttpCode)
                 && !decoderFallback && !audioFallback
                 && !tunnelingFallback && !skipForm && !comboHandled
@@ -4927,7 +4929,7 @@ public class MainActivity extends Activity {
                 // Forms exhausted: remaining retries rotate UA
                 // on the preferred form instead of reconnecting
                 // with the same rejected player name.
-                if (previewUaRotations < 2) uaRotation = true;
+                if (previewUaRotations < 3) uaRotation = true;
             }
             // Rescue exhausted under "only": stay on the last
             // rescue form, never revert to the proven-bad one.
@@ -4938,10 +4940,10 @@ public class MainActivity extends Activity {
             if (!StartLogic.keepAltFormForUa(true,
                     previewFmt, previewFmtTried[0]))
                 previewFmt = 0;
-            if (previewUaRotations < 2) uaRotation = true;
+            if (previewUaRotations < 3) uaRotation = true;
         } else if (!hang && !safeFallback && !comboHandled && !decoderFallback && !audioFallback && !uaRotation
                 && !tunnelingFallback && previewFormBad
-                && previewUaRotations < 2) {
+                && previewUaRotations < 3) {
             uaRotation = true;
         }
         if (frozenForm) uaRotation = false;
@@ -9539,6 +9541,9 @@ public class MainActivity extends Activity {
             // short/common tokens ("the", "2025") rarely run.
             java.util.Collections.sort(toks,
                     (a, b) -> Integer.compare(b.length(), a.length()));
+            // Search text with no searchable token (%, _, !!!)
+            // must match nothing, not everything in scope.
+            if (toks.isEmpty()) w.append(" AND 0");
             for (String tok : toks) {
                 // One LIKE, no lower() alloc per row: sparse norm
                 // (Arabic/apostrophe names) when present, else the
@@ -13681,7 +13686,7 @@ public class MainActivity extends Activity {
                         case 7: pickSetting("Default aspect", "aspect",
                                 new String[]{"Fill", "Fit"}); break;
                         case 8: pickSetting("Player name (User-Agent)", "ua",
-                                new String[]{"EgyMayorStreamMuse", "ExoPlayer", "VLC", "Browser"}); break;
+                                new String[]{"EgyMayorStreamMuse", "Smarters", "ExoPlayer", "Browser", "VLC", "Dalvik"}); break;
                         case 9: sortDialogFromSettings(); break;
                         case 10: pickSetting("Decoder (audio)", "decoder",
                                 new String[]{StartLogic.DECODER_AUTO,

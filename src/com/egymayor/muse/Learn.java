@@ -49,6 +49,25 @@ final class Learn {
         return sb.toString();
     }
 
+    /** Injective key encoding: san() maps every punctuation
+     *  char to '_', so "a:b", "a/b" and "a_b" shared learned
+     *  state. enc() hex-escapes every non-alphanumeric char
+     *  (underscore included), so distinct keys never collide.
+     *  New per-item UA learning uses enc(); old san() keys are
+     *  still read as fallback where they existed. */
+    static String enc(String s) {
+        if (s == null) return "";
+        StringBuilder sb = new StringBuilder(s.length() + 8);
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9')) sb.append(c);
+            else sb.append('_').append(
+                    String.format("%04x", (int) c));
+        }
+        return sb.toString();
+    }
+
     /** Host key for UA/no-Range learning: host + explicit
      *  non-default port ("h.example:8080"). The same host
      *  on :8080 and :80 can be two different panels (UA
@@ -418,6 +437,21 @@ final class Learn {
     /** Winning UA index for a host[:port]; -1 when
      *  unknown. Falls back to the old bare-host key
      *  (migration: proof from before host+port keys). */
+    /** Winning UA for one item first, host as fallback.
+     *  U test 2026-12-30: UA whitelist is per CHANNEL on
+     *  one host (one channel Smarters-only, the next
+     *  Mozilla-only, 401 otherwise); host-only learning
+     *  overwrote itself and the next open started on the
+     *  wrong name, burning exactly-3 retries. */
+    static int learnedUa(Store st, String itemKey, String host) {
+        if (itemKey != null && itemKey.length() > 0) {
+            int v = parseUa(st.setting(
+                    "learn_ua_item_" + enc(itemKey), "-1"));
+            if (v >= 0) return v;
+        }
+        return learnedUa(st, host);
+    }
+
     static int learnedUa(Store st, String host) {
         int v = parseUa(st.setting(
                 "learn_ua_host_" + san(host), "-1"));
@@ -437,6 +471,19 @@ final class Learn {
     static void rememberUa(Store st, String host, int uaIdx) {
         if (host != null && host.length() > 0)
             st.setSetting("learn_ua_host_" + san(host), Integer.toString(uaIdx));
+    }
+
+    /** Proven (rendered-frame / radio-healthy) UA: remember
+     *  per item, and per host as the fallback seed for
+     *  never-played items on that host. Item always wins
+     *  on read, so host overwrite cannot hurt a proven
+     *  channel. */
+    static void rememberUa(Store st, String itemKey,
+            String host, int uaIdx) {
+        if (itemKey != null && itemKey.length() > 0)
+            st.setSetting("learn_ua_item_" + enc(itemKey),
+                    Integer.toString(uaIdx));
+        rememberUa(st, host, uaIdx);
     }
 
     // ---- audio decoder mode per mime --------------------------------
@@ -897,6 +944,27 @@ final class Learn {
         suppressPreviewReturn = false; return v;
     }
 
+    /** One reset for every carry meta field. handOver and
+     *  handOverMp call it so drift/zap can never leak from
+     *  the previous stream when a caller forgets the
+     *  set-after-handOver setters; adopt/adoptMp/release
+     *  call it plus identity clearing. Callers that carry
+     *  fresh values set them AFTER handOver, as before. */
+    private static void resetCarryMetaLocked() {
+        carryZap = new long[] { -1, -1, -1, -1, 0 };
+        carryDriftMs = 0;
+        carryRestart = false;
+        carryReadyOnce = false;
+        carryUaIdx = -1; carryUaRotations = 0;
+        carryFmtTriedMask = 0;
+        carryComboStart = carryComboAlt = -1;
+        carryRetries = 0; carryDead = false;
+        carrySafePlayer = false; carrySafeDone = false;
+        carryAudioFlipDone = false;
+        carryFrozenFormDone = false;
+        clearCarryDropLocked();
+    }
+
     static synchronized void handOver(ExoPlayer player, String key, String url) {
         handOver(player, null, key, url);
     }
@@ -983,16 +1051,7 @@ final class Learn {
         carryAudioDecoder = audioDecoder == null ? "" : audioDecoder;
         carryAudioMime = audioMime == null ? "" : audioMime;
         carryRendered = rendered;
-        carryRestart = false;
-        carryReadyOnce = false;
-        carryUaIdx = -1; carryUaRotations = 0;
-        carryFmtTriedMask = 0;
-        carryComboStart = carryComboAlt = -1;
-        carryRetries = 0; carryDead = false;
-        carrySafePlayer = false; carrySafeDone = false;
-        carryAudioFlipDone = false;
-        carryFrozenFormDone = false;
-        clearCarryDropLocked();
+        resetCarryMetaLocked();
         carryMpLive = false;
     }
 
@@ -1044,16 +1103,7 @@ final class Learn {
         carryMpPrepared = prepared;
         carryMpLive = live;
         carryRendered = rendered;
-        carryRestart = false;
-        carryReadyOnce = false;
-        carryUaIdx = -1; carryUaRotations = 0;
-        carryFmtTriedMask = 0;
-        carryComboStart = carryComboAlt = -1;
-        carryRetries = 0; carryDead = false;
-        carrySafePlayer = false; carrySafeDone = false;
-        carryAudioFlipDone = false;
-        carryFrozenFormDone = false;
-        clearCarryDropLocked();
+        resetCarryMetaLocked();
         carryKey = key == null ? "" : key;
         carryUrl = url == null ? "" : url;
     }
@@ -1261,18 +1311,7 @@ final class Learn {
         carryVideoDecoder = "";
         carryAudioDecoder = "";
         carryAudioMime = "";
-        carryZap = new long[] { -1, -1, -1, -1, 0 };
-        carryDriftMs = 0;
-        carryRestart = false;
-        carryReadyOnce = false;
-        carryUaIdx = -1; carryUaRotations = 0;
-        carryFmtTriedMask = 0;
-        carryComboStart = carryComboAlt = -1;
-        carryRetries = 0; carryDead = false;
-        carrySafePlayer = false; carrySafeDone = false;
-        carryAudioFlipDone = false;
-        carryFrozenFormDone = false;
-        clearCarryDropLocked();
+        resetCarryMetaLocked();
         return p;
     }
 
@@ -1303,18 +1342,7 @@ final class Learn {
         carryVideoDecoder = "";
         carryAudioDecoder = "";
         carryAudioMime = "";
-        carryZap = new long[] { -1, -1, -1, -1, 0 };
-        carryDriftMs = 0;
-        carryRestart = false;
-        carryReadyOnce = false;
-        carryUaIdx = -1; carryUaRotations = 0;
-        carryFmtTriedMask = 0;
-        carryComboStart = carryComboAlt = -1;
-        carryRetries = 0; carryDead = false;
-        carrySafePlayer = false; carrySafeDone = false;
-        carryAudioFlipDone = false;
-        carryFrozenFormDone = false;
-        clearCarryDropLocked();
+        resetCarryMetaLocked();
         return p;
     }
 
@@ -1343,17 +1371,6 @@ final class Learn {
         carryVideoDecoder = "";
         carryAudioDecoder = "";
         carryAudioMime = "";
-        carryZap = new long[] { -1, -1, -1, -1, 0 };
-        carryDriftMs = 0;
-        carryRestart = false;
-        carryReadyOnce = false;
-        carryUaIdx = -1; carryUaRotations = 0;
-        carryFmtTriedMask = 0;
-        carryComboStart = carryComboAlt = -1;
-        carryRetries = 0; carryDead = false;
-        carrySafePlayer = false; carrySafeDone = false;
-        carryAudioFlipDone = false;
-        carryFrozenFormDone = false;
-        clearCarryDropLocked();
+        resetCarryMetaLocked();
     }
 }

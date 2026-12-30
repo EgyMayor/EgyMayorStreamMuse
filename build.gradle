@@ -1,0 +1,8 @@
+// Top-level build file. The release APK is still built by ./build.sh
+// (manual aapt2 + javac + R8 pipeline, pinned libs, local signing key).
+// Gradle exists so anyone cloning the repo can compile and test:
+//   ./gradlew test           pure-logic tests (393 checks, no emulator)
+//   ./gradlew assembleDebug  debug APK from the same src/ + res/
+plugins {
+    id 'com.android.application' version '8.7.3' apply false
+}

@@ -56,13 +56,58 @@ final class AdaptiveLoadControl implements LoadControl {
 
     AdaptiveLoadControl(int[] durationsMs, int byteCap, boolean live) {
         this.backBufferUs = live ? 0 : 5_000_000L;
+        // Last-known-good seed, so an invalid first update
+        // (null/short/negative: audit fault, update() used to
+        // crash on durationsMs[2] AFTER already mutating the
+        // cushion, and negative thresholds passed straight
+        // through) falls back to the Auto ceiling instead of
+        // crashing player build or never starting. Every real
+        // caller passes StartLogic.adaptiveDurationsMs /
+        // previewBufferDurationsMs + targetBufferBytesFor,
+        // which always validate, so behaviour is unchanged.
+        int[] seed = StartLogic.adaptiveDurationsMs(
+                StartLogic.CUSHION_MAX_MS, live, false, false);
+        this.cushionMs = Math.max(seed[0], seed[1]);
+        this.startupMs = seed[2];
+        this.rebufferMs = seed[3];
+        this.byteCap = StartLogic.targetBufferBytesFor(
+                StartLogic.CUSHION_MAX_MS, 0, live);
+        allocator.setTargetBufferSize(this.byteCap);
         update(durationsMs, byteCap);
     }
 
-    /** Apply new thresholds immediately (thread-safe, no rebuild). */
+    /** Pure validation (host-tested in tests/AuditTest.java):
+     *  durationsMs = {min, max, startup, rebuffer}. Valid iff
+     *  all four are present and positive, the cushion
+     *  (max of min/max) is within the documented manual
+     *  ceiling (100s exact pick still passes; Auto 30s and
+     *  Auto-VOD 60s bank pass), startup/rebuffer do not
+     *  exceed the cushion (a resume threshold above the
+     *  cushion can never be reached: playback would wait
+     *  forever), and the byte cap is positive. Extra array
+     *  elements are ignored, as before. No clamping: a
+     *  valid update is applied byte-for-byte as before,
+     *  resume thresholds included. */
+    static boolean validUpdate(int[] durationsMs, int byteCap) {
+        if (durationsMs == null || durationsMs.length < 4
+                || byteCap <= 0) return false;
+        int cushion = Math.max(durationsMs[0], durationsMs[1]);
+        return durationsMs[0] > 0 && durationsMs[1] > 0
+                && cushion <= StartLogic.MANUAL_BUFFER_MAX_MS
+                && durationsMs[2] > 0
+                && durationsMs[2] <= cushion
+                && durationsMs[3] > 0
+                && durationsMs[3] <= cushion;
+    }
+
+    /** Apply new thresholds immediately (thread-safe, no rebuild).
+     *  An invalid update is rejected whole: the previous
+     *  thresholds and byte cap stay in force, nothing is
+     *  half-mutated. */
     synchronized void update(int[] durationsMs, int byteCap) {
-        // durationsMs = {min, max, startup, rebuffer}; min==max cushion
-        // for live, max>min for VOD (cushion = max there).
+        if (!validUpdate(durationsMs, byteCap)) return;
+        // min==max cushion for live, max>min for VOD
+        // (cushion = max there).
         this.cushionMs = Math.max(durationsMs[0], durationsMs[1]);
         this.startupMs = durationsMs[2];
         this.rebufferMs = durationsMs[3];
@@ -126,6 +171,7 @@ final class AdaptiveLoadControl implements LoadControl {
     @Override public boolean retainBackBufferFromKeyframe() { return false; }
 
     @Override public boolean shouldContinueLoading(Parameters p) {
+        if (p == null) return false;
         return StartLogic.shouldContinueLoadingMs(
                 p.bufferedDurationUs / 1000, cushionMs,
                 allocator.getTotalBytesAllocated(), byteCap,
@@ -133,6 +179,7 @@ final class AdaptiveLoadControl implements LoadControl {
     }
 
     @Override public boolean shouldStartPlayback(Parameters p) {
+        if (p == null) return false;
         long bufferedMs = p.bufferedDurationUs / 1000;
         if (StartLogic.shouldStartPlaybackMs(bufferedMs, p.rebuffering,
                 seekResume, startupMs, rebufferMs))

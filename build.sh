@@ -27,8 +27,14 @@ javac -encoding UTF-8 -d /tmp/muse-test \
   src/com/egymayor/muse/CacheLogic.java \
   src/com/egymayor/muse/NameLogic.java \
   src/com/egymayor/muse/Qr.java \
+  src/com/egymayor/muse/Models.java \
   tests/LogicTest.java
 java -cp /tmp/muse-test com.egymayor.muse.LogicTest
+# Static pins + host-SQLite fixture (audit): manifest/version/
+# permissions/defaults, and Db page/pageAfter/count/cats SQL
+# shapes executed against real SQLite. See tests/*.py headers.
+python3 tests/manifest_test.py
+python3 tests/db_sql_fixture_test.py
 ./fetch-media3.sh
 rm -rf build && mkdir -p build/classes build/dex build/gen
 # Extract AARs (clean first: stale extracted AARs were still
@@ -105,7 +111,7 @@ if [ ! -f muse-debug.keystore ]; then
     -storepass android -keypass android -dname "CN=EgyMayorStreamMuse"
 fi
 "$BT/apksigner" sign --ks muse-debug.keystore --ks-pass pass:android \
-  --out EgyMayorStreamMuse-v0.9.148.apk build/aligned.apk
-"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.148.apk | head -n 2
-ls -lh EgyMayorStreamMuse-v0.9.148.apk
-sha256sum EgyMayorStreamMuse-v0.9.148.apk
+  --out EgyMayorStreamMuse-v0.9.149.apk build/aligned.apk
+"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.149.apk | head -n 2
+ls -lh EgyMayorStreamMuse-v0.9.149.apk
+sha256sum EgyMayorStreamMuse-v0.9.149.apk

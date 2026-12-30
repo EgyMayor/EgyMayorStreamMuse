@@ -4,3 +4,6 @@ libs/
 *.idsig
 audio-engine/work/
 *.apk
+.gradle/
+local.properties
+app/build/

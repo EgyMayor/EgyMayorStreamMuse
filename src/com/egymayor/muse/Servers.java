@@ -55,21 +55,34 @@ final class Servers {
                 StandardCharsets.UTF_8);
     }
 
+    /** Parse + validate a decrypted list. Junk entries
+     *  are dropped, provider order preserved: a group
+     *  needs a non-empty id (first of a duplicated id
+     *  wins) and at least one usable http(s) URL;
+     *  duplicate URLs inside a group collapse. */
     private static List<Group> parse(String json, int[] verOut) {
         List<Group> out = new ArrayList<>();
         try {
             JSONObject root = new JSONObject(json);
-            if (verOut != null) verOut[0] = root.optInt("version", 0);
+            if (verOut != null)
+                verOut[0] = Math.max(0, root.optInt("version", 0));
             JSONArray gs = root.optJSONArray("groups");
             if (gs != null) for (int i = 0; i < gs.length(); i++) {
                 JSONObject o = gs.optJSONObject(i);
                 if (o == null) continue;
                 Group g = new Group();
-                g.id = o.optString("id"); g.name = o.optString("name", g.id);
+                g.id = o.optString("id").trim();
+                g.name = o.optString("name", g.id).trim();
+                if (g.id.isEmpty()) continue;
+                boolean dupId = false;
+                for (Group seen : out)
+                    if (seen.id.equalsIgnoreCase(g.id)) dupId = true;
+                if (dupId) continue;
                 JSONArray us = o.optJSONArray("urls");
                 if (us != null) for (int j = 0; j < us.length(); j++) {
-                    String u = us.optString(j, "");
-                    if (!u.isEmpty()) g.urls.add(u);
+                    String u = us.optString(j, "").trim();
+                    if (UpdateLogic.usableServerUrl(u)
+                            && !g.urls.contains(u)) g.urls.add(u);
                 }
                 if (!g.urls.isEmpty()) out.add(g);
             }
@@ -81,17 +94,43 @@ final class Servers {
         return ctx.getSharedPreferences("servers", Context.MODE_PRIVATE);
     }
 
-    /** Cached/bundled groups, instant. Bundled blob injected at build. */
+    /** Cached/bundled groups, instant. Bundled blob
+     *  injected at build. A corrupt cached blob (bad
+     *  decrypt, junk JSON, empty groups) falls back to
+     *  the bundled list and the bad cache entry is
+     *  dropped, so one corrupt write cannot blank the
+     *  built-in servers for the whole process (or every
+     *  launch). A total failure is NOT cached: the next
+     *  call retries, and checkRemote can still heal it. */
     static synchronized List<Group> groups(Context ctx) {
-        if (cache != null) return cache;
+        if (cache != null && !cache.isEmpty()) return cache;
         String enc = prefs(ctx).getString("enc", "");
-        if (enc == null || enc.isEmpty()) enc = BUNDLED;
+        boolean fromCache = enc != null && !enc.isEmpty();
+        if (!fromCache) enc = BUNDLED;
         try {
             int[] v = {0};
-            cache = parse(decrypt(enc), v);
-            cacheVersion = v[0];
-        } catch (Exception e) { cache = new ArrayList<>(); }
-        return cache;
+            List<Group> parsed = parse(decrypt(enc), v);
+            if (!parsed.isEmpty()) {
+                cache = parsed; cacheVersion = v[0];
+                return cache;
+            }
+        } catch (Exception ignored) { }
+        if (fromCache) {
+            // Corrupt cache: drop it, use bundled. The
+            // remote check re-fetches a newer list because
+            // cacheVersion falls back to the bundled one.
+            try { prefs(ctx).edit().remove("enc").apply(); }
+            catch (Exception ignored) { }
+            try {
+                int[] v = {0};
+                List<Group> parsed = parse(decrypt(BUNDLED), v);
+                if (!parsed.isEmpty()) {
+                    cache = parsed; cacheVersion = v[0];
+                    return cache;
+                }
+            } catch (Exception ignored) { }
+        }
+        return new ArrayList<>();
     }
 
     /** Every-launch silent check for a newer encrypted list. */
@@ -107,19 +146,45 @@ final class Servers {
                     Learn.awaitStreamYield(30_000, null);
                 } catch (InterruptedException ignored) { }
                 groups(ctx);
-                URL url = new URL("https://raw.githubusercontent.com/"
+                String cur = "https://raw.githubusercontent.com/"
                         + "EgyMayor/EgyMayorStreamMuse/main/servers.enc?t="
-                        + System.currentTimeMillis());
-                HttpURLConnection c = (HttpURLConnection) url.openConnection();
-                c.setConnectTimeout(6000); c.setReadTimeout(6000);
-                if (c.getResponseCode() != 200) return;
+                        + System.currentTimeMillis();
+                HttpURLConnection c = null;
+                // Manual redirects pinned to the one host:
+                // the blob has no MAC (format decision
+                // pending), so a redirect must never swap
+                // in a list from another host.
+                for (int hop = 0; ; hop++) {
+                    URL url = new URL(cur);
+                    if (!"https".equalsIgnoreCase(url.getProtocol())
+                            || !"raw.githubusercontent.com"
+                                    .equalsIgnoreCase(url.getHost()))
+                        return;
+                    c = (HttpURLConnection) url.openConnection();
+                    c.setConnectTimeout(6000); c.setReadTimeout(6000);
+                    c.setInstanceFollowRedirects(false);
+                    int code = c.getResponseCode();
+                    if (code == 301 || code == 302 || code == 303
+                            || code == 307 || code == 308) {
+                        String loc = c.getHeaderField("Location");
+                        c.disconnect();
+                        if (loc == null || hop >= 5) return;
+                        cur = new URL(url, loc).toString();
+                        continue;
+                    }
+                    if (code != 200) { c.disconnect(); return; }
+                    break;
+                }
                 StringBuilder sb = new StringBuilder();
                 try (BufferedReader r = new BufferedReader(
                         new InputStreamReader(c.getInputStream(),
                                 StandardCharsets.UTF_8))) {
-                    String line;
-                    while ((line = r.readLine()) != null) sb.append(line);
-                }
+                    char[] buf = new char[8192]; int n;
+                    while ((n = r.read(buf)) > 0) {
+                        sb.append(buf, 0, n);
+                        if (sb.length() > 262144) return;
+                    }
+                } finally { c.disconnect(); }
                 int[] v = {0};
                 List<Group> fresh = parse(decrypt(sb.toString()), v);
                 if (!fresh.isEmpty() && v[0] > cacheVersion) {
@@ -132,23 +197,41 @@ final class Servers {
         }, "servers-check").start();
     }
 
-    /** Match an existing account to a built-in group by its
-     *  saved server URL, or by name (N, H, U2, MH...). */
+    /** Match an existing account to a built-in group.
+     *  Primary: EXACT server identity (host + effective
+     *  port + path). Host-only matching could claim a
+     *  custom account on the same host (other port/path,
+     *  another panel) for a built-in group and hide its
+     *  real server in Edit. If the exact URL belongs to
+     *  more than one group the match is ambiguous: return
+     *  null (custom, masked) rather than guess.
+     *  Fallback: account name (N, H, U2, MH...) for an
+     *  old-app account whose URL has rotated out of the
+     *  list -- but only when its host is not a known
+     *  built-in host at all; a known host with a
+     *  non-matching port/path is a different server. */
     static Group groupFor(Context ctx, Account a) {
         if (a == null || a.isM3u()) return null;
-        String host = "";
-        try { host = new URL(a.base()).getHost().toLowerCase(); }
-        catch (Exception ignored) { }
-        String nm = a.name == null ? "" : a.name.trim().toUpperCase();
+        String base = "";
+        try { base = a.base(); } catch (Exception ignored) { }
+        Group exact = null;
+        boolean ambiguous = false, knownHost = false;
         for (Group g : groups(ctx)) {
             for (String u : g.urls) {
-                try {
-                    if (!host.isEmpty() && host.equals(
-                            new URL(u).getHost().toLowerCase()))
-                        return g;
-                } catch (Exception ignored) { }
+                if (!base.isEmpty()
+                        && UpdateLogic.sameServerUrl(base, u)) {
+                    if (exact != null && exact != g) ambiguous = true;
+                    exact = g;
+                } else if (!base.isEmpty()
+                        && UpdateLogic.sameHost(base, u)) {
+                    knownHost = true;
+                }
             }
         }
+        if (ambiguous) return null;
+        if (exact != null) return exact;
+        if (knownHost) return null;
+        String nm = a.name == null ? "" : a.name.trim().toUpperCase();
         for (Group g : groups(ctx)) {
             String id = g.id.toUpperCase();
             if (NameLogic.isVariant(nm, id)
@@ -161,32 +244,11 @@ final class Servers {
     static String displayName(Group g) { return g.id; }
 
     /** Partial URL, middle masked, no http: pro****.shop.
-     *  Short names and IPs are masked fully: "ab****.com"
-     *  and "1.2****.4" gave the whole host away. */
+     *  Short names, IPs and single-label hosts are masked
+     *  fully. Pure logic in UpdateLogic.maskUrl (tested);
+     *  path/query/userinfo are never shown. */
     static String mask(String url) {
-        try {
-            URL u = new URL(url.startsWith("http") ? url : "http://" + url);
-            String h = u.getHost();
-            String port = u.getPort() > 0 && u.getPort() != 80
-                    ? ":" + u.getPort() : "";
-            if (h == null || h.isEmpty()) return "****" + port;
-            if (h.matches("\\d{1,3}(\\.\\d{1,3}){3}")
-                    || h.contains(":")) // IPv4 / IPv6 literal
-                return "****" + port;
-            int dot = h.lastIndexOf('.');
-            String name = dot > 0 ? h.substring(0, dot) : h;
-            String tld = dot > 0 ? h.substring(dot) : "";
-            // Reveal scales with the FIRST label's length,
-            // never most of it (ab.example.com must not show
-            // "ab."): <=3 chars nothing, 4-6 one, longer three.
-            int firstDot = name.indexOf('.');
-            String first = firstDot > 0
-                    ? name.substring(0, firstDot) : name;
-            String head = first.length() <= 3 ? ""
-                    : first.length() <= 6 ? first.substring(0, 1)
-                    : first.substring(0, 3);
-            return head + "****" + tld + port;
-        } catch (Exception e) { return "****"; }
+        return UpdateLogic.maskUrl(url);
     }
 
     /** Fastest URL in group, probed one by one (Ahmed:
@@ -241,20 +303,42 @@ final class Servers {
         try {
             String b = base.trim();
             while (b.endsWith("/")) b = b.substring(0, b.length() - 1);
-            if (!b.startsWith("http")) b = "http://" + b;
-            URL url = new URL(b + "/player_api.php?username="
+            if (!UpdateLogic.hasHttpScheme(b)) b = "http://" + b;
+            String cur = b + "/player_api.php?username="
                     + URLEncoder.encode(user, "UTF-8") + "&password="
-                    + URLEncoder.encode(pass, "UTF-8"));
-            c = (HttpURLConnection) url.openConnection();
-            c.setConnectTimeout(8000); c.setReadTimeout(8000);
-            c.setInstanceFollowRedirects(true);
-            c.setRequestProperty("User-Agent", "EgyMayorStreamMuse/0.1 (Android)");
-            int code = c.getResponseCode();
+                    + URLEncoder.encode(pass, "UTF-8");
+            int code = -1;
+            // Manual redirects, same host only: the probe
+            // URL carries the credentials in its query, and
+            // auto-follow would forward them cross-host.
+            // http -> https upgrade on the same host (the
+            // Cloudflare panel case) still works.
+            for (int hop = 0; ; hop++) {
+                c = (HttpURLConnection) new URL(cur).openConnection();
+                c.setConnectTimeout(8000); c.setReadTimeout(8000);
+                c.setInstanceFollowRedirects(false);
+                c.setRequestProperty("User-Agent", "EgyMayorStreamMuse/0.1 (Android)");
+                code = c.getResponseCode();
+                if (code != 301 && code != 302 && code != 303
+                        && code != 307 && code != 308) break;
+                String loc = c.getHeaderField("Location");
+                String next = null;
+                if (loc != null && hop < 5) {
+                    try { next = new URL(new URL(cur), loc).toString(); }
+                    catch (Exception ignored) { }
+                }
+                c.disconnect(); c = null;
+                if (next == null || !UpdateLogic.redirectAllowed(
+                        cur, next, true)) {
+                    pr.ms = -3; // refused hop: final, no retry
+                    return pr;
+                }
+                cur = next;
+            }
             if (code != 200) {
                 // 401/403 (and other 4xx) are final; 408/429/5xx
                 // may pass on the one retry.
-                pr.ms = code == 408 || code == 429 || code >= 500
-                        ? -1 : -3;
+                pr.ms = UpdateLogic.probeHttpClass(code);
                 return pr;
             }
             StringBuilder sb = new StringBuilder();
@@ -268,12 +352,13 @@ final class Servers {
             }
             JSONObject root = new JSONObject(sb.toString());
             JSONObject ui = root.optJSONObject("user_info");
+            boolean authOk = ui != null && (ui.optInt("auth", 0) == 1
+                    || "1".equals(ui.optString("auth", "")));
             // Auth refused in a 200 body is final, like 401/403.
             // (No user_info at all may be a transient error page.)
-            if (ui != null && ui.optInt("auth", 0) != 1
-                    && !"1".equals(ui.optString("auth", "")))
-                { pr.ms = -3; return pr; }
-            if (ui == null) { pr.ms = -1; return pr; }
+            int cls = UpdateLogic.probeAuthClass(ui != null, authOk,
+                    ui == null ? "" : ui.optString("status", ""));
+            if (cls == -3 || cls == -1) { pr.ms = cls; return pr; }
             pr.status = ui.optString("status", "");
             String exp = ui.optString("exp_date", "");
             try {
@@ -282,10 +367,7 @@ final class Servers {
                         "yyyy-MM-dd", java.util.Locale.US)
                         .format(new java.util.Date(ts));
             } catch (Exception ignored) { }
-            if (!pr.status.isEmpty()
-                    && !"Active".equalsIgnoreCase(pr.status)) {
-                pr.ms = -2; return pr;
-            }
+            if (cls == -2) { pr.ms = -2; return pr; }
             pr.ms = System.currentTimeMillis() - t0;
             return pr;
         } catch (java.net.MalformedURLException

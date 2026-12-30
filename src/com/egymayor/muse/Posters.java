@@ -524,9 +524,25 @@ final class Posters {
         if (s.length() == 0 || s.equalsIgnoreCase("null")
                 || s.equals("0") || s.equalsIgnoreCase("n/a"))
             return null;
-        if (s.startsWith("data:")) return s;
+        // Scheme is case-insensitive (HTTP://, Https://, DATA:)
+        // but was matched lower-case only: an upper-case scheme
+        // got a second "http://" prepended and never fetched.
+        // Canonicalise the scheme to lower case (payload/path
+        // case untouched: base64 and paths are case-sensitive),
+        // which also keeps one cache key per poster and keeps
+        // the fetch path's data:/http:// checks true.
+        if (s.regionMatches(true, 0, "data:", 0, 5))
+            return "data:" + s.substring(5);
         if (s.startsWith("//")) s = "http:" + s;
-        else if (!s.startsWith("http://") && !s.startsWith("https://")) {
+        else if (s.regionMatches(true, 0, "http://", 0, 7))
+            s = "http://" + s.substring(7);
+        else if (s.regionMatches(true, 0, "https://", 0, 8))
+            s = "https://" + s.substring(8);
+        else {
+            // A foreign scheme (ftp://, rtsp://...) is not a
+            // fetchable poster; prepending http:// only made
+            // a broken URL that retried forever.
+            if (hasScheme(s)) return null;
             // Server-relative values should already have been made
             // absolute by Api (it knows the account); a bare path
             // here has no host to fetch from.
@@ -535,9 +551,15 @@ final class Posters {
         }
         // TMDB "original" backdrops/posters are multi-MB; w500 is
         // plenty for a grid cell and far likelier to arrive intact.
-        if (s.contains("image.tmdb.org/t/p/original/"))
-            s = s.replace("image.tmdb.org/t/p/original/",
-                    "image.tmdb.org/t/p/w500/");
+        // Host case varies too (IMAGE.TMDB.ORG): match loosely.
+        int tmdb = indexOfIgnoreCase(s,
+                "image.tmdb.org/t/p/original/");
+        if (tmdb >= 0)
+            s = s.substring(0, tmdb)
+                    + "image.tmdb.org/t/p/w500/"
+                    + s.substring(tmdb
+                            + "image.tmdb.org/t/p/original/"
+                                    .length());
         StringBuilder sb = new StringBuilder(s.length() + 16);
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
@@ -555,6 +577,33 @@ final class Posters {
             }
         }
         return sb.toString();
+    }
+
+    /** True for "scheme://" with any scheme (host:port has no
+     *  "//" after its colon, so it is not a scheme). */
+    private static boolean hasScheme(String s) {
+        if (s.isEmpty() || !Character.isLetter(s.charAt(0)))
+            return false;
+        for (int i = 1; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == ':')
+                return i + 2 < s.length()
+                        && s.charAt(i + 1) == '/'
+                        && s.charAt(i + 2) == '/';
+            if (!Character.isLetterOrDigit(c)
+                    && c != '+' && c != '-' && c != '.')
+                return false;
+        }
+        return false;
+    }
+
+    private static int indexOfIgnoreCase(String s, String needle) {
+        int last = s.length() - needle.length();
+        for (int i = 0; i <= last; i++)
+            if (s.regionMatches(true, i, needle, 0,
+                    needle.length()))
+                return i;
+        return -1;
     }
 
     private static final char[] HEX_UP =
@@ -823,7 +872,7 @@ final class Posters {
             if (comma < 0) return null;
             String meta = url.substring(0, comma);
             String payload = url.substring(comma + 1);
-            byte[] data = meta.contains("base64")
+            byte[] data = indexOfIgnoreCase(meta, "base64") >= 0
                     ? Base64.decode(payload, Base64.DEFAULT)
                     : java.net.URLDecoder.decode(payload, "UTF-8")
                             .getBytes(StandardCharsets.ISO_8859_1);

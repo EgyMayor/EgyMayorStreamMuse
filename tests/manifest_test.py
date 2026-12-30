@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Permanent static pins: AndroidManifest.xml + opt-in defaults.
+
+The manifest was pinned by nothing (audit): a stray edit could
+add a permission, raise minSdk past old boxes, flip cleartext
+or backup, export a component, or bump the version without
+the release flow noticing. This test pins the current,
+deliberate values. Changing one is allowed -- but it must be
+a deliberate change here too, in the same commit.
+
+NOTE version pin: 0.9.149 / 169. Every release bump must
+update EXPECTED_VERSION_* below (build.sh test gate runs
+this before building, so a forgotten bump fails loudly
+instead of shipping a duplicate versionCode).
+
+Also pins the opt-in defaults that live in callers this
+audit could not edit: normalize / daily_update /
+boot_autostart must default false at every settingBool call
+site, and the receiver action literals must agree across
+Updater / InstallReceiver / Receivers.
+
+Run: python3 tests/manifest_test.py   (exit 1 on failure)
+Wired into build.sh, .github/workflows/logic-test.yml and
+./gradlew test.
+"""
+import pathlib
+import re
+import sys
+import xml.etree.ElementTree as ET
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+A = "{http://schemas.android.com/apk/res/android}"
+
+EXPECTED_VERSION_CODE = "169"
+EXPECTED_VERSION_NAME = "0.9.149"
+EXPECTED_PERMISSIONS = {
+    "android.permission.INTERNET",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.WAKE_LOCK",
+    "android.permission.REQUEST_INSTALL_PACKAGES",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+}
+
+passed = failed = 0
+
+
+def check(name, ok, detail=""):
+    global passed, failed
+    if ok:
+        passed += 1
+    else:
+        failed += 1
+        print(f"FAIL: {name} {detail}")
+
+
+def main():
+    tree = ET.parse(ROOT / "AndroidManifest.xml")
+    m = tree.getroot()
+    check("package", m.get("package") == "com.egymayor.muse",
+          m.get("package"))
+    check("versionCode pinned",
+          m.get(f"{A}versionCode") == EXPECTED_VERSION_CODE,
+          m.get(f"{A}versionCode"))
+    check("versionName pinned",
+          m.get(f"{A}versionName") == EXPECTED_VERSION_NAME,
+          m.get(f"{A}versionName"))
+
+    sdk = m.find("uses-sdk")
+    check("minSdk 21 (old Android boxes)",
+          sdk is not None and sdk.get(f"{A}minSdkVersion") == "21")
+    check("targetSdk 34",
+          sdk is not None and sdk.get(f"{A}targetSdkVersion") == "34")
+
+    perms = [p.get(f"{A}name") for p in m.findall("uses-permission")]
+    check("exactly the 5 known permissions",
+          set(perms) == EXPECTED_PERMISSIONS
+          and len(perms) == len(EXPECTED_PERMISSIONS),
+          str(perms))
+    check("no uses-permission-sdk-23 / maxSdk tricks",
+          m.find("uses-permission-sdk-23") is None)
+
+    feats = {f.get(f"{A}name"): f.get(f"{A}required")
+             for f in m.findall("uses-feature")}
+    check("touchscreen/leanback not required (TV + phone)",
+          feats.get("android.hardware.touchscreen") == "false"
+          and feats.get("android.software.leanback") == "false",
+          str(feats))
+
+    app = m.find("application")
+    check("allowBackup false (accounts/servers stay private)",
+          app.get(f"{A}allowBackup") == "false")
+    check("usesCleartextTraffic true (http IPTV panels)",
+          app.get(f"{A}usesCleartextTraffic") == "true")
+    check("largeHeap true (catalogue on weak boxes)",
+          app.get(f"{A}largeHeap") == "true")
+    check("hardwareAccelerated true",
+          app.get(f"{A}hardwareAccelerated") == "true")
+
+    def component(tag, name):
+        for el in app.findall(tag):
+            if el.get(f"{A}name") == name:
+                return el
+        return None
+
+    main_act = component("activity", ".MainActivity")
+    check("MainActivity exported (launcher)",
+          main_act is not None
+          and main_act.get(f"{A}exported") == "true")
+    actions = [a.get(f"{A}name") for a in
+               main_act.iter("action")] if main_act is not None else []
+    check("MainActivity MAIN action",
+          actions == ["android.intent.action.MAIN"], str(actions))
+
+    player = component("activity", ".PlayerActivity")
+    check("PlayerActivity not exported",
+          player is not None
+          and player.get(f"{A}exported") == "false")
+
+    install = component("receiver", ".InstallReceiver")
+    check("InstallReceiver not exported, no intent-filter",
+          install is not None
+          and install.get(f"{A}exported") == "false"
+          and install.find("intent-filter") is None)
+
+    recv = component("receiver", ".Receivers")
+    recv_actions = [a.get(f"{A}name") for a in
+                    recv.iter("action")] if recv is not None else []
+    check("Receivers exported, BOOT_COMPLETED filter only",
+          recv is not None
+          and recv.get(f"{A}exported") == "true"
+          and recv_actions
+          == ["android.intent.action.BOOT_COMPLETED"],
+          str(recv_actions))
+
+    prov = component("provider",
+                     "androidx.core.content.FileProvider")
+    check("FileProvider not exported, grantUriPermissions",
+          prov is not None
+          and prov.get(f"{A}exported") == "false"
+          and prov.get(f"{A}grantUriPermissions") == "true"
+          and prov.get(f"{A}authorities")
+          == "com.egymayor.muse.files")
+
+    check("no other activities/receivers/services/providers",
+          len(app.findall("activity")) == 2
+          and len(app.findall("receiver")) == 2
+          and len(app.findall("service")) == 0
+          and len(app.findall("provider")) == 1)
+
+    # ---- caller-side opt-in defaults + action literals ----
+    src = {p.name: p.read_text(encoding="utf-8")
+           for p in (ROOT / "src/com/egymayor/muse").glob("*.java")}
+    for setting in ("normalize", "daily_update", "boot_autostart"):
+        defaults = []
+        for name, text in src.items():
+            defaults += re.findall(
+                    r'settingBool\("' + setting + r'",\s*(true|false)\)',
+                    text)
+        check(f'"{setting}" defaults Off at every call site',
+              len(defaults) > 0 and all(d == "false"
+                                        for d in defaults),
+              str(defaults))
+
+    def literal(file, const):
+        mm = re.search(const + r'\s*=\s*"([^"]+)"', src[file])
+        return mm.group(1) if mm else None
+
+    check("INSTALL_ACTION agrees Updater <-> InstallReceiver",
+          literal("Updater.java", "INSTALL_ACTION")
+          == literal("InstallReceiver.java", "INSTALL_ACTION")
+          == "com.egymayor.muse.INSTALL_STATUS")
+    check("DAILY action literal only in Receivers",
+          literal("Receivers.java", "DAILY_ACTION")
+          == "com.egymayor.muse.DAILY"
+          and all("com.egymayor.muse.DAILY" not in text
+                  for name, text in src.items()
+                  if name != "Receivers.java"))
+
+    print(f"\n{passed} passed, {failed} failed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

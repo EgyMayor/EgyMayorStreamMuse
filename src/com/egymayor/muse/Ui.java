@@ -2309,6 +2309,21 @@ final class Ui {
                 try {
                     hasDecoder = codecs()
                             .findDecoderForFormat(f) != null;
+                    // MP1/MP2: no codec declares audio/mpeg-L2,
+                    // but Built-in plays it through the platform
+                    // MP3 decoder (audio/mpeg). Query the
+                    // remapped mime too, or the MP2 one-tap line
+                    // cries wolf on a channel with sound.
+                    String q = StartLogic.decoderQueryMime(mime);
+                    if (!hasDecoder && q != null
+                            && !q.equals(mime)) {
+                        android.media.MediaFormat rf =
+                                new android.media.MediaFormat();
+                        rf.setString(android.media.MediaFormat
+                                .KEY_MIME, q);
+                        hasDecoder = codecs()
+                                .findDecoderForFormat(rf) != null;
+                    }
                 } catch (Exception ignored) { }
                 if (i == selected && hasDecoder)
                     return ""; // playing track decodes: silent no more

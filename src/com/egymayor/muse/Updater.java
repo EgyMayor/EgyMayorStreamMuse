@@ -313,6 +313,20 @@ final class Updater {
         long size = info.optLong("size", 0);
         if (UpdateLogic.isNewer(code, name, currentCode(), currentName())) {
             if (url.isEmpty()) throw new Exception("Version file has no download address");
+            // Reject up front, not after a wasted download:
+            // verify() would refuse a missing SHA anyway,
+            // and the download chain is HTTPS + allow-list.
+            if (!UpdateLogic.isSha256(s))
+                throw new Exception("Version file has no SHA-256, rejected");
+            try {
+                URL u = new URL(url);
+                if (!"https".equalsIgnoreCase(u.getProtocol())
+                        || !UpdateLogic.allowedUpdateHost(
+                                u.getHost(), false))
+                    throw new Exception("Update address is not allowed");
+            } catch (java.net.MalformedURLException e) {
+                throw new Exception("Update address is not allowed");
+            }
             if (code <= 0) code = currentCode() + 1; // name-only file
             recordCheck("update " + name + " found");
             synchronized (Updater.class) {
@@ -419,31 +433,25 @@ final class Updater {
             }
         } finally { conn.disconnect(); }
         JSONObject rel = new JSONObject(sb.toString());
-        String tag = rel.optString("tag_name", "");
-        // Strict: only our distribution-v<version> tags.
-        // Stripping every "v" could turn a foreign tag into
-        // a plausible version name.
-        if (!tag.startsWith("distribution-v"))
+        // Strict: only our distribution-v<version> tags
+        // (UpdateLogic.releaseVersion, unit-tested).
+        String name = UpdateLogic.releaseVersion(
+                rel.optString("tag_name", ""));
+        if (name == null)
             throw new Exception("Unexpected release tag");
-        String name = tag.substring("distribution-v".length());
-        if (!name.matches("[0-9]+(\\.[0-9]+)+"))
-            throw new Exception("Unexpected release version");
-        String body = rel.optString("body", "");
-        String sha = "";
-        java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("SHA-256:\\s*([0-9a-fA-F]{64})").matcher(body);
-        if (m.find()) sha = m.group(1);
+        String sha = UpdateLogic.releaseSha(rel.optString("body", ""));
         org.json.JSONArray assets = rel.optJSONArray("assets");
         if (assets != null) for (int i = 0; i < assets.length(); i++) {
             JSONObject a = assets.optJSONObject(i);
-            // Only our own release APK, with a SHA-256 in the
-            // release body. Anything else (wrong asset name,
-            // no SHA, no URL/size) throws, and fetchInfo
+            // Only our own release APK for exactly this
+            // version, with a SHA-256 in the release body.
+            // Anything else (wrong asset name/version, no
+            // SHA, no URL/size) throws, and fetchInfo
             // falls back to version.json instead of offering
             // an unverifiable download.
             if (a != null
-                    && a.optString("name", "").matches(
-                            "EgyMayorStreamMuse-v[^/]+\\.apk")
+                    && UpdateLogic.isReleaseApkName(
+                            a.optString("name", ""), name)
                     && sha.length() == 64
                     && !a.optString("browser_download_url", "")
                             .isEmpty()
@@ -610,31 +618,11 @@ final class Updater {
         }, "update-download").start();
     }
 
-    /** 206 Content-Range must start exactly at the resume
-     *  offset and, when the total is known, agree with the
-     *  expected size: "bytes <have>-<end>/<total>". A missing
-     *  or malformed header is a mismatch, not a pass. */
+    /** 206 Content-Range gate; pure logic in
+     *  UpdateLogic.rangeMatches (unit-tested). */
     private static boolean rangeMatches(String header, long have,
                                         long expectedSize) {
-        if (header == null) return false;
-        try {
-            String h = header.trim().toLowerCase(Locale.US);
-            if (!h.startsWith("bytes ")) return false;
-            String[] rangeTotal = h.substring(6).split("/", 2);
-            String[] startEnd = rangeTotal[0].split("-", 2);
-            long start = Long.parseLong(startEnd[0].trim());
-            long end = Long.parseLong(startEnd[1].trim());
-            if (start != have || end < start) return false;
-            if (rangeTotal.length == 2
-                    && !" *".equals(rangeTotal[1])
-                    && !"*".equals(rangeTotal[1].trim())) {
-                long total = Long.parseLong(rangeTotal[1].trim());
-                if (total <= end) return false;
-                if (expectedSize > 0 && total != expectedSize)
-                    return false;
-            }
-            return expectedSize <= 0 || end < expectedSize;
-        } catch (Exception e) { return false; }
+        return UpdateLogic.rangeMatches(header, have, expectedSize);
     }
 
     private void checkStorage(long need) throws Exception {
@@ -867,7 +855,8 @@ final class Updater {
         phase = Phase.READY;
         error = aborted
                 ? "Install was not completed. Tap Install to try again."
-                : "Install failed" + (msg == null || msg.isEmpty() ? "" : ": " + msg)
+                : "Install failed" + (msg == null || msg.isEmpty() ? ""
+                        : ": " + UpdateLogic.sanitizeError(msg))
                         + ". Tap Install to try again.";
         post(() -> { showDialog(); refreshUi(true); });
     }
@@ -1178,23 +1167,14 @@ final class Updater {
         return tot > 0 ? (int) Math.min(100, dl * 100 / tot) : 0;
     }
 
+    /** Friendly, address-free error text; pure logic in
+     *  UpdateLogic.friendlyError (unit-tested). Exception
+     *  messages carry hosts/IPs/URLs and must never
+     *  surface an address in the update box. */
     private static String friendly(Throwable e) {
         if (e == null) return "Unknown error.";
-        String m = e.getMessage();
-        if (m == null || m.isEmpty()) m = e.getClass().getSimpleName();
-        String cls = e.getClass().getName();
-        if (cls.contains("SSL") || cls.contains("Certificate")
-                || m.contains("certificate") || m.contains("Certificate")
-                || m.contains("Trust anchor"))
-            return "Secure connection failed. If this box lost power, "
-                    + "check its date & time are correct, then Retry.";
-        if (m.contains("Unable to resolve host") || m.contains("No address associated"))
-            return "No internet connection.";
-        if (m.contains("timed out") || m.contains("Timeout"))
-            return "The server took too long to answer.";
-        if (e instanceof IOException && m.contains("ENOSPC"))
-            return "Not enough free storage.";
-        return m;
+        return UpdateLogic.friendlyError(
+                e.getClass().getName(), e.getMessage());
     }
 
     /** HTTPS + host allow-list, redirects followed manually hop by hop.
@@ -1214,7 +1194,8 @@ final class Updater {
             if (!"https".equalsIgnoreCase(u.getProtocol()))
                 throw new Exception("Update address is not HTTPS, rejected");
             if (!allowedHost(u.getHost(), start && hop == 0))
-                throw new Exception("Update address is not allowed: " + u.getHost());
+                // No host in the message: it reaches the UI.
+                throw new Exception("Update address is not allowed");
             HttpURLConnection conn = (HttpURLConnection) u.openConnection();
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(shortTimeout ? 10000 : 15000);
@@ -1245,17 +1226,9 @@ final class Updater {
         throw new Exception("Too many redirects");
     }
 
+    /** Host allow-list; pure logic in
+     *  UpdateLogic.allowedUpdateHost (unit-tested). */
     private static boolean allowedHost(String host, boolean start) {
-        if (host == null) return false;
-        host = host.toLowerCase(Locale.US);
-        if (start) return host.equals("api.github.com")
-                || host.equals("raw.githubusercontent.com")
-                || host.equals("egymayor.github.io")
-                || host.equals("github.com");
-        return host.equals("raw.githubusercontent.com")
-                || host.equals("egymayor.github.io")
-                || host.equals("github.com")
-                || host.equals("objects.githubusercontent.com")
-                || host.equals("release-assets.githubusercontent.com");
+        return UpdateLogic.allowedUpdateHost(host, start);
     }
 }

@@ -153,15 +153,23 @@ final class Quran {
         }
     }
 
-    private static void saveCache(Context c, Catalogue cat) {
+    /** True only when the cache file was actually replaced:
+     *  callers must not persist ETags for a catalogue that
+     *  never landed, or the next fetch gets a 304 against
+     *  the old cache and the new data never arrives. */
+    private static boolean saveCache(Context c, Catalogue cat) {
         try {
             File tmp = new File(c.getFilesDir(), "quran_catalogue.tmp");
             try (FileOutputStream out = new FileOutputStream(tmp)) {
                 out.write(toCacheJson(cat).toString()
                         .getBytes(StandardCharsets.UTF_8));
             }
-            if (!tmp.renameTo(cacheFile(c))) tmp.delete();
-        } catch (Exception ignored) { }
+            if (!tmp.renameTo(cacheFile(c))) {
+                tmp.delete();
+                return false;
+            }
+            return true;
+        } catch (Exception ignored) { return false; }
     }
 
     private static JSONObject toCacheJson(Catalogue cat) throws Exception {
@@ -300,7 +308,13 @@ final class Quran {
         return out;
     }
 
+    /** Replace (not merge) the surah set: clearing first
+     *  makes a second call idempotent — before, the count
+     *  reset to 0 while the flags stayed set, so re-filling
+     *  the same csv undercounted to 0 and a different csv
+     *  kept stale surahs from the first. */
     private static void fillSurahs(Recitation rc, String csv) {
+        java.util.Arrays.fill(rc.surahs, false);
         rc.surahCount = 0;
         if (csv == null) return;
         for (String p : csv.split(",")) {
@@ -418,13 +432,30 @@ final class Quran {
     private static Catalogue fetchV4(Context ctx, Store store,
             Catalogue cached) throws Exception {
         String[] bodies = new String[V4_PATHS.length];
-        boolean allUnchanged = cached != null;
+        // New ETags are held, NOT stored, until the bodies
+        // they describe have parsed and the catalogue is in
+        // the cache file. Storing one early meant a parse
+        // failure left the new ETag beside the old cache:
+        // every later fetch got 304, re-stamped the old
+        // catalogue, and the new data never landed.
+        String[] newEtags = new String[V4_PATHS.length];
+        // Stored ETags are trusted only beside the v4 cache
+        // they were stored with, proven by the marker written
+        // in the same step. Installs poisoned by the old
+        // store-before-parse order (or holding a v3 fallback
+        // cache under v4 ETags) have no marker: one
+        // unconditional fetch heals them instead of 304ing
+        // against a cache that lacks the new data forever.
+        boolean etagsTrusted = cached != null
+                && "v4".equals(cached.source)
+                && "1".equals(store.setting("quran_etag_ok", ""));
+        boolean allUnchanged = etagsTrusted;
         for (int i = 0; i < V4_PATHS.length; i++) {
             if (i > 0) yieldBetweenEndpoints();
             String etagKey = "quran_etag_" + i;
             Resp r = get(V4 + V4_PATHS[i],
-                    cached == null ? "" : store.setting(etagKey, ""));
-            if (r.code == 304 && cached != null) {
+                    etagsTrusted ? store.setting(etagKey, "") : "");
+            if (r.code == 304 && etagsTrusted) {
                 bodies[i] = null; // unchanged
                 continue;
             }
@@ -433,7 +464,7 @@ final class Quran {
                         + V4_PATHS[i]);
             bodies[i] = r.body;
             allUnchanged = false;
-            if (!r.etag.isEmpty()) store.setSetting(etagKey, r.etag);
+            newEtags[i] = r.etag;
         }
         if (allUnchanged) {
             cached.updatedAt = System.currentTimeMillis();
@@ -450,8 +481,7 @@ final class Quran {
                 throw new Exception("HTTP " + r.code + " on "
                         + V4_PATHS[i]);
             bodies[i] = r.body;
-            if (!r.etag.isEmpty())
-                store.setSetting("quran_etag_" + i, r.etag);
+            newEtags[i] = r.etag;
         }
         Catalogue cat = parseV4(bodies[0], bodies[1], bodies[2],
                 bodies[3]);
@@ -460,7 +490,19 @@ final class Quran {
         enrichNamesFromV3(cat);
         cat.source = "v4";
         cat.updatedAt = System.currentTimeMillis();
-        saveCache(ctx, cat);
+        // Parse succeeded; store ETags only once the new
+        // catalogue is actually in the cache file. If the
+        // store failed, the old ETags stay, so the next
+        // fetch re-downloads instead of 304ing against a
+        // cache that does not hold this data. (The parsed
+        // catalogue is still returned for this session.)
+        if (saveCache(ctx, cat)) {
+            for (int i = 0; i < V4_PATHS.length; i++)
+                if (newEtags[i] != null)
+                    store.setSetting("quran_etag_" + i,
+                            newEtags[i]);
+            store.setSetting("quran_etag_ok", "1");
+        }
         return cat;
     }
 

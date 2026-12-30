@@ -3153,17 +3153,29 @@ final class StartLogic {
     }
 
     // ---- User-Agent, shared preview + fullscreen ----------------
+    // Indices 0-3 are stored learned values: never reorder.
+    // 4/5 appended 2026-12-30: U-server last-2-categories
+    // test, winning UA Smarters 8, ExoPlayer 7, Mozilla 4,
+    // Dalvik 3, VLC 3 of 25 playable; rotation without
+    // Smarters/Dalvik missed 11 playable channels (44%)
+    // that other apps play. Same channel 401s on one name
+    // and plays on another: player-name whitelist, per
+    // channel, not codec (no bytes arrive on 401).
     static final String[] UAS = {
             "EgyMayorStreamMuse/0.1 (Android)",
             "ExoPlayerLib/2.18.6",
             "VLC/3.0.20 LibVLC/3.0.20",
-            "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36"
+            "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36",
+            "IPTVSmartersPro",
+            "Dalvik/2.1.0 (Linux; U; Android 10)"
     };
 
     static int defaultUaIndex(String uaName) {
         return "ExoPlayer".equals(uaName) ? 1
                 : "VLC".equals(uaName) ? 2
-                : "Browser".equals(uaName) ? 3 : 0;
+                : "Browser".equals(uaName) ? 3
+                : "Smarters".equals(uaName) ? 4
+                : "Dalvik".equals(uaName) ? 5 : 0;
     }
 
     /** UA the live player would use: learned-for-host wins over
@@ -3182,11 +3194,19 @@ final class StartLogic {
      *  get HTTP 403 (photo 2026-12-30: Mozilla picture,
      *  403, retry on own UA, still Loading/403). Rotation
      *  skips 0; an explicit default/learned 0 as the
-     *  STARTING name is unchanged. */
+     *  STARTING name is unchanged. Order is measured wins
+     *  (U test 2026-12-30): Smarters, ExoPlayer, Mozilla,
+     *  VLC, Dalvik, back to Smarters. From own name the
+     *  first rotation is Smarters, the most-whitelisted. */
     static int nextUaIndex(int cur) {
-        int n = (cur + 1) % UAS.length;
-        if (n <= 0) n = 1;
-        return n;
+        switch (cur) {
+            case 4: return 1; // Smarters -> ExoPlayer
+            case 1: return 3; // ExoPlayer -> Mozilla
+            case 3: return 2; // Mozilla -> VLC
+            case 2: return 5; // VLC -> Dalvik
+            case 5: return 4; // Dalvik -> Smarters
+            default: return 4; // own/unknown -> Smarters
+        }
     }
 
     /** Rolling eligible-drop window, 5s buckets x 12 =
@@ -3575,6 +3595,15 @@ final class StartLogic {
         if (m.equals("audio/true-hd") || m.equals("audio/vnd.dolby.mlp")
                 || m.equals("audio/mlp") || m.equals("mlpa"))
             return "TrueHD";
+        // MP1/MP2 broadcast audio (7 of 25 playable U-test
+        // channels): no platform codec declares
+        // audio/mpeg-L2, so Built-in could play picture
+        // silent with NO one-tap line (this table was the
+        // gate). Media3 decodes it (FFmpeg mp3 / platform
+        // MP3 remap in the decoder selector).
+        if (m.equals("audio/mpeg-l2") || m.equals("audio/mpeg-l1")
+                || m.equals("mp2") || m.equals("mp1"))
+            return "MP2";
         return "";
     }
 

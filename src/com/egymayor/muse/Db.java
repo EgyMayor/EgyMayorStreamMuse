@@ -62,7 +62,7 @@ final class Db extends SQLiteOpenHelper {
                 // block/fail behind a Writer transaction.
                 try (Cursor c = db.rawQuery(
                         "SELECT k,v FROM kv"
-                        + " WHERE k LIKE 'acct_code_%'", null)) {
+                        + " WHERE k LIKE 'acct\\_code\\_%' ESCAPE '\\'", null)) {
                     while (c.moveToNext()) {
                         String real = c.getString(0).substring(
                                 "acct_code_".length());
@@ -137,17 +137,212 @@ final class Db extends SQLiteOpenHelper {
         return out;
     }
 
-    /** Translate any query arg that is exactly a known account id.
-     *  Query args are built by MainActivity with real ids; search
-     *  tokens/category ids never equal an 11-char account id. */
-    private java.util.List<String> translateArgs(java.util.List<String> args) {
-        if (!codesLoaded) loadCodes(getReadableDatabase());
-        java.util.List<String> out = new ArrayList<>(args.size());
-        for (String a : args) {
-            String code = codeByAcct.get(a);
-            out.add(code == null ? a : code);
+    /** Escape a literal for LIKE ... ESCAPE '\': user search
+     *  text (and id-derived key prefixes) must match itself,
+     *  never act as %/_ wildcards. */
+    static String escapeLike(String literal) {
+        if (literal == null) return "";
+        StringBuilder sb = null;
+        for (int i = 0; i < literal.length(); i++) {
+            char c = literal.charAt(i);
+            if (c == '\\' || c == '%' || c == '_') {
+                if (sb == null) {
+                    sb = new StringBuilder(literal.length() + 8);
+                    sb.append(literal, 0, i);
+                }
+                sb.append('\\');
+            }
+            if (sb != null) sb.append(c);
         }
-        return out;
+        return sb == null ? literal : sb.toString();
+    }
+
+    /** A Query with its where/args made executable: account
+     *  args translated real-id -> stored code, search LIKE
+     *  args escaped. */
+    private static final class Prepared {
+        String where;
+        java.util.List<String> args;
+    }
+
+    /**
+     * Translate ONLY the args bound to acctId placeholders
+     * (acctId=? / acctId IN (?,...), incl. the duplicated
+     * dedupe subquery copy and hidden-cat NOT pairs), and
+     * escape ONLY the args bound to LIKE placeholders.
+     * The old exact-match translation rewrote any arg equal
+     * to a known account id, so a category id (or hidden-cat
+     * id) that happened to equal an account id was silently
+     * replaced by its 1-2 char code and matched nothing;
+     * and an unescaped search token containing %/_ matched
+     * as a wildcard instead of literally. Placeholder roles
+     * come from the where text itself, so arg order/format
+     * changes in the builder stay correct as long as the
+     * SQL means the same thing.
+     */
+    private Prepared prepare(Query q) {
+        if (!codesLoaded) loadCodes(getReadableDatabase());
+        Prepared p = new Prepared();
+        p.where = q.where == null ? "0" : q.where;
+        p.args = new ArrayList<>(
+                q.args == null ? java.util.Collections.emptyList()
+                        : q.args);
+        String w = p.where;
+        // Placeholder positions in order, outside '...' and
+        // "..." literals ('' / "" are escaped quotes).
+        java.util.List<Integer> marks = new ArrayList<>();
+        java.util.Map<Integer, Integer> ordinal =
+                new java.util.HashMap<>();
+        for (int i = 0; i < w.length(); i++) {
+            char c = w.charAt(i);
+            if (c == '\'' || c == '"') {
+                i = skipLiteral(w, i);
+            } else if (c == '?') {
+                ordinal.put(i, marks.size());
+                marks.add(i);
+            }
+        }
+        java.util.Set<Integer> acctArgs = new java.util.HashSet<>();
+        java.util.Set<Integer> likeArgs = new java.util.HashSet<>();
+        for (int i = 0; i < w.length();) {
+            char c = w.charAt(i);
+            if (c == '\'' || c == '"') {
+                i = skipLiteral(w, i) + 1;
+                continue;
+            }
+            if (!isIdentStart(c)) { i++; continue; }
+            int j = i + 1;
+            while (j < w.length() && isIdentPart(w.charAt(j))) j++;
+            String ident = w.substring(i, j);
+            int k = skipWs(w, j);
+            if (ident.equalsIgnoreCase("acctId")) {
+                if (k < w.length() && w.charAt(k) == '=') {
+                    int m = skipWs(w, k + 1);
+                    if (m < w.length() && w.charAt(m) == '?'
+                            && ordinal.containsKey(m))
+                        acctArgs.add(ordinal.get(m));
+                } else if (k < w.length()
+                        && isIdentStart(w.charAt(k))) {
+                    int e = k + 1;
+                    while (e < w.length()
+                            && isIdentPart(w.charAt(e))) e++;
+                    if (w.substring(k, e).equalsIgnoreCase("IN")) {
+                        int m = skipWs(w, e);
+                        if (m < w.length() && w.charAt(m) == '(') {
+                            int s = skipWs(w, m + 1);
+                            // IN (SELECT ...): placeholders
+                            // inside belong to the subquery's
+                            // own acctId clauses, found as the
+                            // scan continues into it.
+                            if (!identAt(w, s, "SELECT")) {
+                                int depth = 1;
+                                for (int t = m + 1;
+                                        t < w.length()
+                                                && depth > 0; t++) {
+                                    char tc = w.charAt(t);
+                                    if (tc == '\'' || tc == '"')
+                                        t = skipLiteral(w, t);
+                                    else if (tc == '(') depth++;
+                                    else if (tc == ')') depth--;
+                                    else if (tc == '?'
+                                            && ordinal
+                                                    .containsKey(t))
+                                        acctArgs.add(
+                                                ordinal.get(t));
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (ident.equalsIgnoreCase("LIKE")) {
+                if (k < w.length() && w.charAt(k) == '?'
+                        && ordinal.containsKey(k)) {
+                    // Already ESCAPEd by the builder: its arg
+                    // is already escaped, leave both alone.
+                    int m = skipWs(w, k + 1);
+                    if (!identAt(w, m, "ESCAPE"))
+                        likeArgs.add(ordinal.get(k));
+                }
+            }
+            i = j;
+        }
+        // Reversed "? = acctId" (not built today; cheap).
+        for (int pos : marks) {
+            int k = skipWs(w, pos + 1);
+            if (k < w.length() && w.charAt(k) == '='
+                    && identAt(w, skipWs(w, k + 1), "acctId"))
+                acctArgs.add(ordinal.get(pos));
+        }
+        for (int idx : acctArgs) {
+            if (idx >= p.args.size() || p.args.get(idx) == null)
+                continue;
+            String code = codeByAcct.get(p.args.get(idx));
+            if (code != null) p.args.set(idx, code);
+        }
+        if (!likeArgs.isEmpty()) {
+            // Insert ESCAPE '\' after each search LIKE ?,
+            // last first so earlier positions stay valid.
+            java.util.List<Integer> positions = new ArrayList<>();
+            for (int idx : likeArgs) {
+                if (idx < p.args.size())
+                    p.args.set(idx, escapeLikeArg(p.args.get(idx)));
+                positions.add(marks.get(idx));
+            }
+            java.util.Collections.sort(positions,
+                    java.util.Collections.reverseOrder());
+            StringBuilder sb = new StringBuilder(w);
+            for (int pos : positions)
+                sb.insert(pos + 1, " ESCAPE '\\'");
+            p.where = sb.toString();
+        }
+        return p;
+    }
+
+    /** Search arg "%token%": keep the wrapper wildcards,
+     *  escape the token itself. A bare arg is fully literal. */
+    private static String escapeLikeArg(String arg) {
+        if (arg == null) return "";
+        if (arg.length() >= 2 && arg.charAt(0) == '%'
+                && arg.charAt(arg.length() - 1) == '%')
+            return "%" + escapeLike(
+                    arg.substring(1, arg.length() - 1)) + "%";
+        return escapeLike(arg);
+    }
+
+    private static boolean isIdentStart(char c) {
+        return Character.isLetter(c) || c == '_';
+    }
+
+    private static boolean isIdentPart(char c) {
+        return Character.isLetterOrDigit(c) || c == '_';
+    }
+
+    private static int skipWs(String w, int i) {
+        while (i < w.length()
+                && Character.isWhitespace(w.charAt(i))) i++;
+        return i;
+    }
+
+    /** Index of the closing quote of the literal at i
+     *  (or the last index when unterminated). */
+    private static int skipLiteral(String w, int i) {
+        char quote = w.charAt(i);
+        for (int j = i + 1; j < w.length(); j++) {
+            if (w.charAt(j) == quote) {
+                if (j + 1 < w.length()
+                        && w.charAt(j + 1) == quote) { j++; continue; }
+                return j;
+            }
+        }
+        return w.length() - 1;
+    }
+
+    private static boolean identAt(String w, int i, String ident) {
+        if (i < 0 || i + ident.length() > w.length()) return false;
+        if (!w.regionMatches(true, i, ident, 0, ident.length()))
+            return false;
+        int end = i + ident.length();
+        return end >= w.length() || !isIdentPart(w.charAt(end));
     }
 
     /** Catalogue DB + WAL size on disk, for Diagnostics. */
@@ -355,7 +550,7 @@ final class Db extends SQLiteOpenHelper {
                     // Stored per-stage totals may describe the
                     // dropped table, not the recovered one.
                     try { db.execSQL("DELETE FROM kv"
-                            + " WHERE k LIKE 'total_%'"); }
+                            + " WHERE k LIKE 'total\\_%' ESCAPE '\\'"); }
                     catch (Exception ignored) { }
                     db.setTransactionSuccessful();
                 } finally { db.endTransaction(); }
@@ -372,7 +567,7 @@ final class Db extends SQLiteOpenHelper {
                     try { db.execSQL("DELETE FROM cats"); }
                     catch (Exception ignored) { }
                     try { db.execSQL("DELETE FROM kv"
-                            + " WHERE k LIKE 'total_%'"); }
+                            + " WHERE k LIKE 'total\\_%' ESCAPE '\\'"); }
                     catch (Exception ignored) { }
                     try { db.execSQL("UPDATE meta SET updatedAt=0"); }
                     catch (Exception ignored) { }
@@ -502,7 +697,7 @@ final class Db extends SQLiteOpenHelper {
                             "UPDATE meta SET updatedAt=0"); }
                     catch (Exception ignored) { }
                     db.execSQL("DELETE FROM kv"
-                            + " WHERE k LIKE 'stage_%_0'");
+                            + " WHERE k LIKE 'stage\\_%\\_0' ESCAPE '\\'");
                     db.execSQL("INSERT OR REPLACE INTO kv(k,v)"
                             + " VALUES('formats_auth_clear_1','1')");
                 }
@@ -1104,10 +1299,16 @@ final class Db extends SQLiteOpenHelper {
                 db.delete("meta", "acctId=?", new String[]{acctId});
                 db.execSQL("CREATE TABLE IF NOT EXISTS kv"
                         + "(k TEXT PRIMARY KEY,v TEXT)");
-                db.delete("kv", "k LIKE ?",
-                        new String[]{"stage_" + realAcctId + "_%"});
-                db.delete("kv", "k LIKE ?",
-                        new String[]{"total_" + acctId + "_%"});
+                // Escaped: an imported account id containing
+                // %/_ must not widen the delete to other
+                // accounts' stage/total keys.
+                db.delete("kv", "k LIKE ? ESCAPE '\\'",
+                        new String[]{escapeLike(
+                                "stage_" + realAcctId + "_")
+                                + "%"});
+                db.delete("kv", "k LIKE ? ESCAPE '\\'",
+                        new String[]{escapeLike(
+                                "total_" + acctId + "_") + "%"});
                 db.setTransactionSuccessful();
             } finally {
                 db.endTransaction();
@@ -1321,6 +1522,8 @@ final class Db extends SQLiteOpenHelper {
     /** Per-account item count for one kind (status row), cached. */
     java.util.Map<String, Long> countsByAccount(
             java.util.List<String> acctIds, int kind) {
+        if (acctIds == null || acctIds.isEmpty())
+            return new java.util.HashMap<>();
         String key = kind + "|" + SearchIndex.join(",", acctIds);
         synchronized (perAcctCache) {
             java.util.Map<String, Long> hit = perAcctCache.get(key);
@@ -1373,6 +1576,8 @@ final class Db extends SQLiteOpenHelper {
     }
 
     long[] totals(List<String> acctIds) {
+        if (acctIds == null || acctIds.isEmpty())
+            return new long[3];
         String key = SearchIndex.join(",", acctIds);
         synchronized (totalsCache) {
             long[] hit = totalsCache.get(key);
@@ -1420,6 +1625,8 @@ final class Db extends SQLiteOpenHelper {
      *  before stored totals existed. */
     long[] totalsAndCounts(java.util.List<String> acctIds, int kind,
             java.util.Map<String, Long> perAccountOut) {
+        if (acctIds == null || acctIds.isEmpty())
+            return new long[3];
         String tKey = SearchIndex.join(",", acctIds);
         String cKey = kind + "|" + tKey;
         long[] tHit; java.util.Map<String, Long> cHit;
@@ -1584,8 +1791,9 @@ final class Db extends SQLiteOpenHelper {
      *  over 237k rows: the stale LIKE scan must not hold a thread
      *  and the CPU while the newest query waits). */
     long count(Query q, android.os.CancellationSignal signal) {
-        String sql = "SELECT COUNT(*) FROM items WHERE " + q.where;
-        String[] args = translateArgs(q.args).toArray(new String[0]);
+        Prepared p = prepare(q);
+        String sql = "SELECT COUNT(*) FROM items WHERE " + p.where;
+        String[] args = p.args.toArray(new String[0]);
         try (Cursor c = signal == null
                 ? getReadableDatabase().rawQuery(sql, args)
                 : getReadableDatabase().rawQuery(sql, args, signal)) {
@@ -1606,17 +1814,128 @@ final class Db extends SQLiteOpenHelper {
      *  would re-run per server. Large OFFSET restores keep
      *  the old SQL too; deep scroll uses pageAfter. */
     private boolean acctFillable(Query q) {
+        // Structural, not textual: the old startsWith(
+        // "acctId IN (") test meant any builder reformat
+        // (kind first, extra parens/spacing/case) silently
+        // fell back to the whole-partition sorter. Fill is
+        // correct iff provider order, >1 server, no subquery
+        // (dedupe would re-run per server), and a top-level
+        // ANDed acctId clause proves every matching row's
+        // account is in acctOrder, so per-server blocks
+        // partition the result exactly once.
         return "@ACCT@,seq".equals(q.order)
                 && q.acctOrder != null && q.acctOrder.size() > 1
                 && q.where != null
-                && q.where.startsWith("acctId IN (")
-                && !q.where.contains("IN (SELECT");
+                && !hasSelect(q.where)
+                && hasTopLevelAcctClause(q.where);
+    }
+
+    private static boolean hasSelect(String w) {
+        for (int i = 0; i < w.length();) {
+            char c = w.charAt(i);
+            if (c == '\'' || c == '"') {
+                i = skipLiteral(w, i) + 1;
+            } else if (isIdentStart(c)) {
+                if (identAt(w, i, "SELECT")) return true;
+                while (i < w.length() && isIdentPart(w.charAt(i)))
+                    i++;
+            } else i++;
+        }
+        return false;
+    }
+
+    /** A top-level (depth-0, AND-joined) acctId=? / acctId
+     *  IN (...) clause. A top-level OR voids the proof:
+     *  rows could match through the other branch with an
+     *  account outside acctOrder and be dropped by fill. */
+    private static boolean hasTopLevelAcctClause(String w) {
+        java.util.List<String> segments = new ArrayList<>();
+        if (!splitTopLevelAnd(w, segments)) return false;
+        for (String seg : segments) {
+            String s = seg.trim();
+            while (s.length() > 1 && s.charAt(0) == '('
+                    && matchingParen(s, 0) == s.length() - 1)
+                s = s.substring(1, s.length() - 1).trim();
+            // "(acctId IN (...) AND kind=?)" unwraps to a
+            // conjunction: check its parts too.
+            if (s.indexOf('(') >= 0 || s.indexOf(' ') >= 0) {
+                java.util.List<String> inner = new ArrayList<>();
+                // "(acctId=? OR cat=?)" unwraps to a top-level
+                // OR: not an account proof, skip the segment.
+                if (!splitTopLevelAnd(s, inner)) continue;
+                if (inner.size() > 1) {
+                    for (String part : inner)
+                        if (isAcctClause(part)) return true;
+                    continue;
+                }
+            }
+            if (isAcctClause(s)) return true;
+        }
+        return false;
+    }
+
+    private static boolean isAcctClause(String seg) {
+        String s = seg.trim();
+        while (s.startsWith("(")) s = s.substring(1).trim();
+        int dot = s.indexOf('.');
+        if (dot > 0 && dot < 16
+                && s.substring(0, dot).matches("[A-Za-z_][A-Za-z0-9_]*"))
+            s = s.substring(dot + 1);
+        if (!identAt(s, 0, "acctId")) return false;
+        int k = skipWs(s, "acctId".length());
+        if (k < s.length() && s.charAt(k) == '=') return true;
+        if (!identAt(s, k, "IN")) return false;
+        k = skipWs(s, k + 2);
+        return k < s.length() && s.charAt(k) == '(';
+    }
+
+    /** Split on depth-0 AND outside literals; false when a
+     *  depth-0 OR makes conjunction reasoning invalid. */
+    private static boolean splitTopLevelAnd(String w,
+            java.util.List<String> out) {
+        int depth = 0, start = 0;
+        for (int i = 0; i < w.length();) {
+            char c = w.charAt(i);
+            if (c == '\'' || c == '"') {
+                i = skipLiteral(w, i) + 1;
+                continue;
+            }
+            if (c == '(') depth++;
+            else if (c == ')') depth--;
+            else if (depth == 0 && isIdentStart(c)) {
+                if (identAt(w, i, "OR")) return false;
+                if (identAt(w, i, "AND")) {
+                    out.add(w.substring(start, i));
+                    i += 3;
+                    start = i;
+                    continue;
+                }
+                while (i < w.length() && isIdentPart(w.charAt(i)))
+                    i++;
+                continue;
+            }
+            i++;
+        }
+        out.add(w.substring(start));
+        return true;
+    }
+
+    private static int matchingParen(String s, int open) {
+        int depth = 0;
+        for (int i = open; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\'' || c == '"') i = skipLiteral(s, i);
+            else if (c == '(') depth++;
+            else if (c == ')' && --depth == 0) return i;
+        }
+        return -1;
     }
 
     private List<Item> pageAcctFill(Query q, int offset, int limit,
             android.os.CancellationSignal signal, Item last) {
         List<Item> out = new ArrayList<>(Math.max(0, limit));
-        List<String> base = translateArgs(q.args);
+        Prepared p = prepare(q);
+        List<String> base = p.args;
         List<String> codes = codesFor(q.acctOrder);
         int skip = Math.max(0, offset);
         int start = last == null ? 0
@@ -1625,7 +1944,9 @@ final class Db extends SQLiteOpenHelper {
         for (int i = start; i < codes.size()
                 && out.size() < limit; i++) {
             List<String> args = new ArrayList<>(base);
-            String where = q.where + " AND acctId=?";
+            // Parenthesised: AND must bind the whole where,
+            // whatever its internal OR/AND shape.
+            String where = "(" + p.where + ") AND acctId=?";
             args.add(codes.get(i));
             if (last != null && i == start) {
                 where += " AND (seq > ? OR (seq = ? AND id > ?))";
@@ -1656,7 +1977,8 @@ final class Db extends SQLiteOpenHelper {
         if (acctFillable(q) && offset <= 2000)
             return pageAcctFill(q, offset, limit, signal, null);
         List<Item> out = new ArrayList<>(Math.max(0, limit));
-        List<String> args = translateArgs(q.args);
+        Prepared p = prepare(q);
+        List<String> args = p.args;
         String order = q.order;
         if (order.contains("@ACCT@")) {
             int n = q.acctOrder == null ? 0 : q.acctOrder.size();
@@ -1675,7 +1997,7 @@ final class Db extends SQLiteOpenHelper {
         }
         args.add(String.valueOf(limit)); args.add(String.valueOf(offset));
         String sql = "SELECT acctId,kind,id,name,img,cat,ext,url,archive,rating,seq FROM items WHERE "
-                + q.where + " ORDER BY " + order + " LIMIT ? OFFSET ?";
+                + p.where + " ORDER BY " + order + " LIMIT ? OFFSET ?";
         String[] a = args.toArray(new String[0]);
         try (Cursor c = signal == null
                 ? getReadableDatabase().rawQuery(sql, a)
@@ -1706,15 +2028,16 @@ final class Db extends SQLiteOpenHelper {
         if (n <= 1) {
             // One server: seq/id keyset on the PK, no sorter.
             List<Item> out = new ArrayList<>(Math.max(0, limit));
-            List<String> args = translateArgs(q.args);
+            Prepared p = prepare(q);
+            List<String> args = p.args;
             args.add(String.valueOf(last.seq));
             args.add(String.valueOf(last.seq));
             args.add(last.id);
             args.add(String.valueOf(limit));
             try (Cursor c = getReadableDatabase().rawQuery(
-                    "SELECT acctId,kind,id,name,img,cat,ext,url,archive,rating,seq FROM items WHERE "
-                            + q.where
-                            + " AND (seq > ? OR (seq = ? AND id > ?))"
+                    "SELECT acctId,kind,id,name,img,cat,ext,url,archive,rating,seq FROM items WHERE ("
+                            + p.where
+                            + ") AND (seq > ? OR (seq = ? AND id > ?))"
                             + " ORDER BY seq,id LIMIT ?",
                     args.toArray(new String[0]))) {
                 while (c.moveToNext()) out.add(read(c));
@@ -1727,7 +2050,8 @@ final class Db extends SQLiteOpenHelper {
             } catch (Exception e) { return null; }
         }
         List<Item> out = new ArrayList<>(Math.max(0, limit));
-        List<String> args = translateArgs(q.args);
+        Prepared p = prepare(q);
+        List<String> args = p.args;
         String acctCase = ScrollLogic.acctOrderCase(n);
         // last row's account position in user server order
         int lastPos = q.acctOrder.indexOf(last.acctId);
@@ -1735,8 +2059,14 @@ final class Db extends SQLiteOpenHelper {
         // Expanded keyset comparison: tuple syntax
         // (a,b,c)>(?,?,?) needs SQLite 3.15+, absent on
         // Android 5-7, where paging silently fell back.
-        String where = q.where + " AND (" + acctCase + " > ? OR ("
-                + acctCase + " = ? AND (seq > ? OR (seq = ? AND id > ?))))";
+        // CAST: CASE has no column affinity, rawQuery binds text,
+        // and in SQLite every integer sorts below every text, so
+        // CASE > '0' was always false (dedupe multi-server deep
+        // scroll stopped after page 1).
+        String where = "(" + p.where + ") AND (" + acctCase
+                + " > CAST(? AS INTEGER) OR ("
+                + acctCase + " = CAST(? AS INTEGER)"
+                + " AND (seq > ? OR (seq = ? AND id > ?))))";
         if (n > 1) args.addAll(codesFor(q.acctOrder));
         args.add(String.valueOf(lastPos));
         if (n > 1) args.addAll(codesFor(q.acctOrder));
@@ -1787,6 +2117,11 @@ final class Db extends SQLiteOpenHelper {
     private static String nz(String s) { return s == null ? "" : s; }
 
     static String marks(int n) {
+        // IN () is a syntax error: empty account lists in
+        // the count fallback paths threw, were caught, and
+        // reported zeros by accident. IN (NULL) is valid
+        // and matches nothing, exactly.
+        if (n <= 0) return "NULL";
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < n; i++) sb.append(i == 0 ? "?" : ",?");
         return sb.toString();
