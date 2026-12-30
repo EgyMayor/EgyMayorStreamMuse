@@ -294,6 +294,7 @@ public class PlayerActivity extends Activity {
     // ExoPlayer build fingerprint: rebuild only when one of these changes.
     private int builtUa = -1;
     private boolean builtSw, builtNoRange, probeInstalled;
+    private int builtExtMode = -1; // extension mode baked in
     private boolean builtLive, builtQuran, builtSafe, builtVideoSw;
     private boolean builtCatchup; // catch-up timeouts baked in
     private String builtReferer; // origin baked in, null = none
@@ -873,6 +874,8 @@ public class PlayerActivity extends Activity {
         // channel's learned choice must win in fullscreen).
         applyTrackPrefs();
         builtUa = uaIdx; builtSw = swAudio;
+        builtExtMode = StartLogic.extensionRendererMode(
+                carriedSafe, swAudio, audioMime);
         builtNoRange = Learn.noRange(store, host);
         builtLive = live; builtQuran = quran;
         builtSafe = carriedSafe;
@@ -3433,7 +3436,10 @@ public class PlayerActivity extends Activity {
         // catch-up family changes, never per item.
         String referer = currentReferer();
         boolean catchup = isCatchup();
+        int extMode = StartLogic.extensionRendererMode(
+                safePlayer, swAudio, audioMime);
         if (player != null && builtUa == uaIdx && builtSw == swAudio
+                && builtExtMode == extMode
                 && builtNoRange == noRange && builtLive == live
                 && builtQuran == quran && builtSafe == safePlayer
                 && builtVideoSw == videoSwFallback
@@ -3451,6 +3457,7 @@ public class PlayerActivity extends Activity {
         if (player != null) player.release();
         buildPlayer(noRange);
         builtUa = uaIdx; builtSw = swAudio;
+        builtExtMode = extMode;
         builtNoRange = noRange;
         builtLive = live; builtQuran = quran; builtSafe = safePlayer;
         builtCatchup = catchup;
@@ -3547,7 +3554,7 @@ public class PlayerActivity extends Activity {
                                 decoderFallback, handler, listener,
                                 DefaultRenderersFactory
                                         .MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY,
-                                videoSwFallback));
+                                videoSwFallback, true));
                         break;
                     }
                 }
@@ -3667,7 +3674,7 @@ public class PlayerActivity extends Activity {
         // AC3/DTS); Hardware = platform preferred, FFmpeg fallback.
         DefaultRenderersFactory renderers = Ui.media3Renderers(this,
                 swAudio, videoSwFallback,
-                passthroughSetting(), probeSink);
+                passthroughSetting(), probeSink, audioMime);
         DefaultTrackSelector tracks = new DefaultTrackSelector(this);
         tracks.setParameters(tracks.buildUponParameters()
                 .setPreferredAudioLanguage(curAudioLang)
@@ -4856,7 +4863,11 @@ public class PlayerActivity extends Activity {
             silentFlipDone = true;
             runtimeFlipDone = true;
             mpegFlipDone = true;
-            swAudio = !swAudio; // flip MPEG audio mode
+            // Flip from the decoder actually running:
+            // Auto MP2 already ran FFmpeg under ON, so
+            // toggling the label changed nothing.
+            swAudio = StartLogic.mpegFlipToSwAudio(
+                    audioDecoder, swAudio);
             passthroughOff = true;
             tunnelingOff = true;
             audioDecoderSuspect = false;
@@ -9042,8 +9053,8 @@ public class PlayerActivity extends Activity {
         sb.append("A decoder: ")
                 .append(StartLogic.decoderLabel(audioDecoder))
                 .append(Learn.ENGINE_MEDIA3.equals(engine)
-                        ? swAudio ? " (FFmpeg first)"
-                                : " (hardware first)"
+                        ? StartLogic.audioModeLabel(
+                                safePlayer, swAudio, audioMime)
                         : "")
                 .append(" \u00b7 Passthrough ")
                 .append(passthroughSetting() ? "On" : "Off")

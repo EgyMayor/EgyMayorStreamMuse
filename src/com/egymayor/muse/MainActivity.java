@@ -1183,6 +1183,7 @@ public class MainActivity extends Activity {
     private boolean previewSafePlayer;
     private boolean previewSafeDone;
     private boolean previewBuiltSafe;
+    private int previewBuiltExtMode = -1;
     private boolean previewSurfaceValid; // surfaceCreated/destroyed
     private boolean previewSurfaceDestroyed;
     private boolean previewManifestMalformed; // current form proven bad
@@ -3581,6 +3582,10 @@ public class MainActivity extends Activity {
                     System.currentTimeMillis();
             previewFramePosAnchorMs = -1;
             previewBuiltSafe = backSafe;
+            previewBuiltExtMode = StartLogic
+                    .extensionRendererMode(backSafe,
+                            previewSwAudio,
+                            previewAudioMime);
             resetPreviewIncidentFlags();
             previewFmt = StartLogic.fmtForLiveUrl(url0(it),
                     StartLogic.AUTO_FORMAT, url, previewFmt,
@@ -3687,6 +3692,10 @@ public class MainActivity extends Activity {
                 System.currentTimeMillis();
         previewFramePosAnchorMs = -1;
         previewBuiltSafe = backSafe;
+            previewBuiltExtMode = StartLogic
+                    .extensionRendererMode(backSafe,
+                            previewSwAudio,
+                            previewAudioMime);
         resetPreviewIncidentFlags();
         previewPassthroughOff = backPassthroughOff;
         previewForceStereo = backForceStereo;
@@ -4515,13 +4524,19 @@ public class MainActivity extends Activity {
                 boolean passthrough = !previewSafePlayer
                         && store.settingBool("passthrough", false)
                         && !previewPassthroughOff;
+                int extMode = StartLogic
+                        .extensionRendererMode(
+                                previewSafePlayer, swAudio,
+                                previewAudioMime);
                 if (previewPlayer != null && (swAudio != previewSwAudio
+                        || extMode != previewBuiltExtMode
                         || previewVideoSw != previewBuiltVideoSw
                         || passthrough != previewPassthrough
                         || previewSafePlayer != previewBuiltSafe))
                     stopPreviewExo(true); // baked mode changed
                 if (previewPlayer == null) {
                     previewSwAudio = swAudio;
+                    previewBuiltExtMode = extMode;
                     previewBuiltVideoSw = previewVideoSw;
                     previewPassthrough = passthrough;
                     previewBuiltSafe = previewSafePlayer;
@@ -4547,7 +4562,7 @@ public class MainActivity extends Activity {
                                                 int r, int c, int e) { }
                                         @Override public void handleBuffer(
                                                 java.nio.ByteBuffer b) { }
-                                    });
+                                    }, previewAudioMime);
                     int pc = previewCushionMs > 0 ? previewCushionMs
                             : StartLogic.PREVIEW_CUSHION_MS;
                     previewLoadControl = previewSafePlayer ? null
@@ -5249,10 +5264,17 @@ public class MainActivity extends Activity {
         previewAudioSuspect = false;
         previewAudioTrackSuspect = false;
         if (audioFallback && previewMp3Hang) {
-            // Toggle effective mode: previewAudioFlip is
-            // mode-vs-setting, so toggling it flips
-            // platform <-> FFmpeg whichever is current.
-            previewAudioFlip = !previewAudioFlip;
+            // Flip from the decoder actually running:
+            // Auto MP2 already ran FFmpeg under ON, so
+            // toggling the label changed nothing.
+            // previewAudioFlip is mode-vs-setting.
+            boolean settingSw = StartLogic.swAudioFor(
+                    false, store.setting("decoder",
+                            StartLogic.DECODER_AUTO));
+            previewAudioFlip = StartLogic
+                    .mpegFlipToSwAudio(previewAudioDecoder,
+                            settingSw != previewAudioFlip)
+                    != settingSw;
             previewBundledAudioFlip = false;
             previewPassthroughOff = true;
             previewTunnelingOff = true;
@@ -13106,6 +13128,10 @@ public class MainActivity extends Activity {
                         System.currentTimeMillis();
                 previewFramePosAnchorMs = -1;
                 previewBuiltSafe = backSafe2;
+            previewBuiltExtMode = StartLogic
+                    .extensionRendererMode(backSafe2,
+                            previewSwAudio,
+                            previewAudioMime);
                 resetPreviewIncidentFlags();
                 previewPassthroughOff = backPassthroughOff2;
                 previewForceStereo = backForceStereo2;

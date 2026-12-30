@@ -897,12 +897,16 @@ final class Ui {
      *  smooth, audio fine). Everything else is Media3's own:
      *  same decoder selector, fallback, joining time and
      *  adapter factory the default factory would have used.
-     *  Preview and fullscreen share it via media3Renderers;
-     *  the plain safe player stays bare Media3 on purpose
-     *  (runtime-check recovery removes our suspects). */
+     *  Preview and fullscreen share it via media3Renderers.
+     *  Plain (safe player): stock operating rate, stock
+     *  drop threshold, no frame-rate hint -- only the
+     *  hardware-first try order stays, so safe recovery
+     *  removes our pacing suspects (photo 2026-12-31:
+     *  safe still carried the 2x operating-rate hint). */
     static final class FieldRateVideoRenderer extends
             androidx.media3.exoplayer.video.MediaCodecVideoRenderer {
         private final boolean softwareFirst;
+        private final boolean plain;
 
         FieldRateVideoRenderer(Context c,
                 androidx.media3.exoplayer.mediacodec
@@ -913,11 +917,13 @@ final class Ui {
                 android.os.Handler handler,
                 androidx.media3.exoplayer.video
                         .VideoRendererEventListener listener,
-                int maxDroppedToNotify, boolean softwareFirst) {
+                int maxDroppedToNotify, boolean softwareFirst,
+                boolean plain) {
             super(c, adapterFactory, selector, allowedJoiningMs,
                     decoderFallback, handler, listener,
                     maxDroppedToNotify);
             this.softwareFirst = softwareFirst;
+            this.plain = plain;
         }
 
         /** Hardware first at init, bypassing Media3's
@@ -963,10 +969,11 @@ final class Ui {
                 float operatingRate,
                 androidx.media3.common.Format format,
                 androidx.media3.common.Format[] streamFormats) {
-            return StartLogic.decoderOperatingRate(
-                    super.getCodecOperatingRateV23(operatingRate,
-                            format, streamFormats),
-                    format.height, format.frameRate);
+            float base = super.getCodecOperatingRateV23(
+                    operatingRate, format, streamFormats);
+            return plain ? base
+                    : StartLogic.decoderOperatingRate(base,
+                            format.height, format.frameRate);
         }
 
         private volatile boolean softwareDecoder;
@@ -991,8 +998,11 @@ final class Ui {
             // (100ms). Software: framedrop at 30ms so a CPU
             // decoder behind resyncs instead of bursting
             // (Smarters/IJK framedrop; StartLogic).
-            return StartLogic.dropOutputBuffer(earlyUs,
-                    isLastBuffer, softwareDecoder);
+            return plain
+                    ? super.shouldDropOutputBuffer(earlyUs,
+                            elapsedRealtimeUs, isLastBuffer)
+                    : StartLogic.dropOutputBuffer(earlyUs,
+                            isLastBuffer, softwareDecoder);
         }
 
         @Override protected androidx.media3.exoplayer.mediacodec
@@ -1007,8 +1017,9 @@ final class Ui {
                     .MediaCodecAdapter.Configuration cfg =
                     super.getMediaCodecConfiguration(codecInfo,
                             format, crypto, codecMaxInputSize);
-            int hint = StartLogic.decoderFrameRateHint(
-                    format.height, format.frameRate);
+            int hint = plain ? 0
+                    : StartLogic.decoderFrameRateHint(
+                            format.height, format.frameRate);
             if (hint > 0 && cfg.mediaFormat != null)
                 cfg.mediaFormat.setInteger(
                         android.media.MediaFormat.KEY_FRAME_RATE,
@@ -1224,7 +1235,8 @@ final class Ui {
             media3Renderers(Context ctx, boolean swAudio,
                     boolean videoSw, boolean passthrough,
                     androidx.media3.exoplayer.audio
-                            .TeeAudioProcessor.AudioBufferSink sink) {
+                            .TeeAudioProcessor.AudioBufferSink sink,
+                    String audioMime) {
         final androidx.media3.exoplayer.audio.TeeAudioProcessor tee =
                 new androidx.media3.exoplayer.audio.TeeAudioProcessor(sink);
         androidx.media3.exoplayer.DefaultRenderersFactory renderers =
@@ -1406,7 +1418,7 @@ final class Ui {
                                 androidx.media3.exoplayer
                                         .DefaultRenderersFactory
                                         .MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY,
-                                videoSw));
+                                videoSw, false));
                         break;
                     }
                 }
@@ -1430,11 +1442,14 @@ final class Ui {
         // async path is broken, the ladder's plain safe
         // player (bare factory, sync) is the recovery.
         renderers.forceEnableMediaCodecAsynchronousQueueing();
-        renderers.setExtensionRendererMode(swAudio
-                        ? androidx.media3.exoplayer.DefaultRenderersFactory
-                                .EXTENSION_RENDERER_MODE_PREFER
-                        : androidx.media3.exoplayer.DefaultRenderersFactory
-                                .EXTENSION_RENDERER_MODE_ON)
+        // MP1/MP2 platform attempt is OFF, not ON:
+        // FFmpeg HANDLED beats remapped platform MP3
+        // EXCEEDS under ON and PREFER alike, so the
+        // flip never changed the audio clock
+        // (StartLogic.extensionRendererMode).
+        renderers.setExtensionRendererMode(
+                        StartLogic.extensionRendererMode(
+                                false, swAudio, audioMime))
                 .setEnableDecoderFallback(true)
                 .setMediaCodecSelector(decoderSelector(videoSw));
         return renderers;
@@ -1504,7 +1519,7 @@ final class Ui {
                                 androidx.media3.exoplayer
                                         .DefaultRenderersFactory
                                         .MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY,
-                                videoSw));
+                                videoSw, true));
                         break;
                     }
                 }

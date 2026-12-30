@@ -10,52 +10,76 @@ export PATH="$JAVA_HOME/bin:$PATH"
 SDK="${ANDROID_SDK:-$HOME/workspace/toolchain/sdk}"
 BT="$SDK/build-tools/android-14"
 AJAR="$SDK/platforms/android-34/android.jar"
-# Test gate: pure-logic proofs must pass before any APK is built.
-rm -rf /tmp/muse-test && mkdir -p /tmp/muse-test
-javac -encoding UTF-8 -d /tmp/muse-test \
-  src/com/egymayor/muse/BackupCrypto.java \
-  src/com/egymayor/muse/SearchIndex.java \
-  src/com/egymayor/muse/QuranLogic.java \
-  src/com/egymayor/muse/UpdateLogic.java \
-  src/com/egymayor/muse/StartLogic.java \
-  src/com/egymayor/muse/ThemeLogic.java \
-  src/com/egymayor/muse/ScrollLogic.java \
-  src/com/egymayor/muse/HighlightLogic.java \
-  src/com/egymayor/muse/AspectLogic.java \
-  src/com/egymayor/muse/StorageLogic.java \
-  src/com/egymayor/muse/HangLogic.java \
-  src/com/egymayor/muse/CacheLogic.java \
-  src/com/egymayor/muse/NameLogic.java \
-  src/com/egymayor/muse/Qr.java \
-  src/com/egymayor/muse/Models.java \
-  tests/LogicTest.java
-java -cp /tmp/muse-test com.egymayor.muse.LogicTest
-# Static pins + host-SQLite fixture (audit): manifest/version/
-# permissions/defaults, and Db page/pageAfter/count/cats SQL
-# shapes executed against real SQLite. See tests/*.py headers.
-python3 tests/manifest_test.py
-python3 tests/db_sql_fixture_test.py
+T0=$SECONDS; stage() { echo "[build $((SECONDS-T0))s] $1"; }
+# Test gate: pure-logic proofs must pass before R8/APK. Run in
+# parallel with fetch/resources/javac (same checks, same order
+# inside the job); waited on below, log shown, failure stops.
+TESTLOG="$(mktemp /tmp/muse-test-log.XXXXXX)"
+(
+  set -e
+  rm -rf /tmp/muse-test && mkdir -p /tmp/muse-test
+  javac -proc:none -encoding UTF-8 -d /tmp/muse-test \
+    src/com/egymayor/muse/BackupCrypto.java \
+    src/com/egymayor/muse/SearchIndex.java \
+    src/com/egymayor/muse/QuranLogic.java \
+    src/com/egymayor/muse/UpdateLogic.java \
+    src/com/egymayor/muse/StartLogic.java \
+    src/com/egymayor/muse/ThemeLogic.java \
+    src/com/egymayor/muse/ScrollLogic.java \
+    src/com/egymayor/muse/HighlightLogic.java \
+    src/com/egymayor/muse/AspectLogic.java \
+    src/com/egymayor/muse/StorageLogic.java \
+    src/com/egymayor/muse/HangLogic.java \
+    src/com/egymayor/muse/CacheLogic.java \
+    src/com/egymayor/muse/NameLogic.java \
+    src/com/egymayor/muse/Qr.java \
+    src/com/egymayor/muse/Models.java \
+    tests/LogicTest.java
+  java -cp /tmp/muse-test com.egymayor.muse.LogicTest
+  # Static pins + host-SQLite fixture (audit): manifest/version/
+  # permissions/defaults, and Db page/pageAfter/count/cats SQL
+  # shapes executed against real SQLite. See tests/*.py headers.
+  python3 tests/manifest_test.py
+  python3 tests/db_sql_fixture_test.py
+) >"$TESTLOG" 2>&1 &
+TESTPID=$!
+trap 'kill $TESTPID 2>/dev/null || true' EXIT
+stage "tests running in parallel"
 ./fetch-media3.sh
 rm -rf build && mkdir -p build/classes build/dex build/gen
-# Extract AARs (clean first: stale extracted AARs were still
-# dexed after removal, e.g. dash/rtsp/smoothstreaming)
-rm -rf libs/extracted
-mkdir -p libs/extracted
-for a in libs/*.aar; do
-  d="libs/extracted/$(basename "$a" .aar)"
-  mkdir -p "$d"; unzip -q -o "$a" -d "$d"
-done
-# Compile resources (app + libraries that carry res)
-RESZIPS=""
+# Extract AARs + compile library resources, cached by exact
+# hash of every libs/*.aar+jar and aapt2. Any lib change, add
+# or removal changes the stamp and rebuilds clean (stale
+# extracted AARs were once still dexed after removal).
+STAMP="$( { sha256sum libs/*.aar libs/*.jar; stat -c '%s %Y' "$BT/aapt2"; } | sha256sum | cut -d' ' -f1 )"
+if [ -f libs/extracted/.stamp ] && [ "$(cat libs/extracted/.stamp)" = "$STAMP" ] \
+   && [ -d libs/extracted-res ]; then
+  stage "library cache hit"
+else
+  rm -rf libs/extracted libs/extracted-res
+  mkdir -p libs/extracted libs/extracted-res
+  PIDS=""
+  for a in libs/*.aar; do
+    d="libs/extracted/$(basename "$a" .aar)"
+    mkdir -p "$d"; unzip -q -o "$a" -d "$d" & PIDS="$PIDS $!"
+  done
+  for pid in $PIDS; do wait $pid; done
+  # Library res: keep only zips whose compile succeeded, as before.
+  PIDS=""
+  for d in libs/extracted/*/res; do
+    [ -d "$d" ] || continue
+    name=$(basename "$(dirname "$d")")
+    ( "$BT/aapt2" compile --dir "$d" -o "libs/extracted-res/res-$name.zip" 2>/dev/null       || rm -f "libs/extracted-res/res-$name.zip" ) & PIDS="$PIDS $!"
+  done
+  for pid in $PIDS; do wait $pid; done
+  echo "$STAMP" > libs/extracted/.stamp
+  stage "library cache rebuilt"
+fi
+# Compile app resources; library res zips come from cache.
 "$BT/aapt2" compile --dir res -o build/res-app.zip
 RESZIPS="build/res-app.zip"
-for d in libs/extracted/*/res; do
-  [ -d "$d" ] || continue
-  name=$(basename "$(dirname "$d")")
-  if "$BT/aapt2" compile --dir "$d" -o "build/res-$name.zip" 2>/dev/null; then
-    RESZIPS="$RESZIPS build/res-$name.zip"
-  fi
-done
+for z in libs/extracted-res/*.zip; do [ -f "$z" ] && RESZIPS="$RESZIPS $z"; done
+stage "resources done"
 "$BT/aapt2" link -o build/unsigned.apk -I "$AJAR" \
   --manifest AndroidManifest.xml $RESZIPS \
   --java build/gen --min-sdk-version 21 --target-sdk-version 34 \
@@ -64,7 +88,12 @@ done
 CP="$AJAR"
 for j in libs/extracted/*/classes.jar libs/*.jar; do CP="$CP:$j"; done
 find src build/gen -name '*.java' > build/sources.txt
-javac -encoding UTF-8 -source 17 -target 17 -cp "$CP" -d build/classes @build/sources.txt
+javac -proc:none -encoding UTF-8 -source 17 -target 17 -cp "$CP" -d build/classes @build/sources.txt
+stage "javac done"
+# Test gate must pass before R8/APK.
+if wait $TESTPID; then cat "$TESTLOG"; else cat "$TESTLOG"; echo "TESTS FAILED"; exit 1; fi
+trap - EXIT
+stage "tests passed"
 # Dex app + libraries
 INPUTS="$(find build/classes -name '*.class')"
 for j in libs/extracted/*/classes.jar libs/*.jar; do INPUTS="$INPUTS $j"; done
@@ -73,7 +102,8 @@ for j in libs/extracted/*/classes.jar libs/*.jar; do INPUTS="$INPUTS $j"; done
 # must reach R8; manual build previously dropped them.
 PG="--pg-conf proguard-rules.pro"
 for f in libs/extracted/*/proguard.txt; do [ -f "$f" ] && PG="$PG --pg-conf $f"; done
-java -cp "$HOME/workspace/toolchain/cmdline-tools/lib/r8.jar" com.android.tools.r8.R8 --release --min-api 21 --lib "$AJAR" $PG --output build/dex $INPUTS
+java -Xms256m -Xmx3g -XX:+UseParallelGC -cp "$HOME/workspace/toolchain/cmdline-tools/lib/r8.jar" com.android.tools.r8.R8 --release --min-api 21 --lib "$AJAR" $PG --output build/dex $INPUTS
+stage "R8 done"
 # JNI/reflection names must survive R8 or FFmpeg/HLS die silently.
 # Media3 names generally must survive (see proguard-rules.pro:
 # renamed/optimized Media3 played nothing, v0.9.82-v0.9.87).
@@ -111,7 +141,8 @@ if [ ! -f muse-debug.keystore ]; then
     -storepass android -keypass android -dname "CN=EgyMayorStreamMuse"
 fi
 "$BT/apksigner" sign --ks muse-debug.keystore --ks-pass pass:android \
-  --out EgyMayorStreamMuse-v0.9.151.apk build/aligned.apk
-"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.151.apk | head -n 2
-ls -lh EgyMayorStreamMuse-v0.9.151.apk
-sha256sum EgyMayorStreamMuse-v0.9.151.apk
+  --out EgyMayorStreamMuse-v0.9.152.apk build/aligned.apk
+"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.152.apk | head -n 2
+ls -lh EgyMayorStreamMuse-v0.9.152.apk
+sha256sum EgyMayorStreamMuse-v0.9.152.apk
+stage "done"

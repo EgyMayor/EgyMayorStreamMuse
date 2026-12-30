@@ -2557,6 +2557,67 @@ public final class LogicTest {
                         true, "audio/mp4a-latm")
                 && !StartLogic.safeFfmpegAudio(
                         false, "audio/mpeg-L2"));
+        check("MP2 platform attempt extension OFF, "
+                + "flip from actual decoder, mode label",
+                // Platform MP2: OFF or FFmpeg HANDLED
+                // beats remapped platform EXCEEDS.
+                StartLogic.extensionRendererMode(false,
+                        false, "audio/mpeg-L2")
+                        == StartLogic.EXT_OFF
+                && StartLogic.extensionRendererMode(false,
+                        false, "audio/mpeg-L1")
+                        == StartLogic.EXT_OFF
+                // FFmpeg MP2: PREFER.
+                && StartLogic.extensionRendererMode(false,
+                        true, "audio/mpeg-L2")
+                        == StartLogic.EXT_PREFER
+                // Proper MP3 platform HANDLED: ON stays.
+                && StartLogic.extensionRendererMode(false,
+                        false, "audio/mpeg")
+                        == StartLogic.EXT_ON
+                // AC3 fallback preserved; unknown ON.
+                && StartLogic.extensionRendererMode(false,
+                        false, "audio/ac3")
+                        == StartLogic.EXT_ON
+                && StartLogic.extensionRendererMode(false,
+                        false, "")
+                        == StartLogic.EXT_ON
+                // Safe: MPEG FFmpeg PREFER, platform OFF,
+                // known AAC OFF.
+                && StartLogic.extensionRendererMode(true,
+                        true, "audio/mpeg-L2")
+                        == StartLogic.EXT_PREFER
+                && StartLogic.extensionRendererMode(true,
+                        false, "audio/mpeg-L2")
+                        == StartLogic.EXT_OFF
+                && StartLogic.extensionRendererMode(true,
+                        true, "audio/mp4a-latm")
+                        == StartLogic.EXT_OFF
+                && StartLogic.mpegLayer12Mime("audio/mpeg-L2")
+                && !StartLogic.mpegLayer12Mime("audio/mpeg")
+                && !StartLogic.mpegLayer12Mime(null)
+                // Flip from actual: FFmpeg running ->
+                // platform even when label said platform;
+                // platform running -> FFmpeg; unknown
+                // toggles label.
+                && !StartLogic.mpegFlipToSwAudio(
+                        "ffmpegLavc60.3.100-mp3", false)
+                && !StartLogic.mpegFlipToSwAudio(
+                        "ffmpegLavc60.3.100-mp3", true)
+                && StartLogic.mpegFlipToSwAudio(
+                        "OMX.allwinner.audio.decoder.mp3",
+                        false)
+                && StartLogic.mpegFlipToSwAudio("", false)
+                && !StartLogic.mpegFlipToSwAudio(null, true)
+                && " (platform only)".equals(
+                        StartLogic.audioModeLabel(false,
+                                false, "audio/mpeg-L2"))
+                && " (FFmpeg first)".equals(
+                        StartLogic.audioModeLabel(false,
+                                true, "audio/mpeg-L2"))
+                && " (hardware first)".equals(
+                        StartLogic.audioModeLabel(false,
+                                false, "audio/mpeg")));
         check("preview dropped MPEG flips audio once, "
                 + "stereo keeps flipped platform, pinned "
                 + "Built-in UA, safe cushion cap",

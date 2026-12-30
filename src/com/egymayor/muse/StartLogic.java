@@ -3645,6 +3645,78 @@ final class StartLogic {
                 || mpegAudioMime(mime));
     }
 
+    /** MPEG Layer I/II only (not MP3 / audio/mpeg):
+     *  the TS broadcast form Built-in decodes on the
+     *  platform MP3 decoder. */
+    static boolean mpegLayer12Mime(String mime) {
+        if (mime == null) return false;
+        String m = mime.trim().toLowerCase(
+                java.util.Locale.US);
+        return m.equals("audio/mpeg-l1")
+                || m.equals("audio/mpeg-l2")
+                || m.equals("audio/x-mpeg-l1")
+                || m.equals("audio/x-mpeg-l2")
+                || m.equals("mp1") || m.equals("mp2");
+    }
+
+    // Extension renderer modes, Media3 values:
+    // OFF=0, ON=1, PREFER=2.
+    static final int EXT_OFF = 0;
+    static final int EXT_ON = 1;
+    static final int EXT_PREFER = 2;
+
+    /** Extension mode actually built. MP1/MP2 platform
+     *  attempt MUST be OFF, not ON: Media3 1.11.2
+     *  reports the remapped platform MP3 decoder as
+     *  FORMAT_EXCEEDS_CAPABILITIES for an
+     *  audio/mpeg-L2 format (no MPEG alternative mime)
+     *  while FFmpeg reports HANDLED, so FFmpeg wins
+     *  under both ON and PREFER and the MPEG flip was
+     *  a label toggle with the same audio clock every
+     *  attempt (photo 2026-12-31: HW/SW/safe all
+     *  dropped, FFmpeg MP3 throughout, Built-in
+     *  platform audio played). OFF removes the FFmpeg
+     *  renderer; the remapped platform MP3 decoder is
+     *  then selected and configured as audio/mpeg,
+     *  exactly like Built-in. Proper MP3
+     *  (audio/mpeg) platform reports HANDLED, so ON
+     *  stays; other codecs keep ON so AC3/DTS FFmpeg
+     *  fallback survives. Safe player: FFmpeg only
+     *  for MPEG as safeFfmpegAudio decides, else OFF. */
+    static int extensionRendererMode(boolean safePlayer,
+            boolean swAudio, String mime) {
+        if (safePlayer) return safeFfmpegAudio(swAudio,
+                mime) ? EXT_PREFER : EXT_OFF;
+        if (swAudio) return EXT_PREFER;
+        return mpegLayer12Mime(mime) ? EXT_OFF : EXT_ON;
+    }
+
+    /** MPEG flip direction from the decoder ACTUALLY
+     *  running, not the swAudio label: Auto MP2 already
+     *  ran FFmpeg under ON, so toggling the label to
+     *  FFmpeg-first changed nothing. FFmpeg running ->
+     *  platform (OFF above); platform running ->
+     *  FFmpeg; unknown name -> toggle the label. */
+    static boolean mpegFlipToSwAudio(String audioDecoder,
+            boolean currentSwAudio) {
+        if (audioDecoder != null
+                && audioDecoder.trim().length() > 0)
+            return !audioDecoder.toLowerCase(
+                    java.util.Locale.US).contains("ffmpeg");
+        return !currentSwAudio;
+    }
+
+    /** Info audio-mode label from the mode actually
+     *  built, never the setting label alone. */
+    static String audioModeLabel(boolean safePlayer,
+            boolean swAudio, String mime) {
+        int mode = extensionRendererMode(safePlayer,
+                swAudio, mime);
+        return mode == EXT_PREFER ? " (FFmpeg first)"
+                : mode == EXT_OFF ? " (platform only)"
+                : " (hardware first)";
+    }
+
     static boolean videoMaterialLabel(String why) {
         return why != null
                 && (frozenPictureLabel(why)

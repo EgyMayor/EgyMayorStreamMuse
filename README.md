@@ -1,4 +1,4 @@
-# EgyMayorStreamMuse v0.9.151
+# EgyMayorStreamMuse v0.9.152
 
 Clean-room IPTV player built from studying EgyMayor Stream and
 applying the enhancement + performance plans. Original code
@@ -123,9 +123,10 @@ AndroidX/Guava jars; the FFmpeg audio engine is prebuilt under
 ./build.sh
 ```
 
-This runs the logic tests first, then a manual aapt2 + javac +
-R8 + zipalign + apksigner pipeline and produces the signed APK
-in the repo root. It signs with a local debug key
+This runs the logic tests in parallel with a manual aapt2 + javac
+pipeline (test gate must pass before R8), caches extracted
+library AARs/resources by hash, then R8 + zipalign + apksigner
+and produces the signed APK in the repo root. It signs with a local debug key
 (`muse-debug.keystore`, created on first build, never in the
 repo) — generate your own release key before distributing, and
 keep the same key for every release or forced updates will not
