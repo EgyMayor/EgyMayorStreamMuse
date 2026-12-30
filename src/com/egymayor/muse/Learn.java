@@ -486,6 +486,38 @@ final class Learn {
         rememberUa(st, host, uaIdx);
     }
 
+    // ---- worked before per item (retry-forever) ----------
+    /** This item actually played here once: valid frame
+     *  (or genuine audio) plus sustained healthy proof,
+     *  persisted by rememberWorked at that proof only.
+     *  A live channel with it retries forever while
+     *  selected; one without stops after five tries.
+     *  Migration: only pre-flag learning that was itself
+     *  written after sustained healthy proof counts
+     *  (hang material, software video decoder, both
+     *  healthy-gated). Per-item UA/form (first frame),
+     *  measured quality (size only) and needs-engine
+     *  (candidate/dead) were false positives: a channel
+     *  that only ever showed size/green or died on the
+     *  other engine retried forever. */
+    static boolean workedBefore(Store st, String key) {
+        if (key == null || key.isEmpty()) return false;
+        if ("1".equals(st.setting(
+                "learn_worked_" + enc(key), ""))) return true;
+        return StartLogic.workedMigrationProof(
+                !st.setting("learn_mat_" + enc(key), "")
+                        .isEmpty(),
+                "1".equals(st.setting(
+                        "learn_videosw_" + san(key), "")));
+    }
+
+    static void rememberWorked(Store st, String key) {
+        if (key != null && !key.isEmpty()
+                && !"1".equals(st.setting(
+                        "learn_worked_" + enc(key), "")))
+            st.setSetting("learn_worked_" + enc(key), "1");
+    }
+
     // ---- audio decoder mode per mime --------------------------------
     /** "SW" (FFmpeg) or "HW" (platform MediaCodec); "" when unknown. */
     static String learnedAmode(Store st, String mime) {
@@ -519,6 +551,41 @@ final class Learn {
      *  item (dropped-frame burst): unlearn it, or every
      *  open starts on the dropping decoder forever and
      *  hardware is never retried (photo 2026-12-30). */
+    // ---- learned hang material (four changes) ----------
+    // Dropped / frozen SW / renderer hang -> safe player;
+    // hanging MP3 -> FFmpeg audio. Learned only after
+    // healthy advancing, per item, so next open starts
+    // on the proven material instead of re-hanging.
+    // SW video itself is learn_videosw_ above.
+    static boolean learnedSafe(Store st, String key) {
+        return key != null && key.length() > 0
+                && st.setting("learn_mat_" + enc(key), "")
+                        .contains("safe");
+    }
+
+    static boolean learnedFfmpeg(Store st, String key) {
+        return key != null && key.length() > 0
+                && st.setting("learn_mat_" + enc(key), "")
+                        .contains("ffmpeg");
+    }
+
+    static void rememberMaterial(Store st, String key,
+            boolean safe, boolean ffmpeg) {
+        if (key == null || key.length() == 0
+                || (!safe && !ffmpeg)) return;
+        String v = st.setting("learn_mat_" + enc(key), "");
+        if (safe && !v.contains("safe"))
+            v = v.length() > 0 ? v + ",safe" : "safe";
+        if (ffmpeg && !v.contains("ffmpeg"))
+            v = v.length() > 0 ? v + ",ffmpeg" : "ffmpeg";
+        st.setSetting("learn_mat_" + enc(key), v);
+    }
+
+    static void forgetMaterial(Store st, String key) {
+        if (key != null && key.length() > 0)
+            st.setSetting("learn_mat_" + enc(key), "");
+    }
+
     static void forgetVideoSw(Store st, String key) {
         if (key != null && key.length() > 0)
             st.setSetting("learn_videosw_" + san(key), "");
@@ -706,13 +773,15 @@ final class Learn {
     }
 
     static boolean isDead(Store st, String key) {
-        if (key == null || key.length() == 0) return false;
-        return deadSet(st).contains(deadKey(key));
+        // Dead detection disabled (Ahmed 2026-12-30):
+        // no dead marks, existing marks ignored.
+        return false;
     }
 
     static int deadCount(Store st) { return deadKeys(st).size(); }
 
     static void markDead(Store st, String key) {
+        if (true) return; // dead detection disabled
         String k = deadKey(key);
         if (k.length() == 0) return;
         List<String> list = new ArrayList<>();
@@ -958,7 +1027,8 @@ final class Learn {
         carryUaIdx = -1; carryUaRotations = 0;
         carryFmtTriedMask = 0;
         carryComboStart = carryComboAlt = -1;
-        carryRetries = 0; carryDead = false;
+        carryRetries = 0; carryDead = false; carryWorked = false;
+        carryRetryRemainingMs = 0; carryFatal = false;
         carrySafePlayer = false; carrySafeDone = false;
         carryAudioFlipDone = false;
         carryFrozenFormDone = false;
@@ -1141,18 +1211,44 @@ final class Learn {
 
     private static int carryRetries;
     private static boolean carryDead;
+    private static boolean carryWorked;
+    // Remaining counted-retry backoff at hand-back: Back
+    // during backoff restarted preview at once, throwing
+    // away the exact wait. Set AFTER handOver.
+    private static long carryRetryRemainingMs;
+    // Fatal identical-build stop carried with the dead
+    // state, so preview stays stopped (switch line)
+    // instead of resurrecting as a forever retry.
+    private static boolean carryFatal;
     static synchronized void setCarryRestart(boolean r) {
         carryRestart = r;
     }
     static synchronized void setCarryRetryState(
-            int retries, boolean dead) {
+            int retries, boolean dead, boolean worked) {
         carryRetries = retries; carryDead = dead;
+        carryWorked = worked;
+    }
+    static synchronized boolean carryWorked() {
+        return carryWorked;
     }
     static synchronized int carryRetries() {
         return carryRetries;
     }
     static synchronized boolean carryDead() {
         return carryDead;
+    }
+    static synchronized void setCarryRetryRemainingMs(
+            long ms) {
+        carryRetryRemainingMs = Math.max(0, ms);
+    }
+    static synchronized long carryRetryRemainingMs() {
+        return carryRetryRemainingMs;
+    }
+    static synchronized void setCarryFatal(boolean f) {
+        carryFatal = f;
+    }
+    static synchronized boolean carryFatal() {
+        return carryFatal;
     }
     static synchronized boolean carryRestart() {
         return carryRestart;

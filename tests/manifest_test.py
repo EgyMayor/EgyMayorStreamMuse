@@ -8,7 +8,7 @@ the release flow noticing. This test pins the current,
 deliberate values. Changing one is allowed -- but it must be
 a deliberate change here too, in the same commit.
 
-NOTE version pin: 0.9.149 / 169. Every release bump must
+NOTE version pin: 0.9.150 / 170. Every release bump must
 update EXPECTED_VERSION_* below (build.sh test gate runs
 this before building, so a forgotten bump fails loudly
 instead of shipping a duplicate versionCode).
@@ -31,8 +31,8 @@ import xml.etree.ElementTree as ET
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 A = "{http://schemas.android.com/apk/res/android}"
 
-EXPECTED_VERSION_CODE = "169"
-EXPECTED_VERSION_NAME = "0.9.149"
+EXPECTED_VERSION_CODE = "170"
+EXPECTED_VERSION_NAME = "0.9.150"
 EXPECTED_PERMISSIONS = {
     "android.permission.INTERNET",
     "android.permission.ACCESS_NETWORK_STATE",

@@ -65,7 +65,9 @@ import java.util.Map;
  *    Apply-to-all can set Live/Movies/Series (not Quran).
  *    NO automatic engine switch while playing (it caused
  *    buffering/restarts): stall/error retries the same player
- *    exactly 3 times, then dead/error; a normal user switch
+ *    five times (2/4/8/16/30s), then every 30s forever
+ *    on a live channel that worked before, else dead/error;
+ *    a normal user switch
  *    is current item only and never stored.
  *  - Silent-audio probe (TeeAudioProcessor byte/peak tap on decoded PCM):
  *    0 bytes after 4 s (only when tunneling/passthrough cannot
@@ -81,11 +83,12 @@ import java.util.Map;
  *    learned as "good" until a frame renders), decoder-first ordering for
  *    video with per-file software-video-decoder fallback when the
  *    hardware decoder fails/blacks/hangs, TS AUD/non-IDR flags.
- *  - Fallback ladder (same engine always, ONE budget of 3 retries
- *    total): no-Range safe mode / URL form / User-Agent / decoder
- *    / reconnect all count; after retry 3 fails, dead/error and
- *    the user switches player in the menu. Healthy playback
- *    resets the budget; 16 s advancing clears any dead mark.
+ *  - Fallback ladder (same engine always): no-Range safe mode /
+ *    URL form / User-Agent / decoder / reconnect all count in
+ *    the five retries; a worked-before live channel then keeps
+ *    retrying every 30s while it stays selected, a never-played
+ *    one stops with the error and no mark against it. Healthy
+ *    playback resets the count.
  *  - Adaptive buffer learning per account, preview carry-over adoption,
  *    volume boost past system max, brightness, colour keys, numeric
  *    zap + last-channel, VOD seek bar, per-item track-language and
@@ -173,8 +176,14 @@ public class PlayerActivity extends Activity {
     private ArrayList<String> catIds;
     private int idx, prevIdx = -1, uaIdx, defaultUaIdx, fmtIdx;
     private boolean live, fill = true, readyOnce, renderedFrame, userPaused, gaveUp;
+    private boolean workedThisOpen; // played before / this open: retry forever
     private int greenChecks; // green-frame samples this attempt (max 2)
     private boolean reconnectPending; // counted retry waiting out backoff
+    private long reconnectDeadlineMs; // backoff end (Back/background carry)
+    private long pausedRetryRemainingMs = -1; // frozen while paused/background
+    private Runnable retryRunnable; // pending retry, removable on pause
+    private boolean fatalExhausted; // identical build stops, switch line
+    private boolean failureLogged; // ladder logged this failure (no double)
     // Audio-only no-picture suspect for THIS item, cached in
     // resetOpenState: watchdog tick must not rebuild the
     // name/category strings every second (radio tick alloc).
@@ -622,9 +631,10 @@ public class PlayerActivity extends Activity {
             startFresh(idx, true);
             return true;
         }
-        reconnects = Math.max(0, Math.min(
-                StartLogic.MAX_RECONNECTS,
-                in.getIntExtra("carryRetries", 0)));
+        reconnects = Math.max(0,
+                in.getIntExtra("carryRetries", 0));
+        workedThisOpen |= in.getBooleanExtra(
+                "carryWorked", false);
         attemptsThisItem = Math.max(0,
                 in.getIntExtra("carryAttempt", 0));
         // Next-step state preview already claimed: reset/
@@ -701,20 +711,17 @@ public class PlayerActivity extends Activity {
                 runtimeFlipDone = true;
                 tunnelingOff = true;
                 passthroughOff = true;
-                swAudio = false;
+                swAudio = StartLogic.mpegAudioMime(audioMime);
             }
         }
         long remain = Math.max(0, in.getLongExtra(
                 "carryRetryRemainingMs", 0));
-        msg.setText(StartLogic.retryStatus(false));
+        msg.setText(retryStatusText());
         if (remain <= 0) { startEngine(); return true; }
         reconnectPending = true;
-        final int at = idx, gen = attemptGen;
-        ui.postDelayed(() -> {
-            if (at != idx || gen != attemptGen) return;
-            if (!gaveUp && !userPaused) startEngine();
-            else reconnectPending = false;
-        }, remain);
+        reconnectDeadlineMs =
+                System.currentTimeMillis() + remain;
+        postRetryRunnable(remain);
         return true;
     }
 
@@ -767,8 +774,8 @@ public class PlayerActivity extends Activity {
         // Incident budget/identity survives the press:
         // resetOpenState zeroed it, so a preview that had
         // spent 2 retries got 3 more in fullscreen.
-        reconnects = Math.max(0, Math.min(
-                StartLogic.MAX_RECONNECTS, carriedRetries));
+        reconnects = Math.max(0, carriedRetries);
+        workedThisOpen |= Learn.carryWorked();
         attemptsThisItem = reconnects + 1;
         if (carriedUaIdx >= 0 && carriedUaIdx < UAS.length)
             uaIdx = carriedUaIdx;
@@ -888,7 +895,7 @@ public class PlayerActivity extends Activity {
         lastFrameStampSeen = 0; framePosAnchorMs = -1;
         if (readyOnce) readyAt = System.currentTimeMillis();
         if (readyOnce || carriedRendered) msg.setText("");
-        else msg.setText("Loading…");
+        else msg.setText(retryStatusText()); // try N if carried
         player.play();
         applyQualityCushion();
         // Decoder-init / video-size / tracks callbacks fired in
@@ -958,8 +965,8 @@ public class PlayerActivity extends Activity {
         // a later runtime switch to Media3 on this item
         // must not spend the form escape a second time.
         frozenFormDone = carriedFrozenForm;
-        reconnects = Math.max(0, Math.min(
-                StartLogic.MAX_RECONNECTS, carriedRetries));
+        reconnects = Math.max(0, carriedRetries);
+        workedThisOpen |= Learn.carryWorked();
         attemptsThisItem = reconnects + 1;
         if (carriedUaIdx >= 0 && carriedUaIdx < UAS.length)
             uaIdx = carriedUaIdx;
@@ -1044,7 +1051,7 @@ public class PlayerActivity extends Activity {
             // Rendered in preview, buffering/paused at press:
             // no Loading message over a carried picture.
             msg.setText(carriedRendered || readyOnce
-                    ? "" : "Loading\u2026");
+                    ? "" : retryStatusText());
             // Prepared but paused (buffering hand-over):
             // start is valid. Still preparing: start() is
             // an invalid-state call, transfers the player
@@ -1708,13 +1715,26 @@ public class PlayerActivity extends Activity {
         // buffering, no FFmpeg (Media3 silent on AC3/EAC3/DTS,
         // one-tap Switch included), no PCM probe, hidden load
         // retries. Fresh items start on the full player.
-        safePlayer = false;
+        // Learned hang material starts first (proven
+        // safe player), not plain-by-default.
+        safePlayer = !quran
+                && Learn.learnedSafe(store, keys.get(idx));
+        safePlayerDone = safePlayer;
+        if (safePlayer) {
+            silentFlipDone = true;
+            runtimeFlipDone = true;
+            tunnelingOff = true;
+            passthroughOff = true;
+        }
         builtinSeekRetried = false;
         builtinHealthy = false;
         gaveUp = userPaused = false;
+        fatalExhausted = false; failureLogged = false;
+        reconnectDeadlineMs = 0;
         lastLadderAt = 0; lastLadderGen = -1; // zap: no throttle carry
         lastHttpCode = 0; lastErrorHint = "";
         uaRotations = reconnects = stallCount = 0;
+        workedThisOpen = Learn.workedBefore(store, keys.get(idx));
         builtinComboStartFmt = builtinComboAltFmt = -1;
         for (int k = 0; k < fmtTried.length; k++) fmtTried[k] = false;
         String lf = StartLogic.AUTO_FORMAT;
@@ -1785,7 +1805,9 @@ public class PlayerActivity extends Activity {
         // Platform audio first, FFmpeg fallback for AC3/DTS the
         // platform cannot decode; FFmpeg-first only if picked.
         swAudio = StartLogic.swAudioFor(quran,
-                store.setting("decoder", StartLogic.DECODER_AUTO));
+                store.setting("decoder", StartLogic.DECODER_AUTO))
+                || (!quran && Learn.learnedFfmpeg(store,
+                        keys.get(idx)));
         fill = AspectLogic.isFill(
                 Learn.learnedAspect(store, keys.get(idx)),
                 store.setting("aspect", AspectLogic.DEFAULT));
@@ -1872,6 +1894,7 @@ public class PlayerActivity extends Activity {
      *  Retry after the runtime steps stayed on the plain safe
      *  player (DefaultLoadControl buffering, no FFmpeg) forever. */
     private void resetRecovery() {
+        fatalExhausted = false; // manual restart/switch/zap
         runtimeFlipDone = safePlayerDone = altUrlDone = false;
         runtimeSpeedReset = false;
         tunnelingOff = false;
@@ -1882,12 +1905,19 @@ public class PlayerActivity extends Activity {
         containerBad = false;
         frozenFormDone = false;
         builtinSeekRetried = false;
-        safePlayer = false;
-        silentFlipDone = false;
+        safePlayer = !quran
+                && Learn.learnedSafe(store, keys.get(idx));
+        safePlayerDone = safePlayer;
+        silentFlipDone = safePlayer;
+        runtimeFlipDone = safePlayer;
+        tunnelingOff = safePlayer;
+        passthroughOff = safePlayer;
         bundledAudioFlip = false;
         audioFlipBackDone = false;
         swAudio = StartLogic.swAudioFor(quran,
-                store.setting("decoder", StartLogic.DECODER_AUTO));
+                store.setting("decoder", StartLogic.DECODER_AUTO))
+                || (!quran && Learn.learnedFfmpeg(store,
+                        keys.get(idx)));
     }
 
     /** Manual restart also starts from the proven form and
@@ -1999,6 +2029,15 @@ public class PlayerActivity extends Activity {
             try { releaseExo(); } catch (Throwable ignored) { }
             try { releaseBuiltIn(); } catch (Throwable ignored) { }
             lastErrorHint = " " + StartLogic.startErrorLabel(t);
+            if (StartLogic.fatalStartError(t)) {
+                // Error building this identical player:
+                // stops even on a worked-before forever
+                // channel, switch line, never auto-switch.
+                fatalExhausted = true;
+                exhausted("Player could not start: "
+                        + StartLogic.startErrorLabel(t));
+                return;
+            }
             ladder("Player could not start: "
                     + StartLogic.startErrorLabel(t),
                     Learn.ENGINE_MEDIA3.equals(engine)
@@ -2016,6 +2055,8 @@ public class PlayerActivity extends Activity {
         pendingSwitchFromDead = false;
         transientNetworkError = false;
         reconnectPending = false;
+        reconnectDeadlineMs = 0;
+        failureLogged = false;
         playerCleared = false;
         // Close any rebuffer episode the failed attempt left
         // open: Built-in BUFFERING_END may never fire on the
@@ -2044,8 +2085,10 @@ public class PlayerActivity extends Activity {
         if (player != null
                 && Learn.ENGINE_MEDIA3.equals(engine))
             installAnalytics(player);
-        trace("attempt " + attemptsThisItem + " " + engine
-                + " " + formLabel() + " UA " + UAS[uaIdx]);
+        if (StartLogic.retryTraceDue(reconnects,
+                retryForever()))
+            trace("attempt " + attemptsThisItem + " " + engine
+                    + " " + formLabel() + " UA " + UAS[uaIdx]);
         // Resume/retry/seek initial position on an invented
         // TS/MPEG form cannot land: no index, Range ignored,
         // extractor discards from the start (buffer 0) or
@@ -2137,6 +2180,7 @@ public class PlayerActivity extends Activity {
                 // line at once, not 3 burned retries.
                 // His tap, never auto-switch.
                 gaveUp = true;
+                fatalExhausted = true; // identical build stops
                 builtinHealthy = false;
                 String fmtName = ".mpd".equals(
                         StartLogic.addressExt(urls.get(idx)))
@@ -2620,6 +2664,8 @@ public class PlayerActivity extends Activity {
         claimAudioAfterPrepare();
         boolean firstReady = !readyOnce;
         readyOnce = true;
+        // Ready alone is not worked proof (black/green/
+        // hang all ready): sustained healthy tick earns it.
         if (firstReady) {
             trace("ready");
             stampLiveAnchor(curPosMs(), 0);
@@ -2646,6 +2692,8 @@ public class PlayerActivity extends Activity {
     private void onFirstFrame() {
         boolean firstPicture = !renderedFrame;
         renderedFrame = true;
+        // First frame alone is not worked proof (green/
+        // frozen frame): sustained healthy tick earns it.
         if (renderedAtMs == 0)
             renderedAtMs = System.currentTimeMillis();
         lastFrameAtMs = System.currentTimeMillis();
@@ -2713,7 +2761,7 @@ public class PlayerActivity extends Activity {
                             && StartLogic.hardwareDecoderName(
                                     videoDecoder))
                         videoDecoderSuspect = true;
-                    msg.setText(StartLogic.retryStatus(readyOnce));
+                    msg.setText(retryStatusText());
                     ladder("no picture (green screen)",
                             KIND_NOPICTURE);
                 } else if (verdict < 0 && greenChecks < 2
@@ -2754,6 +2802,8 @@ public class PlayerActivity extends Activity {
                     formLive(), allowedFormats(), engine);
         }
         Learn.rememberUa(store, keys.get(idx), host, uaIdx);
+        // Form/UA learning at valid frame is not worked
+        // proof; rememberWorked fires at healthy proof.
     }
 
     // ------------------------------------------------------------------
@@ -2895,6 +2945,8 @@ public class PlayerActivity extends Activity {
                     e.errorCode, e.getErrorCodeName());
             containerBad = StartLogic.isContainerParsingFailure(
                     e.errorCode, e.getErrorCodeName());
+            if (StartLogic.retryLogDue(reconnects,
+                    retryForever()))
             BugReport.note("player error " + e.getErrorCodeName()
                     + " quran=" + quran + " sw=" + swAudio
                     + " vsw=" + videoSwFallback
@@ -3046,7 +3098,7 @@ public class PlayerActivity extends Activity {
                 + dropEvidenceTotal
                 + " frames; renderer hang)";
         lastErrorHint = " " + why;
-        msg.setText(StartLogic.retryStatus(readyOnce));
+        msg.setText(retryStatusText());
         ladder(why, KIND_RUNTIME);
     }
 
@@ -3191,14 +3243,12 @@ public class PlayerActivity extends Activity {
                             dropWindow.count(now, 60000))) {
                 dropLadderDone = true;
                 dropLadderPending = true;
-                String setting = store.setting(
-                        "video_decoder", "Auto");
-                if (videoSwFallback
-                        && StartLogic.videoSwFlipAllowed(setting))
-                    swDropSuspect = true;
-                else if (!videoSwFallback
-                        && StartLogic.videoSwFlipAllowed(setting))
-                    videoDecoderSuspect = true;
+                // Suspect even under an explicit pick:
+                // ladder routes explicit drops to the
+                // plain/safe player on the SAME decoder,
+                // never overriding the pick.
+                if (videoSwFallback) swDropSuspect = true;
+                else videoDecoderSuspect = true;
                 refirePendingDropLadder();
             }
         }
@@ -3408,8 +3458,14 @@ public class PlayerActivity extends Activity {
                 }
             }
         };
+        // MPEG audio: FFmpeg preferred in safe player
+        // too, never back to hanging platform MP3.
         renderers.setExtensionRendererMode(
-                        DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
+                        StartLogic.mpegAudioMime(audioMime)
+                        ? DefaultRenderersFactory
+                                .EXTENSION_RENDERER_MODE_PREFER
+                        : DefaultRenderersFactory
+                                .EXTENSION_RENDERER_MODE_OFF)
                 .setEnableDecoderFallback(true)
                 // Plain player must not resurrect the hardware
                 // decoder this file already failed on.
@@ -3874,7 +3930,7 @@ public class PlayerActivity extends Activity {
                         && !gaveUp && !reconnectPending) {
                     trace("video not playing (803) · "
                             + Ui.builtInTrackSummary(p));
-                    msg.setText(StartLogic.retryStatus(readyOnce));
+                    msg.setText(retryStatusText());
                     ladder("no picture (video not playing)",
                             KIND_NOPICTURE);
                 }
@@ -3981,7 +4037,7 @@ public class PlayerActivity extends Activity {
                                 + " (Quran)");
                 if (!claimRetry("Quran player error")) return true;
                 engine = Learn.ENGINE_MEDIA3;
-                msg.setText(StartLogic.retryStatus(readyOnce));
+                msg.setText(retryStatusText());
                 scheduleRetryStart(true); // counted: backoff too
             } else {
                 // Error before ready on a form worth escaping
@@ -4070,6 +4126,12 @@ public class PlayerActivity extends Activity {
                     StartLogic.AUTO_FORMAT,
                     fmtIdx, formLive(), allowedFormats());
             lastErrorHint = " " + StartLogic.startErrorLabel(t);
+            if (StartLogic.fatalStartError(t)) {
+                fatalExhausted = true;
+                exhausted("Built-in player could not start: "
+                        + StartLogic.startErrorLabel(t));
+                return;
+            }
             ladder("Built-in player could not open the stream", KIND_ERROR);
         }
     }
@@ -4385,7 +4447,8 @@ public class PlayerActivity extends Activity {
             sb.append("\n").append(traceText());
             sb.append("\nattempt ").append(attemptsThisItem)
               .append(" · retries used ").append(reconnects)
-              .append("/").append(StartLogic.MAX_RECONNECTS)
+              .append(retryForever() ? " (worked before: no cap)"
+                      : "/" + StartLogic.MAX_RECONNECTS)
               .append(" · ready ").append(readyOnce)
               .append(" · picture ").append(renderedFrame)
               .append(" · position ").append(fmtTime(curPosMs()));
@@ -4413,13 +4476,29 @@ public class PlayerActivity extends Activity {
     }
 
     // ------------------------------------------------------------------
-    // Fallback ladder — same engine always, exactly 3 retries
+    // Fallback ladder — same engine always, five retries,
+    // then forever on a worked-before live channel
     // ------------------------------------------------------------------
-    /** Claim one of the 3 retries for a ladder restart. False =
-     *  budget spent (dead/error shown) or user paused. */
+    private boolean retryForever() {
+        // Real live only: catch-up/timeshift (formLive
+        // true, live false) gets five, like Movies/Series/
+        // Quran. Worked proof only, never ready/rendered.
+        return !StartLogic.fatalStops(fatalExhausted, true)
+                && StartLogic.retryForever(live, quran,
+                        workedThisOpen);
+    }
+
+    private String retryStatusText() {
+        return StartLogic.retryStatus(readyOnce, reconnects,
+                retryForever());
+    }
+
+    /** Claim one retry for a ladder restart. False = five
+     *  spent on a never-played item (error shown) or paused. */
     private boolean claimRetry(String why) {
         if (userPaused) { rollbackLadderForm(); return false; }
-        if (!StartLogic.shouldReconnect(reconnects, userPaused, gaveUp)) {
+        if (!StartLogic.shouldReconnect(reconnects, userPaused,
+                gaveUp, retryForever())) {
             rollbackLadderForm();
             exhausted(why);
             return false;
@@ -4480,16 +4559,56 @@ public class PlayerActivity extends Activity {
                         && Learn.ENGINE_BUILTIN.equals(engine)
                         && formLive() && !quran && !readyOnce);
         reconnectPending = true;
+        pausedRetryRemainingMs = -1;
+        reconnectDeadlineMs =
+                System.currentTimeMillis() + delay;
+        msg.setText(retryStatusText());
+        postRetryRunnable(delay);
+    }
+
+    /** Post the counted-retry restart. Backgrounded or
+     *  user-paused at fire time: stay pending with the
+     *  deadline intact, resume reschedules the remainder
+     *  (retrying in background / restarting immediate on
+     *  resume both broke the exact wait). */
+    private void postRetryRunnable(long delayMs) {
+        if (retryRunnable != null)
+            ui.removeCallbacks(retryRunnable);
         final int gen = attemptGen, at = idx;
-        ui.postDelayed(() -> {
+        retryRunnable = () -> {
             if (gen != attemptGen || at != idx) return;
-            // Stale runnable (manual/network/external restart
-            // superseded this retry): clearing the flag here
-            // would unguard a NEWER retry still in backoff and
-            // let watchdog/error claim a duplicate.
-            if (!gaveUp && !userPaused) startEngine();
-            else reconnectPending = false;
-        }, delay);
+            if (gaveUp) {
+                reconnectPending = false;
+                reconnectDeadlineMs = 0;
+                return;
+            }
+            if (!resumed || userPaused) return; // resume reposts
+            reconnectDeadlineMs = 0;
+            startEngine();
+        };
+        ui.postDelayed(retryRunnable, Math.max(0, delayMs));
+    }
+
+    /** Resume (lifecycle or unpause) during backoff:
+     *  wait the FULL remaining time, count and try-N
+     *  status preserved; elapsed remainder starts now. */
+    private void rescheduleRetryRemaining() {
+        if (!reconnectPending) return;
+        msg.setText(retryStatusText());
+        // Frozen remainder wins: background/pause time
+        // must not consume the exact wait.
+        long remain = pausedRetryRemainingMs >= 0
+                ? pausedRetryRemainingMs
+                : StartLogic.remainingRetryMs(
+                        reconnectDeadlineMs,
+                        System.currentTimeMillis());
+        pausedRetryRemainingMs = -1;
+        reconnectDeadlineMs =
+                System.currentTimeMillis() + remain;
+        if (remain <= 0) {
+            reconnectDeadlineMs = 0;
+            startEngine();
+        } else postRetryRunnable(remain);
     }
 
     private void ladder(String why, int kind) {
@@ -4551,22 +4670,29 @@ public class PlayerActivity extends Activity {
         // only in startEngineInner counted the retry
         // backoff wait as rebuffer time in the trace.
         traceRebufferEnd();
-        trace((kind == KIND_STALL ? "stall" : "error")
-                + ": " + shortWhy(cleanWhy)
-                + (lastHttpCode > 0
-                        ? " HTTP " + lastHttpCode : ""));
-        logError(kind == KIND_STALL ? "Playback stall"
-                : kind == KIND_SILENT ? "No sound"
-                : kind == KIND_NOPICTURE ? "No picture"
-                : kind == KIND_ENDED ? "Stream ended early"
-                : kind == KIND_RUNTIME ? "Player internal error"
-                : "Playback error", cleanWhy);
-        // Cumulative no-picture cap: per-attempt clocks
-        // reset each retry, so slow-ready black attempts
-        // reached ~38s before dead. Two material changes
-        // already tried and no frame ever in 20s live:
-        // dead + switch line now, no fourth slow attempt.
-        if (!quran && !renderedFrame && firstFrameMs < 0
+        failureLogged = false;
+        if (StartLogic.retryTraceDue(reconnects,
+                retryForever()))
+            trace((kind == KIND_STALL ? "stall" : "error")
+                    + ": " + shortWhy(cleanWhy)
+                    + (lastHttpCode > 0
+                            ? " HTTP " + lastHttpCode : ""));
+        if (StartLogic.retryLogDue(reconnects, retryForever())) {
+            failureLogged = true;
+            logError(kind == KIND_STALL ? "Playback stall"
+                    : kind == KIND_SILENT ? "No sound"
+                    : kind == KIND_NOPICTURE ? "No picture"
+                    : kind == KIND_ENDED ? "Stream ended early"
+                    : kind == KIND_RUNTIME
+                            ? "Player internal error"
+                    : "Playback error", cleanWhy);
+        }
+        // No-picture: never cut before the full five
+        // (shouldExhaustNoPicture requires the count
+        // spent); slow black attempts still get every
+        // retry, worked-before live retries forever.
+        if (!retryForever() && !quran && !renderedFrame
+                && firstFrameMs < 0
                 && (kind == KIND_NOPICTURE
                     || kind == KIND_ERROR)
                 && StartLogic.shouldExhaustNoPicture(
@@ -4593,51 +4719,108 @@ public class PlayerActivity extends Activity {
                             fmtIdx, formLive(), allowedFormats()));
         containerBad = false;
 
-        // SW-drop FIRST, before frozen-form/audio-rescue/
-        // tunneling: a stale audio suspect or tunneling
-        // step preempted it, kept the dropping SW decoder
-        // for the retry and lost the unlearn when the
-        // budget then exhausted (audit 2026-12-30). It
-        // bundles tunneling/passthrough off itself.
-        // Software video decoder cannot keep up on THIS
-        // file (dropped-frame burst, corrupt/frozen picture
-        // while audio advances): back to hardware, unlearn
-        // SW, and bundle the next material change (audio
-        // flip, else safe player) so a HW attempt that
-        // hung before the SW flip is not repeated identical
-        // (photo 2026-12-30: HW hang -> SW dropped 53 ->
-        // corrupt blocks). Counts in the 3, never
-        // auto-switch engine. Explicit Software pick never
-        // reaches here (suspect only set in Auto).
-        if (swDropSuspect && videoSwFallback && !quran
-                && Learn.ENGINE_MEDIA3.equals(engine)) {
-            // Unlearn even if this claim ends dead: the
-            // next open must not start on the dropping SW.
-            Learn.forgetVideoSw(store, keys.get(idx));
+        // Dropped-frame recovery FIRST, before frozen-form/
+        // audio-rescue/tunneling: photo 2026-12-30 22:52
+        // HW dropped 50 -> SW dropped 938 -> HW again,
+        // plain/safe never reached, other apps played.
+        // Auto HW -> SW once (video suspect branch below);
+        // SW/explicit drops -> plain/safe player directly
+        // (platform audio, sync queueing, DefaultLoadControl,
+        // no FFmpeg/tee/normalize, Auto cushion capped);
+        // safe drops -> form escape, never decoder flip back.
+        // Counts in exactly 3, never auto-switch engine.
+        boolean droppedLabel = cleanWhy.contains(
+                "decoder cannot keep up");
+        // Hanging MP3 decoder first: MPEG audio on
+        // platform decoder + hang/frozen/dropped/audio
+        // hang = flip FFmpeg audio, counts in exactly 3,
+        // before blaming video decoder / safe HW.
+        if (!quran && !safePlayer
+                && Learn.ENGINE_MEDIA3.equals(engine)
+                && (droppedLabel
+                    || StartLogic.videoMaterialLabel(cleanWhy)
+                    || cleanWhy.contains(
+                            "audio renderer hang"))
+                && StartLogic.mp3HangAudioFlip(audioMime,
+                        swAudio)) {
             if (!claimRetry(cleanWhy)) return;
-            swDropSuspect = false;
-            videoSwFallback = false;
-            tunnelingOff = true;
+            bundledAudioFlip = false;
+            silentFlipDone = true;
+            runtimeFlipDone = true;
+            swAudio = true; // FFmpeg mp3
             passthroughOff = true;
-            if (!runtimeFlipDone) {
-                runtimeFlipDone = true;
-                // Bundled flip: audio never proved bad,
-                // so silent flip-back stays available.
-                silentFlipDone = false;
-                bundledAudioFlip = true;
-                swAudio = !swAudio;
-            } else if (!safePlayerDone) {
-                safePlayerDone = true;
-                safePlayer = true;
-                silentFlipDone = true;
-                bundledAudioFlip = false;
-                swAudio = false;
-                runtimeSpeedReset = speed != 1f;
-            }
+            tunnelingOff = true;
+            audioDecoderSuspect = false;
+            audioTrackSuspect = false;
             if (!live && pendingSeekMs == 0)
                 pendingSeekMs = curPosMs();
-            msg.setText(StartLogic.retryStatus(readyOnce));
-            scheduleRetryStart(true, false); // material, no HTTP delay
+            msg.setText(retryStatusText());
+            scheduleRetryStart(true, false);
+            return;
+        }
+        // Frozen/hanging SW: same safe-HW step as SW
+        // dropping, not audio flip / safe-still-SW.
+        boolean materialLabel = !droppedLabel
+                && StartLogic.videoMaterialLabel(cleanWhy)
+                && StartLogic.rendererHangLabel(cleanWhy);
+        int dropStep = !quran
+                && Learn.ENGINE_MEDIA3.equals(engine)
+                ? materialLabel
+                    ? StartLogic.materialRecoveryStep(true,
+                            safePlayer, videoSwFallback,
+                            store.setting("video_decoder",
+                                    "Auto"))
+                    : StartLogic.dropRecoveryStep(
+                            droppedLabel, safePlayer,
+                            videoSwFallback,
+                            store.setting("video_decoder",
+                                    "Auto"),
+                            swDropSuspect,
+                            videoDecoderSuspect)
+                : StartLogic.DROP_STEP_NONE;
+        if (dropStep == StartLogic.DROP_STEP_SAFE_HW
+                || dropStep == StartLogic.DROP_STEP_SAFE_SW) {
+            boolean unlearnSw = (swDropSuspect
+                    || materialLabel)
+                    && videoSwFallback
+                    && dropStep
+                            == StartLogic.DROP_STEP_SAFE_HW;
+            if (unlearnSw)
+                Learn.forgetVideoSw(store, keys.get(idx));
+            if (!claimRetry(cleanWhy)) return;
+            swDropSuspect = false;
+            videoDecoderSuspect = false;
+            audioDecoderSuspect = false;
+            audioTrackSuspect = false;
+            videoSwFallback = dropStep
+                    == StartLogic.DROP_STEP_SAFE_SW;
+            tunnelingOff = true;
+            passthroughOff = true;
+            safePlayerDone = true;
+            safePlayer = true;
+            silentFlipDone = true;
+            runtimeFlipDone = true;
+            bundledAudioFlip = false;
+            swAudio = StartLogic.mpegAudioMime(audioMime);
+            runtimeSpeedReset = speed != 1f;
+            cushionMs = StartLogic.dropSafeCushionMs(
+                    cushionMs,
+                    Learn.manualBufferMs(store) > 0);
+            if (!live && pendingSeekMs == 0)
+                pendingSeekMs = curPosMs();
+            msg.setText(retryStatusText());
+            scheduleRetryStart(true, false);
+            return;
+        }
+        if (dropStep == StartLogic.DROP_STEP_FORM
+                && formLive() && nextFmt(true)) {
+            if (!claimRetry(cleanWhy)) return;
+            swDropSuspect = false;
+            videoDecoderSuspect = false;
+            if (!live && pendingSeekMs == 0)
+                pendingSeekMs = curPosMs();
+            msg.setText(retryStatusText());
+            scheduleRetryStart(true, false);
             return;
         }
         // Frozen picture routing, before audio rescue (a
@@ -4668,11 +4851,15 @@ public class PlayerActivity extends Activity {
             frozenFormDone = true;
             if (!live && pendingSeekMs == 0)
                 pendingSeekMs = curPosMs();
-            msg.setText(StartLogic.retryStatus(readyOnce));
+            msg.setText(retryStatusText());
             scheduleRetryStart(true, false);
             return;
         }
-        if (frozen && !videoSwFallback
+        // Renderer hang (not only frozen): decoder name
+        // unknown / software-named but fallback not on
+        // set no suspect at detection, SW flip never
+        // ran, runtime steps repeated same decoder.
+        if ((frozen || materialLabel) && !videoSwFallback
                 && StartLogic.videoSwFlipAllowed(
                         store.setting("video_decoder", "Auto")))
             videoDecoderSuspect = true;
@@ -4720,7 +4907,7 @@ public class PlayerActivity extends Activity {
                     // device-wide, not per item.
                     if (tunnelingSuspect)
                         Learn.rememberTunnelingBroken(store);
-                    msg.setText(StartLogic.retryStatus(readyOnce));
+                    msg.setText(retryStatusText());
                 } else if (step == StartLogic.AUDIO_RESCUE_FLIP) {
                     if (bundledAudioFlip)
                         audioFlipBackDone = true;
@@ -4729,7 +4916,7 @@ public class PlayerActivity extends Activity {
                     runtimeFlipDone = true;
                     swAudio = !swAudio;
                     passthroughOff = true;
-                    msg.setText(StartLogic.retryStatus(readyOnce));
+                    msg.setText(retryStatusText());
                 } else if (step
                         == StartLogic.AUDIO_RESCUE_SAFE) {
                     bundledAudioFlip = false;
@@ -4739,9 +4926,9 @@ public class PlayerActivity extends Activity {
                     runtimeFlipDone = true;
                     tunnelingOff = true;
                     passthroughOff = true;
-                    swAudio = false;
+                    swAudio = StartLogic.mpegAudioMime(audioMime);
                     runtimeSpeedReset = speed != 1f;
-                    msg.setText(StartLogic.retryStatus(readyOnce));
+                    msg.setText(retryStatusText());
                 } else {
                     // Last audio step, budget permitting:
                     // full player again, stereo track only,
@@ -4759,7 +4946,7 @@ public class PlayerActivity extends Activity {
                     tunnelingOff = true;
                     passthroughOff = true;
                     swAudio = true;
-                    msg.setText(StartLogic.retryStatus(readyOnce));
+                    msg.setText(retryStatusText());
                 }
                 scheduleRetryStart(true, false); // material, no HTTP delay
                 return;
@@ -4802,7 +4989,7 @@ public class PlayerActivity extends Activity {
                 videoDecoderSuspect = false;
             }
             if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
-            msg.setText(StartLogic.retryStatus(readyOnce));
+            msg.setText(retryStatusText());
             scheduleRetryStart(true, false); // material, no HTTP delay
             return;
         }
@@ -4813,6 +5000,7 @@ public class PlayerActivity extends Activity {
         // only covers decoder-init failure; decoding failure,
         // runtime check and black screen retried hardware forever.
         if (videoDecoderSuspect && !videoSwFallback && !quran
+                && !(droppedLabel && safePlayer)
                 && StartLogic.videoSwFlipAllowed(
                         store.setting("video_decoder", "Auto"))
                 && Learn.ENGINE_MEDIA3.equals(engine)) {
@@ -4827,7 +5015,7 @@ public class PlayerActivity extends Activity {
                 runtimeSpeedReset = true;
             // Learned only after healthy advancing (tick).
             if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
-            msg.setText(StartLogic.retryStatus(readyOnce));
+            msg.setText(retryStatusText());
             scheduleRetryStart(true, false); // material, no HTTP delay
             return;
         }
@@ -4839,7 +5027,7 @@ public class PlayerActivity extends Activity {
             noRangeDone = true;
             Learn.rememberNoRange(store, host);
             if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
-            msg.setText(StartLogic.retryStatus(readyOnce));
+            msg.setText(retryStatusText());
             scheduleRetryStart(kind != KIND_SILENT);
             return;
         }
@@ -4858,7 +5046,7 @@ public class PlayerActivity extends Activity {
                 // by applyTrackPrefs): isolates speed/tunneling
                 // without losing FFmpeg, buffer or resume place.
                 runtimeSpeedReset = true;
-                msg.setText(StartLogic.retryStatus(readyOnce));
+                msg.setText(retryStatusText());
                 scheduleRetryStart(kind != KIND_SILENT, false);
             } else if (step == StartLogic.RUNTIME_FLIP_DECODER) {
                 if (!claimRetry(cleanWhy)) return;
@@ -4866,23 +5054,23 @@ public class PlayerActivity extends Activity {
                 runtimeFlipDone = true;
                 silentFlipDone = true;
                 swAudio = !swAudio;
-                msg.setText(StartLogic.retryStatus(readyOnce));
+                msg.setText(retryStatusText());
                 scheduleRetryStart(kind != KIND_SILENT, false);
             } else if (step == StartLogic.RUNTIME_SAFE_PLAYER) {
                 if (!claimRetry(cleanWhy)) return;
                 bundledAudioFlip = false;
                 safePlayerDone = true;
                 safePlayer = true;
-                swAudio = false;
+                swAudio = StartLogic.mpegAudioMime(audioMime);
                 // Plain player may pass AC3/DTS through encoded;
                 // stored speed != 1 there runtime-checks again.
                 runtimeSpeedReset = speed != 1f;
-                msg.setText(StartLogic.retryStatus(readyOnce));
+                msg.setText(retryStatusText());
                 scheduleRetryStart(kind != KIND_SILENT, false);
             } else if (step == StartLogic.RUNTIME_ALT_URL) {
                 if (!claimRetry(cleanWhy)) return;
                 altUrlDone = true;
-                msg.setText(StartLogic.retryStatus(readyOnce));
+                msg.setText(retryStatusText());
                 scheduleRetryStart(kind != KIND_SILENT, false);
             } else {
                 // Recovery steps done: spend any remaining retry
@@ -4911,7 +5099,7 @@ public class PlayerActivity extends Activity {
                 tunnelingOff = true;
                 if (!live && pendingSeekMs == 0)
                     pendingSeekMs = curPosMs();
-                msg.setText(StartLogic.retryStatus(readyOnce));
+                msg.setText(retryStatusText());
                 scheduleRetryStart(true, false);
                 return;
             }
@@ -4932,7 +5120,7 @@ public class PlayerActivity extends Activity {
                 swAudio = true; // FFmpeg
                 if (!live && pendingSeekMs == 0)
                     pendingSeekMs = curPosMs();
-                msg.setText(StartLogic.retryStatus(readyOnce));
+                msg.setText(retryStatusText());
                 scheduleRetryStart(true, false); // material, no HTTP delay
                 return;
             }
@@ -4952,7 +5140,7 @@ public class PlayerActivity extends Activity {
                 } else swAudio = !swAudio;
                 if (!live && pendingSeekMs == 0)
                     pendingSeekMs = curPosMs(); // keep queued seek
-                msg.setText(StartLogic.retryStatus(readyOnce));
+                msg.setText(retryStatusText());
                 scheduleRetryStart(kind != KIND_SILENT, false);
                 return;
             }
@@ -4982,7 +5170,7 @@ public class PlayerActivity extends Activity {
                     if (!claimRetry(cleanWhy)) return;
                     builtinComboStartFmt = startFmt;
                     builtinComboAltFmt = altFmt;
-                    msg.setText(StartLogic.retryStatus(readyOnce));
+                    msg.setText(retryStatusText());
                     scheduleRetryStart(true);
                     return;
                 }
@@ -4993,14 +5181,14 @@ public class PlayerActivity extends Activity {
                 fmtIdx = builtinComboStartFmt;
                 uaRotations++;
                 uaIdx = StartLogic.nextUaIndex(uaIdx);
-                msg.setText(StartLogic.retryStatus(readyOnce));
+                msg.setText(retryStatusText());
                 scheduleRetryStart(true);
                 return;
             } else if (combo
                     == StartLogic.COMBO_ALT_SAME_UA) {
                 if (!claimRetry(cleanWhy)) return;
                 fmtIdx = builtinComboAltFmt;
-                msg.setText(StartLogic.retryStatus(readyOnce));
+                msg.setText(retryStatusText());
                 scheduleRetryStart(true);
                 return;
             }
@@ -5022,12 +5210,12 @@ public class PlayerActivity extends Activity {
                 if (!claimRetry(cleanWhy)) return;
                 if (!live && pendingSeekMs == 0)
                     pendingSeekMs = curPosMs();
-                msg.setText(StartLogic.retryStatus(readyOnce));
+                msg.setText(retryStatusText());
                 scheduleRetryStart(true);
                 return;
             }
             // Same player reconnect; never auto-switch engine.
-            msg.setText(StartLogic.retryStatus(readyOnce));
+            msg.setText(retryStatusText());
             reconnect("no picture");
             return;
         }
@@ -5083,7 +5271,7 @@ public class PlayerActivity extends Activity {
             if (!claimRetry(cleanWhy)) return;
             if (!live && pendingSeekMs == 0)
                 pendingSeekMs = curPosMs();
-            msg.setText(StartLogic.retryStatus(readyOnce));
+            msg.setText(retryStatusText());
             scheduleRetryStart(kind != KIND_SILENT);
             return;
         }
@@ -5202,7 +5390,7 @@ public class PlayerActivity extends Activity {
         if (!live && pendingSeekMs == 0) pendingSeekMs = curPosMs();
         // No UA string in the message: "trying another
         // player name VLC..." read as switching player.
-        msg.setText(StartLogic.retryStatus(readyOnce));
+        msg.setText(retryStatusText());
         scheduleRetryStart(true);
         return true;
     }
@@ -5253,7 +5441,8 @@ public class PlayerActivity extends Activity {
     }
 
     private void reconnect(String why) {
-        if (!StartLogic.shouldReconnect(reconnects, userPaused, gaveUp)) {
+        if (!StartLogic.shouldReconnect(reconnects, userPaused,
+                gaveUp, retryForever())) {
             rollbackLadderForm();
             if (!userPaused) exhausted(why);
             return;
@@ -5264,7 +5453,7 @@ public class PlayerActivity extends Activity {
         // Quran surah resume at the same position, same item.
         pendingSeekMs = StartLogic.reconnectResumeMs(live, curPosMs(),
                 pendingSeekMs);
-        msg.setText(StartLogic.retryStatus(readyOnce));
+        msg.setText(retryStatusText());
         showBar();
         scheduleRetryStart(true);
     }
@@ -5285,9 +5474,14 @@ public class PlayerActivity extends Activity {
         // as rebuffer time in startEngineInner.
         traceRebufferEnd();
         trace("dead: " + shortWhy(why == null ? "" : why));
-        if (!gaveUp)
-            logError("Dead after " + StartLogic.MAX_RECONNECTS
-                    + " retries", why);
+        // One final log only: the ladder already logged
+        // this failure (double final log flooded it).
+        if (StartLogic.finalLogDue(failureLogged, gaveUp))
+            logError(StartLogic.deadRetryText(
+                    fatalExhausted, reconnects), why);
+        failureLogged = false;
+        reconnectPending = false;
+        reconnectDeadlineMs = 0;
         gaveUp = true;
         hideAudioLine();
         if (player != null) {
@@ -5300,8 +5494,9 @@ public class PlayerActivity extends Activity {
             Learn.markDead(store, keys.get(idx));
             dead = " Marked dead (label only: Previous/Next still lands on it; press it or reset in Settings to clear/retry).";
         }
-        msg.setText("Dead after " + StartLogic.MAX_RECONNECTS
-                + " retries on " + engine + " (" + shortWhy(why) + ")."
+        msg.setText(StartLogic.deadRetryText(fatalExhausted,
+                        reconnects)
+                + " on " + engine + " (" + shortWhy(why) + ")."
                 + dead + (quran
                     ? " Press MENU → Retry, try another reciter, or Back."
                     : " Switch player in the Player menu, press "
@@ -5622,12 +5817,27 @@ public class PlayerActivity extends Activity {
                 // watch (drip evasion was healthy resetting
                 // WHILE dropping; droppedOk blocks that).
                 clearDropEvidence();
-                reconnects = 0; // healthy: next incident gets 3 retries
+                reconnects = 0; // healthy: next incident restarts the count
+                // Only sustained healthy proof earns worked
+                // (valid picture/audio + advancing, gated
+                // by healthyProof above).
+                if (StartLogic.workedEarned(true,
+                        healthyProof)) {
+                    workedThisOpen = true;
+                    Learn.rememberWorked(store,
+                            keys.get(idx));
+                }
                 attemptsThisItem = 1; // Attempts = this incident only
                 if (audioMime.length() > 0
                         && Learn.ENGINE_MEDIA3.equals(engine) && probeBytes > 0
                         && probePeak >= 32)
                     Learn.rememberAmode(store, audioMime, swAudio);
+                if (!quran
+                        && Learn.ENGINE_MEDIA3.equals(engine))
+                    Learn.rememberMaterial(store,
+                            keys.get(idx), safePlayer,
+                            swAudio && StartLogic
+                                    .mpegAudioMime(audioMime));
             }
             if (advancingMs >= 16000 && !healthDone
                     && healthyProof) {
@@ -5721,7 +5931,7 @@ public class PlayerActivity extends Activity {
                                     "Auto")))
                 videoDecoderSuspect = true;
             lastErrorHint = " " + why;
-            msg.setText(StartLogic.retryStatus(readyOnce));
+            msg.setText(retryStatusText());
             ladder(why, KIND_RUNTIME);
             return;
         }
@@ -5774,7 +5984,7 @@ public class PlayerActivity extends Activity {
                                 videoDecoder))
                     videoDecoderSuspect = true;
                 lastErrorHint = " " + why;
-                msg.setText(StartLogic.retryStatus(readyOnce));
+                msg.setText(retryStatusText());
                 ladder(why, KIND_RUNTIME);
                 return;
             }
@@ -5789,7 +5999,7 @@ public class PlayerActivity extends Activity {
                                 videoDecoder))
                     videoDecoderSuspect = true;
                 lastErrorHint = " no picture";
-                msg.setText(StartLogic.retryStatus(readyOnce));
+                msg.setText(retryStatusText());
                 ladder("no picture", KIND_NOPICTURE);
                 return;
             }
@@ -5840,7 +6050,7 @@ public class PlayerActivity extends Activity {
             String why = "picture rendered but playback never "
                     + "started (renderer hang)";
             lastErrorHint = " " + why;
-            msg.setText(StartLogic.retryStatus(readyOnce));
+            msg.setText(retryStatusText());
             ladder(why, KIND_RUNTIME);
             return;
         }
@@ -5866,7 +6076,7 @@ public class PlayerActivity extends Activity {
             String why = "audio buffered but playback never "
                     + "started (audio renderer hang)";
             lastErrorHint = " " + why;
-            msg.setText(StartLogic.retryStatus(readyOnce));
+            msg.setText(retryStatusText());
             ladder(why, KIND_RUNTIME);
             return;
         }
@@ -5895,7 +6105,7 @@ public class PlayerActivity extends Activity {
                 String why = "picture rendered but playback "
                         + "never started (renderer hang)";
                 lastErrorHint = " " + why;
-                msg.setText(StartLogic.retryStatus(readyOnce));
+                msg.setText(retryStatusText());
                 ladder(why, KIND_RUNTIME);
                 return;
             }
@@ -5922,7 +6132,7 @@ public class PlayerActivity extends Activity {
                     && StartLogic.hardwareDecoderName(videoDecoder))
                 videoDecoderSuspect = true;
             lastErrorHint = " no picture";
-            msg.setText(StartLogic.retryStatus(readyOnce));
+            msg.setText(retryStatusText());
             ladder("no picture", KIND_NOPICTURE);
             return;
         }
@@ -6294,6 +6504,10 @@ public class PlayerActivity extends Activity {
         // the delayed retry would restart anyway.
         if (reconnectPending && !userPaused) {
             userPaused = true;
+            pausedRetryRemainingMs =
+                    StartLogic.remainingRetryMs(
+                            reconnectDeadlineMs,
+                            System.currentTimeMillis());
             pausedAtMs = System.currentTimeMillis();
             captureDropClocksForPause();
             // Silent-retry backoff left the player running.
@@ -6326,7 +6540,15 @@ public class PlayerActivity extends Activity {
                 // Resume after pause-during-backoff: player was
                 // cleared for the retry, play() does nothing.
                 // Restart same engine/form at pending position.
-                if (playerCleared || reconnectPending) {
+                if (reconnectPending) {
+                    // Unpause during backoff waits the
+                    // remaining exact time, try N shown.
+                    pausedAtMs = 0;
+                    rescheduleRetryRemaining();
+                    showBar();
+                    return;
+                }
+                if (playerCleared) {
                     pausedAtMs = 0;
                     startEngine();
                     showBar();
@@ -7133,7 +7355,9 @@ public class PlayerActivity extends Activity {
     // is off (default) or on Android below 9.
     private void applyBoost(int sessionId) {
         Normalize.apply(sessionId,
-                store.settingBool("normalize", false));
+                StartLogic.normalizeEffective(
+                        store.settingBool("normalize", false),
+                        safePlayer));
         if (sessionId <= 0 || sessionId == loudnessSession) {
             if (loudness != null) try {
                 loudness.setTargetGain(boostDb * 100);
@@ -7194,7 +7418,8 @@ public class PlayerActivity extends Activity {
         boolean on = !store.settingBool("normalize", false);
         store.setSettingBool("normalize", on);
         int session = currentSessionId();
-        boolean live = session > 0 && Normalize.apply(session, on);
+        boolean live = session > 0 && Normalize.apply(session,
+                StartLogic.normalizeEffective(on, safePlayer));
         Toast.makeText(this, !on ? "Volume normalize off"
                 : live ? "Volume normalize on"
                 : StartLogic.normalizeSupported(
@@ -8677,7 +8902,10 @@ public class PlayerActivity extends Activity {
                 .append(" \u00b7 Normalize ")
                 .append(!store.settingBool("normalize", false)
                         ? "Off"
-                        : Normalize.activeOn(currentSessionId())
+                        : safePlayer
+                                ? "On (bypassed: plain player)"
+                                : Normalize.activeOn(
+                                        currentSessionId())
                                 ? "On" : "On (not applied)")
                 .append("\n");
         if (subLine.length() > 0)
@@ -9402,8 +9630,14 @@ public class PlayerActivity extends Activity {
         // playing the stale buffered one; VOD resumes in place.
         // Paused/backgrounded during retry backoff: player
         // was cleared, play() cannot resume it. Restart.
-        if (!userPaused && !gaveUp
-                && (playerCleared || reconnectPending)) {
+        if (!userPaused && !gaveUp && reconnectPending) {
+            // Background during backoff: resume waits the
+            // full remainder, count/status preserved.
+            pausedAtMs = 0;
+            rescheduleRetryRemaining();
+            return;
+        }
+        if (!userPaused && !gaveUp && playerCleared) {
             pausedAtMs = 0;
             startEngine();
             return;
@@ -9436,6 +9670,17 @@ public class PlayerActivity extends Activity {
             // its preview is unmuted.
             Ui.abandonAudioFocus(this);
             resumed = false;
+            // Pause the counted retry while backgrounded:
+            // deadline/count stay, onResume reposts the
+            // remainder. Finishing (Back) carries the
+            // remainder to preview instead.
+            if (retryRunnable != null)
+                ui.removeCallbacks(retryRunnable);
+            if (!isFinishing() && reconnectPending)
+                pausedRetryRemainingMs =
+                        StartLogic.remainingRetryMs(
+                                reconnectDeadlineMs,
+                                System.currentTimeMillis());
             Learn.setPlaybackActive(false);
             // Stream-start yield not cleared here: Back may
             // hand a still-preparing player to preview, and
@@ -9474,7 +9719,13 @@ public class PlayerActivity extends Activity {
                     readyMs, firstFrameMs,
                     zapTotalUnknown ? 0 : zapOpenAtNano);
             Learn.setCarryDrift(liveDriftNow(curPosMs()));
-            Learn.setCarryRetryState(reconnects, gaveUp);
+            Learn.setCarryRetryState(reconnects, gaveUp,
+                workedThisOpen);
+            Learn.setCarryRetryRemainingMs(reconnectPending
+                    ? StartLogic.remainingRetryMs(
+                            reconnectDeadlineMs,
+                            System.currentTimeMillis()) : 0);
+            Learn.setCarryFatal(fatalExhausted);
             Learn.setCarryReadyOnce(readyOnce);
             Learn.setCarryUa(uaIdx, uaRotations);
             int mask = 0;
@@ -9531,7 +9782,13 @@ public class PlayerActivity extends Activity {
             Learn.handOverMp(mp, keys.get(idx), currentUrl(),
                     mpPrepared, mpLive, renderedFrame);
             Learn.setCarryRestart(!mpLive);
-            Learn.setCarryRetryState(reconnects, gaveUp);
+            Learn.setCarryRetryState(reconnects, gaveUp,
+                workedThisOpen);
+            Learn.setCarryRetryRemainingMs(reconnectPending
+                    ? StartLogic.remainingRetryMs(
+                            reconnectDeadlineMs,
+                            System.currentTimeMillis()) : 0);
+            Learn.setCarryFatal(fatalExhausted);
             Learn.setCarryReadyOnce(readyOnce);
             Learn.setCarryUa(uaIdx, uaRotations);
             int mask = 0;
@@ -9640,7 +9897,7 @@ public class PlayerActivity extends Activity {
                             }
                             gaveUp = false;
                             armRestartPos();
-                            msg.setText(StartLogic.retryStatus(readyOnce));
+                            msg.setText(retryStatusText());
                             startEngine();
                         }
                     });

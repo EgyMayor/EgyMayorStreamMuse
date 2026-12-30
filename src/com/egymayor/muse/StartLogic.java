@@ -1052,20 +1052,31 @@ final class StartLogic {
         return p < 1 ? 1 : p > 100 ? 100 : p;
     }
 
-    // ---- retry before dead (all media, Ahmed 2026-12-16) -------
-    /** Initial attempt + exactly 3 same-engine retries, then
-     *  dead/error. Every ladder restart counts (form, UA, decoder,
-     *  safe mode, stall, no-picture, silent, error, preview);
-     *  Media3 internal load retries are off so none are hidden.
-     *  Healthy playback / manual switch / manual Retry resets. */
-    static final int MAX_RECONNECTS = 3;
+    // ---- retry policy (Ahmed 2026-12-30) -------------------
+    /** Five same-engine retries, 2/4/8/16/30s apart. A live
+     *  channel that has worked before then keeps retrying
+     *  every 30s for as long as the user stays on it (moving
+     *  to another channel stops it); a channel that never
+     *  played, and non-live media, stop after the five and
+     *  show what happened, with nothing marked against it.
+     *  Every ladder restart counts (form, UA, decoder, safe
+     *  mode, stall, no-picture, silent, error, preview);
+     *  Media3 internal load retries are off so none are
+     *  hidden. Healthy playback / manual switch / manual
+     *  Retry resets the count. */
+    static final int MAX_RECONNECTS = 5;
 
-    /** Backoff 0.25/0.75/1.5s + jitter 0..249ms for retries 1/2/3. */
+    /** Backoff before retry n: 2/4/8/16/30s, then 30s. */
     static long reconnectDelayMs(int attempt, long jitterSeed) {
-        long[] steps = {250, 750, 1500};
+        long[] steps = {2000, 4000, 8000, 16000, 30000};
         int i = attempt < 1 ? 0 : Math.min(attempt - 1, steps.length - 1);
-        long jitter = Math.abs(jitterSeed % 250);
-        return steps[i] + jitter;
+        return steps[i];
+    }
+
+    /** Worked-before live channel: retry without a cap. */
+    static boolean retryForever(boolean live, boolean quran,
+            boolean workedBefore) {
+        return live && !quran && workedBefore;
     }
 
     /** Status shown while an automatic retry is still in
@@ -1074,12 +1085,120 @@ final class StartLogic {
      *  then played (Ahmed 2026-12-26). Error text is shown
      *  only when the retry budget is spent (dead). */
     static String retryStatus(boolean readyOnce) {
-        return readyOnce ? "Reconnecting\u2026" : "Loading\u2026";
+        return retryStatus(readyOnce, 0, false);
+    }
+
+    /** Status line names the try: "try 3 of 5", or plain
+     *  "try 7" when a worked-before channel retries on. */
+    static String retryStatus(boolean readyOnce, int tryNumber,
+            boolean forever) {
+        String base = readyOnce || tryNumber > 0
+                ? "Reconnecting\u2026" : "Loading\u2026";
+        if (tryNumber <= 0) return base;
+        return base + " try " + tryNumber
+                + (forever ? "" : " of " + MAX_RECONNECTS);
     }
 
     static boolean shouldReconnect(int reconnects, boolean userPaused,
             boolean gaveUp) {
-        return !userPaused && !gaveUp && reconnects < MAX_RECONNECTS;
+        return shouldReconnect(reconnects, userPaused, gaveUp, false);
+    }
+
+    /** Error-log entry due: every failure inside the five,
+     *  then every tenth forever-retry (log is capped, but
+     *  rewriting it every 30s forever is waste). */
+    static boolean retryLogDue(int retriesUsed, boolean forever) {
+        return !forever || retriesUsed < MAX_RECONNECTS
+                || retriesUsed % 10 == 0;
+    }
+
+    /** Repetitive trace events (attempt / ladder error):
+     *  every try inside the five, then every tenth
+     *  forever-retry, same throttle as the error log or
+     *  the 40-event ring evicts the origin events. */
+    static boolean retryTraceDue(int retriesUsed,
+            boolean forever) {
+        return !forever || retriesUsed <= MAX_RECONNECTS
+                || retriesUsed % 10 == 0;
+    }
+
+    /** Final dead log: once. The ladder already logged
+     *  this failure; exhausted() must not log it again. */
+    static boolean finalLogDue(boolean alreadyLogged,
+            boolean gaveUp) {
+        return !alreadyLogged && !gaveUp;
+    }
+
+    /** Worked-before is earned ONLY by a valid rendered
+     *  frame (or genuine audio-only) PLUS sustained
+     *  healthy advancing proof. Ready, first frame,
+     *  green/unknown verdict, measured size and
+     *  needs-engine marks earn nothing. */
+    static boolean workedEarned(boolean validPictureOrAudio,
+            boolean sustainedHealthy) {
+        return validPictureOrAudio && sustainedHealthy;
+    }
+
+    /** Migration proof from before the worked flag: only
+     *  learning written after sustained healthy proof
+     *  counts (hang material, software video decoder).
+     *  Per-item UA/form were learned at first frame,
+     *  quality at measured size, needs at candidate/dead:
+     *  none of those proves the item ever played. */
+    static boolean workedMigrationProof(boolean learnedMaterial,
+            boolean learnedVideoSw) {
+        return learnedMaterial || learnedVideoSw;
+    }
+
+    /** Fatal identical-build failure stops even a
+     *  worked-before forever channel: retrying the same
+     *  build that threw an Error / cannot parse the
+     *  manifest form can never play. Switch line instead,
+     *  never an automatic switch. */
+    static boolean fatalStops(boolean fatal, boolean forever) {
+        return fatal;
+    }
+
+    /** Dead wording truthful about tries spent: a fatal
+     *  stop on try 0/1 must not claim five retries. */
+    static String deadRetryText(boolean fatal,
+            int retriesUsed) {
+        return fatal || retriesUsed < MAX_RECONNECTS
+                ? "could not start"
+                : "failed after " + MAX_RECONNECTS + " retries";
+    }
+
+    /** Remaining backoff carried across Back / browse /
+     *  background: full remainder, never capped, never
+     *  restarted immediate while time remains. */
+    static long remainingRetryMs(long deadlineMs, long nowMs) {
+        return deadlineMs <= 0 ? 0
+                : Math.max(0, deadlineMs - nowMs);
+    }
+
+    /** Restore delay: the settle debounce or the full
+     *  remaining backoff, whichever is longer. No cap:
+     *  capping at 10s restarted a 30s wait early. */
+    static long restoreRetryDelayMs(long remainingMs,
+            long debounceMs) {
+        return Math.max(Math.max(0, remainingMs),
+                Math.max(0, debounceMs));
+    }
+
+    /** Preview identity worth retaining across browse /
+     *  stop / background: any spent retry, pending
+     *  backoff, dead or fatal state. Dropping it granted
+     *  a fresh budget on return. */
+    static boolean retainPreviewState(boolean retryPending,
+            boolean dead, boolean fatal, int retriesUsed) {
+        return retryPending || dead || fatal
+                || retriesUsed > 0;
+    }
+
+    static boolean shouldReconnect(int reconnects, boolean userPaused,
+            boolean gaveUp, boolean forever) {
+        return !userPaused && !gaveUp
+                && (forever || reconnects < MAX_RECONNECTS);
     }
 
     /** HTTP auth/limit refusals (401/403/429/511): form flip is
@@ -1090,36 +1209,22 @@ final class StartLogic {
                 || code == 511;
     }
 
-    /** Retry delay: normal backoff, but a KNOWN auth/limit
-     *  refusal waits at least 3s before retry 1 only, so the
-     *  server releases the old connection slot (1-connection
-     *  accounts refused every instant retry and looked like
-     *  it never tried). Later retries are normal backoff:
-     *  the slot had its 3s, repeating the wait only added
-     *  dead time to every refused channel. */
+    /** Retry delay is EXACTLY the 2/4/8/16/30s schedule
+     *  (Ahmed 2026-12-30), auth/limit and Built-in alike:
+     *  the old 3s slot-release floor broke the exact 2s
+     *  first wait. The player is stopped during backoff,
+     *  so the slot still gets the full wait to release. */
     static long retryDelayMs(int httpCode, int attempt,
             long jitterSeed) {
-        long d = reconnectDelayMs(attempt, jitterSeed);
-        return httpAuthOrLimit(httpCode) && attempt == 1
-                ? Math.max(d, 3000) : d;
+        return reconnectDelayMs(attempt, jitterSeed);
     }
 
-    /** Built-in hides the HTTP code (stagefright -38/unknown
-     *  for a 403/511 refusal too), so its pre-ready retries
-     *  never got the auth/limit slot-release wait and burned
-     *  all 3 beside a slot the server still held; a manual
-     *  Media3 switch minutes later worked, and switching
-     *  back to Built-in then worked too (Ahmed 2026-12-26).
-     *  Coordinated with the known-auth rule above, exactly
-     *  one 3s slot-release wait per ladder: known auth pays
-     *  it before retry 1; Built-in (code unknown) keeps
-     *  retry 1 fast (form escape), pays it before retry 2,
-     *  and retry 3 is normal backoff again. */
+    /** Built-in pre-ready: same exact schedule, no extra
+     *  slot-release floor (see above). Signature kept so
+     *  both surfaces share one delay decision. */
     static long retryDelayMs(int httpCode, int attempt,
             long jitterSeed, boolean builtInPreReady) {
-        long d = retryDelayMs(httpCode, attempt, jitterSeed);
-        return builtInPreReady && attempt == 2
-                ? Math.max(d, 3000) : d;
+        return retryDelayMs(httpCode, attempt, jitterSeed);
     }
 
     // Built-in live pre-ready form x UA combo (Ahmed
@@ -1166,13 +1271,8 @@ final class StartLogic {
      *  faults (silent/unsupported/internal) a manual player
      *  switch may fix. The dead/error message shows either way. */
     static boolean shouldMarkDead(String why) {
-        if (isTransientWhy(why)) return false;
-        String w = why == null ? "" : why.toLowerCase(java.util.Locale.US);
-        return !w.contains("silent") && !w.contains("no sound")
-                && !w.contains("unsupported")
-                && !w.contains("renderer hang")
-                && !w.contains("picture rendered")
-                && !w.contains("internal");
+        // Dead detection disabled (Ahmed 2026-12-30).
+        return false;
     }
 
     /** Position to resume after a drop: VOD/Quran keep position,
@@ -3345,6 +3445,103 @@ final class StartLogic {
         return recent30 >= 90 || recent60 >= 150;
     }
 
+    // Dropped-frame recovery steps. Photo 2026-12-30
+    // 22:52: HW dropped 50 -> SW dropped 938 -> HW again,
+    // plain/safe player never reached, while other apps
+    // played. Decoder ping-pong is not recovery: Auto HW
+    // drops try SW once; SW drops (or an explicit pick
+    // dropping) go straight to the plain/safe player
+    // (platform audio, sync queueing, DefaultLoadControl,
+    // no FFmpeg/tee/normalize); safe drops escape the
+    // form (TS -> HLS) instead of flipping decoder back.
+    static final int DROP_STEP_NONE = 0;
+    static final int DROP_STEP_SW = 1;
+    static final int DROP_STEP_SAFE_HW = 2;
+    static final int DROP_STEP_SAFE_SW = 3;
+    static final int DROP_STEP_FORM = 4;
+
+    static int dropRecoveryStep(boolean droppedLabel,
+            boolean safePlayer, boolean videoSw,
+            String videoDecoderSetting,
+            boolean swDropSuspect, boolean hwDropSuspect) {
+        if (!droppedLabel) return DROP_STEP_NONE;
+        if (safePlayer) return DROP_STEP_FORM;
+        boolean explicit = !videoSwFlipAllowed(
+                videoDecoderSetting);
+        if (videoSw && (swDropSuspect || explicit))
+            return explicit ? DROP_STEP_SAFE_SW
+                    : DROP_STEP_SAFE_HW;
+        if (!videoSw && (hwDropSuspect || explicit))
+            return explicit ? DROP_STEP_SAFE_HW
+                    : DROP_STEP_SW;
+        return DROP_STEP_NONE;
+    }
+
+    /** Frozen picture / video renderer hang on SW is the
+     *  same material failure as SW dropping (Ahmed
+     *  2026-12-30 "also hanging frozen SW"): audio flip
+     *  then safe player still on SW never changed the
+     *  hanging decoder. HW material -> SW once (existing
+     *  flip branch); SW material -> plain/safe HW +
+     *  unlearn; explicit Software -> safe SW; safe ->
+     *  form escape. Exactly 3, never auto-switch. */
+    static int materialRecoveryStep(boolean materialLabel,
+            boolean safePlayer, boolean videoSw,
+            String videoDecoderSetting) {
+        return dropRecoveryStep(materialLabel, safePlayer,
+                videoSw, videoDecoderSetting, true, true);
+    }
+
+    /** MPEG audio (MP1/MP2/MP3): platform MP3 decoder
+     *  hangs on some MP2 streams (Ahmed 2026-12-30
+     *  "hanging mp3 decoder"), audio clock freezes
+     *  picture, video ladder never changes it, safe
+     *  player reset back to platform MP3. Hang/frozen/
+     *  dropped with platform MPEG audio flips to FFmpeg
+     *  first; safe player keeps FFmpeg for MPEG only. */
+    static boolean mpegAudioMime(String mime) {
+        if (mime == null) return false;
+        String m = mime.trim().toLowerCase(
+                java.util.Locale.US);
+        return m.equals("audio/mpeg")
+                || m.equals("audio/mpeg-l1")
+                || m.equals("audio/mpeg-l2")
+                || m.equals("audio/x-mpeg-l1")
+                || m.equals("audio/x-mpeg-l2")
+                || m.equals("mp1") || m.equals("mp2")
+                || m.equals("mp3");
+    }
+
+    static boolean mp3HangAudioFlip(String mime,
+            boolean effectiveSwAudio) {
+        return mpegAudioMime(mime) && !effectiveSwAudio;
+    }
+
+    static boolean videoMaterialLabel(String why) {
+        return why != null
+                && (frozenPictureLabel(why)
+                    || (rendererHangLabel(why)
+                        && !why.contains(
+                                "audio renderer hang")));
+    }
+
+    /** Normalize is a vendor audio effect in the clock
+     *  path: the plain/safe recovery step bypasses it for
+     *  this incident only, setting untouched. */
+    static boolean normalizeEffective(boolean setting,
+            boolean safePlayer) {
+        return setting && !safePlayer;
+    }
+
+    /** Auto cushion cap on the drop-safe step: a grown
+     *  30s bank ahead 12-24s was the photo; plain players
+     *  in other apps bank far less. Manual buffer exact. */
+    static int dropSafeCushionMs(int cushionMs,
+            boolean manual) {
+        return manual ? cushionMs
+                : Math.min(cushionMs, CUSHION_DEFAULT_MS);
+    }
+
     /** Healthy proof with dropped frames: audio-clock
      *  advance is not health while the decoder is still
      *  dropping. A significant drop (10+ in one callback,
@@ -3917,6 +4114,10 @@ final class StartLogic {
                 || w.contains("no sound")
                 || w.contains("silent")
                 || w.contains("player internal error")
+                || w.contains("could not start")
+                || w.contains("cannot play")
+                || w.contains("needs media3")
+                || w.contains("needs built-in")
                 || (vod && (w.contains("timed out")
                         || w.contains("stall")
                         || w.contains("stream ended")));
@@ -4838,15 +5039,13 @@ final class StartLogic {
                 && sinceReadyMs > limit;
     }
 
-    /** Cumulative no-picture cap across the whole ladder.
-     *  Per-attempt clocks reset every retry, so a channel
-     *  that readied slowly and stayed black each time took
-     *  ~38s to reach dead (4 attempts x ready+4s + slot
-     *  waits, Ahmed photo 2026-12-26). After two counted
-     *  retries (two material changes already tried) and
-     *  this much total time with no frame ever, dead +
-     *  switch line now instead of another slow attempt.
-     *  Fast failures still get the exact 3 retries. */
+    /** No-picture total-time reference only. It must
+     *  NEVER cut the ladder: a never-played item gets
+     *  the full five retries however slow each black
+     *  attempt was (Ahmed 2026-12-30; the old cap deaded
+     *  it after two retries + 20s), and a worked-before
+     *  live channel retries forever. Exhaustion is the
+     *  retry count alone. */
     static long noPictureTotalLimitMs(boolean live, boolean quran) {
         if (quran) return Long.MAX_VALUE;
         return live ? 20000 : 30000;
@@ -4855,7 +5054,8 @@ final class StartLogic {
     static boolean shouldExhaustNoPicture(long totalMs,
             boolean renderedEver, int reconnects,
             boolean live, boolean quran) {
-        return !renderedEver && reconnects >= 2
+        return !renderedEver
+                && reconnects >= MAX_RECONNECTS
                 && totalMs > noPictureTotalLimitMs(live, quran);
     }
 

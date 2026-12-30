@@ -1450,6 +1450,12 @@ final class Ui {
      *  labelled safe, never the full player in disguise. */
     static androidx.media3.exoplayer.DefaultRenderersFactory
             safeMedia3Renderers(Context ctx, boolean videoSw) {
+        return safeMedia3Renderers(ctx, videoSw, false);
+    }
+
+    static androidx.media3.exoplayer.DefaultRenderersFactory
+            safeMedia3Renderers(Context ctx, boolean videoSw,
+                    boolean ffmpegAudio) {
         androidx.media3.exoplayer.DefaultRenderersFactory renderers =
                 new androidx.media3.exoplayer.DefaultRenderersFactory(ctx) {
             @Override protected androidx.media3.exoplayer.audio.AudioSink
@@ -1504,8 +1510,14 @@ final class Ui {
                 }
             }
         };
-        renderers.setExtensionRendererMode(
-                        androidx.media3.exoplayer
+        // MPEG audio only: FFmpeg preferred, platform
+        // MP3 decoder is the hanging suspect. All other
+        // safe audio stays extension OFF / platform.
+        renderers.setExtensionRendererMode(ffmpegAudio
+                        ? androidx.media3.exoplayer
+                                .DefaultRenderersFactory
+                                .EXTENSION_RENDERER_MODE_PREFER
+                        : androidx.media3.exoplayer
                                 .DefaultRenderersFactory
                                 .EXTENSION_RENDERER_MODE_OFF)
                 .setEnableDecoderFallback(true)

@@ -401,39 +401,55 @@ public final class LogicTest {
                 && StartLogic.volumeForPercent(50, 10) == 5
                 && StartLogic.clampBrightnessPercent(0) == 1
                 && StartLogic.clampBrightnessPercent(101) == 100);
-        check("reconnect backoff fast first, capped + jitter",
-                StartLogic.reconnectDelayMs(1, 0) == 250
-                && StartLogic.reconnectDelayMs(2, 0) == 750
-                && StartLogic.reconnectDelayMs(3, 0) == 1500
-                && StartLogic.reconnectDelayMs(4, 0) == 1500
-                && StartLogic.reconnectDelayMs(1, 123) == 373
-                && StartLogic.reconnectDelayMs(1, -123) == 373);
-        check("exactly 3 retries before dead / pause / gave up",
-                StartLogic.MAX_RECONNECTS == 3
-                && StartLogic.shouldReconnect(0, false, false)
-                && StartLogic.shouldReconnect(1, false, false)
-                && StartLogic.shouldReconnect(2, false, false)
-                && !StartLogic.shouldReconnect(3, false, false)
-                && !StartLogic.shouldReconnect(4, false, false)
-                && !StartLogic.shouldReconnect(0, true, false)
-                && !StartLogic.shouldReconnect(0, false, true));
-        check("automatic retry shows neutral status, no error text",
+        check("reconnect backoff 2/4/8/16/30s then 30s",
+                StartLogic.reconnectDelayMs(1, 0) == 2000
+                && StartLogic.reconnectDelayMs(2, 0) == 4000
+                && StartLogic.reconnectDelayMs(3, 0) == 8000
+                && StartLogic.reconnectDelayMs(4, 0) == 16000
+                && StartLogic.reconnectDelayMs(5, 0) == 30000
+                && StartLogic.reconnectDelayMs(6, 0) == 30000
+                && StartLogic.reconnectDelayMs(50, 0) == 30000);
+        check("five retries, worked-before live forever",
+                StartLogic.MAX_RECONNECTS == 5
+                && StartLogic.shouldReconnect(4, false, false)
+                && !StartLogic.shouldReconnect(5, false, false)
+                && !StartLogic.shouldReconnect(6, false, false)
+                && StartLogic.shouldReconnect(5, false, false, true)
+                && StartLogic.shouldReconnect(500, false, false, true)
+                && !StartLogic.shouldReconnect(500, true, false, true)
+                && !StartLogic.shouldReconnect(500, false, true, true)
+                && StartLogic.retryLogDue(4, true)
+                && !StartLogic.retryLogDue(5, true)
+                && !StartLogic.retryLogDue(9, true)
+                && StartLogic.retryLogDue(10, true)
+                && StartLogic.retryLogDue(99, false)
+                && StartLogic.retryForever(true, false, true)
+                && !StartLogic.retryForever(true, false, false)
+                && !StartLogic.retryForever(false, false, true)
+                && !StartLogic.retryForever(true, true, true));
+        check("retry status names the try, no error text",
                 "Loading\u2026".equals(StartLogic.retryStatus(false))
                 && "Reconnecting\u2026".equals(
-                        StartLogic.retryStatus(true)));
-        check("http auth/limit waits slot release, 404 form first",
+                        StartLogic.retryStatus(true))
+                && "Reconnecting\u2026 try 3 of 5".equals(
+                        StartLogic.retryStatus(true, 3, false))
+                && "Reconnecting\u2026 try 7".equals(
+                        StartLogic.retryStatus(false, 7, true)));
+        check("http auth/limit exact schedule, 404 form first",
                 StartLogic.httpAuthOrLimit(403)
                 && StartLogic.httpAuthOrLimit(511)
                 && StartLogic.httpAuthOrLimit(429)
                 && !StartLogic.httpAuthOrLimit(404)
                 && !StartLogic.httpAuthOrLimit(0)
-                // Known auth: 3s before retry 1 ONLY, later
-                // retries normal backoff.
-                && StartLogic.retryDelayMs(403, 1, 0) >= 3000
-                && StartLogic.retryDelayMs(403, 2, 0) == 750
-                && StartLogic.retryDelayMs(403, 3, 0) == 1500
-                && StartLogic.retryDelayMs(404, 1, 0) == 250
-                && StartLogic.retryDelayMs(0, 2, 0) == 750);
+                // Exact 2/4/8/16/30s for every code: no 3s
+                // auth floor breaking the first wait.
+                && StartLogic.retryDelayMs(403, 1, 0) == 2000
+                && StartLogic.retryDelayMs(401, 1, 0) == 2000
+                && StartLogic.retryDelayMs(429, 4, 0) == 16000
+                && StartLogic.retryDelayMs(511, 5, 0) == 30000
+                && StartLogic.retryDelayMs(403, 6, 0) == 30000
+                && StartLogic.retryDelayMs(404, 1, 0) == 2000
+                && StartLogic.retryDelayMs(0, 2, 0) == 4000);
         check("built-in combo covers form x UA in 3 retries",
                 StartLogic.builtInComboAction(0, true, false)
                         == StartLogic.COMBO_ALT_FORM
@@ -449,36 +465,86 @@ public final class LogicTest {
                         == StartLogic.COMBO_NONE
                 && StartLogic.builtInComboAction(3, true, true)
                         == StartLogic.COMBO_NONE);
-        check("built-in pre-ready slot wait at retry 2 only",
-                StartLogic.retryDelayMs(0, 1, 0, true) == 250
-                && StartLogic.retryDelayMs(0, 2, 0, true) >= 3000
-                && StartLogic.retryDelayMs(0, 3, 0, true) == 1500
-                && StartLogic.retryDelayMs(0, 2, 0, false) == 750
-                // Coordinated: known auth + Built-in pays
-                // retry1 (auth) and retry2 (Built-in), not 3.
-                && StartLogic.retryDelayMs(403, 1, 0, true) >= 3000
-                && StartLogic.retryDelayMs(403, 2, 0, true) >= 3000
-                && StartLogic.retryDelayMs(403, 3, 0, true) == 1500);
+        check("built-in pre-ready exact schedule too",
+                StartLogic.retryDelayMs(0, 1, 0, true) == 2000
+                && StartLogic.retryDelayMs(0, 2, 0, true) == 4000
+                && StartLogic.retryDelayMs(0, 3, 0, true) == 8000
+                && StartLogic.retryDelayMs(0, 5, 0, true) == 30000
+                && StartLogic.retryDelayMs(0, 2, 0, false) == 4000
+                && StartLogic.retryDelayMs(403, 1, 0, true) == 2000
+                && StartLogic.retryDelayMs(403, 2, 0, true) == 4000
+                && StartLogic.retryDelayMs(403, 3, 0, true) == 8000);
+        check("catch-up form-live never forever, real live only",
+                StartLogic.formLive(false,
+                        "http://h/timeshift/u/p/1.ts")
+                && !StartLogic.retryForever(false, false, true)
+                && StartLogic.retryForever(true, false, true)
+                && !StartLogic.retryForever(true, true, true));
+        check("worked only valid picture plus sustained healthy",
+                StartLogic.workedEarned(true, true)
+                && !StartLogic.workedEarned(true, false)
+                && !StartLogic.workedEarned(false, true)
+                && !StartLogic.workedEarned(false, false));
+        check("migration only healthy-learned material/sw",
+                StartLogic.workedMigrationProof(true, false)
+                && StartLogic.workedMigrationProof(false, true)
+                && !StartLogic.workedMigrationProof(false, false));
+        check("fatal stops forever, dead text truthful",
+                StartLogic.fatalStops(true, true)
+                && StartLogic.fatalStops(true, false)
+                && !StartLogic.fatalStops(false, true)
+                && "could not start".equals(
+                        StartLogic.deadRetryText(true, 0))
+                && "could not start".equals(
+                        StartLogic.deadRetryText(true, 2))
+                && "could not start".equals(
+                        StartLogic.deadRetryText(false, 4))
+                && "failed after 5 retries".equals(
+                        StartLogic.deadRetryText(false, 5))
+                && "Media3".equals(StartLogic.deadSwitchTarget(
+                        "Built-in",
+                        "DASH/SmoothStreaming needs Media3 player",
+                        false, false, 34))
+                && "Built-in".equals(StartLogic.deadSwitchTarget(
+                        "Media3",
+                        "Player could not start: UnsatisfiedLinkError",
+                        false, false, 34))
+                && "Media3".equals(StartLogic.deadSwitchTarget(
+                        "Built-in",
+                        "preview could not start: NoSuchMethodError",
+                        false, false, 34)));
+        check("remaining backoff full, restore uncapped",
+                StartLogic.remainingRetryMs(40000, 10000) == 30000
+                && StartLogic.remainingRetryMs(10000, 40000) == 0
+                && StartLogic.remainingRetryMs(0, 10000) == 0
+                && StartLogic.restoreRetryDelayMs(30000, 400) == 30000
+                && StartLogic.restoreRetryDelayMs(100, 400) == 400
+                && StartLogic.restoreRetryDelayMs(0, 400) == 400);
+        check("retain preview spent/pending/dead/fatal only",
+                StartLogic.retainPreviewState(true, false, false, 0)
+                && StartLogic.retainPreviewState(false, true, false, 0)
+                && StartLogic.retainPreviewState(false, false, true, 0)
+                && StartLogic.retainPreviewState(false, false, false, 3)
+                && !StartLogic.retainPreviewState(false, false, false, 0));
+        check("trace/log throttle after five, final log once",
+                StartLogic.retryTraceDue(5, true)
+                && !StartLogic.retryTraceDue(6, true)
+                && !StartLogic.retryTraceDue(9, true)
+                && StartLogic.retryTraceDue(10, true)
+                && StartLogic.retryTraceDue(99, false)
+                && StartLogic.finalLogDue(false, false)
+                && !StartLogic.finalLogDue(true, false)
+                && !StartLogic.finalLogDue(false, true));
         check("transient why never marks dead",
                 StartLogic.isTransientWhy("network connection failed")
                 && StartLogic.isTransientWhy("stream ended")
                 && StartLogic.isTransientWhy("stall")
                 && !StartLogic.isTransientWhy("decoder could not start")
                 && !StartLogic.isTransientWhy("stream format not recognised"));
-        check("dead mark only stream-side after retries",
-                StartLogic.shouldMarkDead("decoder could not start")
-                && StartLogic.shouldMarkDead("no picture")
-                && !StartLogic.shouldMarkDead("network connection failed")
-                && !StartLogic.shouldMarkDead("stall")
-                && !StartLogic.shouldMarkDead("silent audio")
-                && !StartLogic.shouldMarkDead("audio codec unsupported")
-                && !StartLogic.shouldMarkDead("player internal error")
-                && !StartLogic.shouldMarkDead(
-                        "picture rendered but playback never "
-                                + "started (renderer hang)")
-                && !StartLogic.shouldMarkDead(
-                        "stall (picture rendered but position "
-                                + "frozen)"));
+        check("dead detection disabled: never mark",
+                !StartLogic.shouldMarkDead("decoder could not start")
+                && !StartLogic.shouldMarkDead("no picture")
+                && !StartLogic.shouldMarkDead("network failed"));
         check("auto resume movies/episodes: point kept, floor/last-min/live dropped",
                 StartLogic.autoResumeMs(false, 1800000, 5400000) == 1800000
                 && StartLogic.autoResumeMs(false, 1800000, 0) == 1800000
@@ -1635,16 +1701,20 @@ public final class LogicTest {
                 && !StartLogic.isUniformGreenFrame(greenSamples(0, 255, 0, true))
                 && !StartLogic.isUniformGreenFrame(new int[4])
                 && !StartLogic.isUniformGreenFrame(null));
-        check("cumulative no-picture cap after 2 retries",
-                StartLogic.shouldExhaustNoPicture(20001, false, 2,
+        check("no-picture never cuts before full five",
+                !StartLogic.shouldExhaustNoPicture(999999, false, 0,
                         true, false)
-                && !StartLogic.shouldExhaustNoPicture(20001, false, 1,
+                && !StartLogic.shouldExhaustNoPicture(999999, false, 2,
                         true, false)
-                && !StartLogic.shouldExhaustNoPicture(19999, false, 3,
+                && !StartLogic.shouldExhaustNoPicture(999999, false, 4,
                         true, false)
-                && !StartLogic.shouldExhaustNoPicture(60000, true, 3,
+                && !StartLogic.shouldExhaustNoPicture(999999, false, 4,
+                        false, false)
+                && StartLogic.shouldExhaustNoPicture(999999, false, 5,
                         true, false)
-                && !StartLogic.shouldExhaustNoPicture(60000, false, 3,
+                && !StartLogic.shouldExhaustNoPicture(999999, true, 5,
+                        true, false)
+                && !StartLogic.shouldExhaustNoPicture(999999, false, 5,
                         true, true));
         check("black while buffering (not playing) still fails over",
                 StartLogic.shouldFailNoPicture(true, false, true, false,
@@ -2375,6 +2445,69 @@ public final class LogicTest {
                 && StartLogic.droppedHealthyOk(49, 10000, 5000)
                 && !StartLogic.swLearnOk(53)
                 && StartLogic.swLearnOk(49));
+        check("drop recovery no ping-pong: HW->SW->safe HW"
+                + "->form, explicit same decoder safe,"
+                + " normalize bypass, cushion cap",
+                StartLogic.dropRecoveryStep(true, false,
+                        false, "Auto", false, true)
+                        == StartLogic.DROP_STEP_SW
+                && StartLogic.dropRecoveryStep(true, false,
+                        true, "Auto", true, false)
+                        == StartLogic.DROP_STEP_SAFE_HW
+                && StartLogic.dropRecoveryStep(true, true,
+                        false, "Auto", false, true)
+                        == StartLogic.DROP_STEP_FORM
+                && StartLogic.dropRecoveryStep(true, false,
+                        false, "Hardware", false, true)
+                        == StartLogic.DROP_STEP_SAFE_HW
+                && StartLogic.dropRecoveryStep(true, false,
+                        true, "Software", true, false)
+                        == StartLogic.DROP_STEP_SAFE_SW
+                && StartLogic.dropRecoveryStep(false, false,
+                        true, "Auto", true, false)
+                        == StartLogic.DROP_STEP_NONE
+                && StartLogic.normalizeEffective(true, false)
+                && !StartLogic.normalizeEffective(true, true)
+                && StartLogic.dropSafeCushionMs(30000, false)
+                        == 12000
+                && StartLogic.dropSafeCushionMs(30000, true)
+                        == 30000
+                && StartLogic.dropSafeCushionMs(8000, false)
+                        == 8000);
+        check("hanging frozen SW: safe HW, explicit SW"
+                + " safe SW, safe form, audio hang excluded",
+                StartLogic.materialRecoveryStep(true, false,
+                        true, "Auto")
+                        == StartLogic.DROP_STEP_SAFE_HW
+                && StartLogic.materialRecoveryStep(true,
+                        false, true, "Software")
+                        == StartLogic.DROP_STEP_SAFE_SW
+                && StartLogic.materialRecoveryStep(true,
+                        true, false, "Auto")
+                        == StartLogic.DROP_STEP_FORM
+                && StartLogic.materialRecoveryStep(true,
+                        false, false, "Auto")
+                        == StartLogic.DROP_STEP_SW
+                && StartLogic.videoMaterialLabel(
+                        "picture frozen, audio playing"
+                        + " (frozen picture; renderer hang)")
+                && StartLogic.videoMaterialLabel(
+                        "picture rendered but playback never"
+                        + " started (renderer hang)")
+                && !StartLogic.videoMaterialLabel(
+                        "audio buffered but playback never"
+                        + " started (audio renderer hang)"));
+        check("hanging mp3 decoder: MPEG platform flips"
+                + " FFmpeg, FFmpeg/AAC never",
+                StartLogic.mpegAudioMime("audio/mpeg-L2")
+                && StartLogic.mpegAudioMime("audio/mpeg")
+                && StartLogic.mp3HangAudioFlip(
+                        "audio/mpeg-L2", false)
+                && !StartLogic.mp3HangAudioFlip(
+                        "audio/mpeg-L2", true)
+                && !StartLogic.mp3HangAudioFlip(
+                        "audio/mp4a-latm", false)
+                && !StartLogic.mpegAudioMime(null));
         // v0.9.148 audit: eligible-only evidence, drip
         // window, speed/radio/grace gates, stale identity,
         // carry clock re-seed, bundled flip-back.
