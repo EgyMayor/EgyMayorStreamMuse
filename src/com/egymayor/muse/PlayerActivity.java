@@ -214,6 +214,7 @@ public class PlayerActivity extends Activity {
     // (no frame callback on MediaPlayer). Fired hash
     // suppresses a repeat on the same static scene.
     private long mpHash, mpHashFired, mpHashSinceMs, mpHashPosMs;
+    private int laggingCount; private long laggingSinceMs;
     private long mpHashSampleAtMs;
     private int mpHashSamples;
     private boolean mpHashSampling;
@@ -269,6 +270,11 @@ public class PlayerActivity extends Activity {
     private int cushionMs = StartLogic.CUSHION_DEFAULT_MS;
     private int cushionTierMs; // quality tier floor, 0 = unknown yet
     private boolean cushionGrown; // rebuffer/stall grew it this open
+    // Cushion outgrew the HLS offset baked into the item:
+    // rebake inside a counted rebuffer, or turn the next
+    // live-edge seek into a restart (StartLogic rule).
+    private boolean offsetRebakePending;
+    private boolean offsetRebaking; // reentrancy guard
     private long pausedAtMs; // live old-scene: pause/background start
     private AdaptiveLoadControl loadControl;
     private DefaultBandwidthMeter bandwidthMeter;
@@ -592,6 +598,9 @@ public class PlayerActivity extends Activity {
                     Learn.carryAudioFlipBackDone() };
             long[] carriedDropWindow =
                     Learn.carryDropWindow();
+            int carriedBuiltinFrozenStep =
+                    Learn.carryBuiltinFrozenStep();
+            boolean carriedWorked = Learn.carryWorked();
             ExoPlayer carried = carryKey != null && carryKey.equals(keys.get(idx))
                     ? Learn.adopt(carryKey) : null;
             android.media.MediaPlayer carriedMp = carried == null
@@ -659,7 +668,9 @@ public class PlayerActivity extends Activity {
                     carriedMpegFlip,
                     carriedFrozenForm, carriedPinnedFmt,
                     carriedDrop,
-                    carriedDropFlags, carriedDropWindow);
+                    carriedDropFlags, carriedDropWindow,
+                    carriedBuiltinFrozenStep,
+                    carriedWorked);
             else if (carriedMp != null)
                 adoptCarriedMp(carriedMp, carriedUrl,
                         carriedMpPrepared, carriedMpLive,
@@ -671,7 +682,9 @@ public class PlayerActivity extends Activity {
                         carriedFrozenForm, carriedPinnedFmt,
                         carriedDrop,
                         carriedDropFlags,
-                        carriedDropWindow);
+                        carriedDropWindow,
+                        carriedBuiltinFrozenStep,
+                        carriedWorked);
             else startFresh(idx);
             // Controls build tied to surfaceCreated (after
             // the pending Built-in/Media3 attach there), not
@@ -847,7 +860,9 @@ public class PlayerActivity extends Activity {
             boolean carriedFrozenForm, int carriedPinnedFmt,
             long[] carriedDrop,
             boolean[] carriedDropFlags,
-            long[] carriedDropWindow) {
+            long[] carriedDropWindow,
+            int carriedBuiltinFrozenStep,
+            boolean carriedWorked) {
         resetOpenState(idx);
         // Mime before the error-restart return below:
         // safe/flip decisions there read it.
@@ -861,7 +876,7 @@ public class PlayerActivity extends Activity {
         // Frozen form escape spent in preview stays spent.
         frozenFormDone = carriedFrozenForm;
         builtinFrozenStepDone =
-                Learn.carryBuiltinFrozenStep();
+                carriedBuiltinFrozenStep;
         pinnedFmt = carriedPinnedFmt;
         // Plain identity carried from preview: label it
         // plain (builtSafe below) so zap/fresh rebuilds
@@ -889,7 +904,7 @@ public class PlayerActivity extends Activity {
         // resetOpenState zeroed it, so a preview that had
         // spent 2 retries got 3 more in fullscreen.
         reconnects = Math.max(0, carriedRetries);
-        workedThisOpen |= Learn.carryWorked();
+        workedThisOpen |= carriedWorked;
         attemptsThisItem = reconnects + 1;
         if (carriedUaIdx >= 0 && carriedUaIdx < UAS.length)
             uaIdx = carriedUaIdx;
@@ -1092,7 +1107,9 @@ public class PlayerActivity extends Activity {
             boolean carriedFrozenForm, int carriedPinnedFmt,
             long[] carriedDrop,
             boolean[] carriedDropFlags,
-            long[] carriedDropWindow) {
+            long[] carriedDropWindow,
+            int carriedBuiltinFrozenStep,
+            boolean carriedWorked) {
         resetOpenState(idx);
         seedDropState(carriedDrop[0], carriedDrop[1],
                 carriedDrop[2], carriedDropFlags[0],
@@ -1104,10 +1121,10 @@ public class PlayerActivity extends Activity {
         // must not spend the form escape a second time.
         frozenFormDone = carriedFrozenForm;
         builtinFrozenStepDone =
-                Learn.carryBuiltinFrozenStep();
+                carriedBuiltinFrozenStep;
         pinnedFmt = carriedPinnedFmt;
         reconnects = Math.max(0, carriedRetries);
-        workedThisOpen |= Learn.carryWorked();
+        workedThisOpen |= carriedWorked;
         attemptsThisItem = reconnects + 1;
         if (carriedUaIdx >= 0 && carriedUaIdx < UAS.length)
             uaIdx = carriedUaIdx;
@@ -2105,6 +2122,9 @@ public class PlayerActivity extends Activity {
         fill = AspectLogic.isFill(
                 Learn.learnedAspect(store, keys.get(idx)),
                 store.setting("aspect", AspectLogic.DEFAULT));
+        int aspectState = StartLogic
+                .playerTestAspectFillState(pt());
+        if (aspectState >= 0) fill = aspectState == 1;
         if (aspectBtn != null) aspectBtn.setText(AspectLogic.label(fill));
         String tracks = Learn.learnedTracks(store, keys.get(idx));
         String[] parts = tracks.split("\\|", -1);
@@ -2133,13 +2153,12 @@ public class PlayerActivity extends Activity {
             if (StartLogic.playerTestIgnoreLearnedMaterial(
                     pt())) {
                 workedThisOpen = false;
-                int manual = Learn.manualBufferMs(store);
-                cushionMs = manual > 0 ? manual
-                        : StartLogic.CUSHION_DEFAULT_MS;
-                if (cushionTierMs > 0 && manual == 0)
-                    cushionMs = StartLogic
-                            .applyQualityCushion(cushionMs,
-                                    cushionTierMs, false);
+                int dailyCushion = StartLogic
+                        .playerTestInitialCushionMs(pt(),
+                                Learn.manualBufferMs(store),
+                                cushionTierMs);
+                if (dailyCushion > 0)
+                    cushionMs = dailyCushion;
                 traceLastCushionMs = cushionMs;
             }
         }
@@ -2610,6 +2629,7 @@ public class PlayerActivity extends Activity {
                 player.setMediaItem(mediaItemFor(url),
                         pendingSeekMs);
             else player.setMediaItem(mediaItemFor(url));
+            offsetRebakePending = false; // baked fresh
             lastExoKey = keys.get(idx);
             lastExoUrl = url;
             // Reused player may carry preview mute (0) if it
@@ -2703,6 +2723,71 @@ public class PlayerActivity extends Activity {
         if (remember && keys != null && idx >= 0 && idx < keys.size())
             Learn.rememberCushionMs(store, keys.get(idx), acctKey, cushionMs);
         updateTopButtons();
+        maybeRebakeLiveOffset();
+    }
+
+    /** Cushion growth vs the HLS offset baked into the
+     *  item (StartLogic.liveOffsetRebakeAction): playing
+     *  healthy defers (bank fills through load control,
+     *  no source restart/repeat), a counted rebuffer
+     *  rebakes now preserving position and play state.
+     *  Same player/factory, so UA/sniff/segment-retry
+     *  and the one connection carry over. */
+    private void maybeRebakeLiveOffset() {
+        if (offsetRebaking || !live || quran
+                || player == null
+                || !Learn.ENGINE_MEDIA3.equals(engine)
+                || gaveUp || reconnectPending || seekPending
+                || userPaused) return;
+        try {
+            boolean dyn = player.isCurrentMediaItemLive()
+                    && player.isCurrentMediaItemDynamic();
+            long baked = player.getCurrentMediaItem() != null
+                    ? player.getCurrentMediaItem()
+                            .liveConfiguration.targetOffsetMs
+                    : -1;
+            int act = StartLogic.liveOffsetRebakeAction(
+                    baked, pt(), cushionMs, dyn,
+                    inRebuffer && rebufferCounted);
+            if (act == StartLogic.OFFSET_REBAKE_NONE) {
+                offsetRebakePending = false;
+                return;
+            }
+            if (act == StartLogic.OFFSET_REBAKE_DEFER) {
+                if (!offsetRebakePending)
+                    trace("offset rebake deferred cushion "
+                            + StartLogic.formatSeconds(
+                                    cushionMs));
+                offsetRebakePending = true;
+                return;
+            }
+            long pos = Math.max(0,
+                    player.getCurrentPosition());
+            boolean playWhenReady =
+                    player.getPlayWhenReady();
+            offsetRebaking = true;
+            try {
+                player.replaceMediaItem(0,
+                        mediaItemFor(currentUrl()));
+                // Position preserved: rebake must never
+                // repeat a scene already seen. Seek
+                // buffering is not a second rebuffer.
+                seekPending = true;
+                seekTargetMs = pos;
+                graceFrozenFrame();
+                if (pos > 0) player.seekTo(pos);
+                player.prepare();
+                if (playWhenReady) player.play();
+                else player.pause();
+            } finally {
+                offsetRebaking = false;
+            }
+            offsetRebakePending = false;
+            trace("offset rebaked cushion "
+                    + StartLogic.formatSeconds(cushionMs));
+        } catch (Exception ignored) {
+            offsetRebaking = false;
+        }
     }
 
     /** Quality tier from real height/bitrate once known (name
@@ -2842,6 +2927,16 @@ public class PlayerActivity extends Activity {
                 int target = StartLogic
                         .playerTestLiveOffsetMs(pt(),
                                 cushionMs)[0];
+                if (offsetRebakePending) {
+                    // Default position still uses the old
+                    // baked offset: restart bakes the grown
+                    // cushion instead of seeking to a
+                    // shallower bank.
+                    trace("edge seek offset rebake pending"
+                            + " -> restart edge");
+                    throw new IllegalStateException(
+                            "offset rebake pending");
+                }
                 if (behind > 0 && behind <= target) {
                     trace("edge seek not forward behind "
                             + StartLogic.formatSeconds(behind)
@@ -4434,6 +4529,34 @@ public class PlayerActivity extends Activity {
                     showAudioLine(
                             StartLogic.audioNeedsMedia3Line(""));
                 else hideAudioLine();
+            } else if (what == 700) { // VIDEO_TRACK_LAGGING
+                // Decoder cannot keep up: broken picture
+                // signal the platform itself sends. 3 in
+                // 10s ladders frozen; one is noise.
+                if (p == mp && renderedFrame && mpPrepared
+                        && resumed && !userPaused && !gaveUp
+                        && !reconnectPending
+                        && Learn.ENGINE_BUILTIN.equals(engine)) {
+                    long nowMs = System.currentTimeMillis();
+                    if (nowMs - laggingSinceMs > 10000) {
+                        laggingSinceMs = nowMs;
+                        laggingCount = 0;
+                    }
+                    laggingCount++;
+                    if (StartLogic.videoTrackLaggingBroken(
+                            laggingCount,
+                            nowMs - laggingSinceMs)) {
+                        laggingCount = 0;
+                        String why = "picture frozen, audio "
+                                + "playing (frozen picture; "
+                                + "video track lagging)";
+                        lastErrorHint = " " + why;
+                        trace("video track lagging x3 "
+                                + "(Built-in)");
+                        msg.setText(retryStatusText());
+                        ladder(why, KIND_RUNTIME);
+                    }
+                }
             } else if (what == MediaPlayer.MEDIA_INFO_METADATA_UPDATE) {
                 // Tracks populated late with video unselected:
                 // select it now (known-unselected only, API
@@ -5198,19 +5321,22 @@ public class PlayerActivity extends Activity {
             reconnect(shortWhy(why));
             return;
         }
-        boolean rescue = containerBad
+        boolean provenHang = StartLogic
+                .rendererHangLabel(why);
+        boolean rescue = !provenHang && (containerBad
                 || (lastHttpCode == 404 && !quran
                     && StartLogic.formEscapeWorth(urls.get(idx),
                             StartLogic.AUTO_FORMAT,
                             fmtIdx, formLive(),
-                            allowedFormats()));
+                            allowedFormats())));
         containerBad = false;
         boolean skipForm = consumeManifestMalformed();
         // HTTP auth/limit: UA first, form flip is wasted.
-        if (StartLogic.httpAuthOrLimit(lastHttpCode)
+        if (!provenHang
+                && StartLogic.httpAuthOrLimit(lastHttpCode)
                 && uaRotations == 0
                 && oldUaStep(why)) return;
-        if (!quran && !skipForm
+        if (!provenHang && !quran && !skipForm
                 && (reconnects == 0 || rescue)
                 && StartLogic.materialFormFlipAllowed(
                         pinnedFmt, fmtIdx, rescue)
@@ -5222,7 +5348,8 @@ public class PlayerActivity extends Activity {
             scheduleRetryStart(true);
             return;
         }
-        if (uaRotations == 0 && oldUaStep(why)) return;
+        if (!provenHang && uaRotations == 0
+                && oldUaStep(why)) return;
         // Decoder/safe: plain player, software video
         // where the setting allows, platform audio.
         if (Learn.ENGINE_MEDIA3.equals(engine) && !quran
@@ -5249,10 +5376,13 @@ public class PlayerActivity extends Activity {
 
     /** One old-default UA rotation retry. */
     private boolean oldUaStep(String why) {
-        if (uaRotations >= 3) return false;
+        if (uaRotations >= StartLogic
+                .playerTestMaxUaRotations(pt()))
+            return false;
         if (!claimRetry(why)) return true; // dead shown
         uaRotations++;
-        uaIdx = StartLogic.playerTestOldUaIndex(uaIdx);
+        uaIdx = StartLogic.playerTestNextUaIndex(pt(),
+                uaIdx);
         if (!live && pendingSeekMs == 0)
             pendingSeekMs = curPosMs();
         msg.setText(retryStatusText());
@@ -5580,7 +5710,7 @@ public class PlayerActivity extends Activity {
                             "audio renderer hang");
             if (StartLogic.safeSameAudioFirst(safePlayer,
                     decoderFailureOnly, audioDecoder,
-                    effAudioMime)) {
+                    effAudioMime, droppedLabel)) {
                 swAudio = StartLogic.actualSwAudio(
                         audioDecoder, swAudio);
             } else {
@@ -5641,7 +5771,8 @@ public class PlayerActivity extends Activity {
                             mpegFlipDone, audioFlipBackDone)
                 : StartLogic.DROP_STEP_NONE;
         if (dropStep == StartLogic.DROP_STEP_SAFE_HW
-                || dropStep == StartLogic.DROP_STEP_SAFE_SW) {
+                || dropStep == StartLogic.DROP_STEP_SAFE_SW
+                || dropStep == StartLogic.DROP_STEP_SW) {
             boolean unlearnSw = (swDropSuspect
                     || materialLabel)
                     && actualVideoSw
@@ -5655,7 +5786,8 @@ public class PlayerActivity extends Activity {
             audioDecoderSuspect = false;
             audioTrackSuspect = false;
             videoSwFallback = dropStep
-                    == StartLogic.DROP_STEP_SAFE_SW;
+                    == StartLogic.DROP_STEP_SAFE_SW
+                    || dropStep == StartLogic.DROP_STEP_SW;
             tunnelingOff = true;
             passthroughOff = true;
             safePlayerDone = true;
@@ -6310,9 +6442,8 @@ public class PlayerActivity extends Activity {
         if (uaRotations >= 3) return false;
         if (!claimRetry(cleanWhy)) return true; // dead shown
         uaRotations++;
-        uaIdx = StartLogic.playerTestOldDefault(pt())
-                ? StartLogic.playerTestOldUaIndex(uaIdx)
-                : StartLogic.nextUaIndex(uaIdx);
+        uaIdx = StartLogic.playerTestNextUaIndex(pt(),
+                uaIdx);
         // Form state is KEPT: UA rotation used to reset it,
         // so a proven-malformed HLS form came back after the
         // UA retry and burned the last retry on the same
@@ -7082,7 +7213,8 @@ public class PlayerActivity extends Activity {
                 && player.getPlaybackState()
                         == Player.STATE_BUFFERING
                 && StartLogic.rendererHang(renderedFrame,
-                        readyOnce, tickAheadMs,
+                        readyOnce, Math.max(tickAheadMs,
+                                attemptPeakAheadMs),
                         renderedAtMs > 0
                                 ? now - renderedAtMs : 0,
                         now - lastAdvanceAt)) {
@@ -8557,6 +8689,9 @@ public class PlayerActivity extends Activity {
                             if (sel >= 0) mp.deselectTrack(sel);
                         }
                     } catch (Throwable ignored) { }
+                    // Language pick can clobber video on
+                    // vendor stagefright: recheck/restore.
+                    Ui.selectBuiltInVideoTrack(mp, false);
                     rememberTrackChoice(type, langs.get(w));
                     checkBuiltInAudio(); // line follows the track
                 }));
@@ -9705,6 +9840,9 @@ public class PlayerActivity extends Activity {
                 + StartLogic.videoDecoderLabel(
                         store.setting("video_decoder", "Auto"))
                 + " \u25be");
+        menu.add("Player test: "
+                + StartLogic.playerTestLabel(pt())
+                + " \u25be");
         menu.add("Volume normalize: "
                 + (store.settingBool("normalize", false)
                         ? "On" : "Off"));
@@ -9715,6 +9853,10 @@ public class PlayerActivity extends Activity {
                     String picked = opts[w];
                     if (picked.startsWith("Video decoder")) {
                         pickVideoDecoder();
+                        return;
+                    }
+                    if (picked.startsWith("Player test")) {
+                        playerTestMenu();
                         return;
                     }
                     if (picked.startsWith("Volume normalize")) {
@@ -9757,6 +9899,113 @@ public class PlayerActivity extends Activity {
                     }
                     showBar();
                 }));
+    }
+
+    /** Player test from fullscreen MENU: same presets /
+     *  custom switches as Settings (shared StartLogic
+     *  labels), active marked. A pick applies to the
+     *  CURRENT item at once (fresh open on the new
+     *  material, VOD resume kept) so scenarios can be
+     *  compared on the hanging channel without leaving
+     *  fullscreen; preview hand-back then carries this
+     *  same player. Reset = Current default. */
+    private void playerTestMenu() {
+        String[] cfg = pt();
+        String[] opts = StartLogic.playerTestMenuLabels(cfg);
+        int customAt = StartLogic.PT_MENU_CUSTOM_AT;
+        android.app.AlertDialog d = Ui.showCyclic(
+                Ui.dialog(this)
+                .setTitle("Player test: "
+                        + StartLogic.playerTestLabel(cfg))
+                .setItems(opts, (dlg, w) -> {
+                    if (w == 0) {
+                        applyPlayerTestPick("current");
+                    } else if (w < customAt) {
+                        applyPlayerTestPick(StartLogic
+                                .PLAYER_TEST_PRESETS[w - 1]);
+                    } else if (w == customAt) {
+                        playerTestMenu();
+                    } else {
+                        playerTestCustomMenu(
+                                w - customAt - 1);
+                    }
+                })
+                .setNegativeButton("Back",
+                        (dlg, w) -> actionMenu())
+                .setOnCancelListener(dlg -> actionMenu()));
+        // Open on the active preset, in context (rows
+        // above visible), never pinned to the top.
+        android.widget.ListView lv = d.getListView();
+        if (lv != null) lv.post(() -> lv.setSelectionFromTop(
+                StartLogic.playerTestMenuSel(cfg),
+                Ui.dp(this, 96)));
+    }
+
+    private void playerTestCustomMenu(int field) {
+        String[] vals = StartLogic.PT_CUSTOM_VALUES[field];
+        String[] labels = new String[vals.length];
+        int checked = 0;
+        String cur = pt()[
+                StartLogic.PT_CUSTOM_CFG_INDEX[field]];
+        for (int i = 0; i < vals.length; i++) {
+            labels[i] = StartLogic.playerTestValueLabel(
+                    vals[i]);
+            if (vals[i].equals(cur)) checked = i;
+        }
+        Ui.showCyclic(Ui.dialog(this)
+                .setTitle(StartLogic.PT_CUSTOM_TITLES[field]
+                        + " \u2014 "
+                        + StartLogic.playerTestLabel(pt()))
+                .setSingleChoiceItems(labels, checked,
+                        (d, w) -> {
+                            String[] before = pt();
+                            store.setSetting(
+                                    StartLogic.PT_CUSTOM_KEYS[
+                                            field],
+                                    vals[w]);
+                            restartForPlayerTest(before);
+                        })
+                .setNegativeButton("Back",
+                        (d, w) -> playerTestMenu())
+                .setOnCancelListener(
+                        d -> playerTestMenu()));
+    }
+
+    /** Preset pick resets custom to Auto / ladder On /
+     *  learning Off, exactly as Settings. */
+    private void applyPlayerTestPick(String preset) {
+        String[] before = pt();
+        store.setSetting(StartLogic.PT_PRESET, preset);
+        store.setSetting(StartLogic.PT_ENGINE, "auto");
+        store.setSetting(StartLogic.PT_PLAYER, "auto");
+        store.setSetting(StartLogic.PT_VIDEO, "auto");
+        store.setSetting(StartLogic.PT_AUDIO, "auto");
+        store.setSetting(StartLogic.PT_FORMAT, "auto");
+        store.setSetting(StartLogic.PT_LADDER, "on");
+        store.setSetting(StartLogic.PT_LEARNING, "off");
+        restartForPlayerTest(before);
+    }
+
+    /** Apply a test change to the item on screen: badge
+     *  first, then a fresh open (engine/form/UA/material/
+     *  cushion re-derived, retry budget fresh, trace
+     *  clean for the new scenario). Same pick = no
+     *  restart. VOD/Quran position saved first so the
+     *  fresh open resumes where he was. */
+    private void restartForPlayerTest(String[] before) {
+        refreshTestCfg();
+        if (!StartLogic.playerTestChanged(before, pt())) {
+            msg.setText("Player test: "
+                    + StartLogic.playerTestLabel(pt()));
+            showBar();
+            return;
+        }
+        savePos();
+        msg.setText("Player test: "
+                + StartLogic.playerTestLabel(pt())
+                + " \u2014 restarting\u2026");
+        startFresh(idx);
+        showBar();
     }
 
     /** Manual-restart position + resume guard: after dead

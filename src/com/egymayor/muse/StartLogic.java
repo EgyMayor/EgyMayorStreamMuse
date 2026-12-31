@@ -130,6 +130,96 @@ final class StartLogic {
         return wrapIndex(current + delta, count);
     }
 
+    // ---- Settings grid: Updates bottom-right, last ----
+    // Real cards fill in order except Updates, which is
+    // pinned to the final cell (bottom row, rightmost
+    // column) in every layout. Any cells between the
+    // other cards and Updates are invisible spacers:
+    // never focusable, clickable or selected. With 11
+    // cards that is one spacer in 4x3, 3x4 and 2x6.
+    static final int SETTINGS_RIGHT = 0;
+    static final int SETTINGS_LEFT = 1;
+    static final int SETTINGS_DOWN = 2;
+    static final int SETTINGS_UP = 3;
+
+    /** Settings columns, never decreased on TV:
+     *  landscape 4 (3 only under 720dp wide), portrait
+     *  2 / 3 / 4 by width as before. */
+    static int settingsCols(int widthDp, int heightDp) {
+        if (heightDp > widthDp)
+            return widthDp < 500 ? 2 : widthDp < 800 ? 3 : 4;
+        return widthDp >= 720 ? 4 : 3;
+    }
+
+    /** Compact card height: capped at 84dp so 4-column
+     *  cards are not huge empty boxes, shrinks on short
+     *  screens so all rows fit one screen, no scroll. */
+    static int settingsCardHeightDp(int heightDp, int rows) {
+        if (rows <= 0) return 84;
+        int avail = heightDp - 48 - 52 - (rows - 1) * 8;
+        int fit = avail / rows;
+        if (fit >= 84) return 84;
+        return Math.max(36, fit);
+    }
+
+    /** Total grid cells (real cards + spacers). */
+    static int settingsGridCells(int cards, int cols) {
+        if (cards <= 0 || cols <= 0) return 0;
+        return ((cards + cols - 1) / cols) * cols;
+    }
+
+    /** Cell holding Updates: always the last cell. */
+    static int settingsUpdatesCell(int cards, int cols) {
+        return settingsGridCells(cards, cols) - 1;
+    }
+
+    static boolean settingsSpacerCell(int pos, int cards,
+            int cols) {
+        int cells = settingsGridCells(cards, cols);
+        return pos >= cards - 1 && pos < cells - 1;
+    }
+
+    /** Valid selection for a stored cell: spacers and
+     *  out-of-range values fall back to the first card. */
+    static int settingsGridSelection(int sel, int cards,
+            int cols) {
+        int cells = settingsGridCells(cards, cols);
+        if (sel < 0 || sel >= cells
+                || settingsSpacerCell(sel, cards, cols))
+            return cells > 0 ? 0 : -1;
+        return sel;
+    }
+
+    /** Cyclic D-pad step in the Settings grid, skipping
+     *  spacers. Left/right walk the card order (Data ->
+     *  Updates -> Players); up/down stay in the column,
+     *  wrapping past a spacer to the next real card in
+     *  that column. */
+    static int settingsGridNext(int sel, int dir, int cards,
+            int cols) {
+        int cells = settingsGridCells(cards, cols);
+        if (cells <= 1 || cols <= 0) return sel;
+        sel = settingsGridSelection(sel, cards, cols);
+        if (dir == SETTINGS_RIGHT || dir == SETTINGS_LEFT) {
+            int step = dir == SETTINGS_RIGHT ? 1 : -1;
+            int next = sel;
+            do {
+                next = wrapIndex(next + step, cells);
+            } while (settingsSpacerCell(next, cards, cols));
+            return next;
+        }
+        int rows = cells / cols;
+        int row = sel / cols, col = sel % cols;
+        int step = dir == SETTINGS_DOWN ? 1 : -1;
+        int nextRow = row;
+        int next;
+        do {
+            nextRow = wrapIndex(nextRow + step, rows);
+            next = nextRow * cols + col;
+        } while (settingsSpacerCell(next, cards, cols));
+        return next;
+    }
+
     /** Nearest speed slot for a stored speed (tolerates 0.5/1.75 etc). */
     static int speedIndex(float speed) {
         int best = 1;
@@ -2190,64 +2280,28 @@ final class StartLogic {
                 ? EDGE_SEEK : EDGE_NONE;
     }
 
-    /** Old-scene drift during continuous watching: every
-     *  rebuffer/stall leaves position that far behind the
-     *  live edge at 1.00x forever (no catch-up speed), so
-     *  a channel that buffered after a while then plays an
-     *  old scene. Drift = wall elapsed minus position
-     *  advanced since ready (staleBehindMs) ONLY: HLS live
-     *  offset (behindMs, kept for the trace) sawtooths past
-     *  12s on long-segment panels while playing perfectly,
-     *  and seek-to-default lands at the same offset, so
-     *  triggering on it seek-glitch-looped every cooldown
-     *  on a healthy channel. A real rebuffer always shows
-     *  in drift. Past the stale line, return to the edge:
-     *  HLS seeks same connection, TS/Built-in restarts
-     *  same engine. Cooldown stops a slow server looping
-     *  restart -> drift -> restart. */
+    /** Old-scene drift during continuous watching is
+     *  measured for Info/trace only. It must never seek or
+     *  restart by itself: every rebuffer leaves drift at
+     *  1.00x, so a drift edge seek threw the bank away,
+     *  rebuffered, grew the cushion and drifted again,
+     *  repeating the scene every cooldown cycle (Ahmed:
+     *  repeated scene, drift edge seek every ~40s, cushion
+     *  grows, rebuffer). Smooth play wins: keep playing
+     *  the banked scene in preview and fullscreen. Only
+     *  an explicit return event (pause/resume, re-pick,
+     *  adopted carry) may jump to the live edge, through
+     *  liveEdgeAction / adoptedLiveEdgeAction above. */
     static int liveDriftAction(boolean live, boolean quran,
             long driftMs, long behindMs,
             boolean dynamicWindow, boolean cooldownOk) {
-        return liveDriftAction(live, quran, driftMs, behindMs,
-                dynamicWindow, cooldownOk, -1, 0);
+        return EDGE_NONE;
     }
-    /** Drift return deferred while the bank is low (photo:
-     *  rebuffers 3, drift 32.6s, ahead low, net high: edge
-     *  seek discarded the bank and buffering again). Smooth
-     *  first: keep playing the old scene until ahead
-     *  recovers to half the cushion (cap 10s); drift past
-     *  60s returns anyway. aheadMs < 0 = unknown, act.
-     *  Cushion-deep is the mirror fault (Ahmed: scene
-     *  repeats, drift edge seek, ahead 21s, rebuffer,
-     *  repeat): with 20s+ banked the seek/restart throws
-     *  the bank away, rebuffers, drift grows again and
-     *  the cycle repeats the scene. Keep playing the
-     *  bank; only drift past 60s returns anyway. This
-     *  gate is shared by preview (Main) and fullscreen.
-     *  HLS seek must also be forward-safe: default
-     *  position is live edge minus the target offset
-     *  (cushion), so when behind-live barely exceeds the
-     *  cushion the seek lands at or BEHIND the playing
-     *  position and literally replays the scene. Seek
-     *  only for a real forward gain over 4s. */
     static int liveDriftAction(boolean live, boolean quran,
             long driftMs, long behindMs,
             boolean dynamicWindow, boolean cooldownOk,
             long aheadMs, long cushionMs) {
-        if (!live || quran || !cooldownOk) return EDGE_NONE;
-        if (driftMs <= LIVE_STALE_BEHIND_MS) return EDGE_NONE;
-        long need = Math.min(10000,
-                Math.max(4000, cushionMs / 2));
-        if (aheadMs >= 0 && aheadMs < need
-                && driftMs < 60000) return EDGE_NONE;
-        if (aheadMs >= 20000 && driftMs < 60000)
-            return EDGE_NONE; // cushion-deep: no repeat cycle
-        if (dynamicWindow && behindMs > 0
-                && behindMs - clampManualBufferMs((int)
-                        Math.min(cushionMs,
-                                MANUAL_BUFFER_MAX_MS)) <= 4000)
-            return EDGE_NONE; // seek would not move forward
-        return dynamicWindow ? EDGE_SEEK : EDGE_RESTART;
+        return EDGE_NONE;
     }
 
     /** Behind-live estimate for engines with no live offset
@@ -4263,29 +4317,47 @@ final class StartLogic {
         return !safePlayer && !decoderFailureOnly;
     }
 
-    /** Direction matters (photo 2026-12-31 03:02: full
-     *  HW + platform AAC renderer hang ahead 16.4s,
-     *  plain HW + same platform AAC hang again ahead
-     *  4.0s; channel played earlier on Built-in). The
-     *  plain-same step repeated the exact decoder+clock
-     *  that hung. Bundling plain+flip is only dangerous
-     *  FFmpeg -> platform (crashing platform MP3 photo
-     *  above): keep plain-same first there. Platform ->
-     *  FFmpeg bundles plain+flip in one retry, so the
-     *  matrix advances clock at once: plain HW FFmpeg
-     *  -> plain SW FFmpeg -> plain SW platform. Unknown
-     *  decoder name keeps plain-same (no evidence). */
+    /** Same-audio safe first in BOTH directions: the
+     *  5-retry budget then covers every safe tuple
+     *  (HW+original -> HW+flipped -> SW+flipped ->
+     *  SW+original). Bundling plain+flip platform ->
+     *  FFmpeg skipped safe HW+platform (Built-in parity)
+     *  and retries 4-5 repeated identical material
+     *  (audit 2026-12-31). Plain-same may hang again
+     *  once; the matrix then advances, never repeats
+     *  while an untried tuple remains. Decoder itself
+     *  crashed: flip+safe at once. */
     static boolean safeSameAudioFirst(boolean safePlayer,
             boolean decoderFailureOnly, String audioDecoder,
             String mime) {
-        if (safePlayer || decoderFailureOnly) return false;
-        if (audioDecoder != null
-                && audioDecoder.trim().length() > 0
-                && !actualSwAudio(audioDecoder, false)
-                && audioFlipToSwAudio(audioDecoder, mime,
-                        false))
-            return false; // platform -> FFmpeg: bundle
-        return true;
+        return safeSameAudioFirst(safePlayer,
+                decoderFailureOnly, audioDecoder, mime,
+                false);
+    }
+
+    /** Dropped frames + renderer hang (photo: TS HW
+     *  dropped 50, FFmpeg MP3, attempt 2 plain HW +
+     *  same FFmpeg MP3, repeat reconnect): plain-same
+     *  repeats the exact decoder + audio clock that
+     *  just dropped/hung, only extras removed. Bundle
+     *  plain + audio flip instead: full HW + FFmpeg ->
+     *  plain HW + platform -> plain SW + platform ->
+     *  plain SW + FFmpeg flip-back. Every attempt a
+     *  new tuple, no repeat inside the 5. Hang alone
+     *  (no drops) keeps plain-same first above. */
+    static boolean safeSameAudioFirst(boolean safePlayer,
+            boolean decoderFailureOnly, String audioDecoder,
+            String mime, boolean droppedLabel) {
+        return !safePlayer && !decoderFailureOnly
+                && !droppedLabel;
+    }
+
+    /** Built-in MEDIA_INFO_VIDEO_TRACK_LAGGING (700):
+     *  platform decoder cannot keep up. One event is
+     *  noise; 3 inside 10s is broken picture. */
+    static boolean videoTrackLaggingBroken(int count,
+            long windowMs) {
+        return count >= 3 && windowMs <= 10000;
     }
 
     /** Info audio-mode label from the mode actually
@@ -4468,6 +4540,66 @@ final class StartLogic {
         return safePlayer && manualBufferMs == 0
                 ? dropSafeCushionMs(cushionMs, false)
                 : cushionMs;
+    }
+
+    /** Preview cushion on Back hand-back, both engines.
+     *  Daily preset: clean day cushion (manual clamped to
+     *  the day, else day base + quality tier), learned
+     *  cushion ignored -- hand-back recomputed learned
+     *  and leaked the current matrix into the day test.
+     *  The live load cushion is kept when bigger: it grew
+     *  this watch under the same preset, continuous
+     *  watch must not shrink the bank on Back. Non-daily:
+     *  manual exact, else tier/preview floor, learned and
+     *  live load, never shrink. Safe cap last, manual
+     *  exact through it. */
+    static int handBackCushionMs(String[] cfg,
+            int manualBufferMs, int tierMs, int learnedMs,
+            int loadMs, boolean safePlayer) {
+        int daily = playerTestInitialCushionMs(cfg,
+                manualBufferMs, tierMs);
+        int pc;
+        if (daily > 0) {
+            pc = Math.max(daily, loadMs);
+        } else if (manualBufferMs > 0) {
+            pc = manualBufferMs;
+        } else {
+            pc = Math.max(tierMs > 0 ? tierMs
+                    : PREVIEW_CUSHION_MS,
+                    Math.max(learnedMs, loadMs));
+        }
+        return safePreviewCushionMs(pc, safePlayer,
+                manualBufferMs);
+    }
+
+    // HLS live-offset rebake: the target offset is baked
+    // into the MediaItem at build; cushion growth retunes
+    // load control in place but cannot move the baked
+    // offset (Media3 canUpdateMediaItem requires the live
+    // configuration to be EQUAL, so a different offset is
+    // a new media source). Rebaking while playing healthy
+    // would restart the source and repeat/rebuffer for a
+    // number that only decides the default position: the
+    // bank already fills to the grown cushion through
+    // load control. So: rebake now only inside an
+    // already-counted rebuffer (position preserved, no
+    // scene repeat), defer while playing, and a deferred
+    // rebake turns the next live-edge seek into a restart
+    // that bakes the grown cushion. Daily days through
+    // 12-30 desire a fixed offset, so growth there never
+    // needs a rebake.
+    static final int OFFSET_REBAKE_NONE = 0,
+            OFFSET_REBAKE_DEFER = 1, OFFSET_REBAKE_NOW = 2;
+    static int liveOffsetRebakeAction(long bakedTargetMs,
+            String[] cfg, int cushionMs,
+            boolean dynamicLive, boolean inRebuffer) {
+        if (!dynamicLive) return OFFSET_REBAKE_NONE;
+        int desired = playerTestLiveOffsetMs(cfg,
+                cushionMs)[0];
+        if (bakedTargetMs == desired)
+            return OFFSET_REBAKE_NONE;
+        return inRebuffer ? OFFSET_REBAKE_NOW
+                : OFFSET_REBAKE_DEFER;
     }
 
     /** Healthy proof with dropped frames: audio-clock
@@ -6310,7 +6442,18 @@ final class StartLogic {
             int selectedVideo, boolean[] supported) {
         if (isVideo == null) return -1;
         if (selectedVideo >= 0 && selectedVideo < isVideo.length
-                && isVideo[selectedVideo]) return -1;
+                && isVideo[selectedVideo]) {
+            // Selected but undecodable, another supported:
+            // switch, or corrupt/green ladders form/UA
+            // instead of the track fault.
+            if (supported != null
+                    && selectedVideo < supported.length
+                    && !supported[selectedVideo])
+                for (int i = 0; i < isVideo.length; i++)
+                    if (isVideo[i] && i < supported.length
+                            && supported[i]) return i;
+            return -1;
+        }
         int first = -1;
         for (int i = 0; i < isVideo.length; i++) {
             if (!isVideo[i]) continue;
@@ -6541,7 +6684,7 @@ final class StartLogic {
     // and fullscreen read the SAME keys/helpers so both
     // surfaces start on the same material):
     //   player_test          preset (PLAYER_TEST_PRESETS)
-    //   player_test_engine   auto/media3/builtin
+    //   player_test_engine   legacy, ignored (test = Media3)
     //   player_test_player   auto/full/plain
     //   player_test_video    auto/hardware/software
     //   player_test_audio    auto/platform/ffmpeg
@@ -6553,8 +6696,9 @@ final class StartLogic {
     // format, ladder, learning), in that order.
     // current + all-auto + ladder on = normal Auto matrix,
     // exact current behaviour, learning on. Any non-current
-    // preset, any custom engine/player/video/audio/format
-    // override, or ladder=off is test mode: no learning
+    // preset, any custom player/video/audio/format
+    // override, or ladder=off is test mode (Media3
+    // only): no learning
     // writes unless learning=on. learning=on/off alone
     // never enters test mode (off is the stored default).
     // Presets force the INITIAL material; the ladder may
@@ -6571,11 +6715,16 @@ final class StartLogic {
     static final String PT_LADDER = "player_test_ladder";
     static final String PT_LEARNING = "player_test_learning";
     static final String[] PLAYER_TEST_PRESETS = {
-            "current", "default_v110", "default_v120",
+            "current",
+            "day_1211", "day_1212", "day_1213", "day_1214",
+            "day_1215", "day_1216", "day_1217_v110",
+            "day_1218_v120", "day_1219", "day_1220",
+            "day_1221", "day_1222", "day_1226", "day_1227",
+            "day_1229", "day_1230", "day_1231",
             "plain", "plain_ffmpeg", "software",
             "software_ffmpeg", "hardware_only",
-            "platform_only", "ffmpeg_first", "media3_first",
-            "builtin_first", "ts_first", "hls_first",
+            "platform_only", "ffmpeg_first",
+            "ts_first", "hls_first",
             "freeze"};
 
     private static String ptNorm(String v, String dflt,
@@ -6591,10 +6740,23 @@ final class StartLogic {
             String engine, String player, String video,
             String audio, String format, String ladder,
             String learning) {
+        String presetIn = preset == null ? ""
+                : preset.trim().toLowerCase(
+                        java.util.Locale.US);
+        // Stored v110/v120 picks from before the daily
+        // presets land on their day, never reset.
+        if ("default_v110".equals(presetIn))
+            presetIn = "day_1217_v110";
+        else if ("default_v120".equals(presetIn))
+            presetIn = "day_1218_v120";
         return new String[]{
-                ptNorm(preset, "current", PLAYER_TEST_PRESETS),
-                ptNorm(engine, "auto", "auto", "media3",
-                        "builtin"),
+                ptNorm(presetIn, "current",
+                        PLAYER_TEST_PRESETS),
+                // Legacy custom Engine choice removed:
+                // Player test is Media3-only; changing to
+                // Built-in/External is the separate
+                // fullscreen Player menu, current item.
+                "auto",
                 ptNorm(player, "auto", "auto", "full", "plain"),
                 ptNorm(video, "auto", "auto", "hardware",
                         "software"),
@@ -6620,7 +6782,7 @@ final class StartLogic {
     static boolean playerTestIsTest(String[] cfg) {
         String[] c = ptCfg(cfg);
         return !"current".equals(c[0])
-                || !"auto".equals(c[1]) || !"auto".equals(c[2])
+                || !"auto".equals(c[2])
                 || !"auto".equals(c[3]) || !"auto".equals(c[4])
                 || !"auto".equals(c[5]) || "off".equals(c[6]);
     }
@@ -6641,31 +6803,144 @@ final class StartLogic {
         return "on".equals(c[6]) && !"freeze".equals(c[0]);
     }
 
-    /** 110 / 120 for the old-default presets, else 0. */
+    // Daily presets (Ahmed: one version per day from the
+    // beginning). Identical-default days share one
+    // profile: 12-13=12-14, 12-18..12-22, 12-26=12-27.
+    // A daily preset is behaviour values in the current
+    // binary (Media3 stays 1.11.2): learning off, Apply
+    // and learned form/UA/decoder/cushion ignored, same
+    // material preview + fullscreen. Early auto engine
+    // switch, dead mark and 12-11 no-preview cannot be
+    // reproduced inside the current player; Media3-only
+    // test points + old ladder + muted preview
+    // approximate them.
+    static final int PT_PROFILE_NONE = 0;
+    static final int PT_PROFILE_1211 = 1;
+    static final int PT_PROFILE_1212 = 2;
+    static final int PT_PROFILE_1213 = 3;
+    static final int PT_PROFILE_1215 = 4;
+    static final int PT_PROFILE_1216 = 5;
+    static final int PT_PROFILE_1217 = 6; // v110
+    static final int PT_PROFILE_1218 = 7; // v120
+    static final int PT_PROFILE_1226 = 8;
+    static final int PT_PROFILE_1229 = 9;
+    static final int PT_PROFILE_1230 = 10;
+    static final int PT_PROFILE_1231 = 11;
+
+    static int playerTestProfile(String[] cfg) {
+        switch (ptCfg(cfg)[0]) {
+            case "day_1211": return PT_PROFILE_1211;
+            case "day_1212": return PT_PROFILE_1212;
+            case "day_1213": case "day_1214":
+                return PT_PROFILE_1213;
+            case "day_1215": return PT_PROFILE_1215;
+            case "day_1216": return PT_PROFILE_1216;
+            case "day_1217_v110": return PT_PROFILE_1217;
+            case "day_1218_v120": case "day_1219":
+            case "day_1220": case "day_1221":
+            case "day_1222": return PT_PROFILE_1218;
+            case "day_1226": case "day_1227":
+                return PT_PROFILE_1226;
+            case "day_1229": return PT_PROFILE_1229;
+            case "day_1230": return PT_PROFILE_1230;
+            case "day_1231": return PT_PROFILE_1231;
+            default: return PT_PROFILE_NONE;
+        }
+    }
+
+    static boolean playerTestDaily(String[] cfg) {
+        return playerTestProfile(cfg) != PT_PROFILE_NONE;
+    }
+
+    /** 110 / 120 only on their own days, else 0. */
     static int playerTestOldVersion(String[] cfg) {
         String p = ptCfg(cfg)[0];
-        return "default_v110".equals(p) ? 110
-                : "default_v120".equals(p) ? 120 : 0;
+        return "day_1217_v110".equals(p) ? 110
+                : "day_1218_v120".equals(p) ? 120 : 0;
     }
 
+    /** Daily days through 12-29 run the old ladder
+     *  approximation, never the current matrix. 12-30 /
+     *  12-31 keep the current matrix with their retry /
+     *  offset / duration values. */
     static boolean playerTestOldDefault(String[] cfg) {
-        return playerTestOldVersion(cfg) > 0;
+        int pr = playerTestProfile(cfg);
+        return pr >= PT_PROFILE_1211
+                && pr <= PT_PROFILE_1229;
     }
 
-    /** Old defaults start from clean material: learned
-     *  safe/video/audio/form/UA/cushion must not leak the
-     *  current matrix into the v110/v120 comparison. */
+    /** Daily presets start from clean material: learned
+     *  safe/video/audio/form/UA/cushion and Apply must
+     *  not leak the current matrix into the comparison. */
     static boolean playerTestIgnoreLearnedMaterial(
             String[] cfg) {
-        return playerTestOldDefault(cfg);
+        return playerTestDaily(cfg);
+    }
+
+    /** Preview mute tri-state: -1 normal/stored pick,
+     *  1 muted by the day, 0 sound on by the day
+     *  (12-29 onward; stored pick untouched). */
+    static int playerTestPreviewMutedState(String[] cfg) {
+        int pr = playerTestProfile(cfg);
+        if (pr == PT_PROFILE_NONE) return -1;
+        return pr >= PT_PROFILE_1229 ? 0 : 1;
+    }
+
+    /** Aspect tri-state: -1 normal, 0 Fit (12-11/12-12),
+     *  1 Fill (12-13 onward). Initial only; the stored
+     *  aspect setting is never written by a test. */
+    static int playerTestAspectFillState(String[] cfg) {
+        int pr = playerTestProfile(cfg);
+        if (pr == PT_PROFILE_NONE) return -1;
+        return pr <= PT_PROFILE_1212 ? 0 : 1;
+    }
+
+    /** Clean initial cushion for a daily preset: manual
+     *  pick clamped to that day's range, else the day's
+     *  base with the quality tier from 12-16 onward.
+     *  Non-daily returns -1 (caller keeps normal). */
+    static int playerTestInitialCushionMs(String[] cfg,
+            int manualMs, int tierMs) {
+        int pr = playerTestProfile(cfg);
+        if (pr == PT_PROFILE_NONE) return -1;
+        if (manualMs > 0) {
+            int lo = pr <= PT_PROFILE_1212 ? 15000 : 6000;
+            int hi = pr <= PT_PROFILE_1212 ? 50000
+                    : pr <= PT_PROFILE_1215 ? 45000
+                    : pr <= PT_PROFILE_1217 ? 30000
+                    : MANUAL_BUFFER_MAX_MS;
+            return Math.max(lo, Math.min(hi, manualMs));
+        }
+        int base = pr <= PT_PROFILE_1212 ? 15000
+                : CUSHION_DEFAULT_MS;
+        if (pr >= PT_PROFILE_1216 && tierMs > 0)
+            return applyQualityCushion(base, tierMs, false);
+        return base;
     }
 
     static String playerTestPresetLabel(String preset) {
         String p = ptNorm(preset, "current",
                 PLAYER_TEST_PRESETS);
         switch (p) {
-            case "default_v110": return "Default v0.9.110";
-            case "default_v120": return "Default v0.9.120";
+            case "day_1211": return "12-11 v0.9.1";
+            case "day_1212": return "12-12 v0.9.8";
+            case "day_1213": return "12-13 v0.9.47";
+            case "day_1214": return "12-14 v0.9.69";
+            case "day_1215": return "12-15 v0.9.78";
+            case "day_1216": return "12-16 v0.9.100";
+            case "day_1217_v110":
+                return "12-17 Default v110";
+            case "day_1218_v120":
+                return "12-18 Default v120";
+            case "day_1219": return "12-19 v0.9.124";
+            case "day_1220": return "12-20 v0.9.126";
+            case "day_1221": return "12-21 v0.9.130";
+            case "day_1222": return "12-22 v0.9.135";
+            case "day_1226": return "12-26 v0.9.142";
+            case "day_1227": return "12-27 v0.9.144";
+            case "day_1229": return "12-29 v0.9.147";
+            case "day_1230": return "12-30 v0.9.150";
+            case "day_1231": return "12-31 v0.9.162";
             case "plain": return "Plain";
             case "plain_ffmpeg": return "Plain + FFmpeg";
             case "software": return "Software video";
@@ -6674,8 +6949,6 @@ final class StartLogic {
             case "hardware_only": return "Hardware only";
             case "platform_only": return "Platform audio only";
             case "ffmpeg_first": return "FFmpeg first";
-            case "media3_first": return "Media3 first";
-            case "builtin_first": return "Built-in first";
             case "ts_first": return "TS first";
             case "hls_first": return "HLS first";
             case "freeze": return "Freeze";
@@ -6692,14 +6965,14 @@ final class StartLogic {
         StringBuilder sb = new StringBuilder(
                 "current".equals(c[0]) ? "Custom"
                         : playerTestPresetLabel(c[0]));
-        String[] names = {"engine", "player", "video",
+        String[] names = {"player", "video",
                 "audio", "format"};
         StringBuilder over = new StringBuilder();
         for (int i = 0; i < names.length; i++)
-            if (!"auto".equals(c[i + 1])) {
+            if (!"auto".equals(c[i + 2])) {
                 if (over.length() > 0) over.append(", ");
                 over.append(names[i]).append('=')
-                        .append(c[i + 1]);
+                        .append(c[i + 2]);
             }
         if ("off".equals(c[6])) {
             if (over.length() > 0) over.append(", ");
@@ -6714,31 +6987,105 @@ final class StartLogic {
         return sb.toString();
     }
 
-    // Effective initial value per field: explicit custom
-    // wins, else the preset table, else auto.
-    private static String ptEngineValue(String[] c) {
-        if (!"auto".equals(c[1])) return c[1];
-        switch (c[0]) {
-            case "plain": case "plain_ffmpeg":
-            case "software": case "software_ffmpeg":
-            case "hardware_only": case "platform_only":
-            case "ffmpeg_first": case "media3_first":
-                return "media3";
-            case "builtin_first": return "builtin";
-            case "default_v110": case "default_v120":
-                return "default"; // by type, Apply ignored
-            default: return "auto";
-        }
+    // ---- Player test picker (Settings + fullscreen MENU
+    // share these labels/values, so both surfaces offer
+    // the same presets/custom switches and mark the same
+    // active row; only the return target differs).
+    // No Engine switch: every Player test point runs
+    // Media3. Built-in/External remain the separate
+    // fullscreen Player menu (current item / Apply).
+    static final String[] PT_CUSTOM_TITLES = {
+            "Player", "Video", "Audio", "Format", "Ladder",
+            "Learning in test"};
+    static final String[] PT_CUSTOM_KEYS = {
+            PT_PLAYER, PT_VIDEO, PT_AUDIO, PT_FORMAT,
+            PT_LADDER, PT_LEARNING};
+    // cfg index per custom row (cfg[1] is the legacy
+    // engine slot, always normalised to auto).
+    static final int[] PT_CUSTOM_CFG_INDEX = {
+            2, 3, 4, 5, 6, 7};
+    static final String[][] PT_CUSTOM_VALUES = {
+        {"auto", "full", "plain"},
+        {"auto", "hardware", "software"},
+        {"auto", "platform", "ffmpeg"},
+        {"auto", "ts", "hls"},
+        {"on", "off"},
+        {"off", "on"},
+    };
+    /** First custom row in the picker list. */
+    static final int PT_MENU_CUSTOM_AT =
+            1 + PLAYER_TEST_PRESETS.length;
+
+    static String playerTestPresetDisplay(String preset) {
+        String p = ptNorm(preset, "current",
+                PLAYER_TEST_PRESETS);
+        return "current".equals(p)
+                ? "Current default / Auto matrix"
+                : playerTestPresetLabel(p);
     }
 
+    static String playerTestValueLabel(String v) {
+        if (v == null || v.isEmpty()) return "Auto";
+        return Character.toUpperCase(v.charAt(0))
+                + v.substring(1);
+    }
+
+    /** Picker rows: Reset, presets (active marked), then
+     *  the custom switches with their current values. */
+    static String[] playerTestMenuLabels(String[] cfg) {
+        String[] c = ptCfg(cfg);
+        String[] out = new String[PT_MENU_CUSTOM_AT + 1
+                + PT_CUSTOM_TITLES.length];
+        out[0] = "Reset player test";
+        for (int i = 0; i < PLAYER_TEST_PRESETS.length; i++)
+            out[1 + i] = (PLAYER_TEST_PRESETS[i].equals(c[0])
+                    ? "\u25cf " : "")
+                    + playerTestPresetDisplay(
+                            PLAYER_TEST_PRESETS[i]);
+        out[PT_MENU_CUSTOM_AT] = "\u2014 Custom \u2014";
+        for (int i = 0; i < PT_CUSTOM_TITLES.length; i++)
+            out[PT_MENU_CUSTOM_AT + 1 + i] =
+                    PT_CUSTOM_TITLES[i] + ": "
+                    + playerTestValueLabel(
+                            c[PT_CUSTOM_CFG_INDEX[i]]);
+        return out;
+    }
+
+    /** Picker row of the active preset (opens in context,
+     *  never at the top away from the current choice). */
+    static int playerTestMenuSel(String[] cfg) {
+        String p = ptCfg(cfg)[0];
+        for (int i = 0; i < PLAYER_TEST_PRESETS.length; i++)
+            if (PLAYER_TEST_PRESETS[i].equals(p))
+                return 1 + i;
+        return 1;
+    }
+
+    /** Normalised cfg identity: a fullscreen pick that
+     *  changes nothing must not restart the channel. */
+    static String playerTestSig(String[] cfg) {
+        String[] c = ptCfg(cfg);
+        StringBuilder sb = new StringBuilder();
+        for (String v : c) sb.append(v).append('|');
+        return sb.toString();
+    }
+
+    static boolean playerTestChanged(String[] a,
+            String[] b) {
+        return !playerTestSig(a).equals(playerTestSig(b));
+    }
+
+    // Effective initial value per field: explicit custom
+    // wins, else the preset table, else auto. Engine is
+    // not a test field: any test point runs Media3.
     private static String ptPlayerValue(String[] c) {
         if (!"auto".equals(c[2])) return c[2];
+        if (playerTestDaily(c)) return "full";
         switch (c[0]) {
             case "plain": case "plain_ffmpeg": return "plain";
             case "software": case "software_ffmpeg":
             case "hardware_only": case "platform_only":
             case "ffmpeg_first":
-            case "default_v110": case "default_v120":
                 return "full";
             default: return "auto";
         }
@@ -6746,11 +7093,11 @@ final class StartLogic {
 
     private static String ptVideoValue(String[] c) {
         if (!"auto".equals(c[3])) return c[3];
+        if (playerTestDaily(c)) return "hardware";
         switch (c[0]) {
             case "software": case "software_ffmpeg":
                 return "software";
             case "hardware_only":
-            case "default_v110": case "default_v120":
                 return "hardware";
             default: return "auto";
         }
@@ -6758,12 +7105,17 @@ final class StartLogic {
 
     private static String ptAudioValue(String[] c) {
         if (!"auto".equals(c[4])) return c[4];
+        int pr = playerTestProfile(c);
+        if (pr != PT_PROFILE_NONE)
+            // FFmpeg/software audio through 12-15,
+            // platform first from 12-16 onward.
+            return pr <= PT_PROFILE_1215
+                    ? "ffmpeg" : "platform";
         switch (c[0]) {
             case "plain_ffmpeg": case "software_ffmpeg":
             case "ffmpeg_first": return "ffmpeg";
             case "plain": case "software":
             case "platform_only":
-            case "default_v110": case "default_v120":
                 return "platform";
             default: return "auto";
         }
@@ -6771,23 +7123,29 @@ final class StartLogic {
 
     private static String ptFormatValue(String[] c) {
         if (!"auto".equals(c[5])) return c[5];
+        int pr = playerTestProfile(c);
+        if (pr == PT_PROFILE_1211
+                || pr == PT_PROFILE_1212
+                || pr == PT_PROFILE_1213)
+            return "hls"; // HLS first through 12-14
+        if (pr == PT_PROFILE_1215) return "ts";
         if ("ts_first".equals(c[0])) return "ts";
         if ("hls_first".equals(c[0])) return "hls";
-        return "auto";
+        return "auto"; // 12-16 onward: TS live / original VOD
     }
 
-    /** Initial engine: forced pick, old-default by type
-     *  (Live Built-in, Movies/Series/Quran Media3, Apply
-     *  ignored), else the caller's normal engine. Old
-     *  Android still forces Built-in at build time. */
+    /** Initial engine: Player test points are Media3
+     *  only (daily era values included; Apply and the
+     *  normal Live Built-in default are ignored while a
+     *  test is active). Current = caller's normal engine
+     *  unchanged. Changing to Built-in/External stays
+     *  the separate fullscreen Player menu, current
+     *  item only. Old Android still forces Built-in at
+     *  build time (Media3 never loads there). */
     static String playerTestEngine(String[] cfg, int kind,
             boolean quran, String normalEngine) {
-        String v = ptEngineValue(ptCfg(cfg));
-        if ("media3".equals(v)) return "Media3";
-        if ("builtin".equals(v)) return "Built-in";
-        if ("default".equals(v))
-            return !quran && kind == 0 ? "Built-in" : "Media3";
-        return normalEngine;
+        return playerTestIsTest(cfg) ? "Media3"
+                : normalEngine;
     }
 
     /** Tri-state initial picks for surfaces that must
@@ -6910,12 +7268,12 @@ final class StartLogic {
                 mime, liveFamily);
     }
 
-    /** Initial UA: old defaults ignore the learned UA
-     *  (rotation own -> ExoPlayer -> VLC -> Mozilla);
-     *  every other mode keeps learned-then-default. */
+    /** Initial UA: daily presets start on the own name
+     *  (learned and setting UA ignored); every other
+     *  mode keeps learned-then-default. */
     static int playerTestInitialUa(String[] cfg,
             int learnedUa, int defaultUa) {
-        if (playerTestOldDefault(cfg)) return defaultUa;
+        if (playerTestDaily(cfg)) return 0;
         return learnedUa >= 0 && learnedUa < UAS.length
                 ? learnedUa : defaultUa;
     }
@@ -6927,28 +7285,75 @@ final class StartLogic {
         return cur >= 0 && cur < 3 ? cur + 1 : 0;
     }
 
-    // Retry policy: old defaults 3 retries, no forever;
-    // everything else is the current policy unchanged.
+    /** Next UA under a test preset: daily through
+     *  12-29 old rotation, 12-30 onward (Smarters /
+     *  Dalvik appended) and every other mode current. */
+    static int playerTestNextUaIndex(String[] cfg,
+            int cur) {
+        int pr = playerTestProfile(cfg);
+        return pr >= PT_PROFILE_1211
+                && pr <= PT_PROFILE_1229
+                ? playerTestOldUaIndex(cur)
+                : nextUaIndex(cur);
+    }
+
+    /** UA rotations the old ladder may spend: the
+     *  early 5-6 retry days rotate more than the
+     *  3-retry days. */
+    static int playerTestMaxUaRotations(String[] cfg) {
+        int pr = playerTestProfile(cfg);
+        return pr >= PT_PROFILE_1211
+                && pr <= PT_PROFILE_1215 ? 5 : 3;
+    }
+
+    // Retry policy per day; non-daily is current.
     static int playerTestMaxReconnects(String[] cfg) {
-        return playerTestOldDefault(cfg) ? 3
-                : MAX_RECONNECTS;
+        switch (playerTestProfile(cfg)) {
+            case PT_PROFILE_1211: return 6;
+            case PT_PROFILE_1212: case PT_PROFILE_1213:
+            case PT_PROFILE_1215: return 5;
+            case PT_PROFILE_1216: case PT_PROFILE_1217:
+            case PT_PROFILE_1218: case PT_PROFILE_1226:
+            case PT_PROFILE_1229: return 3;
+            default: return MAX_RECONNECTS;
+        }
     }
 
     static long playerTestRetryDelayMs(String[] cfg,
             int attempt, long normalDelayMs) {
-        int v = playerTestOldVersion(cfg);
-        if (v == 0) return normalDelayMs;
-        long[] steps = v == 110
-                ? new long[]{500, 1500, 3000}
-                : new long[]{250, 750, 1500};
+        long[] steps;
+        switch (playerTestProfile(cfg)) {
+            case PT_PROFILE_1211: case PT_PROFILE_1212:
+            case PT_PROFILE_1213: case PT_PROFILE_1215:
+                steps = new long[]{500, 1500, 3000, 6000,
+                        12000};
+                break;
+            case PT_PROFILE_1216: case PT_PROFILE_1217:
+                steps = new long[]{500, 1500, 3000};
+                break;
+            case PT_PROFILE_1218: case PT_PROFILE_1226:
+            case PT_PROFILE_1229:
+                steps = new long[]{250, 750, 1500};
+                break;
+            case PT_PROFILE_1230: case PT_PROFILE_1231:
+                steps = new long[]{2000, 4000, 8000,
+                        16000, 30000};
+                break;
+            default: return normalDelayMs;
+        }
         int i = attempt < 1 ? 0
                 : Math.min(attempt - 1, steps.length - 1);
         return steps[i];
     }
 
+    /** Worked-before forever only from 12-30 onward
+     *  (and Current / other presets as today). */
     static boolean playerTestRetryForever(String[] cfg,
             boolean normalForever) {
-        return !playerTestOldDefault(cfg) && normalForever;
+        int pr = playerTestProfile(cfg);
+        if (pr == PT_PROFILE_NONE)
+            return normalForever;
+        return pr >= PT_PROFILE_1230 && normalForever;
     }
 
     static boolean playerTestShouldReconnect(String[] cfg,
@@ -6987,46 +7392,102 @@ final class StartLogic {
         return playerTestLadderOn(cfg);
     }
 
-    /** LoadControl durations under a test preset: old
-     *  defaults keep the cushion/min/max, with their live
-     *  startup (v110 600ms, v120 400ms) and live rebuffer
-     *  resume (v110 cushion/6 cap 2-4s, v120 cushion/8
-     *  cap 1.2-2.5s). VOD/Quran thresholds and every
-     *  non-old mode are exactly adaptiveDurationsMs. */
+    /** LoadControl durations under a daily preset.
+     *  12-11/12-12 min15s max50s start1.2s rebuffer3s;
+     *  12-13..12-15 cushion range6-45s, start Live80
+     *  VOD300 Quran200ms, rebuffer cushion/20 cap
+     *  0.35-1.5s; 12-16/12-17 start600/500/300ms
+     *  rebuffer cushion/6 cap2-4s; 12-18..12-29 start
+     *  400/350/300ms rebuffer cushion/8 cap1.2-2.5s;
+     *  12-30 same start/rebuffer base; 12-31 and
+     *  non-daily exactly adaptiveDurationsMs. */
     static int[] playerTestDurationsMs(String[] cfg,
             int cushionMs, boolean live, boolean quran,
             boolean manual) {
         int[] d = adaptiveDurationsMs(cushionMs, live,
                 quran, manual);
-        int v = playerTestOldVersion(cfg);
-        if (v == 0 || !live || quran) return d;
+        int pr = playerTestProfile(cfg);
+        if (pr == PT_PROFILE_NONE
+                || pr == PT_PROFILE_1231) return d;
         int c = clampManualBufferMs(cushionMs);
-        d[2] = v == 110 ? 600 : 400;
-        d[3] = v == 110
-                ? Math.max(2000, Math.min(4000, c / 6))
-                : Math.max(1200, Math.min(2500, c / 8));
+        if (pr <= PT_PROFILE_1212) {
+            d[0] = 15000; d[1] = 50000;
+            d[2] = 1200; d[3] = 3000;
+        } else if (pr <= PT_PROFILE_1215) {
+            int cc = Math.max(6000, Math.min(45000, c));
+            d[0] = cc; d[1] = cc;
+            d[2] = quran ? 200 : live ? 80 : 300;
+            d[3] = Math.max(350,
+                    Math.min(1500, cc / 20));
+        } else if (pr <= PT_PROFILE_1217) {
+            d[2] = quran ? 300 : live ? 600 : 500;
+            if (live && !quran)
+                d[3] = Math.max(2000,
+                        Math.min(4000, c / 6));
+        } else {
+            d[2] = quran ? 300 : live ? 400 : 350;
+            if (live && !quran)
+                d[3] = Math.max(1200,
+                        Math.min(2500, c / 8));
+        }
         return d;
     }
 
-    /** Repeat-rebuffer resume raise: old defaults keep
-     *  their flat rebuffer threshold, no repeat raise. */
+    /** Preview durations under a daily preset: same
+     *  cushion/rebuffer as fullscreen, preview startup
+     *  12-11/12-12 1.2s, 12-13..12-15 50ms, 12-16/17
+     *  400ms, 12-18 onward 250ms. Non-daily exactly
+     *  previewBufferDurationsMs. */
+    static int[] playerTestPreviewDurationsMs(
+            String[] cfg, int cushionMs) {
+        int pr = playerTestProfile(cfg);
+        if (pr == PT_PROFILE_NONE)
+            return previewBufferDurationsMs(cushionMs);
+        int[] d = playerTestDurationsMs(cfg, cushionMs,
+                true, false, false);
+        d[2] = pr <= PT_PROFILE_1212 ? 1200
+                : pr <= PT_PROFILE_1215 ? 50
+                : pr <= PT_PROFILE_1217 ? 400 : 250;
+        return d;
+    }
+
+    /** Repeat-rebuffer resume: flat through 12-22;
+     *  12-26 onward +1s per repeat rebuffer cap6s
+     *  (12-31 current rule); freeze/ladder-off same
+     *  material. */
     static int playerTestRebufferResumeMs(String[] cfg,
             int cushionMs, int rebuffers) {
-        if (playerTestOldDefault(cfg))
+        int pr = playerTestProfile(cfg);
+        if (pr != PT_PROFILE_NONE
+                && pr <= PT_PROFILE_1218)
             return playerTestDurationsMs(cfg, cushionMs,
                     true, false, false)[3];
         if (!playerTestLadderOn(cfg))
             return rebufferMs(cushionMs); // same material
+        if (pr == PT_PROFILE_1226
+                || pr == PT_PROFILE_1229
+                || pr == PT_PROFILE_1230) {
+            int base = playerTestDurationsMs(cfg,
+                    cushionMs, true, false, false)[3];
+            return rebuffers <= 1 ? base
+                    : Math.min(6000,
+                            base + (rebuffers - 1) * 1000);
+        }
         return rebufferResumeMs(cushionMs, rebuffers);
     }
 
-    /** HLS live offset: old defaults sat 4s behind the
-     *  edge (min/max scaled as liveOffsetMs does);
-     *  current is cushion-deep. */
+    /** HLS live offset: 12-13..12-15 target2.5s,
+     *  other daily days through 12-30 target4s,
+     *  12-31/current cushion-deep. */
     static int[] playerTestLiveOffsetMs(String[] cfg,
             int cushionMs) {
-        if (!playerTestOldDefault(cfg))
+        int pr = playerTestProfile(cfg);
+        if (pr == PT_PROFILE_NONE
+                || pr == PT_PROFILE_1231)
             return liveOffsetMs(cushionMs);
+        if (pr == PT_PROFILE_1213
+                || pr == PT_PROFILE_1215)
+            return new int[]{2500, 1250, 14500};
         return new int[]{4000, 2000, 16000};
     }
 

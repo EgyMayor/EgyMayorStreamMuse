@@ -345,6 +345,76 @@ public final class LogicTest {
                 && StartLogic.cycleIndex(2, 1, 5) == 3
                 && StartLogic.cycleIndex(0, 1, 1) == 0
                 && StartLogic.cycleIndex(0, 1, 0) == -1);
+        check("settings Updates bottom-right last all layouts",
+                // 11 cards: 4x3, 3x4, 2x6, one spacer each,
+                // Updates in final cell = bottom row, last col.
+                StartLogic.settingsGridCells(11, 4) == 12
+                && StartLogic.settingsGridCells(11, 3) == 12
+                && StartLogic.settingsGridCells(11, 2) == 12
+                && StartLogic.settingsUpdatesCell(11, 4) == 11
+                && StartLogic.settingsUpdatesCell(11, 3) == 11
+                && StartLogic.settingsUpdatesCell(11, 2) == 11
+                && StartLogic.settingsUpdatesCell(11, 4) % 4 == 3
+                && StartLogic.settingsUpdatesCell(11, 3) % 3 == 2
+                && StartLogic.settingsUpdatesCell(11, 2) % 2 == 1
+                && StartLogic.settingsSpacerCell(10, 11, 4)
+                && StartLogic.settingsSpacerCell(10, 11, 3)
+                && StartLogic.settingsSpacerCell(10, 11, 2)
+                && !StartLogic.settingsSpacerCell(9, 11, 4)
+                && !StartLogic.settingsSpacerCell(11, 11, 4));
+        check("settings focus order skips spacer, Updates last",
+                // Right: Data(9) -> Updates(11) -> Players(0);
+                // Left reverses. Same in every layout.
+                StartLogic.settingsGridNext(9,
+                        StartLogic.SETTINGS_RIGHT, 11, 4) == 11
+                && StartLogic.settingsGridNext(11,
+                        StartLogic.SETTINGS_RIGHT, 11, 4) == 0
+                && StartLogic.settingsGridNext(0,
+                        StartLogic.SETTINGS_LEFT, 11, 4) == 11
+                && StartLogic.settingsGridNext(11,
+                        StartLogic.SETTINGS_LEFT, 11, 4) == 9
+                && StartLogic.settingsGridNext(9,
+                        StartLogic.SETTINGS_RIGHT, 11, 2) == 11
+                && StartLogic.settingsGridNext(11,
+                        StartLogic.SETTINGS_LEFT, 11, 3) == 9
+                // Down/Up stay in column, wrap past spacer:
+                // 4 cols col2: 6 ->(10 spacer)-> 2, 2 -> 6;
+                // col3: 7 -> Updates, Updates -> 3.
+                && StartLogic.settingsGridNext(6,
+                        StartLogic.SETTINGS_DOWN, 11, 4) == 2
+                && StartLogic.settingsGridNext(2,
+                        StartLogic.SETTINGS_UP, 11, 4) == 6
+                && StartLogic.settingsGridNext(7,
+                        StartLogic.SETTINGS_DOWN, 11, 4) == 11
+                && StartLogic.settingsGridNext(11,
+                        StartLogic.SETTINGS_UP, 11, 4) == 7
+                && StartLogic.settingsGridNext(11,
+                        StartLogic.SETTINGS_DOWN, 11, 4) == 3
+                // 2 cols col0: 8 ->(10 spacer)-> 0, 0 -> 8.
+                && StartLogic.settingsGridNext(8,
+                        StartLogic.SETTINGS_DOWN, 11, 2) == 0
+                && StartLogic.settingsGridNext(0,
+                        StartLogic.SETTINGS_UP, 11, 2) == 8
+                // Stored spacer/out-of-range selection resets.
+                && StartLogic.settingsGridSelection(10, 11, 4) == 0
+                && StartLogic.settingsGridSelection(99, 11, 4) == 0
+                && StartLogic.settingsGridSelection(11, 11, 4) == 11);
+        check("settings 4 cols compact height one screen",
+                // Columns never decreased: TV/landscape 4.
+                StartLogic.settingsCols(962, 541) == 4
+                && StartLogic.settingsCols(800, 360) == 4
+                && StartLogic.settingsCols(640, 360) == 3
+                && StartLogic.settingsCols(360, 700) == 2
+                && StartLogic.settingsCols(600, 900) == 3
+                && StartLogic.settingsCols(900, 1200) == 4
+                // TV 962x541: 4x3, cards capped 84dp compact,
+                // grid fits with room, no scroll, no stretch.
+                && StartLogic.settingsCardHeightDp(541, 3) == 84
+                && 3 * 84 + 2 * 8 + 48 + 52 <= 541
+                // Short landscape shrinks, never scrolls.
+                && StartLogic.settingsCardHeightDp(360, 3) == 81
+                && StartLogic.settingsCardHeightDp(700, 6) == 84
+                && StartLogic.settingsCardHeightDp(700, 11) == 47);
         check("columns clamp to 1..10",
                 StartLogic.clampCols(0) == 1 && StartLogic.clampCols(1) == 1
                 && StartLogic.clampCols(8) == 8 && StartLogic.clampCols(10) == 10
@@ -902,6 +972,53 @@ public final class LogicTest {
                 && StartLogic.rebufferMs(12000) == 2000
                 && StartLogic.liveMinSpeed() == 1f
                 && StartLogic.liveMaxSpeed() == 1f);
+        String[] cfgCur = StartLogic.playerTestCfg(
+                "current", "auto", "auto", "auto", "auto",
+                "auto", "on", "off");
+        String[] cfg110 = StartLogic.playerTestCfg(
+                "day_1217_v110", "auto", "auto", "auto",
+                "auto", "auto", "on", "off");
+        check("offset rebake defer playing, now rebuffer",
+                StartLogic.liveOffsetRebakeAction(12000,
+                        cfgCur, 30000, true, false)
+                        == StartLogic.OFFSET_REBAKE_DEFER
+                && StartLogic.liveOffsetRebakeAction(12000,
+                        cfgCur, 30000, true, true)
+                        == StartLogic.OFFSET_REBAKE_NOW
+                && StartLogic.liveOffsetRebakeAction(30000,
+                        cfgCur, 30000, true, true)
+                        == StartLogic.OFFSET_REBAKE_NONE
+                && StartLogic.liveOffsetRebakeAction(12000,
+                        cfgCur, 30000, false, true)
+                        == StartLogic.OFFSET_REBAKE_NONE
+                // Daily fixed offset: growth needs no rebake.
+                && StartLogic.liveOffsetRebakeAction(4000,
+                        cfg110, 30000, true, true)
+                        == StartLogic.OFFSET_REBAKE_NONE);
+        check("hand-back cushion daily ignores learned",
+                // Learned 30s must not leak into v110 day:
+                // clean 12s base + FHD tier 15s.
+                StartLogic.handBackCushionMs(cfg110, 0,
+                        15000, 30000, 0, false) == 15000
+                // Live grown load this watch is kept.
+                && StartLogic.handBackCushionMs(cfg110, 0,
+                        15000, 30000, 20000, false) == 20000
+                // Manual clamped to the day range (max 30s).
+                && StartLogic.handBackCushionMs(cfg110,
+                        100000, 15000, 30000, 0, false)
+                        == 30000
+                // Safe cap still applies, manual exact.
+                && StartLogic.handBackCushionMs(cfg110, 0,
+                        15000, 30000, 20000, true) == 12000
+                // Current: learned/grown never shrinks.
+                && StartLogic.handBackCushionMs(cfgCur, 0,
+                        15000, 30000, 0, false) == 30000
+                && StartLogic.handBackCushionMs(cfgCur, 0,
+                        0, 0, 0, false)
+                        == StartLogic.PREVIEW_CUSHION_MS
+                && StartLogic.handBackCushionMs(cfgCur,
+                        45000, 15000, 30000, 0, true)
+                        == 45000);
         check("ABR cap by smaller display side, 4K TV uncapped",
                 StartLogic.videoCapHeight(2467, 1280) == 1080
                 && StartLogic.videoCapHeight(1280, 720) == 720
@@ -2074,13 +2191,19 @@ public final class LogicTest {
                 && StartLogic.screenLabel(1280, 720, 0f)
                         .equals("SCREEN 1280x720"
                                 + " @1.0dpi-scale 1280x720 dp"));
-        check("old scene drift returns to live edge",
+        check("old scene drift never seeks or restarts",
                 StartLogic.liveDriftAction(true, false,
                         13000, 0, false, true)
-                        == StartLogic.EDGE_RESTART
+                        == StartLogic.EDGE_NONE
                 && StartLogic.liveDriftAction(true, false,
                         13000, 30000, true, true)
-                        == StartLogic.EDGE_SEEK
+                        == StartLogic.EDGE_NONE
+                && StartLogic.liveDriftAction(true, false,
+                        600000, 600000, true, true, 21000, 30000)
+                        == StartLogic.EDGE_NONE
+                && StartLogic.liveDriftAction(true, false,
+                        600000, 0, false, true, 0, 30000)
+                        == StartLogic.EDGE_NONE
                 // Healthy long-segment HLS: live offset past
                 // 12s with zero drift must never seek-loop.
                 && StartLogic.liveDriftAction(true, false,
@@ -3957,12 +4080,10 @@ public final class LogicTest {
                 StartLogic.safeSameAudioFirst(false, false)
                 && !StartLogic.safeSameAudioFirst(true, false)
                 && !StartLogic.safeSameAudioFirst(false, true)
-                // Renderer hang platform AAC: plain+flip
-                // bundled, no plain-same repeat (photo
-                // 03:02). FFmpeg -> platform keeps
-                // plain-same first (crash photo). Unknown
-                // decoder keeps plain-same.
-                && !StartLogic.safeSameAudioFirst(false,
+                // Renderer hang platform AAC: safe same
+                // audio first, so all 4 safe tuples fit
+                // the 5 retries, no identical repeat.
+                && StartLogic.safeSameAudioFirst(false,
                         false, "c2.android.aac.decoder",
                         "audio/mp4a-latm")
                 && StartLogic.safeSameAudioFirst(false,
@@ -3973,6 +4094,33 @@ public final class LogicTest {
                 && !StartLogic.safeSameAudioFirst(true,
                         false, "c2.android.aac.decoder",
                         "audio/mp4a-latm")
+                // TS HW dropped 50 + renderer hang,
+                // FFmpeg MP3: attempt 2 must not repeat
+                // HW + FFmpeg MP3 plain-same. Bundle
+                // plain + flip to platform; hang alone
+                // keeps plain-same first.
+                && !StartLogic.safeSameAudioFirst(false,
+                        false, "ffmpegLavc60.3.100-mp3",
+                        "audio/mpeg", true)
+                && StartLogic.safeSameAudioFirst(false,
+                        false, "ffmpegLavc60.3.100-mp3",
+                        "audio/mpeg", false)
+                && !StartLogic.audioFlipToSwAudio(
+                        "ffmpegLavc60.3.100-mp3",
+                        "audio/mpeg", true)
+                // Then plain HW platform dropping ->
+                // plain SW platform; SW platform hang
+                // -> flip-back plain SW FFmpeg. No tuple
+                // repeats inside the 5.
+                && StartLogic.hwDropPreemptsAudioFlip(true,
+                        true, false, true, "Auto")
+                && StartLogic.dropRecoveryStep(true, true,
+                        false, "Auto", false, true, true,
+                        true)
+                        == StartLogic.DROP_STEP_SAFE_SW
+                && StartLogic.audioFlipBackStep(true, true,
+                        true, true, false, "audio/mpeg",
+                        "c2.android.mp3.decoder", false)
                 // Actual clock preserved across rebuild:
                 // FFmpeg running under platform label stays
                 // FFmpeg in safe; platform stays platform.
@@ -4757,10 +4905,10 @@ public final class LogicTest {
                         == StartLogic.EDGE_NONE
                 && StartLogic.liveDriftAction(true, false,
                         32600, 0, true, true, 15000, 30000)
-                        == StartLogic.EDGE_SEEK
+                        == StartLogic.EDGE_NONE
                 && StartLogic.liveDriftAction(true, false,
                         61000, 0, true, true, 1200, 30000)
-                        == StartLogic.EDGE_SEEK);
+                        == StartLogic.EDGE_NONE);
         // Scene repeats (Ahmed): drift edge seek with
         // ahead 21s discarded the bank, rebuffered and
         // repeated. Cushion-deep disables the drift
@@ -4769,7 +4917,7 @@ public final class LogicTest {
         // an HLS seek needs a real forward gain: behind
         // barely over the cushion target would land at
         // or behind the playing scene.
-        check("drift seek no scene repeat cushion-deep",
+        check("drift seek removed no scene repeat",
                 StartLogic.liveDriftAction(true, false,
                         20000, 24000, true, true, 21000, 15000)
                         == StartLogic.EDGE_NONE
@@ -4779,13 +4927,13 @@ public final class LogicTest {
                 && StartLogic.liveDriftAction(true, false,
                         59000, 70000, true, true, 21000, 15000)
                         == StartLogic.EDGE_NONE
-                // Past 60s it still returns, forward only.
+                // Past 60s still no drift seek/restart.
                 && StartLogic.liveDriftAction(true, false,
                         61000, 70000, true, true, 21000, 15000)
-                        == StartLogic.EDGE_SEEK
+                        == StartLogic.EDGE_NONE
                 && StartLogic.liveDriftAction(true, false,
                         61000, 0, false, true, 21000, 15000)
-                        == StartLogic.EDGE_RESTART
+                        == StartLogic.EDGE_NONE
                 // Forward-safe: gain 3s / negative = repeat.
                 && StartLogic.liveDriftAction(true, false,
                         20000, 18000, true, true, 15000, 15000)
@@ -4796,14 +4944,14 @@ public final class LogicTest {
                 && StartLogic.liveDriftAction(true, false,
                         61000, 18000, true, true, 15000, 15000)
                         == StartLogic.EDGE_NONE
-                // Real forward gain, bank not deep: seek.
+                // Real forward gain, bank not deep: still none.
                 && StartLogic.liveDriftAction(true, false,
                         20000, 30000, true, true, 15000, 15000)
-                        == StartLogic.EDGE_SEEK
-                // Just under deep line still seeks forward.
+                        == StartLogic.EDGE_NONE
+                // Just under deep line: still none.
                 && StartLogic.liveDriftAction(true, false,
                         20000, 40000, true, true, 19999, 15000)
-                        == StartLogic.EDGE_SEEK);
+                        == StartLogic.EDGE_NONE);
         check("buffer manual exact, auto banks, snap down",
                 StartLogic.adaptiveDurationsMs(30000, false,
                         false, true)[1] == 30000
@@ -5284,19 +5432,40 @@ public final class LogicTest {
                 && StartLogic.playerTestExtensionMode(ptPlat,
                         false, false, "audio/mpeg-l2", false)
                         == StartLogic.EXT_OFF);
-        check("player test engine/format first presets",
-                "Media3".equals(StartLogic.playerTestEngine(
-                        StartLogic.playerTestCfg("media3_first",
+        check("player test removed engine choices, format first",
+                // Built-in first / Media3 first / custom
+                // Engine removed: stored picks normalise to
+                // Current/normal, never a test point.
+                !StartLogic.playerTestIsTest(StartLogic
+                        .playerTestCfg("builtin_first",
                                 "auto", "auto", "auto", "auto",
-                                "auto", "on", "off"),
-                        0, false, "Built-in"))
+                                "auto", "on", "off"))
+                && !StartLogic.playerTestIsTest(StartLogic
+                        .playerTestCfg("media3_first",
+                                "auto", "auto", "auto", "auto",
+                                "auto", "on", "off"))
+                && !StartLogic.playerTestIsTest(StartLogic
+                        .playerTestCfg("current",
+                                "builtin", "auto", "auto",
+                                "auto", "auto", "on", "off"))
+                && !StartLogic.playerTestIsTest(StartLogic
+                        .playerTestCfg("current",
+                                "media3", "auto", "auto",
+                                "auto", "auto", "on", "off"))
                 && "Built-in".equals(StartLogic
                         .playerTestEngine(StartLogic
                                 .playerTestCfg("builtin_first",
+                                        "builtin", "auto",
                                         "auto", "auto", "auto",
-                                        "auto", "auto", "on",
-                                        "off"),
-                                1, false, "Media3"))
+                                        "on", "off"),
+                                0, false, "Built-in"))
+                // Remaining test points run Media3 only,
+                // even where normal Live is Built-in.
+                && "Media3".equals(StartLogic.playerTestEngine(
+                        StartLogic.playerTestCfg("ts_first",
+                                "auto", "auto", "auto", "auto",
+                                "auto", "on", "off"),
+                        0, false, "Built-in"))
                 && ".ts".equals(StartLogic.playerTestFormatExt(
                         StartLogic.playerTestCfg("ts_first",
                                 "auto", "auto", "auto", "auto",
@@ -5318,9 +5487,9 @@ public final class LogicTest {
                 "platform", "hls", "off", "off");
         check("player test custom overrides preset and holds",
                 StartLogic.playerTestIsTest(ptCustom)
-                && "Built-in".equals(StartLogic
+                && "Media3".equals(StartLogic
                         .playerTestEngine(ptCustom, 0, false,
-                                "Media3"))
+                                "Built-in"))
                 && !StartLogic.playerTestPlain(ptCustom, true)
                 && !StartLogic.playerTestVideoSw(ptCustom,
                         true)
@@ -5339,8 +5508,8 @@ public final class LogicTest {
                 && !StartLogic.playerTestLadderOn(ptCustom)
                 && !StartLogic.playerTestCushionAdaptAllowed(
                         ptCustom)
-                && StartLogic.playerTestLabel(ptCustom)
-                        .contains("engine=builtin")
+                && !StartLogic.playerTestLabel(ptCustom)
+                        .contains("engine=")
                 && StartLogic.playerTestLabel(ptCustom)
                         .contains("ladder=off"));
         String[] ptFreeze = StartLogic.playerTestCfg(
@@ -5366,8 +5535,10 @@ public final class LogicTest {
                 "default_v120", "auto", "auto", "auto",
                 "auto", "auto", "on", "off");
         check("player test old defaults engine/material",
-                "Built-in".equals(StartLogic.playerTestEngine(
-                        pt110, 0, false, "Media3"))
+                // Daily era values, Media3-only test point:
+                // Live no longer starts Built-in in test.
+                "Media3".equals(StartLogic.playerTestEngine(
+                        pt110, 0, false, "Built-in"))
                 && "Media3".equals(StartLogic.playerTestEngine(
                         pt110, 1, false, "Built-in"))
                 && "Media3".equals(StartLogic.playerTestEngine(
@@ -5429,16 +5600,199 @@ public final class LogicTest {
                         30000, true, false, false)[3] == 2500
                 && StartLogic.playerTestDurationsMs(pt120,
                         6000, true, false, false)[3] == 1200
-                // VOD thresholds unchanged by old presets.
-                && Arrays.equals(StartLogic
-                        .playerTestDurationsMs(pt110, 12000,
-                                false, false, false),
-                        StartLogic.adaptiveDurationsMs(12000,
-                                false, false, false))
+                && StartLogic.playerTestDurationsMs(pt110,
+                        12000, false, false, false)[2] == 500
+                && StartLogic.playerTestDurationsMs(pt120,
+                        12000, false, false, false)[2] == 350
                 && StartLogic.playerTestLiveOffsetMs(pt110,
                         28300)[0] == 4000
                 && StartLogic.playerTestRebufferResumeMs(
                         pt110, 12000, 5) == 2000);
+
+        // Daily presets: one per day, deduped profiles.
+        java.util.function.Function<String, String[]> day =
+                id -> StartLogic.playerTestCfg(id, "auto",
+                        "auto", "auto", "auto", "auto", "on",
+                        "off");
+
+        check("hang matrix tuples + lagging + supported track",
+                StartLogic.videoTrackLaggingBroken(3, 10000)
+                && !StartLogic.videoTrackLaggingBroken(2, 1000)
+                && !StartLogic.videoTrackLaggingBroken(3, 10001)
+                && StartLogic.builtInVideoTrackToSelect(
+                        new boolean[]{true, true, false}, 0,
+                        new boolean[]{false, true, false}) == 1
+                && StartLogic.builtInVideoTrackToSelect(
+                        new boolean[]{true, true}, 0,
+                        new boolean[]{true, true}) == -1);
+        check("daily presets list order/labels/aliases",
+                StartLogic.PLAYER_TEST_PRESETS.length == 28
+                && "current".equals(
+                        StartLogic.PLAYER_TEST_PRESETS[0])
+                && "day_1211".equals(
+                        StartLogic.PLAYER_TEST_PRESETS[1])
+                && "day_1231".equals(
+                        StartLogic.PLAYER_TEST_PRESETS[17])
+                && "plain".equals(
+                        StartLogic.PLAYER_TEST_PRESETS[18])
+                && "freeze".equals(
+                        StartLogic.PLAYER_TEST_PRESETS[27])
+                && !Arrays.asList(
+                        StartLogic.PLAYER_TEST_PRESETS)
+                        .contains("builtin_first")
+                && !Arrays.asList(
+                        StartLogic.PLAYER_TEST_PRESETS)
+                        .contains("media3_first")
+                && "day_1217_v110".equals(pt110[0])
+                && "day_1218_v120".equals(pt120[0])
+                && "12-17 Default v110".equals(StartLogic
+                        .playerTestLabel(pt110))
+                && "12-31 v0.9.162".equals(StartLogic
+                        .playerTestLabel(day.apply("day_1231")))
+                && StartLogic.playerTestProfile(
+                        day.apply("day_1213"))
+                        == StartLogic.playerTestProfile(
+                                day.apply("day_1214"))
+                && StartLogic.playerTestProfile(
+                        day.apply("day_1218_v120"))
+                        == StartLogic.playerTestProfile(
+                                day.apply("day_1222"))
+                && StartLogic.playerTestProfile(
+                        day.apply("day_1226"))
+                        == StartLogic.playerTestProfile(
+                                day.apply("day_1227")));
+        check("daily learning off ignore learned/apply",
+                StartLogic.playerTestIsTest(day.apply("day_1231"))
+                && !StartLogic.playerTestLearningAllowed(
+                        day.apply("day_1231"))
+                && StartLogic.playerTestIgnoreLearnedMaterial(
+                        day.apply("day_1211"))
+                && "Media3".equals(StartLogic
+                        .playerTestEngine(day.apply("day_1231"),
+                                0, false, "Built-in"))
+                && "Media3".equals(StartLogic
+                        .playerTestEngine(day.apply("day_1211"),
+                                0, false, "Built-in"))
+                && "Media3".equals(StartLogic
+                        .playerTestEngine(day.apply("day_1213"),
+                                0, false, "Built-in"))
+                && "Media3".equals(StartLogic
+                        .playerTestEngine(day.apply("day_1212"),
+                                0, false, "Built-in")));
+        check("daily material audio format aspect preview",
+                StartLogic.playerTestAudioFfmpeg(
+                        day.apply("day_1215"), false)
+                && !StartLogic.playerTestAudioFfmpeg(
+                        day.apply("day_1216"), true)
+                && ".m3u8".equals(StartLogic
+                        .playerTestFormatExt(day.apply("day_1214")))
+                && ".ts".equals(StartLogic
+                        .playerTestFormatExt(day.apply("day_1215")))
+                && StartLogic.playerTestFormatExt(
+                        day.apply("day_1216")).isEmpty()
+                && StartLogic.playerTestAspectFillState(
+                        day.apply("day_1212")) == 0
+                && StartLogic.playerTestAspectFillState(
+                        day.apply("day_1213")) == 1
+                && StartLogic.playerTestPreviewMutedState(
+                        day.apply("day_1227")) == 1
+                && StartLogic.playerTestPreviewMutedState(
+                        day.apply("day_1229")) == 0
+                && StartLogic.playerTestInitialUa(
+                        day.apply("day_1230"), 4, 3) == 0
+                && StartLogic.playerTestNextUaIndex(
+                        day.apply("day_1229"), 3) == 0
+                && StartLogic.playerTestNextUaIndex(
+                        day.apply("day_1230"), 3) == 2);
+        check("daily cushion durations offset retry",
+                StartLogic.playerTestInitialCushionMs(
+                        day.apply("day_1211"), 0, 20000) == 15000
+                && StartLogic.playerTestInitialCushionMs(
+                        day.apply("day_1211"), 100000, 0) == 50000
+                && StartLogic.playerTestInitialCushionMs(
+                        day.apply("day_1213"), 100000, 0) == 45000
+                && StartLogic.playerTestInitialCushionMs(
+                        day.apply("day_1217_v110"), 100000, 0)
+                        == 30000
+                && StartLogic.playerTestInitialCushionMs(
+                        day.apply("day_1216"), 0, 20000) == 20000
+                && StartLogic.playerTestDurationsMs(
+                        day.apply("day_1211"), 15000, true,
+                        false, false)[1] == 50000
+                && StartLogic.playerTestDurationsMs(
+                        day.apply("day_1213"), 12000, true,
+                        false, false)[2] == 80
+                && StartLogic.playerTestPreviewDurationsMs(
+                        day.apply("day_1213"), 12000)[2] == 50
+                && StartLogic.playerTestLiveOffsetMs(
+                        day.apply("day_1213"), 12000)[0] == 2500
+                && StartLogic.playerTestLiveOffsetMs(
+                        day.apply("day_1230"), 12000)[0] == 4000
+                && StartLogic.playerTestLiveOffsetMs(
+                        day.apply("day_1231"), 12000)[0] == 12000
+                && StartLogic.playerTestMaxReconnects(
+                        day.apply("day_1211")) == 6
+                && StartLogic.playerTestMaxReconnects(
+                        day.apply("day_1213")) == 5
+                && StartLogic.playerTestRetryDelayMs(
+                        day.apply("day_1213"), 5, 1) == 12000
+                && !StartLogic.playerTestRetryForever(
+                        day.apply("day_1229"), true)
+                && StartLogic.playerTestRetryForever(
+                        day.apply("day_1230"), true)
+                && StartLogic.playerTestRebufferResumeMs(
+                        day.apply("day_1226"), 12000, 3) == 3500
+                && StartLogic.playerTestOldDefault(
+                        day.apply("day_1229"))
+                && !StartLogic.playerTestOldDefault(
+                        day.apply("day_1230")));
+        // Fullscreen MENU picker = Settings picker (shared
+        // labels): Reset first, active preset marked and
+        // opened on, custom switches show current values,
+        // same pick = no restart, any change = restart.
+        String[] ptMenu = StartLogic.playerTestCfg(
+                "day_1217_v110", "auto", "plain", "auto",
+                "ffmpeg", "auto", "on", "off");
+        String[] ptOpts = StartLogic
+                .playerTestMenuLabels(ptMenu);
+        check("player test menu labels active/custom/reset",
+                ptOpts.length == StartLogic.PT_MENU_CUSTOM_AT
+                        + 1 + 6
+                && "Reset player test".equals(ptOpts[0])
+                && ptOpts[StartLogic.playerTestMenuSel(ptMenu)]
+                        .equals("\u25cf 12-17 Default v110")
+                && ptOpts[1].equals(
+                        "Current default / Auto matrix")
+                && ptOpts[StartLogic.PT_MENU_CUSTOM_AT]
+                        .equals("\u2014 Custom \u2014")
+                && ptOpts[StartLogic.PT_MENU_CUSTOM_AT + 1]
+                        .equals("Player: Plain")
+                && ptOpts[StartLogic.PT_MENU_CUSTOM_AT + 3]
+                        .equals("Audio: Ffmpeg")
+                && ptOpts[StartLogic.PT_MENU_CUSTOM_AT + 6]
+                        .equals("Learning in test: Off")
+                && !Arrays.toString(ptOpts)
+                        .contains("Engine:")
+                && !Arrays.toString(ptOpts)
+                        .contains("Built-in first")
+                && !Arrays.toString(ptOpts)
+                        .contains("Media3 first")
+                && StartLogic.playerTestMenuSel(ptCur) == 1
+                && StartLogic.PT_CUSTOM_KEYS.length == 6
+                && StartLogic.PT_CUSTOM_TITLES.length == 6
+                && "Player".equals(
+                        StartLogic.PT_CUSTOM_TITLES[0])
+                && StartLogic.PT_CUSTOM_VALUES[0].length == 3
+                && !StartLogic.playerTestChanged(ptMenu,
+                        StartLogic.playerTestCfg(
+                                "day_1217_v110", "auto",
+                                "plain", "auto", "ffmpeg",
+                                "auto", "on", "off"))
+                && StartLogic.playerTestChanged(ptMenu, ptCur)
+                && StartLogic.playerTestChanged(ptCur,
+                        StartLogic.playerTestCfg("current",
+                                "auto", "auto", "auto", "auto",
+                                "auto", "on", "on")));
         check("player test ladder off alone is test mode",
                 StartLogic.playerTestIsTest(StartLogic
                         .playerTestCfg("current", "auto",

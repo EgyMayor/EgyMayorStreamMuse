@@ -2232,7 +2232,18 @@ final class Ui {
         boolean api26 = android.os.Build.VERSION.SDK_INT >= 26;
         int selAudioBefore = -1, selTextBefore = -1;
         int selTimedBefore = -1;
-        if (selectVideo) {
+        if (api26) try {
+            selAudioBefore = mp.getSelectedTrack(
+                    android.media.MediaPlayer.TrackInfo
+                            .MEDIA_TRACK_TYPE_AUDIO);
+            selTextBefore = mp.getSelectedTrack(
+                    android.media.MediaPlayer.TrackInfo
+                            .MEDIA_TRACK_TYPE_SUBTITLE);
+            selTimedBefore = mp.getSelectedTrack(
+                    android.media.MediaPlayer.TrackInfo
+                            .MEDIA_TRACK_TYPE_TIMEDTEXT);
+        } catch (Throwable ignored) { }
+        if (selectVideo && api26) {
             // Video first, explicitly: vendor stagefright can
             // prepare a multi-audio HEVC TS with no video
             // track selected (audio only, no picture ever),
@@ -2241,17 +2252,6 @@ final class Ui {
             // block the audio/subtitle selection below (it
             // did: one try around everything).
             try {
-                if (api26) {
-                    selAudioBefore = mp.getSelectedTrack(
-                            android.media.MediaPlayer.TrackInfo
-                                    .MEDIA_TRACK_TYPE_AUDIO);
-                    selTextBefore = mp.getSelectedTrack(
-                            android.media.MediaPlayer.TrackInfo
-                                    .MEDIA_TRACK_TYPE_SUBTITLE);
-                    selTimedBefore = mp.getSelectedTrack(
-                            android.media.MediaPlayer.TrackInfo
-                                    .MEDIA_TRACK_TYPE_TIMEDTEXT);
-                }
                 selectBuiltInVideoTrack(mp, infos, true);
             } catch (Throwable ignored) { }
         }
@@ -2289,8 +2289,8 @@ final class Ui {
                 }
             } catch (Throwable ignored) { }
         }
-        if (selectVideo && api26) {
-            // Vendor selectTrack(video) clobbering audio/
+        if (api26) {
+            // Vendor selectTrack clobbering audio/
             // subtitle: restore deselected AND switched
             // selections the language picks did not make,
             // deselect a subtitle it auto-selected, and
@@ -2305,6 +2305,12 @@ final class Ui {
                     .TrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT,
                     selTimedBefore, timedPicked);
             try { selectBuiltInVideoTrack(mp, infos, false); }
+            catch (Throwable ignored) { }
+        } else if (selectVideo) {
+            // Old Android cannot report selection: language
+            // picks first, video last, so a clobbering
+            // audio select cannot deselect video after it.
+            try { selectBuiltInVideoTrack(mp, infos, true); }
             catch (Throwable ignored) { }
         }
     }
@@ -2347,13 +2353,10 @@ final class Ui {
             selVideo = mp.getSelectedTrack(android.media
                     .MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_VIDEO);
         } catch (Throwable ignored) { selVideo = -1; }
-        // Already selected: no codec lookup at all (it ran
-        // on every prepared/metadata update, main thread).
-        // Support only matters choosing among >1 video.
+        // Support matters choosing among >1 video,
+        // including a selected-but-undecodable track.
         boolean[] supported = null;
-        if (api26 && videoCount > 1
-                && !(selVideo >= 0 && selVideo < isVideo.length
-                        && isVideo[selVideo])) {
+        if (api26 && videoCount > 1) {
             supported = new boolean[infos.length];
             for (int i = 0; i < infos.length; i++) {
                 if (!isVideo[i]) continue;
