@@ -82,6 +82,7 @@ RESZIPS="build/res-app.zip"
 for z in libs/extracted-res/*.zip; do [ -f "$z" ] && RESZIPS="$RESZIPS $z"; done
 stage "resources done"
 "$BT/aapt2" link -o build/unsigned.apk -I "$AJAR" \
+  --no-version-vectors --no-version-transitions \
   --manifest AndroidManifest.xml $RESZIPS \
   --java build/gen --min-sdk-version 21 --target-sdk-version 34 \
   --extra-packages androidx.media3.exoplayer:androidx.core:androidx.annotation.experimental
@@ -125,7 +126,7 @@ for c in "Landroidx/media3/decoder/ffmpeg/FfmpegLibrary;" \
          "Ldev/jdtech/mpv/MPVLib;"; do
   grep -aqF "$c" build/dex/classes.dex || { echo "R8 stripped $c"; exit 1; }
 done
-cd build && zip -q unsigned.apk -j dex/classes*.dex && cd ..
+cd build && zip -q -9 unsigned.apk -j dex/classes*.dex && cd ..
 # FFmpeg software-audio engine (AC3/E-AC3/DTS/TrueHD...): stored, page-aligned
 mkdir -p build/lib/arm64-v8a build/lib/armeabi-v7a
 cp audio-engine/jniLibs/arm64-v8a/libffmpegJNI.so build/lib/arm64-v8a/
@@ -137,7 +138,14 @@ cp libs/extracted/libmpv-1.5.1/jni/arm64-v8a/*.so build/lib/arm64-v8a/
 cp libs/extracted/libmpv-1.5.1/jni/armeabi-v7a/*.so build/lib/armeabi-v7a/
 # Compressed .so + extractNativeLibs: half APK size,
 # same extracted runtime files (IJK native is large).
-cd build && zip -q -r unsigned.apk lib && cd ..
+# Native libs ship already stripped (no symtab/debug);
+# deflate-9 is the remaining APK compression lever.
+cd build && zip -q -9 -r unsigned.apk lib && cd ..
+# Native packaging gate: both ABIs carry the full IJK
+# set, ELF machine matches ABI dir, DT_NEEDED closure
+# is packaged or system (IJK UnsatisfiedLinkError
+# v0.9.167 must fail here, not on Ahmed's box).
+python3 tests/native_libs_test.py build/unsigned.apk
 # 16 KB page alignment for .so when zipalign supports -P
 # (newer build-tools); older zipalign only page-aligns 4 KB.
 if "$BT/zipalign" 2>&1 | grep -q -- "-P"; then
@@ -152,8 +160,8 @@ if [ ! -f muse-debug.keystore ]; then
     -storepass android -keypass android -dname "CN=EgyMayorStreamMuse"
 fi
 "$BT/apksigner" sign --ks muse-debug.keystore --ks-pass pass:android \
-  --out EgyMayorStreamMuse-v0.9.167.apk build/aligned.apk
-"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.167.apk | head -n 2
-ls -lh EgyMayorStreamMuse-v0.9.167.apk
-sha256sum EgyMayorStreamMuse-v0.9.167.apk
+  --out EgyMayorStreamMuse-v0.9.168.apk build/aligned.apk
+"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.168.apk | head -n 2
+ls -lh EgyMayorStreamMuse-v0.9.168.apk
+sha256sum EgyMayorStreamMuse-v0.9.168.apk
 stage "done"

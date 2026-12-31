@@ -1116,10 +1116,50 @@ final class StartLogic {
     }
 
     /** Sanitized start-failure label for the error log:
-     *  class name only, messages can embed stream URLs. */
+     *  class name only, messages can embed stream URLs.
+     *  One exception: UnsatisfiedLinkError dlopen detail
+     *  (library / symbol name) is the whole diagnosis
+     *  for a native player that cannot start (IJK GSY
+     *  on Ahmed's box, v0.9.167: label alone hid which
+     *  .so / symbol failed). Keep that detail, paths
+     *  reduced to the file name, URLs dropped whole. */
     static String startErrorLabel(Throwable t) {
-        return t == null ? "unknown"
-                : t.getClass().getSimpleName();
+        if (t == null) return "unknown";
+        String name = t.getClass().getSimpleName();
+        if (!(t instanceof UnsatisfiedLinkError))
+            return name;
+        String m = t.getMessage();
+        if (m == null || m.isEmpty()
+                || m.contains("://")) return name;
+        String low = m.toLowerCase(java.util.Locale.US);
+        if (!low.contains("dlopen")
+                && !low.contains(".so")
+                && !low.contains("library")
+                && !low.contains("symbol"))
+            return name;
+        String clean = m.replaceAll(
+                "(/[^\\s\"']*/)([^/\\s\"']+\\.so)", "$2")
+                .replaceAll("\\s+", " ").trim();
+        if (clean.length() > 160)
+            clean = clean.substring(0, 160);
+        return name + ": " + clean;
+    }
+
+    /** IJK native load order: ijkplayer DT_NEEDEDs
+     *  ijksdl + ijkffmpeg, ijksdl DT_NEEDEDs ijkffmpeg.
+     *  Loading in this order registers each soname
+     *  before its dependent loads, so sibling lookup
+     *  never depends on the vendor linker searching
+     *  the app native dir for DT_NEEDED entries. */
+    static final String[] IJK_LIBS = {
+            "ijkffmpeg", "ijksdl", "ijkplayer"};
+
+    /** ABIs the APK packages native libs for, in the
+     *  order to try self-extraction when the system
+     *  extraction / linker search fails. */
+    static boolean packagedAbi(String abi) {
+        return "arm64-v8a".equals(abi)
+                || "armeabi-v7a".equals(abi);
     }
 
     // ---- single player, one connection (Ahmed 2026-12-14) ------
@@ -5139,6 +5179,77 @@ final class StartLogic {
                     + " to Live, Movies, Series" + mark;
         if ("UseDefaults".equals(opt))
             return "Use default players" + mark;
+        return opt == null ? "" : opt;
+    }
+
+    // Player selection grid (Ahmed): one row per player,
+    // columns HW | SW and Platform | FFmpeg. A cell is
+    // only offered where that player can really do it:
+    // Media3 all four; Built-in HW + Platform only;
+    // ExoPlayer2 HW/SW + Platform (no FFmpeg audio);
+    // IJK/mpv HW/SW + FFmpeg audio (no platform decode).
+    // Quran is audio-only: video cells disabled.
+    static final int GRID_HW = 1, GRID_SW = 2,
+            GRID_PLATFORM = 4, GRID_FFMPEG = 8;
+
+    static String[] playerGridOpts(boolean quran, int sdk) {
+        if (quran)
+            return media3Supported(sdk)
+                    ? new String[]{"Media3",
+                            ENGINE_EXOPLAYER2, ENGINE_IJK,
+                            ENGINE_MPV}
+                    : sdk >= 23
+                    ? new String[]{"Built-in", ENGINE_IJK}
+                    : new String[]{"Built-in"};
+        return media3Supported(sdk)
+                ? new String[]{"Media3", "Built-in",
+                        ENGINE_EXOPLAYER2, ENGINE_IJK,
+                        ENGINE_MPV}
+                : sdk >= 23
+                ? new String[]{"Built-in", ENGINE_IJK}
+                : new String[]{"Built-in"};
+    }
+
+    static int playerGridCaps(String opt, boolean quran) {
+        int caps;
+        if ("Media3".equals(opt))
+            caps = GRID_HW | GRID_SW | GRID_PLATFORM
+                    | GRID_FFMPEG;
+        else if ("Built-in".equals(opt))
+            caps = GRID_HW | GRID_PLATFORM;
+        else if (ENGINE_EXOPLAYER2.equals(opt))
+            caps = GRID_HW | GRID_SW | GRID_PLATFORM;
+        else if (ijkEngine(opt) || ENGINE_MPV.equals(opt))
+            caps = GRID_HW | GRID_SW | GRID_FFMPEG;
+        else caps = 0;
+        return quran ? caps & ~(GRID_HW | GRID_SW) : caps;
+    }
+
+    /** Clamp a HW/SW + Platform/FFmpeg pick to what the
+     *  player can do: {videoSw, audioFfmpeg}, each
+     *  0/1, or -1 where the dimension does not apply
+     *  (Quran video). Unsupported side flips to the
+     *  supported one, never a fake choice. */
+    static int[] playerGridClamp(String opt, boolean quran,
+            int videoSw, int audioFfmpeg) {
+        int caps = playerGridCaps(opt, quran);
+        int v = (caps & (GRID_HW | GRID_SW)) == 0 ? -1
+                : videoSw == 1 && (caps & GRID_SW) != 0 ? 1
+                : videoSw == 0 && (caps & GRID_HW) != 0 ? 0
+                : (caps & GRID_SW) != 0 ? 1 : 0;
+        int a = (caps & (GRID_PLATFORM | GRID_FFMPEG)) == 0
+                ? -1
+                : audioFfmpeg == 1
+                        && (caps & GRID_FFMPEG) != 0 ? 1
+                : audioFfmpeg == 0
+                        && (caps & GRID_PLATFORM) != 0 ? 0
+                : (caps & GRID_FFMPEG) != 0 ? 1 : 0;
+        return new int[]{v, a};
+    }
+
+    static String playerGridLabel(String opt) {
+        if ("Media3".equals(opt)) return "Media3 1.11.2";
+        if (ijkEngine(opt)) return "IJK GSY";
         return opt == null ? "" : opt;
     }
 

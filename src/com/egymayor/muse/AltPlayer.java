@@ -323,10 +323,133 @@ final class AltPlayer {
 
     // ---- IJK (FFmpeg demux/decode, MediaCodec HW
     // optional; software = FFmpeg video + audio) -----
+    private static volatile boolean ijkLibsLoaded;
+
+    /** Load IJK native libs in DT_NEEDED order before
+     *  constructing IjkMediaPlayer (its own loader does
+     *  the same order, but only via System.loadLibrary:
+     *  on Ahmed's Allwinner box that threw
+     *  UnsatisfiedLinkError with the GSY libs packaged
+     *  for both ABIs, v0.9.167). Fallbacks, only on
+     *  failure: absolute path in the system-extracted
+     *  native dir, then self-extract the three .so
+     *  from the APK into private storage and load by
+     *  absolute path (bypasses a broken/stale system
+     *  extraction and vendor linker sibling search).
+     *  Normal path cost: three loadLibrary calls once
+     *  per process. */
+    private static void preloadIjk(Context ctx) {
+        if (ijkLibsLoaded) return;
+        synchronized (AltPlayer.class) {
+            if (ijkLibsLoaded) return;
+            UnsatisfiedLinkError last = null;
+            for (String name : StartLogic.IJK_LIBS) {
+                try {
+                    System.loadLibrary(name);
+                } catch (UnsatisfiedLinkError e) {
+                    last = e;
+                    break;
+                }
+            }
+            if (last == null) {
+                ijkLibsLoaded = true;
+                return;
+            }
+            // Absolute path in extracted native dir.
+            String dir = ctx.getApplicationInfo()
+                    .nativeLibraryDir;
+            if (dir != null) {
+                UnsatisfiedLinkError err = null;
+                for (String name : StartLogic.IJK_LIBS) {
+                    try {
+                        System.load(dir + "/lib" + name
+                                + ".so");
+                    } catch (UnsatisfiedLinkError e) {
+                        err = e;
+                        break;
+                    }
+                }
+                if (err == null) {
+                    ijkLibsLoaded = true;
+                    return;
+                }
+                last = err;
+            }
+            // Self-extract from the APK, per packaged ABI
+            // in this process's preference order.
+            for (String abi
+                    : android.os.Build.SUPPORTED_ABIS) {
+                if (!StartLogic.packagedAbi(abi)) continue;
+                try {
+                    java.io.File out = extractIjkLibs(
+                            ctx, abi);
+                    for (String name
+                            : StartLogic.IJK_LIBS)
+                        System.load(new java.io.File(out,
+                                "lib" + name + ".so")
+                                .getAbsolutePath());
+                    ijkLibsLoaded = true;
+                    return;
+                } catch (UnsatisfiedLinkError e) {
+                    last = e;
+                } catch (Exception e) {
+                    last = new UnsatisfiedLinkError(
+                            "IJK extract " + abi + ": "
+                            + e.getMessage());
+                }
+            }
+            throw last;
+        }
+    }
+
+    private static java.io.File extractIjkLibs(
+            Context ctx, String abi) throws Exception {
+        java.io.File out = new java.io.File(
+                ctx.getDir("ijk", Context.MODE_PRIVATE),
+                abi);
+        if (!out.isDirectory() && !out.mkdirs())
+            throw new java.io.IOException(
+                    "cannot create " + abi);
+        String apk = ctx.getApplicationInfo().sourceDir;
+        try (java.util.zip.ZipFile zip =
+                new java.util.zip.ZipFile(apk)) {
+            byte[] buf = new byte[65536];
+            for (String name : StartLogic.IJK_LIBS) {
+                String entry = "lib/" + abi + "/lib"
+                        + name + ".so";
+                java.util.zip.ZipEntry ze =
+                        zip.getEntry(entry);
+                if (ze == null)
+                    throw new java.io.IOException(
+                            "missing " + entry);
+                java.io.File dst = new java.io.File(out,
+                        "lib" + name + ".so");
+                if (dst.length() == ze.getSize())
+                    continue;
+                java.io.File tmp = new java.io.File(out,
+                        "lib" + name + ".so.tmp");
+                try (java.io.InputStream in =
+                        zip.getInputStream(ze);
+                     java.io.FileOutputStream fos =
+                        new java.io.FileOutputStream(tmp)) {
+                    int n;
+                    while ((n = in.read(buf)) > 0)
+                        fos.write(buf, 0, n);
+                    fos.getFD().sync();
+                }
+                if (!tmp.renameTo(dst))
+                    throw new java.io.IOException(
+                            "cannot install " + entry);
+            }
+        }
+        return out;
+    }
+
     private void startIjk(Context ctx, SurfaceView surface,
             String url, String ua, String referer,
             boolean videoSw, String audioLang,
             long startPosMs) {
+        preloadIjk(ctx);
         ijk = new tv.danmaku.ijk.media.player
                 .IjkMediaPlayer();
         int player = tv.danmaku.ijk.media.player
@@ -506,6 +629,15 @@ final class AltPlayer {
             mpv.setOptionString("volume", "100");
             mpv.setOptionString("mute", "no");
             mpv.setOptionString("cache", "yes");
+            // Fast start: never wait to fill the whole
+            // cushion before first picture (HLS timed
+            // out at 6s on Ahmed's box, v0.9.167).
+            mpv.setOptionString("cache-pause-initial",
+                    "no");
+            mpv.setOptionString("cache-pause-wait", "1");
+            mpv.setOptionString("network-timeout", "10");
+            mpv.setOptionString("tls-verify", "no");
+            mpv.setOptionString("ytdl", "no");
             mpv.setOptionString("cache-secs",
                     String.valueOf(Math.max(5, d[1] / 1000)));
             mpv.setOptionString("demuxer-max-bytes",

@@ -2587,6 +2587,53 @@ public final class LogicTest {
                         "", "", 34).equals("Built-in")
                 && StartLogic.engineForType(2, false,
                         "", "", 34).equals("Media3"));
+        // Player grid columns HW/SW + Platform/FFmpeg:
+        // only real capabilities per player, clamp flips
+        // unsupported side, Quran video disabled.
+        check("player grid columns",
+                Arrays.equals(StartLogic.playerGridOpts(
+                        false, 34),
+                        new String[]{"Media3", "Built-in",
+                                "ExoPlayer2 2.19.1", "IJK",
+                                "mpv 1.5.1"})
+                && Arrays.equals(StartLogic.playerGridOpts(
+                        true, 34),
+                        new String[]{"Media3",
+                                "ExoPlayer2 2.19.1", "IJK",
+                                "mpv 1.5.1"})
+                && Arrays.equals(StartLogic.playerGridOpts(
+                        false, 21),
+                        new String[]{"Built-in"})
+                && StartLogic.playerGridCaps("Media3",
+                        false) == 15
+                && StartLogic.playerGridCaps("Built-in",
+                        false) == (StartLogic.GRID_HW
+                                | StartLogic.GRID_PLATFORM)
+                && StartLogic.playerGridCaps(
+                        "ExoPlayer2 2.19.1", false)
+                        == (StartLogic.GRID_HW
+                                | StartLogic.GRID_SW
+                                | StartLogic.GRID_PLATFORM)
+                && StartLogic.playerGridCaps("IJK", false)
+                        == (StartLogic.GRID_HW
+                                | StartLogic.GRID_SW
+                                | StartLogic.GRID_FFMPEG)
+                && StartLogic.playerGridCaps("mpv 1.5.1",
+                        false) == StartLogic
+                                .playerGridCaps("IJK", false)
+                && Arrays.equals(StartLogic
+                        .playerGridClamp("Built-in", false,
+                                1, 1), new int[]{0, 0})
+                && Arrays.equals(StartLogic
+                        .playerGridClamp("IJK", false,
+                                1, 0), new int[]{1, 1})
+                && Arrays.equals(StartLogic
+                        .playerGridClamp("Media3", true,
+                                1, 0), new int[]{-1, 0})
+                && StartLogic.playerGridLabel("Media3")
+                        .equals("Media3 1.11.2")
+                && StartLogic.playerGridLabel("IJK SW")
+                        .equals("IJK GSY"));
         check("update resets bad settings only, once",
                 StartLogic.shouldResetBadSettings(129, 130)
                 && StartLogic.shouldResetBadSettings(0, 130)
@@ -4781,7 +4828,33 @@ public final class LogicTest {
                 && !StartLogic.fatalStartError(null)
                 && StartLogic.startErrorLabel(
                         new UnsatisfiedLinkError("secret"))
-                        .equals("UnsatisfiedLinkError"));
+                        .equals("UnsatisfiedLinkError")
+                && StartLogic.startErrorLabel(
+                        new UnsatisfiedLinkError(
+                                "dlopen failed: library "
+                                + "\"libijkffmpeg.so\" not found"))
+                        .contains("libijkffmpeg.so")
+                && StartLogic.startErrorLabel(
+                        new UnsatisfiedLinkError(
+                                "cannot locate symbol \"x\" "
+                                + "referenced by \"/data/app/"
+                                + "com.egymayor.muse/lib/arm64/"
+                                + "libijkplayer.so\""))
+                        .equals("UnsatisfiedLinkError: cannot "
+                                + "locate symbol \"x\" referenced "
+                                + "by \"libijkplayer.so\"")
+                && !StartLogic.startErrorLabel(
+                        new UnsatisfiedLinkError(
+                                "dlopen http://h/u/p.so"))
+                        .contains("http")
+                && StartLogic.IJK_LIBS.length == 3
+                && StartLogic.IJK_LIBS[0].equals("ijkffmpeg")
+                && StartLogic.IJK_LIBS[1].equals("ijksdl")
+                && StartLogic.IJK_LIBS[2].equals("ijkplayer")
+                && StartLogic.packagedAbi("arm64-v8a")
+                && StartLogic.packagedAbi("armeabi-v7a")
+                && !StartLogic.packagedAbi("x86_64")
+                && !StartLogic.packagedAbi(null));
         check("idle main / frozen watchdog are not hangs",
                 HangLogic.isIdleMain("nativePollOnce")
                 && !HangLogic.isIdleMain("applyFilter")

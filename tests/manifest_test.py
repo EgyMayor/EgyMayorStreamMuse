@@ -31,8 +31,8 @@ import xml.etree.ElementTree as ET
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 A = "{http://schemas.android.com/apk/res/android}"
 
-EXPECTED_VERSION_CODE = "187"
-EXPECTED_VERSION_NAME = "0.9.167"
+EXPECTED_VERSION_CODE = "188"
+EXPECTED_VERSION_NAME = "0.9.168"
 EXPECTED_PERMISSIONS = {
     "android.permission.INTERNET",
     "android.permission.ACCESS_NETWORK_STATE",

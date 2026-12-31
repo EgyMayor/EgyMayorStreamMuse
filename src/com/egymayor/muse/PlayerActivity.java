@@ -258,6 +258,11 @@ public class PlayerActivity extends Activity {
     private boolean runtimeFlipDone, safePlayer, safePlayerDone, altUrlDone;
     private boolean altDecoderFlipDone; // alt HW<->SW once
     private boolean videoSwFallback; // this file: software video decoder
+    // Player-grid explicit material (HW/SW + Platform/
+    // FFmpeg columns), this item only: ladder retries
+    // keep it, zap/Auto/test clear it. -1 = no pick.
+    private int manualHoldVideoSw = -1;
+    private int manualHoldAudioFfmpeg = -1;
     private boolean videoDecoderSuspect; // HW decoder failed/black/hung
     private boolean audioDecoderSuspect; // audio decoder rejected stream
     private boolean audioTrackSuspect; // AudioTrack init/write rejected
@@ -2079,6 +2084,8 @@ public class PlayerActivity extends Activity {
         switchCarryDropEvidence = switchCarryDropTotal = 0;
         runtimeFlipDone = safePlayerDone = altUrlDone = false;
         altDecoderFlipDone = false;
+        manualHoldVideoSw = -1;
+        manualHoldAudioFfmpeg = -1;
         runtimeSpeedReset = false;
         tunnelingOff = false;
         passthroughOff = false;
@@ -5480,6 +5487,11 @@ public class PlayerActivity extends Activity {
      *  the held material, never the flipped one. Platform
      *  audio may flip only for encoded AC3/EAC3/DTS. */
     private void enforceTestHolds() {
+        if (manualHoldVideoSw >= 0 && !quran)
+            videoSwFallback = manualHoldVideoSw == 1;
+        if (manualHoldAudioFfmpeg >= 0
+                && Learn.ENGINE_MEDIA3.equals(engine))
+            swAudio = manualHoldAudioFfmpeg == 1;
         if (!ptTest()) return;
         boolean changed = false;
         int holdPlain = StartLogic.playerTestHoldPlain(pt());
@@ -5489,6 +5501,7 @@ public class PlayerActivity extends Activity {
             changed = true;
         }
         int holdVideo = StartLogic.playerTestHoldVideoSw(pt());
+        if (manualHoldVideoSw >= 0) holdVideo = -1;
         if (holdVideo >= 0 && !quran
                 && videoSwFallback != (holdVideo == 1)) {
             videoSwFallback = holdVideo == 1;
@@ -5496,6 +5509,7 @@ public class PlayerActivity extends Activity {
         }
         int holdAudio = StartLogic
                 .playerTestHoldAudioFfmpeg(pt());
+        if (manualHoldAudioFfmpeg >= 0) holdAudio = -1;
         if (holdAudio >= 0 && !StartLogic
                 .playerTestAudioHoldAllows(pt(), swAudio,
                         audioMime, audioDecoder)) {
@@ -5870,7 +5884,11 @@ public class PlayerActivity extends Activity {
         if (!quran && StartLogic.altDecoderFlip(engine,
                 cleanWhy, altDecoderFlipDone,
                 store.setting("video_decoder", "Auto"),
-                StartLogic.playerTestHoldVideoSw(pt()))) {
+                manualHoldVideoSw >= 0
+                        ? manualHoldVideoSw
+                        : StartLogic
+                                .playerTestHoldVideoSw(
+                                        pt()))) {
             if (!claimRetry(cleanWhy)) return;
             altDecoderFlipDone = true;
             videoSwFallback = !videoSwFallback;
@@ -8528,6 +8546,17 @@ public class PlayerActivity extends Activity {
 
     private void manualSwitchEngine(String picked,
             boolean fromDead) {
+        manualSwitchEngine(picked, fromDead, -1, -1);
+    }
+
+    /** Player-grid pick: explicit HW/SW (videoSw) and
+     *  Platform/FFmpeg (audioFfmpeg) columns, clamped
+     *  to what the player can do. Same player with a
+     *  different material restarts; same player and
+     *  material does not. */
+    private void manualSwitchEngine(String picked,
+            boolean fromDead, int videoSw,
+            int audioFfmpeg) {
         String type = quran ? "Quran" : contentKind == 0 ? "Live"
                 : contentKind == 1 ? "Movies" : "Series";
         if (Learn.ENGINE_MEDIA3.equals(picked)
@@ -8535,7 +8564,25 @@ public class PlayerActivity extends Activity {
                         android.os.Build.VERSION.SDK_INT))
             picked = Learn.ENGINE_BUILTIN;
         hideAudioLine();
-        if (picked.equals(engine) && !gaveUp) {
+        int[] grid = StartLogic.playerGridClamp(picked,
+                quran, videoSw, audioFfmpeg);
+        if (videoSw >= 0 || audioFfmpeg >= 0) {
+            // IJK HW/SW is the engine variant itself.
+            if (StartLogic.ENGINE_IJK.equals(picked)
+                    || StartLogic.ENGINE_IJK_SW
+                            .equals(picked))
+                picked = grid[0] == 1
+                        ? StartLogic.ENGINE_IJK_SW
+                        : StartLogic.ENGINE_IJK;
+        }
+        boolean sameMaterial = (videoSw < 0
+                || grid[0] < 0
+                || videoSwFallback == (grid[0] == 1))
+                && (audioFfmpeg < 0 || grid[1] < 0
+                || !Learn.ENGINE_MEDIA3.equals(picked)
+                || swAudio == (grid[1] == 1));
+        if (picked.equals(engine) && sameMaterial
+                && !gaveUp) {
             msg.setText("Player: " + picked + " (" + type
                     + ", this item only)");
             showBar(); return; // no restart, no buffering
@@ -8650,6 +8697,16 @@ public class PlayerActivity extends Activity {
         // switch carry restore (Current: no-op). Engine
         // itself is the user's manual pick, kept.
         applyTestInitialMaterial();
+        // Player-grid columns win over test/carry for
+        // this item; no grid pick clears the hold.
+        manualHoldVideoSw = videoSw >= 0 ? grid[0] : -1;
+        manualHoldAudioFfmpeg = audioFfmpeg >= 0
+                ? grid[1] : -1;
+        if (manualHoldVideoSw >= 0 && !quran)
+            videoSwFallback = manualHoldVideoSw == 1;
+        if (manualHoldAudioFfmpeg >= 0
+                && Learn.ENGINE_MEDIA3.equals(picked))
+            swAudio = manualHoldAudioFfmpeg == 1;
         // Live position resets in the new engine: old
         // anchor read drift 55.5s in Info. Re-anchor on
         // ready; cooldown from the switch.
@@ -8697,111 +8754,261 @@ public class PlayerActivity extends Activity {
     }
 
     private void pickEngine() {
-        // Normal pick = this item only. Extra rows are the
-        // explicit scope choice Ahmed asked for: apply the
-        // player now playing to Live/Movies/Series fresh
-        // starts, or clear that back to defaults. Quran is
-        // unchanged. External stays a one-off launch.
-        // Apply/Use-default rows are ALWAYS shown outside
-        // Quran (StartLogic.playerMenuOpts), marked
-        // "(current)" when already in effect: hiding the
-        // already-applied row read as "Apply to all
-        // missing". Current section first (2026-12-29).
-        String type = quran ? "Quran" : contentKind == 0 ? "Live"
-                : contentKind == 1 ? "Movies" : "Series";
+        // Player selection grid (Ahmed): columns
+        // HW | SW and Platform | FFmpeg per player.
+        // Tap cells to choose the material, tap the
+        // player name to play it. Unsupported cells
+        // are disabled (—), never fake choices.
+        // Apply rows always shown outside Quran,
+        // marked (current); External one-off; IJK
+        // AudioTrack output kept as its own row.
+        String type = quran ? "Quran" : contentKind == 0
+                ? "Live" : contentKind == 1 ? "Movies"
+                : "Series";
         int sdk = android.os.Build.VERSION.SDK_INT;
         boolean modern = StartLogic.media3Supported(sdk);
-        String[] opts = StartLogic.playerMenuOpts(quran, sdk);
-        // Raw stored choices (not appliedAllEngine): the
-        // marker and the clear must also work on old
-        // Android, where Media3 never runs but a stored
-        // choice may exist.
+        String[] rows = StartLogic.playerGridOpts(quran, sdk);
         String all = StartLogic.storedApplyEngine(
                 store.setting("engine_all", ""));
         String section = quran ? "" : StartLogic
                 .storedApplyEngine(store.setting(
-                        StartLogic.sectionEngineKey(contentKind),
-                        ""));
+                        StartLogic.sectionEngineKey(
+                                contentKind), ""));
         boolean anySection = false;
         for (int k = 0; k < 3; k++)
             anySection |= !StartLogic.storedApplyEngine(
                     store.setting(
-                            StartLogic.sectionEngineKey(k), ""))
-                    .isEmpty();
-        String[] labels = new String[opts.length];
-        int sel = 0;
-        for (int i = 0; i < opts.length; i++) {
-            // Apply-to-all is only fully current with no
-            // section override left beating it; tapping it
-            // clears those overrides (below).
-            boolean current =
-                    "ApplySection".equals(opts[i])
-                            ? engine.equals(section)
-                    : "ApplyAll".equals(opts[i])
-                            ? engine.equals(all) && !anySection
-                    : "UseDefaults".equals(opts[i])
-                            && all.isEmpty() && !anySection;
-            labels[i] = StartLogic.playerMenuLabel(opts[i],
-                    engine, type, modern, current);
-            if (opts[i].equals(engine)) sel = i;
+                            StartLogic.sectionEngineKey(k),
+                            "")).isEmpty();
+        // Pending pick starts on the playing player and
+        // its actual material.
+        int curRow = 0;
+        for (int i = 0; i < rows.length; i++)
+            if (rows[i].equals(engine)
+                    || (StartLogic.ijkEngine(rows[i])
+                            && StartLogic.ijkEngine(engine)))
+                curRow = i;
+        int curV = StartLogic.ENGINE_IJK_SW.equals(engine)
+                || videoSwFallback ? 1 : 0;
+        int curA = StartLogic.ijkEngine(engine)
+                || StartLogic.ENGINE_MPV.equals(engine)
+                || (Learn.ENGINE_MEDIA3.equals(engine)
+                        && swAudio) ? 1 : 0;
+        int[] start = StartLogic.playerGridClamp(
+                rows[curRow], quran, curV, curA);
+        final int[] pending = {curRow, start[0], start[1]};
+        float widthDp = getResources().getDisplayMetrics()
+                .widthPixels / getResources()
+                .getDisplayMetrics().density;
+        int cellSp = widthDp < 520 ? 11 : 13;
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(Ui.dp(this, 14), Ui.dp(this, 6),
+                Ui.dp(this, 14), Ui.dp(this, 10));
+        TextView hint = new TextView(this);
+        hint.setText("Choose HW/SW + Platform/FFmpeg,"
+                + " tap player to play");
+        hint.setTextColor(Ui.DIM); hint.setTextSize(13);
+        root.addView(hint);
+        String[] heads = {"Player", "HW", "SW",
+                "Platform", "FFmpeg"};
+        float[] weights = {2.6f, 0.8f, 0.8f, 1.3f, 1.3f};
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        for (int c = 0; c < heads.length; c++) {
+            TextView t = new TextView(this);
+            t.setText(heads[c]); t.setTextColor(Ui.DIM);
+            t.setTextSize(cellSp);
+            t.setTypeface(android.graphics.Typeface
+                    .DEFAULT_BOLD);
+            t.setGravity(c == 0 ? Gravity.CENTER_VERTICAL
+                    : Gravity.CENTER);
+            head.addView(t, new LinearLayout.LayoutParams(
+                    0, Ui.dp(this, 30), weights[c]));
         }
-        Ui.showCyclic(Ui.dialog(this)
+        root.addView(head);
+        final Button[] names = new Button[rows.length];
+        final Button[][] cells =
+                new Button[rows.length][4];
+        final Runnable[] refresh = new Runnable[1];
+        for (int i = 0; i < rows.length; i++) {
+            final int row = i;
+            int caps = StartLogic.playerGridCaps(
+                    rows[i], quran);
+            LinearLayout line = new LinearLayout(this);
+            line.setOrientation(LinearLayout.HORIZONTAL);
+            Button name = Ui.button(this,
+                    StartLogic.playerGridLabel(rows[i]));
+            name.setGravity(Gravity.CENTER_VERTICAL
+                    | Gravity.START);
+            name.setTextSize(cellSp + 1);
+            name.setPadding(Ui.dp(this, 8), 0,
+                    Ui.dp(this, 4), 0);
+            names[i] = name;
+            line.addView(name, new LinearLayout
+                    .LayoutParams(0, Ui.dp(this, 44),
+                            weights[0]));
+            String[] cellLabels = {"HW", "SW",
+                    "Platform", "FFmpeg"};
+            int[] cellCaps = {StartLogic.GRID_HW,
+                    StartLogic.GRID_SW,
+                    StartLogic.GRID_PLATFORM,
+                    StartLogic.GRID_FFMPEG};
+            for (int c = 0; c < 4; c++) {
+                final int col = c;
+                boolean ok = (caps & cellCaps[c]) != 0;
+                Button b = Ui.button(this,
+                        ok ? cellLabels[c] : "\u2014");
+                b.setTextSize(cellSp);
+                b.setPadding(Ui.dp(this, 2), 0,
+                        Ui.dp(this, 2), 0);
+                b.setEnabled(ok);
+                b.setAlpha(ok ? 1f : 0.35f);
+                cells[i][c] = b;
+                line.addView(b, new LinearLayout
+                        .LayoutParams(0, Ui.dp(this, 44),
+                                weights[c + 1]));
+                if (ok) b.setOnClickListener(v -> {
+                    pending[0] = row;
+                    if (col < 2) pending[1] = col;
+                    else pending[2] = col - 2;
+                    int[] cl = StartLogic
+                            .playerGridClamp(rows[row],
+                                    quran, pending[1],
+                                    pending[2]);
+                    pending[1] = cl[0]; pending[2] = cl[1];
+                    refresh[0].run();
+                });
+            }
+            root.addView(line);
+        }
+        refresh[0] = () -> {
+            for (int i = 0; i < rows.length; i++) {
+                boolean selRow = pending[0] == i;
+                names[i].setText((selRow ? "\u25cf " : "")
+                        + StartLogic.playerGridLabel(
+                                rows[i]));
+                names[i].setBackground(Ui.pillBg(this,
+                        selRow));
+                names[i].setTextColor(selRow
+                        ? Ui.ON_ACCENT : Ui.TXT);
+                for (int c = 0; c < 4; c++) {
+                    boolean sel = selRow && (c < 2
+                            ? pending[1] == c
+                            : pending[2] == c - 2);
+                    cells[i][c].setBackground(
+                            Ui.pillBg(this, sel));
+                    cells[i][c].setTextColor(sel
+                            ? Ui.ON_ACCENT : Ui.TXT);
+                }
+            }
+        };
+        refresh[0].run();
+        android.widget.ScrollView scroll =
+                new android.widget.ScrollView(this);
+        scroll.addView(root);
+        AlertDialog dialog = Ui.dialog(this)
                 .setTitle("Player \u2014 " + type)
-                .setSingleChoiceItems(labels, sel, (d, w) -> {
-                    d.dismiss();
-                    if (w < 0 || w >= opts.length) return;
-                    String picked = opts[w];
-                    if ("External".equals(picked)) {
-                        external(); return;
-                    }
-                    if (("ApplySection".equals(picked)
-                            || "ApplyAll".equals(picked))
-                            && StartLogic.altEngine(engine)) {
-                        msg.setText(engine + " is this item"
-                                + " only");
-                        showBar(); return;
-                    }
-                    if ("ApplySection".equals(picked)) {
-                        // This section only: engine_all and
-                        // the other sections stay as they are.
-                        store.setSetting(
-                                StartLogic.sectionEngineKey(
-                                        contentKind), engine);
-                        if (!gaveUp) msg.setText("Player: "
-                                + engine + " applied to "
-                                + type + " only");
-                        showBar(); return;
-                    }
-                    if ("ApplyAll".equals(picked)) {
-                        store.setSetting("engine_all", engine);
-                        // A leftover section override beats
-                        // engine_all, so "to Live, Movies,
-                        // Series" was false for that section.
-                        // Applying to all clears them.
-                        for (int k = 0; k < 3; k++)
-                            store.setSetting(
-                                    StartLogic.sectionEngineKey(k),
-                                    "");
-                        // Dead text stays: it carries Retry/
-                        // switch instructions this note hid.
-                        if (!gaveUp) msg.setText("Player: "
-                                + engine + " applied to Live,"
-                                + " Movies, Series");
-                        showBar(); return;
-                    }
-                    if ("UseDefaults".equals(picked)) {
-                        store.setSetting("engine_all", "");
-                        for (int k = 0; k < 3; k++)
-                            store.setSetting(
-                                    StartLogic.sectionEngineKey(k),
-                                    "");
-                        if (!gaveUp) msg.setText(
-                                "Default players restored"
+                .setView(scroll)
+                .setNegativeButton("Back",
+                        (d, w) -> showBar())
+                .setOnCancelListener(d -> showBar())
+                .create();
+        for (int i = 0; i < rows.length; i++) {
+            final int row = i;
+            names[i].setOnClickListener(v -> {
+                int[] cl = StartLogic.playerGridClamp(
+                        rows[row], quran,
+                        pending[0] == row ? pending[1]
+                                : curV,
+                        pending[0] == row ? pending[2]
+                                : curA);
+                dialog.dismiss();
+                manualSwitchEngine(rows[row], false,
+                        cl[0], cl[1]);
+            });
+        }
+        // Extra full-width rows under the grid.
+        java.util.ArrayList<String> extra =
+                new java.util.ArrayList<>();
+        if (sdk >= 23) extra.add(StartLogic.ENGINE_IJK_AT);
+        extra.add("External");
+        if (!quran) {
+            extra.add("ApplySection");
+            extra.add("ApplyAll");
+            extra.add("UseDefaults");
+        }
+        for (String opt : extra) {
+            boolean current =
+                    "ApplySection".equals(opt)
+                            ? engine.equals(section)
+                    : "ApplyAll".equals(opt)
+                            ? engine.equals(all)
+                                    && !anySection
+                    : "UseDefaults".equals(opt)
+                            && all.isEmpty()
+                            && !anySection;
+            Button b = Ui.button(this,
+                    StartLogic.playerMenuLabel(opt, engine,
+                            type, modern, current));
+            b.setGravity(Gravity.CENTER_VERTICAL
+                    | Gravity.START);
+            b.setTextSize(13);
+            LinearLayout.LayoutParams lp =
+                    new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams
+                                    .MATCH_PARENT,
+                            Ui.dp(this, 44));
+            lp.topMargin = Ui.dp(this, 4);
+            root.addView(b, lp);
+            b.setOnClickListener(v -> {
+                dialog.dismiss();
+                if ("External".equals(opt)) {
+                    external(); return;
+                }
+                if (StartLogic.ENGINE_IJK_AT.equals(opt)) {
+                    manualSwitchEngine(opt); return;
+                }
+                if (("ApplySection".equals(opt)
+                        || "ApplyAll".equals(opt))
+                        && StartLogic.altEngine(engine)) {
+                    msg.setText(engine
+                            + " is this item only");
+                    showBar(); return;
+                }
+                if ("ApplySection".equals(opt)) {
+                    store.setSetting(StartLogic
+                            .sectionEngineKey(contentKind),
+                            engine);
+                    if (!gaveUp) msg.setText("Player: "
+                            + engine + " applied to "
+                            + type + " only");
+                    showBar(); return;
+                }
+                if ("ApplyAll".equals(opt)) {
+                    store.setSetting("engine_all", engine);
+                    for (int k = 0; k < 3; k++)
+                        store.setSetting(StartLogic
+                                .sectionEngineKey(k), "");
+                    if (!gaveUp) msg.setText("Player: "
+                            + engine + " applied to Live,"
+                            + " Movies, Series");
+                    showBar(); return;
+                }
+                store.setSetting("engine_all", "");
+                for (int k = 0; k < 3; k++)
+                    store.setSetting(StartLogic
+                            .sectionEngineKey(k), "");
+                if (!gaveUp) msg.setText(
+                        "Default players restored"
                                 + " (next item)");
-                        showBar(); return;
-                    }
-                    manualSwitchEngine(picked);
-                }));
+                showBar();
+            });
+        }
+        dialog.show();
+        final int focusRow = curRow;
+        names[focusRow].post(() ->
+                names[focusRow].requestFocus());
     }
 
     /** Current list type as Ahmed reads it: TS / HLS / MPEG. */
@@ -10340,6 +10547,8 @@ public class PlayerActivity extends Activity {
      *  item, exactly like the Player menu. Picking
      *  the option already playing does not restart. */
     private void applyAutoOptionManual(String[] o) {
+        manualHoldVideoSw = -1;
+        manualHoldAudioFfmpeg = -1;
         stopAutoTest(false);
         String[] before = pt();
         store.setSetting(StartLogic.PT_PRESET, o[2]);
@@ -10376,6 +10585,8 @@ public class PlayerActivity extends Activity {
 
     private void startAutoTest() {
         if (autoTestActive) { showAutoResults(true); return; }
+        manualHoldVideoSw = -1;
+        manualHoldAudioFfmpeg = -1;
         autoSavedCfg = pt();
         autoOptions = StartLogic.autoTestOptions(
                 StartLogic.media3Supported(

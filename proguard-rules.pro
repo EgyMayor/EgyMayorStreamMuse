@@ -36,8 +36,8 @@
 -dontwarn android.media.LoudnessCodecController**
 -keep,allowshrinking class tv.danmaku.ijk.** { *; }
 -keep,allowshrinking class dev.jdtech.mpv.** { *; }
--keep,allowshrinking class kotlin.** { *; }
--keep,allowshrinking class kotlinx.** { *; }
+# Kotlin/coroutines: shrink+obfuscate reachable only
+# (mpv JNI class itself kept above).
 -dontwarn kotlin.**
 -dontwarn kotlinx.**
 
