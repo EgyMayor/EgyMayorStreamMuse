@@ -447,13 +447,6 @@ final class UpdateLogic {
                 && normPath(x.getPath()).equals(normPath(y.getPath()));
     }
 
-    static boolean sameHost(String a, String b) {
-        java.net.URL x = parseUrl(hasHttpScheme(a) ? a : "http://" + a);
-        java.net.URL y = parseUrl(hasHttpScheme(b) ? b : "http://" + b);
-        if (x == null || y == null) return false;
-        String xh = normHost(x.getHost());
-        return !xh.isEmpty() && xh.equals(normHost(y.getHost()));
-    }
 
     /** A servers.enc URL is usable only as http(s) with a
      *  real host; anything else is dropped at parse. */

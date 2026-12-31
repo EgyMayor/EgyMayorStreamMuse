@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Lean manual build: aapt2 + javac + d8 + zipalign + apksigner.
 # Requires JDK 17, Android SDK platform 34 / build-tools 34, libs/ AARs.
-# Media3 1.11.2 latest stable: Android 8+ (API 26+) player.
-# Older Android (API 21-25) uses Built-in; one APK, minSdk 21.
+# ExoPlayer2 2.19.1 default (API 21+), one IJK GSY
+# FFmpeg (API 23+, OpenSL, AudioTrack internal fallback),
+# Built-in, External. No Media3. One APK, minSdk 21.
 set -euo pipefail
 cd "$(dirname "$0")"
 export JAVA_HOME="${JAVA_HOME:-$HOME/workspace/toolchain/jdk-17.0.21.1+2}"
@@ -54,28 +55,21 @@ TESTDIR="$(mktemp -d /tmp/muse-test.XXXXXX)"
 TESTPID=$!
 trap 'kill $TESTPID 2>/dev/null || true; rm -rf "$TESTDIR" "$TESTLOG"' EXIT
 stage "tests running in parallel"
-./fetch-media3.sh
 ./fetch-alt-players.sh
 # Mandatory libraries only. Anything else in libs/ is ignored
 # by the build (and deleted by fetch-alt-players.sh cleanup):
-# Media3 + ExoPlayer2 + IJK GSY + ExifInterface (Media3
-# datasource reference), Guava (real ListenableFuture; the
-# empty listenablefuture stub jar is never dexed) +
-# concurrent-futures (player runtime), annotation (compile
-# only). All pinned+fetched by fetch-media3.sh.
-AARS="media3-common media3-container media3-database
-  media3-datasource media3-decoder media3-exoplayer
-  media3-exoplayer-hls media3-exoplayer-dash
-  media3-exoplayer-rtsp media3-exoplayer-smoothstreaming
-  media3-extractor exoplayer-common-2.19.1
+# ExoPlayer2 + IJK GSY, Guava (real ListenableFuture; the
+# empty listenablefuture stub jar is never dexed),
+# annotation (compile only). No Media3/exif/concurrent.
+AARS="exoplayer-common-2.19.1
   exoplayer-container-2.19.1 exoplayer-core-2.19.1
   exoplayer-dash-2.19.1 exoplayer-database-2.19.1
   exoplayer-datasource-2.19.1 exoplayer-decoder-2.19.1
   exoplayer-extractor-2.19.1 exoplayer-hls-2.19.1
   exoplayer-rtsp-2.19.1 exoplayer-smoothstreaming-2.19.1
   gsyijkjava-1.0.0 gsyvideoplayer-arm64-16.0.0
-  gsyvideoplayer-armv7a-16.0.0 exifinterface"
-JARS="libs/guava.jar libs/concurrent-futures.jar"
+  gsyvideoplayer-armv7a-16.0.0"
+JARS="libs/guava.jar"
 rm -rf build && mkdir -p build/classes build/dex build/gen
 # Extract AARs + compile library resources, cached by exact
 # hash of every libs/*.aar+jar and aapt2. Any lib change, add
@@ -109,14 +103,14 @@ else
 fi
 # Compile app resources; library res zips come from cache.
 "$BT/aapt2" compile --dir res -o build/res-app.zip
-# Only library resource actually referenced: Media3 exo strings.
-RESZIPS="build/res-app.zip libs/extracted-res/res-media3-exoplayer.zip"
+# Only library resource actually referenced: Exo core strings.
+RESZIPS="build/res-app.zip libs/extracted-res/res-exoplayer-core-2.19.1.zip"
 stage "resources done"
 "$BT/aapt2" link -o build/unsigned.apk -I "$AJAR" \
   --no-version-vectors --no-version-transitions \
   --manifest AndroidManifest.xml $RESZIPS \
   --java build/gen --min-sdk-version 21 --target-sdk-version 34 \
-  --extra-packages androidx.media3.exoplayer
+  --extra-packages com.google.android.exoplayer2.core
 # Classpath: android.jar + every library classes.jar / jar
 CP="$AJAR"
 for n in $AARS; do CP="$CP:libs/extracted/$n/classes.jar"; done
@@ -142,48 +136,39 @@ stage "tests passed"
 INPUTS="$(find build/classes -name '*.class')"
 for n in $AARS; do INPUTS="$INPUTS libs/extracted/$n/classes.jar"; done
 for j in $JARS; do INPUTS="$INPUTS $j"; done
-# R8 shrink (Media3 1.11.2, gated to API 26+ at runtime)
+# R8 shrink (ExoPlayer2 + IJK)
 # Consumer rules shipped in each AAR (reflection constructors)
 # must reach R8; manual build previously dropped them.
 PG="--pg-conf proguard-rules.pro"
 for n in $AARS; do f="libs/extracted/$n/proguard.txt"; [ -f "$f" ] && PG="$PG --pg-conf $f"; done
 java -Xms256m -Xmx3g -XX:+UseParallelGC -cp "$HOME/workspace/toolchain/cmdline-tools/lib/r8.jar" com.android.tools.r8.R8 --release --min-api 21 --lib "$AJAR" $PG --output build/dex $INPUTS
 stage "R8 done"
-# JNI/reflection names must survive R8 or FFmpeg/HLS die silently.
-# Media3 names generally must survive (see proguard-rules.pro:
-# renamed/optimized Media3 played nothing, v0.9.82-v0.9.87).
-for c in "Landroidx/media3/decoder/ffmpeg/FfmpegLibrary;" \
-         "Landroidx/media3/decoder/ffmpeg/FfmpegAudioDecoder;" \
-         "Landroidx/media3/decoder/ffmpeg/FfmpegAudioRenderer;" \
-         "Landroidx/media3/exoplayer/ExoPlayer;" \
-         "Landroidx/media3/exoplayer/DefaultRenderersFactory;" \
-         "Landroidx/media3/exoplayer/source/DefaultMediaSourceFactory;" \
-         "Landroidx/media3/extractor/DefaultExtractorsFactory;" \
-         "Landroidx/media3/datasource/DefaultHttpDataSource;" \
-         "Landroidx/media3/exoplayer/hls/HlsMediaSource\$Factory;" \
-         "Landroidx/media3/exoplayer/dash/DashMediaSource\$Factory;" \
-         "Landroidx/media3/exoplayer/rtsp/RtspMediaSource\$Factory;" \
-         "Landroidx/media3/exoplayer/smoothstreaming/SsMediaSource\$Factory;" \
-         "Lcom/google/android/exoplayer2/ExoPlayer;" \
+# JNI/reflection names must survive R8; no Media3 in dex.
+for c in "Lcom/google/android/exoplayer2/ExoPlayer;" \
+         "Lcom/google/android/exoplayer2/DefaultRenderersFactory;" \
+         "Lcom/google/android/exoplayer2/source/hls/HlsMediaSource\$Factory;" \
+         "Lcom/google/android/exoplayer2/source/dash/DashMediaSource\$Factory;" \
+         "Lcom/google/android/exoplayer2/source/rtsp/RtspMediaSource\$Factory;" \
+         "Lcom/google/android/exoplayer2/source/smoothstreaming/SsMediaSource\$Factory;" \
          "Ltv/danmaku/ijk/media/player/IjkMediaPlayer;" \
          "Ltv/danmaku/ijk/media/player/ffmpeg/FFmpegApi;" \
          "Ltv/danmaku/ijk/media/player/exceptions/IjkMediaException;" \
          "Ltv/danmaku/ijk/media/player/misc/IAndroidIO;" \
          "Ltv/danmaku/ijk/media/player/misc/IMediaDataSource;" \
-         "Lcom/egymayor/muse/AltR;" \
          "Lcom/egymayor/muse/CacheFileProvider;" \
-         "Landroidx/media3/exoplayer/R\$string;" \
-         "Lcom/google/android/exoplayer2/core/R;" \
-         "Lcom/google/common/util/concurrent/ListenableFuture;" \
-         "setOutputBuffer"; do
+         "Lcom/google/android/exoplayer2/core/R\$string;" \
+         "Lcom/google/common/util/concurrent/ListenableFuture;"; do
   grep -aqF "$c" build/dex/classes*.dex || { echo "R8 stripped $c"; exit 1; }
 done
+if grep -aqF "Landroidx/media3/" build/dex/classes*.dex; then
+  echo "Media3 in dex"; exit 1
+fi
+if grep -rq "androidx/media3" src/; then
+  echo "Media3 in src"; exit 1
+fi
 cd build && zip -q -9 unsigned.apk -j dex/classes*.dex && cd ..
-# FFmpeg software-audio engine (AC3/E-AC3/DTS/TrueHD...): stored, page-aligned
 mkdir -p build/lib/arm64-v8a build/lib/armeabi-v7a
-cp audio-engine/jniLibs/arm64-v8a/libffmpegJNI.so build/lib/arm64-v8a/
-cp audio-engine/jniLibs/armeabi-v7a/libffmpegJNI.so build/lib/armeabi-v7a/
-# IJK GSY native: arm64 + armv7 from AARs.
+# IJK GSY native (FFmpeg audio): arm64 + armv7 from AARs.
 cp libs/extracted/gsyvideoplayer-arm64-16.0.0/jni/arm64-v8a/*.so build/lib/arm64-v8a/
 cp libs/extracted/gsyvideoplayer-armv7a-16.0.0/jni/armeabi-v7a/*.so build/lib/armeabi-v7a/
 # Compressed .so + extractNativeLibs: half APK size,
@@ -236,10 +221,9 @@ echo "$CERTS" | grep -qi "Signer #1 certificate SHA-256 digest: $SIGNER_SHA256" 
 # Native/JNI/size gates on the signed APK (what ships),
 # not only on the unsigned intermediate.
 python3 tests/native_libs_test.py "$SIGNED"
-for c in "Landroidx/media3/decoder/ffmpeg/FfmpegLibrary;" \
+for c in "Lcom/google/android/exoplayer2/ExoPlayer;" \
          "Ltv/danmaku/ijk/media/player/IjkMediaPlayer;" \
-         "Lcom/egymayor/muse/AltR;" \
-         "Landroidx/media3/exoplayer/R\$string;"; do
+         "Lcom/google/android/exoplayer2/core/R\$string;"; do
   python3 - "$SIGNED" "$c" <<'PYEOF' || { echo "signed APK missing $c"; exit 1; }
 import sys, zipfile
 z=zipfile.ZipFile(sys.argv[1]); needle=sys.argv[2].encode()

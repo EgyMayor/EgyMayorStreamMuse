@@ -1,7 +1,5 @@
 package com.egymayor.muse;
 
-import androidx.media3.exoplayer.ExoPlayer;
-
 import java.util.ArrayList;
 import java.util.List;
 
@@ -31,8 +29,10 @@ import java.util.List;
 final class Learn {
     private Learn() { }
 
-    static final String ENGINE_MEDIA3 = "Media3";
+    static final String ENGINE_EXO =
+            StartLogic.ENGINE_EXOPLAYER2;
     static final String ENGINE_BUILTIN = "Built-in";
+    static final String ENGINE_IJK = StartLogic.ENGINE_IJK;
 
     private static final int DEAD_CAP = 500;
 
@@ -96,7 +96,17 @@ final class Learn {
 
     // ---- engine ------------------------------------------------------
     static boolean isEngine(String e) {
-        return ENGINE_MEDIA3.equals(e) || ENGINE_BUILTIN.equals(e);
+        // Stored Exo / IJK variants are NOT engines:
+        // Exo needs drop, variants read as one IJK
+        // only through StartLogic.normalizeEngine.
+        return ENGINE_EXO.equals(e)
+                || ENGINE_BUILTIN.equals(e)
+                || ENGINE_IJK.equals(e);
+    }
+    private static String workedSuffix(String engine) {
+        if (ENGINE_EXO.equals(engine)) return "exo";
+        if (ENGINE_IJK.equals(engine)) return "ijk";
+        return "bi";
     }
 
     /** Player-test cfg from settings (StartLogic contract):
@@ -135,7 +145,7 @@ final class Learn {
     }
 
     // ---- proven engine need per item (row mark only) -------
-    // "Media3"/"Built-in" = confirmed (see StartLogic);
+    // "Exo"/"Built-in" = confirmed (see StartLogic);
     // "try:X" = other engine died engine-specifically, X not
     // yet proven. The mark never picks the engine: Ahmed's
     // per-type player pick still decides every start.
@@ -306,7 +316,7 @@ final class Learn {
     // ---- server-address format memory -------------------------
     /** Byte format this server ADDRESS actually served
      *  last time (sniffed from the playing response on
-     *  Media3), as an extension token; "" unknown. Auto
+     *  Exo), as an extension token; "" unknown. Auto
      *  starts from it so zapping pays no check; a failure
      *  re-sniffs the new response and overwrites it, so a
      *  panel that changes what it serves is followed,
@@ -393,7 +403,7 @@ final class Learn {
      *  StartLogic.learnServerFmtOnSuccess: Built-in
      *  success is item-only (it cannot sniff, and TS
      *  bytes on a .m3u8 address generalised to the whole
-     *  server poisoned Auto); Media3 success fills an
+     *  server poisoned Auto); Exo success fills an
      *  empty server memory but never overwrites a
      *  different sniffed byte format. Callers replace
      *  their rememberFmt + rememberServerFmt pair with
@@ -574,7 +584,7 @@ final class Learn {
         if (key == null || key.isEmpty()
                 || !isEngine(engine)) return;
         String k = "learn_worked_" + enc(key) + "_"
-                + ("Media3".equals(engine) ? "m3" : "bi");
+                + workedSuffix(engine);
         if (!"1".equals(st.setting(k, "")))
             st.setSetting(k, "1");
     }
@@ -585,7 +595,7 @@ final class Learn {
                 || !isEngine(engine)) return false;
         return "1".equals(st.setting("learn_worked_"
                 + enc(key) + "_"
-                + ("Media3".equals(engine) ? "m3" : "bi"),
+                + workedSuffix(engine),
                 ""));
     }
 
@@ -593,25 +603,21 @@ final class Learn {
      *  needs mark wins, else worked-on proof; "" none. */
     static String provenOtherEngine(Store st, String key,
             String engine) {
-        String other = "Built-in".equals(engine)
-                ? ENGINE_MEDIA3 : ENGINE_BUILTIN;
-        if (other.equals(needsEngine(st, key))) return other;
-        return workedOnEngine(st, key, other) ? other : "";
+        String cur = StartLogic.normalizeEngine(engine);
+        String needs = needsEngine(st, key);
+        if (!needs.isEmpty() && !needs.equals(cur))
+            return needs;
+        for (String other : new String[]{ENGINE_EXO,
+                ENGINE_BUILTIN, ENGINE_IJK})
+            if (!other.equals(cur)
+                    && workedOnEngine(st, key, other))
+                return other;
+        return "";
     }
 
     // ---- audio decoder mode per mime --------------------------------
     /** "SW" (FFmpeg) or "HW" (platform MediaCodec); "" when unknown. */
-    static String learnedAmode(Store st, String mime) {
-        if (mime == null || mime.length() == 0) return "";
-        String m = st.setting("learn_amode_" + san(mime), "");
-        return "SW".equals(m) || "HW".equals(m) ? m : "";
-    }
 
-    static void rememberAmode(Store st, String mime, boolean software) {
-        if (!learningAllowed(st)) return;
-        if (mime == null || mime.length() == 0) return;
-        st.setSetting("learn_amode_" + san(mime), software ? "SW" : "HW");
-    }
 
     // ---- software video decoder per item ----------------------------
     /** This exact file/channel proved its hardware video decoder
@@ -647,9 +653,9 @@ final class Learn {
     }
 
     static boolean learnedFfmpeg(Store st, String key) {
-        return key != null && key.length() > 0
-                && st.setting("learn_mat_" + enc(key), "")
-                        .contains("ffmpeg");
+        // Stored ffmpeg token ignored: FFmpeg audio is
+        // the IJK engine now, never Exo material.
+        return false;
     }
 
     /** Healthy material is authoritative, not additive:
@@ -664,19 +670,10 @@ final class Learn {
             boolean audioKnown) {
         if (!learningAllowed(st)) return;
         if (key == null || key.length() == 0) return;
-        String old = st.setting("learn_mat_" + enc(key), "");
-        boolean ff = audioKnown ? ffmpeg
-                : old.contains("ffmpeg");
-        String v = safe ? "safe" : "";
-        if (ff) v = v.length() > 0 ? v + ",ffmpeg" : "ffmpeg";
-        st.setSetting("learn_mat_" + enc(key), v);
+        st.setSetting("learn_mat_" + enc(key),
+                safe ? "safe" : "");
     }
 
-    static void forgetMaterial(Store st, String key) {
-        if (!learningAllowed(st)) return;
-        if (key != null && key.length() > 0)
-            st.setSetting("learn_mat_" + enc(key), "");
-    }
 
     static void forgetVideoSw(Store st, String key) {
         if (!learningAllowed(st)) return;
@@ -938,13 +935,10 @@ final class Learn {
      *  full URL scans wait for this to clear. Catalogue stages
      *  keep the narrower fullscreen-only gate above, so lists
      *  still update while browsing with preview. */
-    static boolean streamActive() {
-        return playbackActive || previewActive;
-    }
 
     // Stream-start yield deadline (StartLogic): catalogue
     // reads pause until this time so a starting Built-in /
-    // Media3 stream (preview or fullscreen, every attempt)
+    // Exo stream (preview or fullscreen, every attempt)
     // does not compete with multi-server catalogue
     // downloads for bandwidth during prepare + first frame.
     private static volatile long streamStartYieldUntilMs;
@@ -999,7 +993,8 @@ final class Learn {
     // Main hands a running preview player over; PlayerActivity adopts it
     // when the intent's carryKey matches. Exactly one holder at a time;
     // handing over a new player releases any previous un-adopted one.
-    private static ExoPlayer carryPlayer;
+    private static AltPlayer carryPlayer;
+    private static String carryEngine = "";
     private static android.media.MediaPlayer carryMp;
     private static boolean carryMpPrepared; // onPrepared fired
     // Built-in carry is actually preparing/playing, not a
@@ -1015,7 +1010,6 @@ final class Learn {
     // never-ready/never-rendered and the start-timeout /
     // black-screen watchers fired their error messages.
     private static boolean carryRendered;
-    private static AdaptiveLoadControl carryLoad;
     private static String carryKey = "";
     private static String carryUrl = "";
     private static boolean carryVideoSw; // carried player decoder mode
@@ -1146,71 +1140,12 @@ final class Learn {
         clearCarryDropLocked();
     }
 
-    static synchronized void handOver(ExoPlayer player, String key, String url) {
-        handOver(player, null, key, url);
-    }
-
-    /** Carry the mutable load control too, so fullscreen can retune
-     *  the adopted preview player's cushion without rebuilding it. */
-    static synchronized void handOver(ExoPlayer player,
-            AdaptiveLoadControl load, String key, String url) {
-        handOver(player, load, key, url, false);
-    }
-
-    static synchronized void handOver(ExoPlayer player,
-            AdaptiveLoadControl load, String key, String url,
-            boolean videoSw) {
-        handOver(player, load, key, url, videoSw, true);
-    }
-
-    /** Carry BOTH decoder modes: a preview that fell back to
-     *  software video, or a fullscreen whose ladder flipped the
-     *  audio decoder, must not hand over a player the other side
-     *  thinks is hardware/setting-default (rebuild fingerprint
-     *  would lie and the flipped mode would silently persist
-     *  or be rebuilt away). */
-    static synchronized void handOver(ExoPlayer player,
-            AdaptiveLoadControl load, String key, String url,
-            boolean videoSw, boolean swAudio) {
-        handOver(player, load, key, url, videoSw, swAudio,
-                "", "", "", false, false);
-    }
-
-    static synchronized void handOver(ExoPlayer player,
-            AdaptiveLoadControl load, String key, String url,
-            boolean videoSw, boolean swAudio,
-            String videoDecoder, String audioDecoder,
-            String audioMime, boolean tunnelingOff,
-            boolean passthroughOff) {
-        handOver(player, load, key, url, videoSw, swAudio,
-                videoDecoder, audioDecoder, audioMime,
-                tunnelingOff, passthroughOff, false);
-    }
-
-    /** Carry forceStereo too: a channel that only played on
-     *  the stereo track in fullscreen reselected the rejected
-     *  surround track in preview on Back (preview track prefs
-     *  reset the cap to MAX) and burned its retries. */
-    static synchronized void handOver(ExoPlayer player,
-            AdaptiveLoadControl load, String key, String url,
-            boolean videoSw, boolean swAudio,
-            String videoDecoder, String audioDecoder,
-            String audioMime, boolean tunnelingOff,
-            boolean passthroughOff, boolean forceStereo) {
-        handOver(player, load, key, url, videoSw, swAudio,
-                videoDecoder, audioDecoder, audioMime,
-                tunnelingOff, passthroughOff, forceStereo, false);
-    }
-
-    static synchronized void handOver(ExoPlayer player,
-            AdaptiveLoadControl load, String key, String url,
-            boolean videoSw, boolean swAudio,
-            String videoDecoder, String audioDecoder,
-            String audioMime, boolean tunnelingOff,
-            boolean passthroughOff, boolean forceStereo,
-            boolean rendered) {
-        // Re-handing the SAME instance must not release it first
-        // and then store a dead player in the holder.
+    static synchronized void handOver(AltPlayer player,
+            String key, String url, boolean videoSw,
+            boolean swAudio, String videoDecoder,
+            String audioDecoder, String audioMime,
+            boolean tunnelingOff, boolean passthroughOff,
+            boolean forceStereo, boolean rendered) {
         if (carryPlayer != player) releaseCarryLocked();
         else if (carryMp != null) {
             Ui.parkBuiltIn(carryMp);
@@ -1220,7 +1155,8 @@ final class Learn {
             carryRendered = false;
         }
         carryPlayer = player;
-        carryLoad = load;
+        carryEngine = player == null ? ""
+                : player.engine();
         carryKey = key == null ? "" : key;
         carryUrl = url == null ? "" : url;
         carryVideoSw = videoSw;
@@ -1228,12 +1164,18 @@ final class Learn {
         carryTunnelingOff = tunnelingOff;
         carryPassthroughOff = passthroughOff;
         carryForceStereo = forceStereo;
-        carryVideoDecoder = videoDecoder == null ? "" : videoDecoder;
-        carryAudioDecoder = audioDecoder == null ? "" : audioDecoder;
+        carryVideoDecoder = videoDecoder == null
+                ? "" : videoDecoder;
+        carryAudioDecoder = audioDecoder == null
+                ? "" : audioDecoder;
         carryAudioMime = audioMime == null ? "" : audioMime;
         carryRendered = rendered;
         resetCarryMetaLocked();
         carryMpLive = false;
+    }
+
+    static synchronized String carryEngine() {
+        return carryEngine;
     }
 
     /** Decoder names of the carried player (call before adopt). */
@@ -1260,25 +1202,21 @@ final class Learn {
         return carryForceStereo;
     }
 
-    /** Load control of the carried player (call before adopt), or null. */
-    static synchronized AdaptiveLoadControl carryLoadControl() {
-        return carryLoad;
-    }
-
     static synchronized boolean hasCarry(String key) {
         return (carryPlayer != null || carryMp != null)
                 && key != null && key.equals(carryKey);
     }
 
     /** Built-in preview player hand-over: same one-player /
-     *  one-connection rule as the Media3 carry. */
+     *  one-connection rule as the Exo carry. */
     static synchronized void handOverMp(
             android.media.MediaPlayer player, String key, String url,
             boolean prepared, boolean live, boolean rendered) {
         if (carryMp != player) releaseCarryLocked();
         else if (carryPlayer != null) {
-            try { carryPlayer.release(); } catch (Exception ignored) { }
-            carryPlayer = null; carryLoad = null;
+            try { carryPlayer.release(); }
+            catch (Exception ignored) { }
+            carryPlayer = null; carryEngine = "";
         }
         carryMp = player;
         carryMpPrepared = prepared;
@@ -1545,16 +1483,16 @@ final class Learn {
     static synchronized String carryKey() { return carryKey; }
 
     /** Take the held player if the key matches (holder cleared), else null. */
-    static synchronized ExoPlayer adopt(String key) {
-        // Media3 only: hasCarry is true for a Built-in carry
+    static synchronized AltPlayer adopt(String key) {
+        // Exo only: hasCarry is true for a Built-in carry
         // too, and clearing the holder here destroyed it
         // before adoptMp could take it (every Built-in
         // preview -> fullscreen press reconnected, v0.9.117).
         if (carryPlayer == null || key == null
                 || !key.equals(carryKey)) return null;
-        ExoPlayer p = carryPlayer;
+        AltPlayer p = carryPlayer;
         carryPlayer = null;
-        carryLoad = null;
+        carryEngine = "";
         carryMpLive = false;
         carryRendered = false;
         carryKey = "";
@@ -1585,7 +1523,7 @@ final class Learn {
         carryMpPrepared = false;
         carryMpLive = false;
         carryRendered = false;
-        carryLoad = null;
+        carryEngine = "";
         carryKey = "";
         carryUrl = "";
         carryVideoSw = false;

@@ -2,11 +2,11 @@ package com.egymayor.muse;
 
 /**
  * Host tests for the audit-subset guards that LogicTest
- * cannot reach (AdaptiveLoadControl needs Media3,
+ * cannot reach (AdaptiveLoadControl needs ExoPlayer2,
  * Normalize/Receivers/InstallReceiver need android.jar
  * classes on the classpath -- loading only, no Android
  * runtime: every check below calls a pure decision helper
- * or the Media3 allocator, which runs on the host JVM).
+ * or the ExoPlayer2 allocator, which runs on the host JVM).
  *
  * Wired into build.sh (after javac, before R8) and gradle
  * `check` (auditTest task). Manual run after a build has
@@ -129,9 +129,12 @@ public final class AuditTest {
                 badVod.cushionMs() == 60000
                 && badVod.startupMs() == StartLogic.VOD_STARTUP_MS
                 && badVod.byteCap() > 0);
-        check("null Parameters guarded",
-                !live.shouldContinueLoading(null)
-                && !live.shouldStartPlayback(null));
+        check("load control thresholds guarded",
+                live.shouldContinueLoading(0, 1000_000, 1f)
+                && !live.shouldStartPlayback(null, null,
+                        0, 1f, false, 0)
+                && live.shouldStartPlayback(null, null,
+                        1000_000, 1f, false, 0));
     }
 
     private static void normalize() {

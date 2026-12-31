@@ -139,7 +139,7 @@ final class QuranLogic {
         }
         String b = base == null ? "" : base.trim();
         // Missing base (stale/partial cached catalogue) must not
-        // become a relative "001.mp3" link: Media3 fails that as
+        // become a relative "001.mp3" link: Exo fails that as
         // ERROR_CODE_FAILED_RUNTIME_CHECK and reconnect-loops.
         // Empty = caller refuses to launch and asks for a refresh.
         if (b.isEmpty()) return "";

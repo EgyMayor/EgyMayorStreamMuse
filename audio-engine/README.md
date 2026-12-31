@@ -1,5 +1,19 @@
 # FFmpeg audio engine for EgyMayorStreamMuse
 
+> v0.9.172 decision (2027-01-01): Media3 removed, ExoPlayer2 2.19.1
+> default. This FFmpeg audio extension is NOT in v0.9.172 (Exo silent
+> AC3/EAC3/DTS/TrueHD shows one-tap IJK; IJK has FFmpeg audio).
+> Sources kept here for the next build. Port plan: rename Java package
+> to com.google.android.exoplayer2.ext.ffmpeg (DefaultRenderersFactory
+> reflection then loads it), adapt Media3 1.4.1 APIs to Exo2 2.19.1
+> decoder APIs, rename the 4 JNI symbol macros in jni/ffmpeg_jni.cc
+> (Java_androidx_media3_decoder_ffmpeg_* ->
+> Java_com_google_android_exoplayer2_ext_ffmpeg_*), rebuild
+> libffmpegJNI.so with NDK + FFmpeg 6.0 (ANDROID_ABI=21, minSdk 21;
+> current .so was built ABI 24), add Exo FFmpeg audio column/Auto
+> option, proguard keep + native test flip. Exo stays 2.19.1 (newer
+> than Shamel 2.18.6; no evidence 2.18.6 is better).
+
 Fixes "no sound" on channels whose audio is AC3 / E-AC3 / DTS / TrueHD
 (and other formats cheap TV boxes have no hardware decoder for), by
 adding Media3's FFmpeg audio decoder extension, built from source.

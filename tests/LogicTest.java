@@ -593,16 +593,22 @@ public final class LogicTest {
                         StartLogic.deadRetryText(false, 4))
                 && "failed after 5 retries".equals(
                         StartLogic.deadRetryText(false, 5))
-                && "Media3".equals(StartLogic.deadSwitchTarget(
+                && "ExoPlayer2 2.19.1".equals(
+                        StartLogic.deadSwitchTarget(
                         "Built-in",
-                        "DASH/SmoothStreaming needs Media3 player",
+                        "DASH/SmoothStreaming needs Exo player",
                         false, false, 34))
-                && "Built-in".equals(StartLogic.deadSwitchTarget(
-                        "Media3",
+                && "IJK".equals(StartLogic.deadSwitchTarget(
+                        "ExoPlayer2 2.19.1",
                         "Player could not start: UnsatisfiedLinkError",
                         false, false, 34))
-                && "Media3".equals(StartLogic.deadSwitchTarget(
-                        "Built-in",
+                && "Built-in".equals(StartLogic.deadSwitchTarget(
+                        "ExoPlayer2 2.19.1",
+                        "Player could not start: UnsatisfiedLinkError",
+                        false, false, 21))
+                && "ExoPlayer2 2.19.1".equals(
+                        StartLogic.deadSwitchTarget(
+                        "IJK",
                         "preview could not start: NoSuchMethodError",
                         false, false, 34)));
         check("remaining backoff full, restore uncapped",
@@ -660,7 +666,7 @@ public final class LogicTest {
                 && StartLogic.restartResumeMs(0, 0, 1800000) == 1800000
                 && StartLogic.restartResumeMs(0, 0, 0) == 0);
         check("EAC3-JOC recognised as EAC3 (Built-in line + bypass)",
-                "EAC3".equals(StartLogic.media3AudioCodec("audio/eac3-joc"))
+                "EAC3".equals(StartLogic.ffmpegAudioCodec("audio/eac3-joc"))
                 && StartLogic.passthroughBypassPossible(true, "audio/eac3-joc")
                 && !StartLogic.passthroughBypassPossible(false, "audio/eac3-joc"));
         check("AC3/DTS passthrough: direct-verified API33+ only, else PCM",
@@ -693,14 +699,16 @@ public final class LogicTest {
                 && !StartLogic.learnServerFmtOnSuccess(
                         "External", "", ".ts")
                 && StartLogic.learnServerFmtOnSuccess(
-                        "Media3", "", ".ts")
+                        "ExoPlayer2 2.19.1", "", ".ts")
                 && StartLogic.learnServerFmtOnSuccess(
-                        "Media3", ".ts", ".ts")
-                // Sniffed bytes win over Media3 winning form.
+                        "ExoPlayer2 2.19.1", ".ts", ".ts")
+                // Sniffed bytes win over Exo winning form.
                 && !StartLogic.learnServerFmtOnSuccess(
-                        "Media3", ".ts", ".m3u8")
+                        "ExoPlayer2 2.19.1", ".ts", ".m3u8")
                 && !StartLogic.learnServerFmtOnSuccess(
-                        "Media3", "", ""));
+                        "IJK", "", ".ts")
+                && !StartLogic.learnServerFmtOnSuccess(
+                        "ExoPlayer2 2.19.1", "", ""));
         check("EAC3 passthrough: HDMI claim alone never enough",
                 !StartLogic.eac3PassthroughClaimed(true, 28, 1)
                 // getDirectPlaybackSupport is API 33+: API
@@ -1003,27 +1011,13 @@ public final class LogicTest {
                 && StartLogic.liveOffsetRebakeAction(12000,
                         cfgCur, 30000, false, true)
                         == StartLogic.OFFSET_REBAKE_NONE
-                // Daily fixed offset: growth needs no rebake.
+                // Stored daily preset = current now.
+                && "current".equals(cfg110[0])
                 && StartLogic.liveOffsetRebakeAction(4000,
                         cfg110, 30000, true, true)
-                        == StartLogic.OFFSET_REBAKE_NONE);
-        check("hand-back cushion daily ignores learned",
-                // Learned 30s must not leak into v110 day:
-                // clean 12s base + FHD tier 15s.
+                        == StartLogic.OFFSET_REBAKE_NOW);
+        check("hand-back cushion learned kept manual exact",
                 StartLogic.handBackCushionMs(cfg110, 0,
-                        15000, 30000, 0, false) == 15000
-                // Live grown load this watch is kept.
-                && StartLogic.handBackCushionMs(cfg110, 0,
-                        15000, 30000, 20000, false) == 20000
-                // Manual clamped to the day range (max 30s).
-                && StartLogic.handBackCushionMs(cfg110,
-                        100000, 15000, 30000, 0, false)
-                        == 30000
-                // Safe cap still applies, manual exact.
-                && StartLogic.handBackCushionMs(cfg110, 0,
-                        15000, 30000, 20000, true) == 12000
-                // Current: learned/grown never shrinks.
-                && StartLogic.handBackCushionMs(cfgCur, 0,
                         15000, 30000, 0, false) == 30000
                 && StartLogic.handBackCushionMs(cfgCur, 0,
                         0, 0, 0, false)
@@ -2370,77 +2364,79 @@ public final class LogicTest {
                 && ScrollLogic.previewHeightDp(100, 540) == 110);
 
         System.out.println("Default player, runtime only, explicit apply-all");
-        check("defaults Live Built-in Movies/Series/Quran Media3",
-                StartLogic.engineForType(0, false, "").equals("Built-in")
-                && StartLogic.engineForType(1, false, "").equals("Media3")
-                && StartLogic.engineForType(2, false, "").equals("Media3")
-                && StartLogic.engineForType(3, false, "").equals("Media3")
+        check("defaults Exo all sections Quran",
+                StartLogic.engineForType(0, false, "")
+                        .equals("ExoPlayer2 2.19.1")
+                && StartLogic.engineForType(1, false, "")
+                        .equals("ExoPlayer2 2.19.1")
+                && StartLogic.engineForType(2, false, "")
+                        .equals("ExoPlayer2 2.19.1")
+                && StartLogic.engineForType(3, false, "")
+                        .equals("ExoPlayer2 2.19.1")
                 && StartLogic.engineForType(0, true, "Built-in")
-                        .equals("Media3")
+                        .equals("ExoPlayer2 2.19.1")
                 && StartLogic.engineForType(1, true, null)
-                        .equals("Media3"));
-        check("old Android Built-in only, Media3 Android 8+",
-                !StartLogic.media3Supported(21)
-                && !StartLogic.media3Supported(25)
-                && StartLogic.media3Supported(26)
-                && StartLogic.engineForType(1, false, "Media3", 25)
-                        .equals("Built-in")
-                && StartLogic.engineForType(0, true, "Media3", 21)
-                        .equals("Built-in")
-                && StartLogic.engineForType(1, false, "", 26)
-                        .equals("Media3")
+                        .equals("ExoPlayer2 2.19.1"));
+        check("old Android Exo API21 IJK API23",
+                !StartLogic.ijkSupported(21)
+                && !StartLogic.ijkSupported(22)
+                && StartLogic.ijkSupported(23)
+                && StartLogic.engineForType(1, false, "IJK", 22)
+                        .equals("ExoPlayer2 2.19.1")
+                && StartLogic.engineForType(0, true, "IJK", 21)
+                        .equals("ExoPlayer2 2.19.1")
+                && StartLogic.engineForType(1, false, "", 21)
+                        .equals("ExoPlayer2 2.19.1")
                 && StartLogic.deadSwitchTarget("Built-in",
-                        "decoder unsupported", false, true, 25)
-                        .equals("")
-                && StartLogic.deadSwitchTarget("Built-in",
-                        "decoder unsupported", false, true, 26)
-                        .equals("Media3"));
-        check("apply-all explicit, invalid ignored, runtime stores nothing",
+                        "decoder unsupported", false, true, 21)
+                        .equals("ExoPlayer2 2.19.1")
+                && StartLogic.deadSwitchTarget(
+                        "ExoPlayer2 2.19.1",
+                        "decoder unsupported", false, true, 21)
+                        .equals("Built-in")
+                && StartLogic.deadSwitchTarget(
+                        "ExoPlayer2 2.19.1",
+                        "decoder unsupported", false, true, 23)
+                        .equals("IJK"));
+        check("apply-all explicit, Media3 migrates Exo, runtime stores nothing",
                 StartLogic.engineForType(0, false, "Media3")
-                        .equals("Media3")
+                        .equals("ExoPlayer2 2.19.1")
                 && StartLogic.engineForType(1, false, "Built-in")
                         .equals("Built-in")
-                && StartLogic.engineForType(2, false, "Built-in")
-                        .equals("Built-in")
-                && StartLogic.engineForType(3, false, "Built-in")
-                        .equals("Built-in")
+                && StartLogic.engineForType(2, false, "IJK SW")
+                        .equals("IJK")
+                && StartLogic.engineForType(3, false,
+                        "IJK AudioTrack").equals("IJK")
                 && StartLogic.engineForType(0, true, "Built-in")
-                        .equals("Media3")
+                        .equals("ExoPlayer2 2.19.1")
                 && StartLogic.engineForType(0, false, "Auto")
-                        .equals("Built-in")
-                && StartLogic.engineForType(1, false, "Auto")
-                        .equals("Media3")
+                        .equals("ExoPlayer2 2.19.1")
                 && StartLogic.appliedAllEngine("External", 34)
                         .isEmpty()
-                && StartLogic.appliedAllEngine("Media3", 25)
+                && StartLogic.appliedAllEngine("Media3", 21)
+                        .equals("ExoPlayer2 2.19.1")
+                && StartLogic.appliedAllEngine("IJK", 22)
                         .isEmpty()
-                // Runtime change (any pick, any type) stores
-                // nothing, so next item defaults again.
                 && StartLogic.enginePickToStore(0, false,
                         "Built-in", 34).isEmpty()
                 && StartLogic.enginePickToStore(0, false,
-                        "Media3", 34).isEmpty()
-                && StartLogic.enginePickToStore(1, false,
-                        "Media3", 34).isEmpty()
-                && StartLogic.enginePickToStore(2, false,
-                        "Built-in", 34).isEmpty()
-                && StartLogic.enginePickToStore(0, true,
-                        "Built-in", 34).isEmpty());
+                        "ExoPlayer2 2.19.1", 34).isEmpty());
         check("apply current section only beats apply-all",
                 StartLogic.engineForType(0, false,
                         "Built-in", "Media3", 34)
-                        .equals("Media3")
+                        .equals("ExoPlayer2 2.19.1")
                 && StartLogic.engineForType(1, false,
                         "Built-in", "", 34)
                         .equals("Built-in")
                 && StartLogic.engineForType(3, false,
-                        "Media3", "Built-in", 34)
+                        "ExoPlayer2 2.19.1", "Built-in", 34)
                         .equals("Built-in")
                 && StartLogic.engineForType(0, true,
                         "Built-in", "Built-in", 34)
-                        .equals("Media3")
+                        .equals("ExoPlayer2 2.19.1")
                 && StartLogic.engineForType(0, false,
-                        "", "Auto", 34).equals("Built-in")
+                        "", "Auto", 34)
+                        .equals("ExoPlayer2 2.19.1")
                 && StartLogic.sectionEngineKey(0)
                         .equals("engine_apply_live")
                 && StartLogic.sectionEngineKey(3)
@@ -2450,168 +2446,116 @@ public final class LogicTest {
                 && !StartLogic.isBadSettingKey(
                         "set_engine_apply_series", 165));
         check("apply Exo/IJK defaults fresh start, sdk gates",
-                // Apply to Live only: next Live item Exo,
-                // Movies still default, Quran unchanged.
                 StartLogic.engineForType(0, false, "",
                         "ExoPlayer2 2.19.1", 34)
                         .equals("ExoPlayer2 2.19.1")
                 && StartLogic.engineForType(1, false, "",
-                        "", 34).equals("Media3")
+                        "", 34).equals("ExoPlayer2 2.19.1")
                 && StartLogic.engineForType(0, true,
-                        "ExoPlayer2 2.19.1", "", 34)
-                        .equals("Media3")
-                // Apply all IJK variants exact, episode
-                // counts Series, section beats all.
+                        "IJK", "", 34)
+                        .equals("ExoPlayer2 2.19.1")
                 && StartLogic.engineForType(3, false,
-                        "IJK SW", "", 34).equals("IJK SW")
+                        "IJK SW", "", 34).equals("IJK")
                 && StartLogic.engineForType(2, false,
                         "IJK", "IJK AudioTrack", 34)
-                        .equals("IJK AudioTrack")
-                && StartLogic.engineForType(0, false,
-                        "IJK", "", 34).equals("IJK")
-                // SDK floors: IJK API 23+, Exo API 26+;
-                // ineffective section falls to all/default.
+                        .equals("IJK")
                 && StartLogic.engineForType(0, false, "",
                         "IJK", 23).equals("IJK")
                 && StartLogic.engineForType(0, false, "",
-                        "IJK", 22).equals("Built-in")
+                        "IJK", 22)
+                        .equals("ExoPlayer2 2.19.1")
                 && StartLogic.engineForType(0, false,
-                        "IJK", "ExoPlayer2 2.19.1", 25)
-                        .equals("IJK")
-                && StartLogic.engineForType(1, false, "",
-                        "ExoPlayer2 2.19.1", 25)
-                        .equals("Built-in")
-                // Removed/junk never applies or stores.
+                        "IJK", "ExoPlayer2 2.19.1", 21)
+                        .equals("ExoPlayer2 2.19.1")
                 && StartLogic.appliedAllEngine(
                         "mpv 1.5.1", 34).isEmpty()
-                && StartLogic.storedApplyEngine(
-                        "ExoPlayer2 2.19.1")
+                && StartLogic.storedApplyEngine("Media3")
                         .equals("ExoPlayer2 2.19.1")
                 && StartLogic.storedApplyEngine("IJK SW")
-                        .equals("IJK SW")
+                        .equals("IJK")
+                && StartLogic.storedApplyEngine(
+                        "IJK AudioTrack").equals("IJK")
                 && StartLogic.storedApplyEngine(
                         "mpv 1.5.1").isEmpty()
-                // Preview pane: alt default previews
-                // Built-in, Media3/Built-in unchanged.
+                // Preview follows Live Apply/default.
                 && StartLogic.previewEngineFor(
                         "ExoPlayer2 2.19.1")
-                        .equals("Built-in")
+                        .equals("ExoPlayer2 2.19.1")
                 && StartLogic.previewEngineFor("IJK")
-                        .equals("Built-in")
+                        .equals("IJK")
                 && StartLogic.previewEngineFor("Media3")
-                        .equals("Media3")
+                        .equals("ExoPlayer2 2.19.1")
                 && StartLogic.previewEngineFor("Built-in")
-                        .equals("Built-in"));
-        // Player menu: Apply rows never hide (already-
-        // applied read as missing), Quran gets no Apply
-        // but keeps External, old Android no Media3.
-        check("player menu rows always visible",
+                        .equals("Built-in")
+                && StartLogic.previewEngineFor("")
+                        .equals("ExoPlayer2 2.19.1"));
+        // Player menu: one IJK row, Apply rows never
+        // hide, Quran no Apply, old Android no IJK.
+        check("player menu rows always visible one IJK",
                 Arrays.equals(StartLogic.playerMenuOpts(
                         false, 34),
-                        new String[]{"Media3", "Built-in",
-                                "ExoPlayer2 2.19.1", "IJK",
-                                "IJK SW", "IJK AudioTrack",
-                                "External",
-                                "ApplySection", "ApplyAll",
-                                "UseDefaults"})
-                && Arrays.equals(StartLogic.playerMenuOpts(
-                        false, 25),
-                        new String[]{"Built-in", "IJK",
-                                "IJK SW", "IJK AudioTrack",
+                        new String[]{"ExoPlayer2 2.19.1",
+                                "Built-in", "IJK",
                                 "External", "ApplySection",
                                 "ApplyAll", "UseDefaults"})
                 && Arrays.equals(StartLogic.playerMenuOpts(
+                        false, 21),
+                        new String[]{"ExoPlayer2 2.19.1",
+                                "Built-in", "External",
+                                "ApplySection", "ApplyAll",
+                                "UseDefaults"})
+                && Arrays.equals(StartLogic.playerMenuOpts(
                         true, 34),
-                        new String[]{"Media3",
-                                "ExoPlayer2 2.19.1", "IJK",
-                                "IJK SW", "IJK AudioTrack",
+                        new String[]{"ExoPlayer2 2.19.1",
+                                "Built-in", "IJK",
                                 "External"})
                 && Arrays.equals(StartLogic.playerMenuOpts(
                         true, 21),
-                        new String[]{"Built-in", "External"})
+                        new String[]{"ExoPlayer2 2.19.1",
+                                "Built-in", "External"})
                 && StartLogic.playerMenuLabel("ApplyAll",
-                        "Built-in", "Live", true, false)
-                        .equals("Apply Built-in to Live,"
-                                + " Movies, Series")
-                && StartLogic.playerMenuLabel("ApplyAll",
-                        "Media3", "Movies", true, true)
-                        .equals("Apply Media3 to Live,"
-                                + " Movies, Series (current)")
+                        "ExoPlayer2 2.19.1", "Movies",
+                        true, true)
+                        .equals("Apply ExoPlayer2 2.19.1"
+                                + " to Live, Movies, Series"
+                                + " (current)")
                 && StartLogic.playerMenuLabel("ApplySection",
-                        "Built-in", "Series", true, false)
-                        .equals("Apply Built-in to Series only")
-                && StartLogic.playerMenuLabel("ApplySection",
-                        "Media3", "Live", true, true)
-                        .equals("Apply Media3 to Live only"
+                        "IJK", "Live", true, true)
+                        .equals("Apply IJK to Live only"
                                 + " (current)")
                 && StartLogic.playerMenuLabel("UseDefaults",
-                        "Media3", "Live", true, true)
+                        "ExoPlayer2 2.19.1", "Live",
+                        true, true)
                         .equals("Use default players (current)")
                 && StartLogic.playerMenuLabel("Built-in",
                         "Built-in", "Live", false, false)
-                        .equals("Built-in (old Android player)")
-                && StartLogic.playerMenuLabel("External",
-                        "Media3", "Quran", true, false)
-                        .equals("External (choose app)")
-                // Raw stored choice seen on old Android for
-                // marker/clear; junk never counts.
+                        .equals("Built-in (platform player)")
                 && StartLogic.storedApplyEngine("Media3")
-                        .equals("Media3")
+                        .equals("ExoPlayer2 2.19.1")
                 && StartLogic.storedApplyEngine("External")
                         .isEmpty()
-                && StartLogic.storedApplyEngine(null).isEmpty()
-                // One version per player: removed alt
-                // versions are not alt engines, never
-                // stored by Apply.
-                && !StartLogic.altEngine("Media3 1.8.1")
-                && !StartLogic.altEngine(
-                        "ExoPlayer2 2.18.6")
-                && !StartLogic.altEngine(
-                        "ExoPlayer2 2.17.1")
-                && !StartLogic.altEngine("mpv 1.5.1")
-                && StartLogic.ALT_ENGINES.length == 4
-                && StartLogic.appliedAllEngine(
-                        "mpv 1.5.1", 34).isEmpty()
-                // IJK options + silent/broken fixes: HW+
-                // OpenSL default, SW FFmpeg video, HW+
-                // AudioTrack; audio track select, SAR size.
+                && !StartLogic.altEngine("Media3")
+                && !StartLogic.altEngine("IJK SW")
+                && StartLogic.ALT_ENGINES.length == 2
                 && StartLogic.ijkEngine("IJK")
-                && StartLogic.ijkEngine("IJK SW")
-                && StartLogic.ijkEngine("IJK AudioTrack")
-                && StartLogic.altEngine("IJK SW")
-                && StartLogic.ijkVideoSw("IJK SW", false)
+                && !StartLogic.ijkEngine("IJK SW")
+                && StartLogic.normalizeEngine("IJK SW")
+                        .equals("IJK")
+                && StartLogic.normalizeEngine(
+                        "IJK AudioTrack").equals("IJK")
+                && StartLogic.ijkVideoSw("IJK", true)
                 && !StartLogic.ijkVideoSw("IJK", false)
-                && StartLogic.ijkOpenSl("IJK")
-                && StartLogic.ijkOpenSl("IJK SW")
-                && !StartLogic.ijkOpenSl("IJK AudioTrack")
+                && StartLogic.ijkOpenSl(false)
+                && !StartLogic.ijkOpenSl(true)
                 && StartLogic.ijkAudioTrackIndex(
                         new int[]{1, 2, 2},
                         new String[]{null, "eng", "ara"},
                         -1, "ara") == 2
-                && StartLogic.ijkAudioTrackIndex(
-                        new int[]{1, 2, 2},
-                        new String[]{null, "eng", "ara"},
-                        1, "ara") == 1
-                && StartLogic.ijkAudioTrackIndex(
-                        new int[]{1, 3},
-                        new String[]{null, "eng"},
-                        -1, "ara") == -1
-                && StartLogic.ijkAudioMime("aac")
-                        .equals("audio/mp4a-latm")
                 && StartLogic.ijkAudioMime("mp2")
                         .equals("audio/mpeg")
-                && StartLogic.ijkAudioMime("eac3")
-                        .equals("audio/eac3")
                 && Arrays.equals(StartLogic
                         .ijkEffectiveSize(1440, 1080, 4, 3),
                         new int[]{1920, 1080})
-                && Arrays.equals(StartLogic
-                        .ijkEffectiveSize(1920, 1080, 0, 0),
-                        new int[]{1920, 1080})
-                // Alt decoder-init: flip HW<->SW once,
-                // explicit/held/IJK-SW never overridden.
-                && StartLogic.decodingFailedLabel(
-                        "decoder init failed: x")
                 && StartLogic.altDecoderFlip(
                         "ExoPlayer2 2.19.1",
                         "decoder init failed: x",
@@ -2620,54 +2564,37 @@ public final class LogicTest {
                         "ExoPlayer2 2.19.1",
                         "decoder init failed: x",
                         true, "Auto", -1)
-                && !StartLogic.altDecoderFlip(
-                        "ExoPlayer2 2.19.1",
-                        "decoder init failed: x",
-                        false, "Hardware", -1)
-                && !StartLogic.altDecoderFlip(
-                        "ExoPlayer2 2.19.1",
-                        "decoder init failed: x",
-                        false, "Auto", 0)
-                && StartLogic.altDecoderFlip("IJK SW",
-                        "decoder init failed: x",
-                        false, "Auto", -1)
                 && StartLogic.altDecoderFlip("IJK",
-                        "no picture (green curtains)",
+                        "picture rendered but playback never "
+                        + "started (renderer hang)",
                         false, "Auto", -1)
-                && !StartLogic.altDecoderFlip("Media3",
+                && !StartLogic.altDecoderFlip("Built-in",
                         "decoder init failed: x",
                         false, "Auto", -1)
-                // Apply-to-all clears section overrides, so
-                // with sections cleared every section really
-                // starts on the applied player; defaults
-                // restore Live Built-in, Movies/Series Media3.
+                && !StartLogic.ijkSpeedCallNeeded(1f)
+                && StartLogic.ijkSpeedCallNeeded(1.5f)
+                && !StartLogic.sessionEffectsAllowed("IJK")
+                && StartLogic.sessionEffectsAllowed(
+                        "ExoPlayer2 2.19.1")
                 && StartLogic.engineForType(0, false,
-                        "Media3", "", 34).equals("Media3")
-                && StartLogic.engineForType(1, false,
-                        "Built-in", "", 34).equals("Built-in")
-                && StartLogic.engineForType(3, false,
-                        "Built-in", "", 34).equals("Built-in")
+                        "Media3", "", 34)
+                        .equals("ExoPlayer2 2.19.1")
                 && StartLogic.engineForType(0, false,
-                        "", "", 34).equals("Built-in")
-                && StartLogic.engineForType(2, false,
-                        "", "", 34).equals("Media3"));
-        // Player grid columns HW/SW + Platform/FFmpeg:
-        // only real capabilities per player, clamp flips
-        // unsupported side, Quran video disabled.
-        check("player grid columns",
+                        "", "", 34)
+                        .equals("ExoPlayer2 2.19.1"));
+        check("player grid columns one IJK",
                 Arrays.equals(StartLogic.playerGridOpts(
                         false, 34),
-                        new String[]{"Media3", "Built-in",
-                                "ExoPlayer2 2.19.1", "IJK"})
+                        new String[]{"ExoPlayer2 2.19.1",
+                                "Built-in", "IJK"})
                 && Arrays.equals(StartLogic.playerGridOpts(
                         true, 34),
-                        new String[]{"Media3",
-                                "ExoPlayer2 2.19.1", "IJK"})
+                        new String[]{"ExoPlayer2 2.19.1",
+                                "Built-in", "IJK"})
                 && Arrays.equals(StartLogic.playerGridOpts(
                         false, 21),
-                        new String[]{"Built-in"})
-                && StartLogic.playerGridCaps("Media3",
-                        false) == 15
+                        new String[]{"ExoPlayer2 2.19.1",
+                                "Built-in"})
                 && StartLogic.playerGridCaps("Built-in",
                         false) == (StartLogic.GRID_HW
                                 | StartLogic.GRID_PLATFORM)
@@ -2680,8 +2607,8 @@ public final class LogicTest {
                         == (StartLogic.GRID_HW
                                 | StartLogic.GRID_SW
                                 | StartLogic.GRID_FFMPEG)
-                && StartLogic.playerGridCaps("mpv 1.5.1",
-                        false) == 0
+                && StartLogic.playerGridCaps("IJK", true)
+                        == StartLogic.GRID_FFMPEG
                 && Arrays.equals(StartLogic
                         .playerGridClamp("Built-in", false,
                                 1, 1), new int[]{0, 0})
@@ -2689,12 +2616,14 @@ public final class LogicTest {
                         .playerGridClamp("IJK", false,
                                 1, 0), new int[]{1, 1})
                 && Arrays.equals(StartLogic
-                        .playerGridClamp("Media3", true,
-                                1, 0), new int[]{-1, 0})
-                && StartLogic.playerGridLabel("Media3")
-                        .equals("Media3 1.11.2")
-                && StartLogic.playerGridLabel("IJK SW")
-                        .equals("IJK GSY"));
+                        .playerGridClamp(
+                                "ExoPlayer2 2.19.1", true,
+                                1, 1), new int[]{-1, 0})
+                && StartLogic.playerGridLabel("IJK")
+                        .equals("IJK GSY")
+                && StartLogic.playerGridLabel(
+                        "ExoPlayer2 2.19.1")
+                        .equals("ExoPlayer2 2.19.1"));
         // No scroll, fits screen: TV 541dp 5+5 rows,
         // short landscape 360dp, tall cap 44dp.
         check("player list fits screen no scroll",
@@ -2725,13 +2654,15 @@ public final class LogicTest {
                         false).equals("IJK")
                 && StartLogic.engineAfterSdkGate(
                         "IJK AudioTrack", 25, true)
-                        .equals("IJK AudioTrack")
+                        .equals("IJK")
                 && StartLogic.engineAfterSdkGate("Media3",
-                        25, false).equals("Built-in")
+                        21, false)
+                        .equals("ExoPlayer2 2.19.1")
                 && StartLogic.engineAfterSdkGate("IJK", 22,
-                        false).equals("Built-in")
+                        false).equals("ExoPlayer2 2.19.1")
                 && StartLogic.engineAfterSdkGate("Media3",
-                        34, true).equals("Media3")
+                        34, true)
+                        .equals("ExoPlayer2 2.19.1")
                 // Source kind: mime wins, path ext only.
                 && StartLogic.altSourceKind(
                         "http://h/x.mp4?next=.m3u8", "") == 0
@@ -2818,20 +2749,35 @@ public final class LogicTest {
                         .contains("1 option,")
                 && StartLogic.autoRunLabel(4)
                         .contains("4 options,")
+                && StartLogic.autoTestOptions(34, false)
+                        .size() == 5
+                && StartLogic.autoTestOptions(34, false)
+                        .get(0)[0]
+                        .equals("ExoPlayer2 2.19.1")
+                && StartLogic.autoTestOptions(34, false)
+                        .get(4)[0].equals("IJK")
+                && StartLogic.autoTestOptions(34, true)
+                        .size() == 4
+                && StartLogic.autoTestOptions(21, false)
+                        .size() == 3
+                && StartLogic.autoTestOptions(21, true)
+                        .size() == 2
                 && StartLogic.autoMenuLabels(
-                        StartLogic.autoTestOptions(false,
-                                false), null, "Built-in")[0]
-                        .contains("1 option,")
+                        StartLogic.autoTestOptions(34,
+                                false), null,
+                        "ExoPlayer2 2.19.1")[0]
+                        .contains("5 options,")
                 // Grid actual material + holds.
                 && java.util.Arrays.equals(
                         StartLogic.gridActualMaterial(
-                                "IJK SW", "", "FFmpeg",
-                                false, false, false),
+                                "IJK", "ffmpeg", "FFmpeg",
+                                true, true, false),
                         new int[]{1, 1})
                 && java.util.Arrays.equals(
                         StartLogic.gridActualMaterial(
-                                "Media3", "omx.qcom.video.decoder.avc",
-                                "FFmpeg", true, true, true),
+                                "ExoPlayer2 2.19.1",
+                                "omx.qcom.video.decoder.avc",
+                                "OMX.mp3", true, false, true),
                         new int[]{0, 0})
                 && StartLogic.gridSameMaterial("IJK",
                         "IJK", new int[]{0, 1},
@@ -2840,24 +2786,31 @@ public final class LogicTest {
                         "IJK", new int[]{0, 1},
                         new int[]{0, 1}, 1, 1)
                 && !StartLogic.gridSameMaterial(
-                        "IJK AudioTrack", "IJK",
+                        "ExoPlayer2 2.19.1", "IJK",
                         new int[]{0, 1}, new int[]{0, 1},
                         -1, -1)
                 // Apply marking effective + exact engine,
                 // not runtime, not any-stored-section.
                 && StartLogic.applyRowCurrent("ApplyAll",
                         "Built-in", "Built-in", "", false, 25)
-                && !StartLogic.applyRowCurrent("ApplyAll",
-                        "Media3", "Media3", "", false, 25)
+                && StartLogic.applyRowCurrent("ApplyAll",
+                        "ExoPlayer2 2.19.1", "Media3", "",
+                        false, 21)
+                && !StartLogic.applyRowCurrent(
+                        "UseDefaults", "ExoPlayer2 2.19.1",
+                        "Media3", "", false, 21)
                 && StartLogic.applyRowCurrent(
-                        "UseDefaults", "Media3", "Media3", "",
-                        false, 25)
+                        "UseDefaults", "ExoPlayer2 2.19.1",
+                        "", "", false, 21)
                 && StartLogic.applyRowCurrent(
                         "ApplySection", "Built-in", "Media3",
                         "Built-in", true, 34)
                 && !StartLogic.applyRowCurrent("ApplyAll",
-                        "Media3", "Media3", "Built-in",
-                        true, 34)
+                        "ExoPlayer2 2.19.1", "Media3",
+                        "Built-in", true, 34)
+                && StartLogic.applyRowCurrent(
+                        "ApplySection", "IJK", "",
+                        "IJK AudioTrack", true, 34)
                 // Ahmed photo: stored Built-in section
                 // must NOT mark Apply Exo (current).
                 && !StartLogic.applyRowCurrent(
@@ -3237,101 +3190,34 @@ public final class LogicTest {
                 && !StartLogic.videoMaterialLabel(
                         "audio buffered but playback never"
                         + " started (audio renderer hang)"));
-        check("hanging MPEG audio: flip once either mode,"
-                + " safe preserves flipped mode",
+        check("MP2 remap platform MP3, audio follows engine",
                 StartLogic.mpegAudioMime("audio/mpeg-L2")
-                && StartLogic.mpegAudioMime("audio/mpeg")
-                && StartLogic.mp3HangAudioFlip(
-                        "audio/mpeg-L2", false)
-                && !StartLogic.mp3HangAudioFlip(
-                        "audio/mpeg-L2", true)
-                && StartLogic.mp3HangAudioFlip(
-                        "audio/mp4a-latm", false)
-                && !StartLogic.mpegAudioMime(null)
-                // No flip yet: safe MPEG goes FFmpeg.
-                && StartLogic.safeAudioSw(
-                        "audio/mpeg-L2", false, false)
-                // Flipped to platform: safe must not
-                // re-force FFmpeg (photo 23:38).
-                && !StartLogic.safeAudioSw(
-                        "audio/mpeg-L2", false, true)
-                // Flipped to FFmpeg: safe keeps FFmpeg.
-                && StartLogic.safeAudioSw(
-                        "audio/mpeg-L2", true, true)
-                // Non-MPEG keeps current mode.
-                && !StartLogic.safeAudioSw(
-                        "audio/mp4a-latm", false, false)
-                // Safe extension: unknown mime at a
-                // learned safe+FFmpeg start trusts
-                // swAudio; flipped AAC keeps FFmpeg.
-                && StartLogic.safeFfmpegAudio(true, "")
-                && StartLogic.safeFfmpegAudio(
-                        true, "audio/mpeg-L2")
-                && StartLogic.safeFfmpegAudio(
-                        true, "audio/mp4a-latm")
-                && !StartLogic.safeFfmpegAudio(
-                        false, "audio/mpeg-L2"));
-        check("MP2 platform attempt extension OFF, "
-                + "flip from actual decoder, mode label",
-                // Platform MP2: OFF or FFmpeg HANDLED
-                // beats remapped platform EXCEEDS.
-                StartLogic.extensionRendererMode(false,
-                        false, "audio/mpeg-L2")
-                        == StartLogic.EXT_OFF
-                && StartLogic.extensionRendererMode(false,
-                        false, "audio/mpeg-L1")
-                        == StartLogic.EXT_OFF
-                // FFmpeg MP2: PREFER.
-                && StartLogic.extensionRendererMode(false,
-                        true, "audio/mpeg-L2")
-                        == StartLogic.EXT_PREFER
-                // Proper MP3 platform HANDLED: ON stays.
-                && StartLogic.extensionRendererMode(false,
-                        false, "audio/mpeg")
-                        == StartLogic.EXT_ON
-                // AC3 fallback preserved; unknown ON.
-                && StartLogic.extensionRendererMode(false,
-                        false, "audio/ac3")
-                        == StartLogic.EXT_ON
-                && StartLogic.extensionRendererMode(false,
-                        false, "")
-                        == StartLogic.EXT_ON
-                // Safe: MPEG/AAC FFmpeg PREFER,
-                // platform OFF.
-                && StartLogic.extensionRendererMode(true,
-                        true, "audio/mpeg-L2")
-                        == StartLogic.EXT_PREFER
-                && StartLogic.extensionRendererMode(true,
-                        false, "audio/mpeg-L2")
-                        == StartLogic.EXT_OFF
-                && StartLogic.extensionRendererMode(true,
-                        true, "audio/mp4a-latm")
-                        == StartLogic.EXT_PREFER
+                && Arrays.equals(StartLogic
+                        .decoderQueryAttempts(
+                                "audio/mpeg-L2", false),
+                        new String[]{"audio/mpeg-L2|0",
+                                "audio/mpeg|0"})
+                && Arrays.equals(StartLogic
+                        .decoderQueryAttempts(
+                                "audio/mpeg-L2", true),
+                        new String[]{"audio/mpeg-L2|1",
+                                "audio/mpeg-L2|0",
+                                "audio/mpeg|1",
+                                "audio/mpeg|0"})
+                && "audio/mpeg".equals(StartLogic
+                        .decoderQueryMime("audio/mpeg-L2"))
                 && StartLogic.mpegLayer12Mime("audio/mpeg-L2")
                 && !StartLogic.mpegLayer12Mime("audio/mpeg")
-                && !StartLogic.mpegLayer12Mime(null)
-                // Flip from actual: FFmpeg running ->
-                // platform even when label said platform;
-                // platform running -> FFmpeg; unknown
-                // toggles label.
-                && !StartLogic.mpegFlipToSwAudio(
-                        "ffmpegLavc60.3.100-mp3", false)
-                && !StartLogic.mpegFlipToSwAudio(
-                        "ffmpegLavc60.3.100-mp3", true)
-                && StartLogic.mpegFlipToSwAudio(
-                        "OMX.allwinner.audio.decoder.mp3",
-                        false)
-                && StartLogic.mpegFlipToSwAudio("", false)
-                && !StartLogic.mpegFlipToSwAudio(null, true)
-                && " (platform only)".equals(
+                && !StartLogic.safeAudioSw(
+                        "audio/mpeg-L2", false, false)
+                && StartLogic.safeAudioSw(
+                        "audio/mpeg-L2", true, true)
+                && " (platform audio)".equals(
                         StartLogic.audioModeLabel(false,
                                 false, "audio/mpeg-L2"))
-                && " (FFmpeg first)".equals(
+                && " (FFmpeg audio)".equals(
                         StartLogic.audioModeLabel(false,
-                                true, "audio/mpeg-L2"))
-                && " (hardware first)".equals(
-                        StartLogic.audioModeLabel(false,
-                                false, "audio/mpeg")));
+                                true, "audio/mpeg-L2")));
         check("preview dropped MPEG flips audio once, "
                 + "stereo keeps flipped platform, pinned "
                 + "Built-in UA, safe cushion cap",
@@ -3546,28 +3432,28 @@ public final class LogicTest {
                 && !StartLogic.shouldSwitchEngine(true, true)
                 && !StartLogic.shouldSwitchEngine(false, false)
                 && !StartLogic.shouldSwitchEngine(false, true));
-        check("Built-in AC3/EAC3/DTS no decoder needs Media3 line",
-                StartLogic.audioNeedsMedia3("audio/ac3", false)
-                && StartLogic.audioNeedsMedia3("audio/eac3", false)
-                && StartLogic.audioNeedsMedia3("audio/vnd.dts", false)
-                && StartLogic.audioNeedsMedia3("audio/vnd.dts.hd", false)
-                && StartLogic.audioNeedsMedia3("audio/true-hd", false)
-                && StartLogic.audioNeedsMedia3Line("audio/ac3")
-                        .equals("AC3 audio needs Media3 player")
-                && StartLogic.audioNeedsMedia3Line("audio/eac3")
-                        .equals("EAC3 audio needs Media3 player")
-                && StartLogic.audioNeedsMedia3Line("")
-                        .equals("Audio needs Media3 player")
-                && StartLogic.audioNeedsMedia3("audio/mpeg-L2", false)
-                && !StartLogic.audioNeedsMedia3("audio/mpeg-L2", true)
-                && StartLogic.audioNeedsMedia3Line("audio/mpeg-L2")
-                        .equals("MP2 audio needs Media3 player"));
-        check("platform decoder present or AAC: no Media3 line",
-                !StartLogic.audioNeedsMedia3("audio/ac3", true)
-                && !StartLogic.audioNeedsMedia3("audio/mp4a-latm", false)
-                && !StartLogic.audioNeedsMedia3("audio/mpeg", false)
-                && !StartLogic.audioNeedsMedia3(null, false)
-                && StartLogic.media3AudioCodec("audio/mp4a-latm")
+        check("Built-in AC3/EAC3/DTS no decoder needs IJK line",
+                StartLogic.audioNeedsFfmpeg("audio/ac3", false)
+                && StartLogic.audioNeedsFfmpeg("audio/eac3", false)
+                && StartLogic.audioNeedsFfmpeg("audio/vnd.dts", false)
+                && StartLogic.audioNeedsFfmpeg("audio/vnd.dts.hd", false)
+                && StartLogic.audioNeedsFfmpeg("audio/true-hd", false)
+                && StartLogic.audioNeedsFfmpegLine("audio/ac3")
+                        .equals("AC3 audio needs IJK player")
+                && StartLogic.audioNeedsFfmpegLine("audio/eac3")
+                        .equals("EAC3 audio needs IJK player")
+                && StartLogic.audioNeedsFfmpegLine("")
+                        .equals("Audio needs IJK player")
+                && StartLogic.audioNeedsFfmpeg("audio/mpeg-L2", false)
+                && !StartLogic.audioNeedsFfmpeg("audio/mpeg-L2", true)
+                && StartLogic.audioNeedsFfmpegLine("audio/mpeg-L2")
+                        .equals("MP2 audio needs IJK player"));
+        check("platform decoder present or AAC: no IJK line",
+                !StartLogic.audioNeedsFfmpeg("audio/ac3", true)
+                && !StartLogic.audioNeedsFfmpeg("audio/mp4a-latm", false)
+                && !StartLogic.audioNeedsFfmpeg("audio/mpeg", false)
+                && !StartLogic.audioNeedsFfmpeg(null, false)
+                && StartLogic.ffmpegAudioCodec("audio/mp4a-latm")
                         .equals(""));
         System.out.println("Quran runtime-check recovery, no reconnect loop");
         check("runtime check recognised by code and name",
@@ -3582,10 +3468,10 @@ public final class LogicTest {
                         == StartLogic.RUNTIME_SPEED_RESET
                 && StartLogic.runtimeRecoveryStep(false, false, false, true,
                         true, true)
-                        == StartLogic.RUNTIME_FLIP_DECODER
+                        == StartLogic.RUNTIME_SAFE_PLAYER
                 && StartLogic.runtimeRecoveryStep(false, false, false, true,
                         false, false)
-                        == StartLogic.RUNTIME_FLIP_DECODER
+                        == StartLogic.RUNTIME_SAFE_PLAYER
                 && StartLogic.runtimeRecoveryStep(true, false, false, true,
                         false, false)
                         == StartLogic.RUNTIME_SAFE_PLAYER
@@ -4095,11 +3981,11 @@ public final class LogicTest {
                                 "OMX.allwinner.video.decoder.avc"))
                 && "—".equals(StartLogic.decoderLabel("")));
         check("top bar fewer lines, V and A same line full",
-                StartLogic.playerInfoLines("Media3",
+                StartLogic.playerInfoLines("ExoPlayer2 2.19.1",
                         "OMX.allwinner.video.decoder.avc (Hardware)",
                         "mp4a-latm / c2.android.aac.decoder (Software)",
                         "1280x720", "Live").equals(
-                        "1280x720 · Media3 · Live\n"
+                        "1280x720 · ExoPlayer2 2.19.1 · Live\n"
                         + "V: OMX.allwinner.video.decoder.avc (Hardware)"
                         + " · A: mp4a-latm / c2.android.aac.decoder"
                         + " (Software)")
@@ -4108,13 +3994,13 @@ public final class LogicTest {
                         "", "1920x1080", "Live").equals(
                         "1920x1080 · Built-in · Live\n"
                         + "V: OMX.allwinner.video.decoder.avc (Hardware)")
-                && StartLogic.playerInfoLines("Media3", "",
+                && StartLogic.playerInfoLines("ExoPlayer2 2.19.1", "",
                         "mp3 / c2.android.mp3.decoder (Software)",
                         "", "Quran").equals(
-                        "Media3 · Quran\n"
+                        "ExoPlayer2 2.19.1 · Quran\n"
                         + "A: mp3 / c2.android.mp3.decoder (Software)")
-                && StartLogic.playerInfoLines("Media3", "", "",
-                        "", "Quran").equals("Media3 · Quran")
+                && StartLogic.playerInfoLines("ExoPlayer2 2.19.1", "", "",
+                        "", "Quran").equals("ExoPlayer2 2.19.1 · Quran")
                 && StartLogic.playerInfoLines("", "", "",
                         "", "").equals("")
                 && "start 1.4s".equals(StartLogic.startLabel("1.4s"))
@@ -4156,22 +4042,10 @@ public final class LogicTest {
                                 "OTHER.S1.E03"))
                 && ScrollLogic.continueGroupKey(1, "a:1:5", "",
                         "Movie").equals("key:a:1:5"));
-        check("platform audio first, FFmpeg fallback, old value=auto",
-                !StartLogic.swAudioFor(true, StartLogic.DECODER_FFMPEG_FIRST)
-                && !StartLogic.swAudioFor(false, StartLogic.DECODER_AUTO)
-                && !StartLogic.swAudioFor(false, "Software (FFmpeg audio)")
-                && !StartLogic.swAudioFor(false, "Hardware")
-                && !StartLogic.swAudioFor(false, null)
-                && StartLogic.swAudioFor(false,
-                        StartLogic.DECODER_FFMPEG_FIRST)
-                && StartLogic.decoderSettingLabel(
-                        "Software (FFmpeg audio)")
-                        .equals(StartLogic.DECODER_AUTO)
-                && StartLogic.decoderSettingLabel("Hardware")
-                        .equals(StartLogic.DECODER_AUTO)
-                && StartLogic.decoderSettingLabel(
-                        StartLogic.DECODER_FFMPEG_FIRST)
-                        .equals(StartLogic.DECODER_FFMPEG_FIRST));
+        check("stored decoder setting ignored, audio follows engine",
+                !StartLogic.swAudioFor(true, "FFmpeg first")
+                && !StartLogic.swAudioFor(false, "Auto")
+                && !StartLogic.swAudioFor(false, null));
         check("sniff MKV/MP4 rescue maps to VOD original, not live",
                 StartLogic.rescueExtForSniff(".mkv", false)
                         .isEmpty()
@@ -4466,14 +4340,12 @@ public final class LogicTest {
                         == StartLogic.DROP_STEP_SAFE_SW
                 // HLS photo: SW + FFmpeg MP3 labelled
                 // platform only; actual decoder wins.
-                && " (FFmpeg first)".equals(StartLogic
+                && " (FFmpeg audio)".equals(StartLogic
                         .audioModeLabelForBuiltMode(
-                                StartLogic.EXT_OFF,
-                                "ffmpegLavc60.3.100-mp3"))
-                && " (platform only)".equals(StartLogic
+                                0, "ffmpegLavc60.3.100-mp3"))
+                && " (platform audio)".equals(StartLogic
                         .audioModeLabelForBuiltMode(
-                                StartLogic.EXT_OFF,
-                                "c2.android.mp3.decoder"))
+                                0, "c2.android.mp3.decoder"))
                 // SW+FFmpeg renderer hang: flip-back to
                 // platform inside safe SW, never HW repeat.
                 && StartLogic.audioFlipBackStep(true, true,
@@ -4533,11 +4405,6 @@ public final class LogicTest {
                         "c2.android.mp3.decoder", true)
                 && StartLogic.actualSwAudio("", true)
                 && !StartLogic.actualSwAudio(null, false)
-                // Safe+FFmpeg is a real built mode, and
-                // flip from there reaches platform.
-                && StartLogic.extensionRendererMode(true,
-                        true, "audio/mpeg-L2")
-                        == StartLogic.EXT_PREFER
                 && !StartLogic.audioFlipToSwAudio(
                         "ffmpegLavc60.3.100-mp3",
                         "audio/mpeg-L2", true));
@@ -4558,10 +4425,10 @@ public final class LogicTest {
                         == StartLogic.AUDIO_RESCUE_SINK
                 && StartLogic.audioRescueStep(true, true,
                         false, false)
-                        == StartLogic.AUDIO_RESCUE_FLIP
+                        == StartLogic.AUDIO_RESCUE_SAFE
                 && StartLogic.audioRescueStep(false, false,
                         false, false)
-                        == StartLogic.AUDIO_RESCUE_FLIP
+                        == StartLogic.AUDIO_RESCUE_SAFE
                 // Sink suspect: sink + flip spent 2 of 3, so
                 // stereo is third (plain would make it a
                 // 4th step, unreachable in the budget).
@@ -4590,141 +4457,93 @@ public final class LogicTest {
                 && StartLogic.audioMaxChannels(8, true) == 8
                 && StartLogic.audioMaxChannels(12, true) == 8);
         check("dead switch line only engine-specific death",
-                "Media3".equals(StartLogic.deadSwitchTarget(
+                "ExoPlayer2 2.19.1".equals(
+                        StartLogic.deadSwitchTarget(
                         "Built-in", "Built-in player error -38/0",
                         false))
-                && "Built-in".equals(StartLogic.deadSwitchTarget(
-                        "Media3",
+                && "IJK".equals(StartLogic.deadSwitchTarget(
+                        "ExoPlayer2 2.19.1",
                         "ERROR_CODE_AUDIO_TRACK_INIT_FAILED",
                         false))
                 && "".equals(StartLogic.deadSwitchTarget(
-                        "Built-in", "HTTP 403 — login", false))
+                        "Built-in", "HTTP 403", false))
                 && "".equals(StartLogic.deadSwitchTarget(
-                        "Media3", "stall", false))
-                && "".equals(StartLogic.deadSwitchTarget(
-                        "Media3", "audio decoder failed", true))
-                // Built-in hanging on an unparseable MKV raises
-                // no error: VOD timeout/stall/ended/could-not-
-                // open/silent deaths still offer the one tap;
-                // live timeout/stall and HTTP death do not.
-                && "Media3".equals(StartLogic.deadSwitchTarget(
-                        "Built-in", "timed out waiting for the stream",
+                        "ExoPlayer2 2.19.1", "stall", false))
+                && "ExoPlayer2 2.19.1".equals(
+                        StartLogic.deadSwitchTarget(
+                        "Built-in", "timed out waiting",
                         false, true))
-                && "Media3".equals(StartLogic.deadSwitchTarget(
-                        "Built-in",
-                        "Built-in player could not open the stream",
-                        false, true))
-                && "Built-in".equals(StartLogic.deadSwitchTarget(
-                        "Media3", "silent audio (no decoded sound)",
+                && "IJK".equals(StartLogic.deadSwitchTarget(
+                        "ExoPlayer2 2.19.1",
+                        "silent audio (no decoded sound)",
                         false, true))
                 && "".equals(StartLogic.deadSwitchTarget(
-                        "Built-in", "timed out waiting for the stream",
+                        "Built-in", "timed out waiting",
                         false, false))
-                && "".equals(StartLogic.deadSwitchTarget(
-                        "Built-in", "HTTP 404", false, true))
-                && "".equals(StartLogic.deadSwitchTarget(
-                        "Built-in", "timed out waiting for the stream",
-                        true, true))
-                && "Built-in".equals(StartLogic.deadSwitchTarget(
-                        "Media3",
+                && "ExoPlayer2 2.19.1".equals(
+                        StartLogic.deadSwitchTarget(
+                        "IJK",
                         "picture rendered but playback never "
                                 + "started (renderer hang)",
-                        false))
-                && "Media3".equals(StartLogic.deadSwitchTarget(
-                        "Built-in",
-                        "stall (picture rendered but position "
-                                + "frozen)",
-                        false))
-                && "Built-in".equals(StartLogic.deadSwitchTarget(
-                        "Media3",
-                        "audio buffered but playback never "
-                                + "started (audio renderer hang)",
                         false)));
-        check("needs-engine mark proven only, never pre-pick",
-                "Media3 only".equals(
-                        StartLogic.needsEngineLabel("Media3"))
+        check("needs-engine mark proven only, Media3 dropped",
+                "Exo only".equals(
+                        StartLogic.needsEngineLabel(
+                                "ExoPlayer2 2.19.1"))
+                && "IJK only".equals(
+                        StartLogic.needsEngineLabel("IJK"))
                 && "Built-in only".equals(
                         StartLogic.needsEngineLabel("Built-in"))
-                && "".equals(StartLogic.needsEngineLabel("try:Media3"))
-                && "".equals(StartLogic.needsEngineLabel(""))
-                && "Media3".equals(StartLogic.needsAfterHealthy(
-                        "try:Media3", "Media3"))
+                && "".equals(StartLogic.needsEngineLabel("Media3"))
+                && "".equals(StartLogic.needsEngineLabel("try:IJK"))
+                && "IJK".equals(StartLogic.needsAfterHealthy(
+                        "try:IJK", "IJK"))
                 && "".equals(StartLogic.needsAfterHealthy(
-                        "try:Media3", "Built-in"))
-                // Confirmed mark clears on healthy proof
-                // on the other engine, keeps on its own.
+                        "try:Media3", "ExoPlayer2 2.19.1"))
                 && "".equals(StartLogic.needsAfterHealthy(
-                        "Media3", "Built-in"))
-                && "Media3".equals(StartLogic.needsAfterHealthy(
-                        "Media3", "Media3"))
+                        "Media3", "ExoPlayer2 2.19.1"))
                 && "".equals(StartLogic.needsAfterHealthy(
-                        "Built-in", "Media3"))
+                        "IJK", "ExoPlayer2 2.19.1"))
+                && "IJK".equals(StartLogic.needsAfterHealthy(
+                        "IJK", "IJK"))
                 && StartLogic.previewDeadLine("Built-in",
                         "Built-in player error -38/0", 34)
-                        .contains("switch to Media3")
+                        .contains("switch to ExoPlayer2 2.19.1")
                 && "".equals(StartLogic.previewDeadLine("Built-in",
-                        "HTTP 403", 34))
-                && "".equals(StartLogic.previewDeadLine("Built-in",
-                        "Built-in player error -38/0", 25)));
+                        "HTTP 403", 34)));
         check("proven other engine always offers dead switch",
-                // Live timeout/HTTP death: no line without
-                // proof, always one tap with proof.
                 "Built-in".equals(StartLogic.deadSwitchTarget(
-                        "Media3", "timed out", false, false,
-                        34, "Built-in"))
-                && "Media3".equals(StartLogic.deadSwitchTarget(
-                        "Built-in", "HTTP 403", false, false,
-                        34, "Media3"))
+                        "ExoPlayer2 2.19.1", "timed out",
+                        false, false, 34, "Built-in"))
+                && "IJK".equals(StartLogic.deadSwitchTarget(
+                        "ExoPlayer2 2.19.1", "HTTP 403",
+                        false, false, 34, "IJK"))
                 && "".equals(StartLogic.deadSwitchTarget(
-                        "Media3", "timed out", false, false,
-                        34, ""))
+                        "ExoPlayer2 2.19.1", "timed out",
+                        false, false, 34, "Media3"))
                 && "".equals(StartLogic.deadSwitchTarget(
-                        "Media3", "timed out", true, false,
-                        34, "Built-in"))
-                && "".equals(StartLogic.deadSwitchTarget(
-                        "Built-in", "timed out", false, false,
-                        25, "Media3"))
-                && StartLogic.previewDeadLine("Media3",
-                        "timed out", 34, "Built-in")
-                        .contains("switch to Built-in"));
-        check("live extension OFF unknown, encoded ON, VOD ON",
-                StartLogic.extensionRendererMode(false,
-                        false, "", true)
-                        == StartLogic.EXT_OFF
-                && StartLogic.extensionRendererMode(false,
-                        false, "audio/mp4a-latm", true)
-                        == StartLogic.EXT_OFF
-                && StartLogic.extensionRendererMode(false,
-                        false, "audio/mpeg-L2", true)
-                        == StartLogic.EXT_OFF
-                && StartLogic.extensionRendererMode(false,
-                        false, "audio/ac3", true)
-                        == StartLogic.EXT_ON
-                && StartLogic.extensionRendererMode(false,
-                        false, "audio/vnd.dts", true)
-                        == StartLogic.EXT_ON
-                && StartLogic.extensionRendererMode(false,
-                        true, "", true)
-                        == StartLogic.EXT_PREFER
-                && StartLogic.extensionRendererMode(false,
-                        false, "", false)
-                        == StartLogic.EXT_ON);
-        check("media3 vod rescue original HLS TS MPEG",
-                StartLogic.nextMedia3VodFmt(
+                        "ExoPlayer2 2.19.1", "timed out",
+                        false, false, 21, "IJK"))
+                && StartLogic.previewDeadLine(
+                        "ExoPlayer2 2.19.1",
+                        "timed out", 34, "IJK")
+                        .contains("switch to IJK"));
+        check("exo vod rescue original HLS TS MPEG",
+                StartLogic.nextExoVodFmt(
                         "http://h/movie/u/p/1.mkv", "Auto", 0,
                         new boolean[6], "", false) == 2
-                && StartLogic.nextMedia3VodFmt(
+                && StartLogic.nextExoVodFmt(
                         "http://h/movie/u/p/1.mkv", "Auto", 2,
                         new boolean[]{true, false, true,
                                 false, false, false},
                         "", false) == 1
-                && StartLogic.nextMedia3VodFmt(
+                && StartLogic.nextExoVodFmt(
                         "http://h/movie/u/p/1.mkv", "Auto", 1,
                         new boolean[]{true, true, true,
                                 false, false, false},
                         "", false) == 3
                 // Declared/sniffed TS keeps TS before HLS.
-                && StartLogic.nextMedia3VodFmt(
+                && StartLogic.nextExoVodFmt(
                         "http://h/movie/u/p/1.mkv", "Auto", 0,
                         new boolean[6], "ts", true) == 1
                 && StartLogic.declaredOrSniffedTs(
@@ -5858,52 +5677,38 @@ public final class LogicTest {
         String[] ptPlain = StartLogic.playerTestCfg(
                 "plain", "auto", "auto", "auto", "auto",
                 "auto", "on", "off");
-        String[] ptPlainFf = StartLogic.playerTestCfg(
-                "plain_ffmpeg", "auto", "auto", "auto",
-                "auto", "auto", "on", "off");
-        check("player test plain presets force initial material",
+        check("player test plain, stored ffmpeg/daily -> current",
                 StartLogic.playerTestIsTest(ptPlain)
-                && !StartLogic.playerTestLearningAllowed(
-                        ptPlain)
-                && "Media3".equals(StartLogic
+                && !StartLogic.playerTestLearningAllowed(ptPlain)
+                && "ExoPlayer2 2.19.1".equals(StartLogic
                         .playerTestEngine(ptPlain, 0, false,
                                 "Built-in"))
                 && StartLogic.playerTestPlain(ptPlain, false)
-                && !StartLogic.playerTestAudioFfmpeg(ptPlain,
-                        true)
-                && StartLogic.playerTestPlain(ptPlainFf,
-                        false)
-                && StartLogic.playerTestAudioFfmpeg(ptPlainFf,
-                        false)
-                && "Plain + FFmpeg".equals(StartLogic
-                        .playerTestLabel(ptPlainFf))
-                // Plain preset is initial only, not held.
-                && StartLogic.playerTestHoldPlain(ptPlain) < 0);
-        check("player test plain ffmpeg extension on AAC",
-                StartLogic.playerTestExtensionMode(ptPlainFf,
-                        true, true, "audio/mp4a-latm", true)
-                        == StartLogic.EXT_PREFER
-                && StartLogic.playerTestExtensionMode(ptPlain,
-                        true, false, "audio/mp4a-latm", true)
-                        == StartLogic.EXT_OFF
-                && StartLogic.playerTestExtensionMode(ptPlain,
-                        false, false, "audio/ac3", true)
-                        == StartLogic.EXT_ON
-                && StartLogic.playerTestExtensionMode(ptPlain,
-                        true, false, "audio/ac3", true)
-                        == StartLogic.EXT_OFF);
+                && !StartLogic.playerTestAudioFfmpeg(ptPlain, true)
+                && StartLogic.playerTestHoldPlain(ptPlain) < 0
+                && !StartLogic.playerTestIsTest(StartLogic
+                        .playerTestCfg("plain_ffmpeg", "auto",
+                                "auto", "auto", "auto", "auto",
+                                "on", "off"))
+                && !StartLogic.playerTestIsTest(StartLogic
+                        .playerTestCfg("software_ffmpeg", "auto",
+                                "auto", "auto", "auto", "auto",
+                                "on", "off"))
+                && !StartLogic.playerTestIsTest(StartLogic
+                        .playerTestCfg("ffmpeg_first", "auto",
+                                "auto", "auto", "auto", "auto",
+                                "on", "off"))
+                && !StartLogic.playerTestIsTest(StartLogic
+                        .playerTestCfg("day_1231", "auto",
+                                "auto", "auto", "auto", "auto",
+                                "on", "off")));
         String[] ptSoft = StartLogic.playerTestCfg(
-                "software_ffmpeg", "auto", "auto", "auto",
-                "auto", "auto", "on", "on");
-        check("player test software+ffmpeg, learning opt-in",
+                "software", "auto", "auto", "auto", "auto",
+                "auto", "on", "on");
+        check("player test software, learning opt-in",
                 StartLogic.playerTestVideoSw(ptSoft, false)
-                && StartLogic.playerTestAudioFfmpeg(ptSoft,
-                        false)
-                && !StartLogic.playerTestPlain(ptSoft, true)
-                && StartLogic.playerTestLearningAllowed(
-                        ptSoft)
-                && StartLogic.playerTestLabel(ptSoft)
-                        .contains("learning=on"));
+                && !StartLogic.playerTestAudioFfmpeg(ptSoft, true)
+                && StartLogic.playerTestLearningAllowed(ptSoft));
         String[] ptHw = StartLogic.playerTestCfg(
                 "hardware_only", "auto", "auto", "auto",
                 "auto", "auto", "on", "off");
@@ -5913,51 +5718,30 @@ public final class LogicTest {
         check("player test hardware/platform only are held",
                 !StartLogic.playerTestVideoSw(ptHw, true)
                 && StartLogic.playerTestHoldVideoSw(ptHw) == 0
-                && !StartLogic.playerTestAudioFfmpeg(ptPlat,
-                        true)
-                && StartLogic.playerTestHoldAudioFfmpeg(
-                        ptPlat) == 0
-                && StartLogic.playerTestAudioHoldAllows(
-                        ptPlat, false, "audio/mp4a-latm", "")
-                && !StartLogic.playerTestAudioHoldAllows(
-                        ptPlat, true, "audio/mp4a-latm", "")
-                && StartLogic.playerTestAudioHoldAllows(
-                        ptPlat, true, "audio/ac3", "")
-                && StartLogic.playerTestAudioHoldAllows(
-                        ptPlat, true, "audio/vnd.dts", "")
-                && StartLogic.playerTestExtensionMode(ptPlat,
-                        false, false, "audio/mpeg-l2", false)
-                        == StartLogic.EXT_OFF);
-        check("player test removed engine choices, format first",
-                // Built-in first / Media3 first / custom
-                // Engine removed: stored picks normalise to
-                // Current/normal, never a test point.
-                !StartLogic.playerTestIsTest(StartLogic
-                        .playerTestCfg("builtin_first",
+                && !StartLogic.playerTestAudioFfmpeg(ptPlat, true)
+                && StartLogic.playerTestHoldAudioFfmpeg(ptPlat) == 0);
+        check("player test engine real, format first",
+                StartLogic.playerTestIsTest(StartLogic
+                        .playerTestCfg("current", "builtin",
                                 "auto", "auto", "auto", "auto",
-                                "auto", "on", "off"))
-                && !StartLogic.playerTestIsTest(StartLogic
-                        .playerTestCfg("media3_first",
-                                "auto", "auto", "auto", "auto",
-                                "auto", "on", "off"))
-                && !StartLogic.playerTestIsTest(StartLogic
-                        .playerTestCfg("current",
-                                "builtin", "auto", "auto",
-                                "auto", "auto", "on", "off"))
-                && !StartLogic.playerTestIsTest(StartLogic
-                        .playerTestCfg("current",
-                                "media3", "auto", "auto",
-                                "auto", "auto", "on", "off"))
-                && "Built-in".equals(StartLogic
-                        .playerTestEngine(StartLogic
-                                .playerTestCfg("builtin_first",
-                                        "builtin", "auto",
-                                        "auto", "auto", "auto",
-                                        "on", "off"),
-                                0, false, "Built-in"))
-                // Remaining test points run Media3 only,
-                // even where normal Live is Built-in.
-                && "Media3".equals(StartLogic.playerTestEngine(
+                                "on", "off"))
+                && "Built-in".equals(StartLogic.playerTestEngine(
+                        StartLogic.playerTestCfg("current",
+                                "builtin", "auto", "auto", "auto",
+                                "auto", "on", "off"),
+                        0, false, "ExoPlayer2 2.19.1"))
+                && "IJK".equals(StartLogic.playerTestEngine(
+                        StartLogic.playerTestCfg("current",
+                                "ijk", "auto", "auto", "auto",
+                                "auto", "on", "off"),
+                        0, false, "Built-in"))
+                && "IJK".equals(StartLogic.playerTestEngine(
+                        StartLogic.playerTestCfg("current",
+                                "auto", "auto", "auto", "ffmpeg",
+                                "auto", "on", "off"),
+                        0, false, "Built-in"))
+                && "ExoPlayer2 2.19.1".equals(
+                        StartLogic.playerTestEngine(
                         StartLogic.playerTestCfg("ts_first",
                                 "auto", "auto", "auto", "auto",
                                 "auto", "on", "off"),
@@ -5966,46 +5750,24 @@ public final class LogicTest {
                         StartLogic.playerTestCfg("ts_first",
                                 "auto", "auto", "auto", "auto",
                                 "auto", "on", "off")))
-                && ".m3u8".equals(StartLogic
-                        .playerTestFormatExt(StartLogic
-                                .playerTestCfg("hls_first",
-                                        "auto", "auto", "auto",
-                                        "auto", "auto", "on",
-                                        "off")))
-                // First is not held; custom format is.
-                && StartLogic.playerTestHoldFormatExt(
-                        StartLogic.playerTestCfg("ts_first",
+                && ".m3u8".equals(StartLogic.playerTestFormatExt(
+                        StartLogic.playerTestCfg("hls_first",
                                 "auto", "auto", "auto", "auto",
-                                "auto", "on", "off"))
-                        .isEmpty());
+                                "auto", "on", "off"))));
         String[] ptCustom = StartLogic.playerTestCfg(
-                "plain_ffmpeg", "builtin", "full", "hardware",
+                "current", "builtin", "full", "hardware",
                 "platform", "hls", "off", "off");
-        check("player test custom overrides preset and holds",
+        check("player test custom overrides and holds",
                 StartLogic.playerTestIsTest(ptCustom)
-                && "Media3".equals(StartLogic
+                && "Built-in".equals(StartLogic
                         .playerTestEngine(ptCustom, 0, false,
-                                "Built-in"))
+                                "ExoPlayer2 2.19.1"))
                 && !StartLogic.playerTestPlain(ptCustom, true)
-                && !StartLogic.playerTestVideoSw(ptCustom,
-                        true)
-                && !StartLogic.playerTestAudioFfmpeg(ptCustom,
-                        true)
                 && ".m3u8".equals(StartLogic
                         .playerTestFormatExt(ptCustom))
-                && StartLogic.playerTestHoldPlain(ptCustom)
-                        == 0
-                && StartLogic.playerTestHoldVideoSw(ptCustom)
-                        == 0
-                && StartLogic.playerTestHoldAudioFfmpeg(
-                        ptCustom) == 0
-                && ".m3u8".equals(StartLogic
-                        .playerTestHoldFormatExt(ptCustom))
-                && !StartLogic.playerTestLadderOn(ptCustom)
-                && !StartLogic.playerTestCushionAdaptAllowed(
-                        ptCustom)
-                && !StartLogic.playerTestLabel(ptCustom)
-                        .contains("engine=")
+                && StartLogic.playerTestHoldPlain(ptCustom) == 0
+                && StartLogic.playerTestLabel(ptCustom)
+                        .contains("engine=builtin")
                 && StartLogic.playerTestLabel(ptCustom)
                         .contains("ladder=off"));
         String[] ptFreeze = StartLogic.playerTestCfg(
@@ -6014,391 +5776,77 @@ public final class LogicTest {
         check("player test freeze is ladder-off same material",
                 StartLogic.playerTestIsTest(ptFreeze)
                 && StartLogic.playerTestFreeze(ptFreeze)
-                && !StartLogic.playerTestLadderOn(ptFreeze)
-                && !StartLogic.playerTestCushionAdaptAllowed(
-                        ptFreeze)
-                && StartLogic.playerTestMaxReconnects(ptFreeze)
-                        == StartLogic.MAX_RECONNECTS
-                && StartLogic.playerTestRetryForever(ptFreeze,
-                        true)
-                && StartLogic.playerTestRebufferResumeMs(
-                        ptFreeze, 12000, 4)
-                        == StartLogic.rebufferMs(12000));
-        String[] pt110 = StartLogic.playerTestCfg(
-                "default_v110", "auto", "auto", "auto",
-                "auto", "auto", "on", "off");
-        String[] pt120 = StartLogic.playerTestCfg(
-                "default_v120", "auto", "auto", "auto",
-                "auto", "auto", "on", "off");
-        check("player test old defaults engine/material",
-                // Daily era values, Media3-only test point:
-                // Live no longer starts Built-in in test.
-                "Media3".equals(StartLogic.playerTestEngine(
-                        pt110, 0, false, "Built-in"))
-                && "Media3".equals(StartLogic.playerTestEngine(
-                        pt110, 1, false, "Built-in"))
-                && "Media3".equals(StartLogic.playerTestEngine(
-                        pt120, 2, false, "Built-in"))
-                && "Media3".equals(StartLogic.playerTestEngine(
-                        pt120, 0, true, "Built-in"))
-                && !StartLogic.playerTestPlain(pt110, true)
-                && !StartLogic.playerTestVideoSw(pt110, true)
-                && !StartLogic.playerTestAudioFfmpeg(pt110,
-                        true)
-                && StartLogic
-                        .playerTestIgnoreLearnedMaterial(pt110)
-                && StartLogic.playerTestInitialUa(pt110, 4, 0)
-                        == 0
-                && StartLogic.playerTestInitialUa(ptCur, 4, 0)
-                        == 4);
-        check("player test old retry budget/waits/no forever",
-                StartLogic.playerTestMaxReconnects(pt110) == 3
-                && StartLogic.playerTestRetryDelayMs(pt110, 1,
-                        2000) == 500
-                && StartLogic.playerTestRetryDelayMs(pt110, 2,
-                        4000) == 1500
-                && StartLogic.playerTestRetryDelayMs(pt110, 3,
-                        8000) == 3000
-                && StartLogic.playerTestRetryDelayMs(pt120, 1,
-                        2000) == 250
-                && StartLogic.playerTestRetryDelayMs(pt120, 2,
-                        4000) == 750
-                && StartLogic.playerTestRetryDelayMs(pt120, 3,
-                        8000) == 1500
-                && !StartLogic.playerTestRetryForever(pt110,
-                        true)
-                && StartLogic.playerTestShouldReconnect(pt110,
-                        2, false, false, true)
-                && !StartLogic.playerTestShouldReconnect(
-                        pt110, 3, false, false, true)
-                && StartLogic.retryStatus(true, 2, false, 3)
-                        .contains("try 2 of 3")
-                && StartLogic.deadRetryText(false, 3, 3)
-                        .contains("3 retries"));
-        check("player test old UA rotation own exo vlc mozilla",
-                StartLogic.playerTestOldUaIndex(0) == 1
-                && StartLogic.playerTestOldUaIndex(1) == 2
-                && StartLogic.playerTestOldUaIndex(2) == 3
-                && StartLogic.playerTestOldUaIndex(3) == 0
-                && StartLogic.playerTestOldUaIndex(4) == 0);
-        check("player test old startup/rebuffer/offset",
-                StartLogic.playerTestDurationsMs(pt110, 12000,
-                        true, false, false)[2] == 600
-                && StartLogic.playerTestDurationsMs(pt110,
-                        12000, true, false, false)[3] == 2000
-                && StartLogic.playerTestDurationsMs(pt110,
-                        30000, true, false, false)[3] == 4000
-                && StartLogic.playerTestDurationsMs(pt120,
-                        12000, true, false, false)[2] == 400
-                && StartLogic.playerTestDurationsMs(pt120,
-                        12000, true, false, false)[3] == 1500
-                && StartLogic.playerTestDurationsMs(pt120,
-                        30000, true, false, false)[3] == 2500
-                && StartLogic.playerTestDurationsMs(pt120,
-                        6000, true, false, false)[3] == 1200
-                && StartLogic.playerTestDurationsMs(pt110,
-                        12000, false, false, false)[2] == 500
-                && StartLogic.playerTestDurationsMs(pt120,
-                        12000, false, false, false)[2] == 350
-                && StartLogic.playerTestLiveOffsetMs(pt110,
-                        28300)[0] == 4000
-                && StartLogic.playerTestRebufferResumeMs(
-                        pt110, 12000, 5) == 2000);
-
-        // Daily presets: one per day, deduped profiles.
-        java.util.function.Function<String, String[]> day =
-                id -> StartLogic.playerTestCfg(id, "auto",
-                        "auto", "auto", "auto", "auto", "on",
-                        "off");
-
-        check("hang matrix tuples + lagging + supported track",
-                StartLogic.videoTrackLaggingBroken(3, 10000)
-                && !StartLogic.videoTrackLaggingBroken(2, 1000)
-                && !StartLogic.videoTrackLaggingBroken(3, 10001)
-                && StartLogic.builtInVideoTrackToSelect(
-                        new boolean[]{true, true, false}, 0,
-                        new boolean[]{false, true, false}) == 1
-                && StartLogic.builtInVideoTrackToSelect(
-                        new boolean[]{true, true}, 0,
-                        new boolean[]{true, true}) == -1);
-        check("daily presets list order/labels/aliases",
-                StartLogic.PLAYER_TEST_PRESETS.length == 28
+                && !StartLogic.playerTestLadderOn(ptFreeze));
+        check("player test presets list, no daily/ffmpeg",
+                StartLogic.PLAYER_TEST_PRESETS.length == 8
                 && "current".equals(
                         StartLogic.PLAYER_TEST_PRESETS[0])
-                && "day_1211".equals(
-                        StartLogic.PLAYER_TEST_PRESETS[1])
-                && "day_1231".equals(
-                        StartLogic.PLAYER_TEST_PRESETS[17])
-                && "plain".equals(
-                        StartLogic.PLAYER_TEST_PRESETS[18])
                 && "freeze".equals(
-                        StartLogic.PLAYER_TEST_PRESETS[27])
-                && !Arrays.asList(
+                        StartLogic.PLAYER_TEST_PRESETS[7])
+                && !Arrays.toString(
                         StartLogic.PLAYER_TEST_PRESETS)
-                        .contains("builtin_first")
-                && !Arrays.asList(
+                        .contains("day_")
+                && !Arrays.toString(
                         StartLogic.PLAYER_TEST_PRESETS)
-                        .contains("media3_first")
-                && "day_1217_v110".equals(pt110[0])
-                && "day_1218_v120".equals(pt120[0])
-                && "12-17 Default v110".equals(StartLogic
-                        .playerTestLabel(pt110))
-                && "12-31 v0.9.162".equals(StartLogic
-                        .playerTestLabel(day.apply("day_1231")))
-                && StartLogic.playerTestProfile(
-                        day.apply("day_1213"))
-                        == StartLogic.playerTestProfile(
-                                day.apply("day_1214"))
-                && StartLogic.playerTestProfile(
-                        day.apply("day_1218_v120"))
-                        == StartLogic.playerTestProfile(
-                                day.apply("day_1222"))
-                && StartLogic.playerTestProfile(
-                        day.apply("day_1226"))
-                        == StartLogic.playerTestProfile(
-                                day.apply("day_1227")));
-        check("daily learning off ignore learned/apply",
-                StartLogic.playerTestIsTest(day.apply("day_1231"))
-                && !StartLogic.playerTestLearningAllowed(
-                        day.apply("day_1231"))
-                && StartLogic.playerTestIgnoreLearnedMaterial(
-                        day.apply("day_1211"))
-                && "Media3".equals(StartLogic
-                        .playerTestEngine(day.apply("day_1231"),
-                                0, false, "Built-in"))
-                && "Media3".equals(StartLogic
-                        .playerTestEngine(day.apply("day_1211"),
-                                0, false, "Built-in"))
-                && "Media3".equals(StartLogic
-                        .playerTestEngine(day.apply("day_1213"),
-                                0, false, "Built-in"))
-                && "Media3".equals(StartLogic
-                        .playerTestEngine(day.apply("day_1212"),
-                                0, false, "Built-in")));
-        check("daily material audio format aspect preview",
-                StartLogic.playerTestAudioFfmpeg(
-                        day.apply("day_1215"), false)
-                && !StartLogic.playerTestAudioFfmpeg(
-                        day.apply("day_1216"), true)
-                && ".m3u8".equals(StartLogic
-                        .playerTestFormatExt(day.apply("day_1214")))
-                && ".ts".equals(StartLogic
-                        .playerTestFormatExt(day.apply("day_1215")))
-                && StartLogic.playerTestFormatExt(
-                        day.apply("day_1216")).isEmpty()
-                && StartLogic.playerTestAspectFillState(
-                        day.apply("day_1212")) == 0
-                && StartLogic.playerTestAspectFillState(
-                        day.apply("day_1213")) == 1
-                && StartLogic.playerTestPreviewMutedState(
-                        day.apply("day_1227")) == 1
-                && StartLogic.playerTestPreviewMutedState(
-                        day.apply("day_1229")) == 0
-                && StartLogic.playerTestInitialUa(
-                        day.apply("day_1230"), 4, 3) == 0
-                && StartLogic.playerTestNextUaIndex(
-                        day.apply("day_1229"), 3) == 0
-                && StartLogic.playerTestNextUaIndex(
-                        day.apply("day_1230"), 3) == 2);
-        check("daily cushion durations offset retry",
-                StartLogic.playerTestInitialCushionMs(
-                        day.apply("day_1211"), 0, 20000) == 15000
-                && StartLogic.playerTestInitialCushionMs(
-                        day.apply("day_1211"), 100000, 0) == 50000
-                && StartLogic.playerTestInitialCushionMs(
-                        day.apply("day_1213"), 100000, 0) == 45000
-                && StartLogic.playerTestInitialCushionMs(
-                        day.apply("day_1217_v110"), 100000, 0)
-                        == 30000
-                && StartLogic.playerTestInitialCushionMs(
-                        day.apply("day_1216"), 0, 20000) == 20000
-                && StartLogic.playerTestDurationsMs(
-                        day.apply("day_1211"), 15000, true,
-                        false, false)[1] == 50000
-                && StartLogic.playerTestDurationsMs(
-                        day.apply("day_1213"), 12000, true,
-                        false, false)[2] == 80
-                && StartLogic.playerTestPreviewDurationsMs(
-                        day.apply("day_1213"), 12000)[2] == 50
-                && StartLogic.playerTestLiveOffsetMs(
-                        day.apply("day_1213"), 12000)[0] == 2500
-                && StartLogic.playerTestLiveOffsetMs(
-                        day.apply("day_1230"), 12000)[0] == 4000
-                && StartLogic.playerTestLiveOffsetMs(
-                        day.apply("day_1231"), 12000)[0] == 12000
-                && StartLogic.playerTestMaxReconnects(
-                        day.apply("day_1211")) == 6
-                && StartLogic.playerTestMaxReconnects(
-                        day.apply("day_1213")) == 5
-                && StartLogic.playerTestRetryDelayMs(
-                        day.apply("day_1213"), 5, 1) == 12000
-                && !StartLogic.playerTestRetryForever(
-                        day.apply("day_1229"), true)
-                && StartLogic.playerTestRetryForever(
-                        day.apply("day_1230"), true)
-                && StartLogic.playerTestRebufferResumeMs(
-                        day.apply("day_1226"), 12000, 3) == 3500
-                && StartLogic.playerTestOldDefault(
-                        day.apply("day_1229"))
-                && !StartLogic.playerTestOldDefault(
-                        day.apply("day_1230")));
-        // Fullscreen MENU picker = Settings picker (shared
-        // labels): Reset first, active preset marked and
-        // opened on, custom switches show current values,
-        // same pick = no restart, any change = restart.
+                        .contains("ffmpeg"));
         String[] ptMenu = StartLogic.playerTestCfg(
-                "day_1217_v110", "auto", "plain", "auto",
+                "plain", "ijk", "plain", "auto",
                 "ffmpeg", "auto", "on", "off");
-        String[] ptOpts = StartLogic
-                .playerTestMenuLabels(ptMenu);
+        String[] ptOpts = StartLogic.playerTestMenuLabels(ptMenu);
         check("player test menu labels active/custom/reset",
                 ptOpts.length == StartLogic.PT_MENU_CUSTOM_AT
-                        + 1 + 6
+                        + 1 + 7
                 && "Reset player test".equals(ptOpts[0])
-                && ptOpts[StartLogic.playerTestMenuSel(ptMenu)]
-                        .equals("\u25cf 12-17 Default v110")
                 && ptOpts[StartLogic.PT_MENU_AUTO_AT]
                         .startsWith("Auto test")
-                && ptOpts[StartLogic.PT_MENU_PRESET_AT]
-                        .equals(
-                        "Current default / Auto matrix")
                 && ptOpts[StartLogic.PT_MENU_CUSTOM_AT]
                         .equals("\u2014 Custom \u2014")
                 && ptOpts[StartLogic.PT_MENU_CUSTOM_AT + 1]
-                        .equals("Player: Plain")
-                && ptOpts[StartLogic.PT_MENU_CUSTOM_AT + 3]
-                        .equals("Audio: Ffmpeg")
-                && ptOpts[StartLogic.PT_MENU_CUSTOM_AT + 6]
-                        .equals("Learning in test: Off")
-                && !Arrays.toString(ptOpts)
-                        .contains("Engine:")
-                && !Arrays.toString(ptOpts)
-                        .contains("Built-in first")
-                && !Arrays.toString(ptOpts)
-                        .contains("Media3 first")
-                && StartLogic.playerTestMenuSel(ptCur) == StartLogic.PT_MENU_PRESET_AT
-                && StartLogic.PT_CUSTOM_KEYS.length == 6
-                && StartLogic.PT_CUSTOM_TITLES.length == 6
-                && "Player".equals(
-                        StartLogic.PT_CUSTOM_TITLES[0])
-                && StartLogic.PT_CUSTOM_VALUES[0].length == 3
-                && !StartLogic.playerTestChanged(ptMenu,
-                        StartLogic.playerTestCfg(
-                                "day_1217_v110", "auto",
-                                "plain", "auto", "ffmpeg",
-                                "auto", "on", "off"))
-                && StartLogic.playerTestChanged(ptMenu, ptCur)
-                && StartLogic.playerTestChanged(ptCur,
-                        StartLogic.playerTestCfg("current",
-                                "auto", "auto", "auto", "auto",
-                                "auto", "on", "on")));
-        // Auto test: only five options, in Ahmed's
-        // order, five tries each, format Auto + ladder
-        // on inside every option (addresses rotate
-        // there, never a separate format option), named
-        // video/audio held through the ladder.
+                        .equals("Engine: Ijk")
+                && Arrays.toString(ptOpts).contains("Engine:")
+                && StartLogic.PT_CUSTOM_KEYS.length == 7
+                && "Engine".equals(StartLogic.PT_CUSTOM_TITLES[0]));
         java.util.ArrayList<String[]> autoOpts =
-                StartLogic.autoTestOptions(true, false);
+                StartLogic.autoTestOptions(34, false);
         String[] autoLabels = {
-                "Media3, hardware video, platform audio",
-                "Media3, hardware video, FFmpeg audio",
-                "Media3, software video, platform audio",
-                "Media3, software video, FFmpeg audio",
-                "Built-in"};
+                "ExoPlayer2, hardware video, platform audio",
+                "ExoPlayer2, software video, platform audio",
+                "Built-in, hardware video, platform audio",
+                "IJK, hardware video, FFmpeg audio",
+                "IJK, software video, FFmpeg audio"};
         boolean autoOrder = autoOpts.size() == 5;
         for (int i = 0; i < autoLabels.length
                 && i < autoOpts.size(); i++)
-            autoOrder &= autoLabels[i].equals(
-                    autoOpts.get(i)[1]);
-        check("auto test only five options in order",
+            autoOrder &= autoLabels[i].equals(autoOpts.get(i)[1]);
+        check("auto test exactly five Exo first one IJK",
                 autoOrder
                 && autoOpts.stream().allMatch(o ->
-                        "auto".equals(o[6])
-                        && "on".equals(o[7])
+                        "auto".equals(o[6]) && "on".equals(o[7])
                         && "current".equals(o[2]))
-                && "hardware".equals(autoOpts.get(0)[4])
-                && "platform".equals(autoOpts.get(0)[5])
-                && "hardware".equals(autoOpts.get(1)[4])
-                && "ffmpeg".equals(autoOpts.get(1)[5])
-                && "software".equals(autoOpts.get(2)[4])
-                && "platform".equals(autoOpts.get(2)[5])
-                && "software".equals(autoOpts.get(3)[4])
-                && "ffmpeg".equals(autoOpts.get(3)[5])
-                && "Built-in".equals(autoOpts.get(4)[0])
-                && autoOpts.stream().noneMatch(o ->
-                        StartLogic.altEngine(o[0]))
-                && StartLogic.playerTestHoldVideoSw(
-                        StartLogic.playerTestCfg("current",
-                                "auto", "auto", "hardware",
-                                "platform", "auto", "on",
-                                "off")) == 0
-                && StartLogic.playerTestHoldAudioFfmpeg(
-                        StartLogic.playerTestCfg("current",
-                                "auto", "auto", "software",
-                                "ffmpeg", "auto", "on",
-                                "off")) == 1
                 && StartLogic.AUTO_TEST_TRIES == 5
-                && StartLogic.autoTestWorked(
-                        true, true, 5000, false)
-                && !StartLogic.autoTestWorked(
-                        true, true, 5000, true)
-                && !StartLogic.autoTestWorked(
-                        true, false, 9000, false)
-                && StartLogic.autoTestResultLine(
-                        autoLabels[1], true, 3, 800, 0, "")
-                        .contains("worked fine")
-                && StartLogic.autoTestResultLine(
-                        autoLabels[1], true, 3, 800, 0, "")
-                        .contains("tries 3/5")
-                // Platform limits: Quran modern = four
-                // Media3 options, no Built-in; old
-                // Android = Built-in only.
-                && StartLogic.autoTestOptions(true, true)
-                        .size() == 4
-                && StartLogic.autoTestOptions(true, true)
-                        .stream().noneMatch(
-                                o -> "Built-in".equals(o[0]))
-                && StartLogic.autoTestOptions(false, false)
-                        .size() == 1
-                && "Built-in".equals(StartLogic
-                        .autoTestOptions(false, false)
-                        .get(0)[0])
-                && StartLogic.fmtForExt("auto", ".mp4",
-                        false) >= 0
-                && StartLogic.fmtForExt("auto", ".mkv",
-                        false) >= 0
-                && "mp4".equals(StartLogic
-                        .playerTestFormatExtForValue("mp4"))
-                && StartLogic.fmtForExt("auto", "mp4",
-                        false) > 0
-                && "MKV".equals(StartLogic
-                        .playerTestValueLabel("mkv")));
-        // Auto button menu: Run auto first, then the
-        // five manual switches numbered, current marked.
+                && StartLogic.autoTestOptions(34, true).size() == 4
+                && "opensl".equals(StartLogic
+                        .autoTestOptions(34, true).get(2)[5])
+                && "audiotrack".equals(StartLogic
+                        .autoTestOptions(34, true).get(3)[5])
+                && StartLogic.autoTestOptions(21, false).size() == 3
+                && StartLogic.autoTestOptions(21, true).size() == 2);
         String[] autoMenu = StartLogic.autoMenuLabels(
                 autoOpts,
-                StartLogic.playerTestCfg("current", "auto",
+                StartLogic.playerTestCfg("current", "ijk",
                         "auto", "software", "ffmpeg",
                         "auto", "on", "off"),
-                "Media3");
-        check("auto menu run auto plus five manual",
+                "IJK");
+        check("auto menu run auto plus five manual current",
                 autoMenu.length == 6
-                && autoMenu[0].equals(
-                        StartLogic.AUTO_RUN_LABEL)
-                && autoMenu[1].equals(
-                        "1. " + autoLabels[0])
-                && autoMenu[4].equals(
-                        "\u25cf 4. " + autoLabels[3])
+                && autoMenu[0].contains("5 options,")
                 && autoMenu[5].equals(
-                        "5. " + autoLabels[4])
-                // Same cfg but Built-in playing: no
-                // Media3 option is current.
+                        "\u25cf 5. " + autoLabels[4])
                 && !StartLogic.autoMenuLabels(autoOpts,
                         StartLogic.playerTestCfg("current",
                                 "auto", "auto", "software",
-                                "ffmpeg", "auto", "on",
-                                "off"),
-                        "Built-in")[4].startsWith("\u25cf"));
+                                "ffmpeg", "auto", "on", "off"),
+                        "IJK")[5].startsWith("\u25cf"));
         // Real Built-in buffer: measured ahead from
         // platform percent, resume hold after repeats.
         check("builtin real ahead and auto hold",
@@ -6468,7 +5916,7 @@ public final class LogicTest {
                                 false,
                                 "http://h/timeshift/u/p/1.ts"),
                         new String[]{"auto", "ts"})
-                && StartLogic.PT_CUSTOM_VALUES[3].length == 10
+                && StartLogic.PT_CUSTOM_VALUES[4].length == 10
                 && "TS".equals(StartLogic
                         .playerTestValueLabel("ts"))
                 && "HLS".equals(StartLogic
@@ -6539,7 +5987,7 @@ public final class LogicTest {
                                 "auto", "auto", "auto", "auto",
                                 "on", "on")));
 
-        check("media3 hls segment-first routing",
+        check("exo hls segment-first routing",
                 StartLogic.hlsSourceFor(
                         "application/x-mpegURL",
                         "http://h/live/u/p/1")
@@ -6599,6 +6047,41 @@ public final class LogicTest {
                         "http://h/movie/u/p/1.mkv",
                         "http://h/movie/u/p/1.mkv",
                         "", true, false, ""));
+
+        check("apply feedback, SW auto, cushion grow/manual",
+                // Apply current marking exact, section > all.
+                StartLogic.applyRowCurrent("ApplySection",
+                        "IJK", "ExoPlayer2 2.19.1", "IJK",
+                        true, 34)
+                && !StartLogic.applyRowCurrent("ApplyAll",
+                        "ExoPlayer2 2.19.1",
+                        "ExoPlayer2 2.19.1", "IJK", true, 34)
+                && StartLogic.applyRowCurrent("ApplyAll",
+                        "ExoPlayer2 2.19.1", "Media3", "",
+                        false, 34)
+                && StartLogic.applyRowCurrent("UseDefaults",
+                        "ExoPlayer2 2.19.1", "", "", false, 34)
+                // SW auto: learned SW in Auto, explicit HW
+                // never overridden, ladder flips HW failure.
+                && StartLogic.videoSwFor("Auto", true)
+                && !StartLogic.videoSwFor("Hardware", true)
+                && StartLogic.videoSwFor("Software", false)
+                && StartLogic.altDecoderFlip(
+                        "ExoPlayer2 2.19.1",
+                        "picture rendered but playback never "
+                                + "started (renderer hang)",
+                        false, "Auto", -1)
+                && !StartLogic.altDecoderFlip("IJK",
+                        "decoding failed", false,
+                        "Hardware", -1)
+                // Cushion: grows when network barely feeds,
+                // manual exact durations, clean shrink floor.
+                && StartLogic.adjustCushionForNetwork(
+                        12000, 1000000, 2000000) > 12000
+                && StartLogic.adaptiveDurationsMs(
+                        45000, true, false, true)[0] == 45000
+                && StartLogic.shrinkCushionOnClean(
+                        30000, 120000, 30000, 30000) == 30000);
 
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");

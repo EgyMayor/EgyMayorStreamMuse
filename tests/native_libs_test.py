@@ -4,8 +4,8 @@
 IJK GSY threw UnsatisfiedLinkError on Ahmed's box in
 v0.9.167 with no detail shown. Whatever the device-side
 cause, packaging must be provably right before signing:
-every packaged ABI carries the full IJK set +
-Media3 FFmpeg, each .so's ELF machine matches its ABI
+every packaged ABI carries the full IJK set (no
+Media3 libffmpegJNI), each .so's ELF machine matches its ABI
 directory, and every DT_NEEDED is either packaged in the
 same ABI directory or a known Android system library.
 A missing/misplaced/wrong-ABI .so fails the build here
@@ -22,8 +22,8 @@ import zipfile
 ABIS = {"arm64-v8a": 183, "armeabi-v7a": 40}  # e_machine
 REQUIRED = [
     "libijkffmpeg.so", "libijksdl.so", "libijkplayer.so",
-    "libffmpegJNI.so",
 ]
+FORBIDDEN = ["libffmpegJNI.so"]
 SYSTEM = {
     "libandroid.so", "libc.so", "libdl.so", "libm.so",
     "liblog.so", "libz.so", "libOpenSLES.so", "libEGL.so",
@@ -112,6 +112,16 @@ def main():
     with zipfile.ZipFile(apk) as z:
         names = set(z.namelist())
         check("classes.dex present", "classes.dex" in names)
+        dex = b"".join(z.read(n) for n in names
+                        if n.startswith("classes")
+                        and n.endswith(".dex"))
+        check("no Media3 in dex", b"Landroidx/media3/" not in dex)
+        check("Exo in dex",
+              b"Lcom/google/android/exoplayer2/ExoPlayer;" in dex)
+        check("Exo R$string in dex",
+              b"Lcom/google/android/exoplayer2/core/R$string;" in dex)
+        check("IJK in dex",
+              b"Ltv/danmaku/ijk/media/player/IjkMediaPlayer;" in dex)
         check("no x86 native libs",
               not any(n.startswith(("lib/x86/", "lib/x86_64/"))
                       for n in names),
@@ -128,6 +138,8 @@ def main():
                         and n.endswith(".so")}
             for req in REQUIRED:
                 check(f"{abi} has {req}", req in packaged)
+            for bad in FORBIDDEN:
+                check(f"{abi} no {bad}", bad not in packaged)
             for lib in sorted(packaged):
                 data = z.read(prefix + lib)
                 check(f"{abi}/{lib} ELF",

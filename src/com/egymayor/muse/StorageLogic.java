@@ -69,13 +69,6 @@ final class StorageLogic {
     }
 
     /** True when a stored value is already compact (migration-safe). */
-    static boolean isCompact(String stored) {
-        if (stored == null || stored.length() == 0) return true;
-        char c = stored.charAt(0);
-        for (char code : CODES) if (c == code) return true;
-        for (char code : JPG_CODES) if (c == code) return true;
-        return false;
-    }
 
     /** Sparse search norm: nameNorm duplicated the whole name on
      *  every row (~12 MB at 400k). It is only needed when

@@ -1,12 +1,12 @@
-# EgyMayorStreamMuse v0.9.157
+# EgyMayorStreamMuse v0.9.172 (dev)
 
 Clean-room IPTV player built from studying EgyMayor Stream and
 applying the enhancement + performance plans. Original code
 throughout; no code, assets or keys copied. Ships no content —
 bring your own Xtream Codes login or M3U playlist.
 
-~4.9 MB APK, framework UI (no Compose/AppCompat), minSdk 21
-(Android 5+; Media3 on Android 8+, Built-in below),
+13.2 MB APK, framework UI (no Compose/AppCompat), minSdk 21
+(Android 5+; ExoPlayer2 default, IJK on Android 6+),
 targetSdk 34. Performance first: it is built to stay fast on cheap
 1–2 GB Android TV boxes with 100k+ item catalogues.
 
@@ -66,17 +66,21 @@ targetSdk 34. Performance first: it is built to stay fast on cheap
 
 ## Playback — built for real providers
 
-- **Two engines:** Media3 ExoPlayer 1.11.2 (HLS, DASH, RTSP,
-  SmoothStreaming, progressive MPEG-TS/MP4/MKV/AVI/FLV…) and the
-  platform **Built-in** MediaPlayer, which plays many live
-  channels that hang or go green on Exo. Defaults always:
-  Live Built-in, Movies/Series/Quran Media3. No auto-switch
-  while playing; retry 3 on the same player, then a one-tap
-  switch line. External player handoff as a last resort.
-- **FFmpeg software audio** (built from source, LGPL): AAC, AC3,
-  E-AC3, DTS/DTS-HD, TrueHD, MP3/MP2, Vorbis, Opus, FLAC, ALAC,
-  AMR, PCM — silent channels on boxes without licensed decoders
-  play with sound. Audio passthrough toggle for TV/AVR.
+- **Engines:** ExoPlayer2 2.19.1 (default for Live, Movies,
+  Series and Quran; HLS, DASH, RTSP, SmoothStreaming, progressive
+  MPEG-TS/MP4/MKV/AVI/FLV…), one **IJK** player (GSY FFmpeg 6.1.7,
+  Android 6+, hardware/software video columns, OpenSL audio with
+  internal AudioTrack fallback), the platform **Built-in**
+  MediaPlayer, and External handoff. Apply per section or to all
+  sections (section wins); a runtime pick is current item only.
+  No auto-switch while playing; bounded retries changing material,
+  then a one-tap switch line.
+- **Audio:** Exo/Built-in use platform decoders (MP2 remapped to
+  platform MP3). AC3/E-AC3/DTS/TrueHD with no platform decoder is
+  silent on Exo and shows a one-tap switch to IJK, whose FFmpeg
+  audio decodes them (LGPL; see `audio-engine/` for the kept
+  FFmpeg-audio extension sources and licences). Audio passthrough
+  and tunneling toggles for TV/AVR.
 - Live format fallback chain (`.m3u8` → `.ts` → bare URL),
   User-Agent rotation when a provider refuses a client,
   cross-protocol redirects, stall watchdog with bounded retries
@@ -94,16 +98,15 @@ targetSdk 34. Performance first: it is built to stay fast on cheap
 Needs JDK 17 and Android SDK platform 34. From a fresh clone:
 
 ```sh
-./gradlew test           # pure-logic tests, 393 checks, no emulator
+./gradlew test           # pure-logic tests, 473 checks, no emulator
 ./gradlew assembleDebug  # debug APK: app/build/outputs/apk/debug/
 ```
 
 The app module (`app/build.gradle`) compiles the existing layout
 in place: sources in `src/`, resources in `res/`, manifest in
 `AndroidManifest.xml` (also the single source for versionCode /
-versionName), FFmpeg native libs in `audio-engine/jniLibs/`.
-Dependencies (Media3 1.11.2, AndroidX Core) come from Google
-Maven. The debug APK uses your own debug key; it is not the
+versionName). Dependencies (ExoPlayer2 2.19.1 + GSY IJK AARs,
+Guava) are fetched into `libs/` by `fetch-alt-players.sh`. The debug APK uses your own debug key; it is not the
 release build and will not install over a release install.
 
 `./gradlew test` runs `tests/LogicTest.java`, a plain `main()`
@@ -114,10 +117,9 @@ or credentials, and exits non-zero if any check fails.
 ### Release build (manual pipeline)
 
 Needs JDK 17 and Android SDK platform 34 / build-tools 34, plus
-the AAR/JAR dependencies in `libs/` (Media3 1.11.2 modules,
-fetched and SHA-256 verified by `fetch-media3.sh`, and
-AndroidX/Guava jars; the FFmpeg audio engine is prebuilt under
-`audio-engine/`). Then:
+the AAR/JAR dependencies in `libs/` (ExoPlayer2 2.19.1 and GSY
+IJK modules plus Guava/annotation, fetched and SHA-256 verified
+by `fetch-alt-players.sh`). Then:
 
 ```sh
 ./build.sh

@@ -5,7 +5,7 @@ package com.egymayor.muse;
  * than others, some low): one Android DynamicsProcessing
  * compressor + limiter on the playing audio session.
  *
- * Why session effect, not a Media3 AudioProcessor: Live
+ * Why session effect, not a Exo AudioProcessor: Live
  * defaults to Built-in, which has no PCM tap, and a processor
  * is bypassed by passthrough/tunneling anyway. A session
  * effect is the ONE path both engines share (preview,
@@ -53,7 +53,7 @@ final class Normalize {
     static int decide(boolean on, int sessionId, int sdkInt,
             boolean hasEffect, int effectSession) {
         if (!on) return DECIDE_RELEASE;
-        // On with an unknown session (Media3 reports 0
+        // On with an unknown session (Exo reports 0
         // before a session exists, a stale callback can
         // carry -1) is NOT off: the old code released the
         // live effect on the real session here, so one

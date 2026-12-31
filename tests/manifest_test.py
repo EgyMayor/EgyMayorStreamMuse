@@ -8,7 +8,7 @@ the release flow noticing. This test pins the current,
 deliberate values. Changing one is allowed -- but it must be
 a deliberate change here too, in the same commit.
 
-NOTE version pin: 0.9.169 / 189. Every release bump must
+NOTE version pin: 0.9.172 / 192. Every release bump must
 update EXPECTED_VERSION_* below (build.sh test gate runs
 this before building, so a forgotten bump fails loudly
 instead of shipping a duplicate versionCode).
@@ -32,8 +32,8 @@ import xml.etree.ElementTree as ET
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 A = "{http://schemas.android.com/apk/res/android}"
 
-EXPECTED_VERSION_CODE = "191"
-EXPECTED_VERSION_NAME = "0.9.171"
+EXPECTED_VERSION_CODE = "192"
+EXPECTED_VERSION_NAME = "0.9.172"
 EXPECTED_PERMISSIONS = {
     "android.permission.INTERNET",
     "android.permission.ACCESS_NETWORK_STATE",
@@ -232,11 +232,22 @@ def main():
               and 0 < code <= int(EXPECTED_VERSION_CODE)
               and bool(re.fullmatch(r"0\.9\.\d+", name or "")),
               f"{name}/{code}")
-        check(f"{fname} apkUrl matches its versionName",
-              meta.get("apkUrl", "").endswith(
-                  f"distribution-v{name}/"
-                  f"EgyMayorStreamMuse-v{name}.apk"),
-              meta.get("apkUrl", ""))
+        if fname == "version-dev.json":
+            check(f"{fname} apkUrl raw dev-apk + alt release",
+                  meta.get("apkUrl", "") ==
+                  "https://raw.githubusercontent.com/EgyMayor/"
+                  "EgyMayorStreamMuse/dev-apk/"
+                  f"EgyMayorStreamMuse-v{name}.apk"
+                  and meta.get("apkUrlAlt", "").endswith(
+                      f"distribution-v{name}/"
+                      f"EgyMayorStreamMuse-v{name}.apk"),
+                  meta.get("apkUrl", ""))
+        else:
+            check(f"{fname} apkUrl matches its versionName",
+                  meta.get("apkUrl", "").endswith(
+                      f"distribution-v{name}/"
+                      f"EgyMayorStreamMuse-v{name}.apk"),
+                  meta.get("apkUrl", ""))
         check(f"{fname} sha256 + size sane (updater MAX 60MB)",
               bool(re.fullmatch(r"[0-9a-f]{64}",
                                 meta.get("sha256", "")))

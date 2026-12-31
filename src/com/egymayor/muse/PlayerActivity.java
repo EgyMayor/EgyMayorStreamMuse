@@ -28,22 +28,6 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import androidx.media3.common.C;
-import androidx.media3.common.MediaItem;
-import androidx.media3.common.PlaybackException;
-import androidx.media3.common.Player;
-import androidx.media3.common.TrackSelectionOverride;
-import androidx.media3.common.Tracks;
-import androidx.media3.common.VideoSize;
-import androidx.media3.datasource.DefaultHttpDataSource;
-import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter;
-import androidx.media3.exoplayer.DefaultRenderersFactory;
-import androidx.media3.exoplayer.ExoPlayer;
-import androidx.media3.exoplayer.SeekParameters;
-import androidx.media3.exoplayer.analytics.AnalyticsListener;
-import androidx.media3.exoplayer.audio.TeeAudioProcessor;
-import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
-import androidx.media3.extractor.DefaultExtractorsFactory;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -55,9 +39,9 @@ import java.util.Map;
 /**
  * Playback built to survive real IPTV providers, absorbing EgyMayor
  * Stream 1.1.48's survival layer:
- *  - Two engines: Media3 ExoPlayer (HLS/DASH/RTSP/SmoothStreaming/
+ *  - Two engines: Exo ExoPlayer (HLS/DASH/RTSP/SmoothStreaming/
  *    progressive) and the platform MediaPlayer ("Built-in"). Per-type
- *    defaults: Live Built-in, Movies/Series/Quran Media3;
+ *    defaults: Live Built-in, Movies/Series/Quran Exo;
  *    preview uses the Live fresh-start player. Explicit
  *    Apply-to-all can set Live/Movies/Series (not Quran).
  *    NO automatic engine switch while playing (it caused
@@ -103,7 +87,7 @@ public class PlayerActivity extends Activity {
     private static final int KIND_ERROR = 0, KIND_STALL = 1, KIND_SILENT = 2,
             KIND_NOPICTURE = 3, KIND_ENDED = 4, KIND_RUNTIME = 5;
 
-    private ExoPlayer player;
+    private AltPlayer player; // Exo/IJK (== altPlayer)
     private MediaPlayer mp;
     private AltPlayer altPlayer; // old-version engines
     private boolean altBuffering; // alt buffering state
@@ -122,7 +106,7 @@ public class PlayerActivity extends Activity {
     private boolean controlsBuilt, controlsWanted = true;
     private boolean pendingFocusPlay; // OK/tap in build gap
     private String pendingTitle = "", pendingSwitchLine;
-    private String pendingSwitchTarget = Learn.ENGINE_MEDIA3;
+    private String pendingSwitchTarget = Learn.ENGINE_EXO;
     private boolean pendingSwitchFromDead;
     // Built-in decoder-name lookup only (info line): reuse one
     // codec-list snapshot instead of re-enumerating every call
@@ -154,7 +138,7 @@ public class PlayerActivity extends Activity {
     private LinearLayout audioLine; // one-tap player-switch line
     private TextView audioLineText;
     private Button audioSwitchBtn;
-    private String switchTarget = Learn.ENGINE_MEDIA3;
+    private String switchTarget = Learn.ENGINE_EXO;
     private boolean switchFromDead; // dead line vs silent-audio line
     private SeekBar seekBar;
     private TextView volumePct, brightnessPct, infoTv, startTv, clockTv, seekLabel;
@@ -176,7 +160,7 @@ public class PlayerActivity extends Activity {
     // Zap timings (Info/Error log, Ahmed screenshot line):
     // anchor = item open / manual restart / preview press
     // (carried), waiting = anchor to first stream request,
-    // connect = request to first bytes (Media3 sniff only).
+    // connect = request to first bytes (Exo sniff only).
     // readyMs/firstFrameMs are anchor-relative and include
     // retries/backoff. Playback never reads these.
     private long zapOpenAtNano, zapPrepareAtNano;
@@ -217,7 +201,6 @@ public class PlayerActivity extends Activity {
     private boolean builtinFreshNext; // counted retry: fresh MediaPlayer, not pooled
     private boolean quran;
     private int repeatMode = StartLogic.REPEAT_OFF;
-    private Button repeatBtn;
     private float speed = 1f;
     private int videoW, videoH;
     private long zapAt, readyAt, startAt, lastPos, lastAdvanceAt, lastLadderAt;
@@ -258,7 +241,7 @@ public class PlayerActivity extends Activity {
     private int attemptGen;
 
     // Per-open ladder state (reset on every fresh item, never loops).
-    private String engine = Learn.ENGINE_MEDIA3;
+    private String engine = Learn.ENGINE_EXO;
     private boolean silentFlipDone, noRangeDone;
     private boolean cuesForced; // seek: cues on despite no-Range mark
     private boolean runtimeFlipDone, safePlayer, safePlayerDone, altUrlDone;
@@ -316,7 +299,6 @@ public class PlayerActivity extends Activity {
     private boolean offsetRebaking; // reentrancy guard
     private long pausedAtMs; // live old-scene: pause/background start
     private AdaptiveLoadControl loadControl;
-    private DefaultBandwidthMeter bandwidthMeter;
     private long cleanSinceMs, lastAdaptAt, rebufferSinceMs;
     private boolean inRebuffer;
     private int rebufferCount;
@@ -352,7 +334,6 @@ public class PlayerActivity extends Activity {
     // ExoPlayer build fingerprint: rebuild only when one of these changes.
     private int builtUa = -1;
     private boolean builtSw, builtNoRange, probeInstalled;
-    private int builtExtMode = -1; // extension mode baked in
     private boolean builtLive, builtQuran, builtSafe, builtVideoSw;
     private boolean builtCatchup; // catch-up timeouts baked in
     private String builtReferer; // origin baked in, null = none
@@ -360,7 +341,7 @@ public class PlayerActivity extends Activity {
     private String lastExoKey = "", lastExoUrl = "";
     private boolean builtCuesOff; // Matroska cue mode baked in extractors
 
-    // Silent-audio probe (Media3 only; see class doc).
+    // Silent-audio probe (Exo only; see class doc).
     private volatile long probeBytes;
     private volatile int probePeak, probeEncoding;
     private String audioMime = "", videoDecoder = "", audioDecoder = "";
@@ -393,9 +374,9 @@ public class PlayerActivity extends Activity {
     // Manual engine-switch material carry, per item:
     // proven HW-bad / safe / flipped-audio / drop
     // evidence survives a Built-in interlude, so the
-    // return to Media3 never restarts full HW at a
+    // return to Exo never restarts full HW at a
     // grown cushion (photo 2026-12-31). Snapshot only
-    // from Media3; Built-in defaults never overwrite.
+    // from Exo; Built-in defaults never overwrite.
     private String switchCarryKey = "";
     private boolean switchCarryHwBad, switchCarryVideoSw;
     private boolean switchCarrySafe, switchCarrySafeDone;
@@ -412,8 +393,7 @@ public class PlayerActivity extends Activity {
     // + item it was installed for. A zap reuses the
     // player; the old item's queued callback must not
     // ladder the fresh item.
-    private AnalyticsListener analyticsListener;
-    private ExoPlayer analyticsPlayer;
+    private boolean ijkAudioTrackFallback;
     private int analyticsGen = -1;
     private int analyticsIdx = -1;
     private String analyticsKey = "";
@@ -436,7 +416,7 @@ public class PlayerActivity extends Activity {
     // not resurrect its resume point after markWatched
     private String lastErrorHint = "";
     private int lastHttpCode; // 403/404/511... 0 = not HTTP
-    private boolean transientNetworkError; // Media3 IO network/timeout
+    private boolean transientNetworkError; // Exo IO network/timeout
     private boolean scrubbing;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -584,9 +564,7 @@ public class PlayerActivity extends Activity {
         try {
             buildMinimalUi();
             String carryKey = getIntent().getStringExtra("carryKey");
-            AdaptiveLoadControl carriedLoad =
-                    carryKey != null && carryKey.equals(keys.get(idx))
-                            ? Learn.carryLoadControl() : null;
+            String carriedEngine = Learn.carryEngine();
             boolean carriedVideoSw = carryKey != null
                     && carryKey.equals(keys.get(idx))
                     && Learn.carryVideoSw();
@@ -652,7 +630,7 @@ public class PlayerActivity extends Activity {
             carryFatalState = carriedFatal;
             carryRestartState = carriedRestart;
             carryRetryRemainMs = carriedRetryRemain;
-            ExoPlayer carried = carryKey != null && carryKey.equals(keys.get(idx))
+            AltPlayer carried = carryKey != null && carryKey.equals(keys.get(idx))
                     ? Learn.adopt(carryKey) : null;
             android.media.MediaPlayer carriedMp = carried == null
                     && carryKey != null && carryKey.equals(keys.get(idx))
@@ -710,7 +688,7 @@ public class PlayerActivity extends Activity {
                                     allowedFormats())));
             if (materialMismatch
                     || (!forcedEngine.isEmpty()
-                    && ((carried != null && !Learn.ENGINE_MEDIA3
+                    && ((carried != null && !carriedEngine
                             .equals(forcedEngine))
                         || (carriedMp != null
                             && !Learn.ENGINE_BUILTIN
@@ -728,7 +706,8 @@ public class PlayerActivity extends Activity {
                 carriedMp = null;
                 loadControl = null;
             }
-            if (carried != null) loadControl = carriedLoad;
+            if (carried != null)
+                loadControl = carried.loadControl();
             if (carried == null && carriedMp == null)
                 Learn.releaseCarry();
             if (carried != null) adoptCarried(carried, carriedUrl,
@@ -764,7 +743,7 @@ public class PlayerActivity extends Activity {
                         carriedWorked);
             else startFresh(idx);
             // Controls build tied to surfaceCreated (after
-            // the pending Built-in/Media3 attach there), not
+            // the pending Built-in/Exo attach there), not
             // a fixed delay: the ~400-line build on the main
             // thread delayed surface/prepare, and a fixed
             // 300ms both raced slow surfaces and idled fast
@@ -885,11 +864,8 @@ public class PlayerActivity extends Activity {
         if (carryMime != null && carryMime.length() > 0)
             audioMime = carryMime;
         if (in != null && in.hasExtra("carryAudioFlip"))
-            swAudio = StartLogic.swAudioFor(quran,
-                    store.setting("decoder",
-                            StartLogic.DECODER_AUTO))
-                    != in.getBooleanExtra(
-                            "carryAudioFlip", false);
+            swAudio = in.getBooleanExtra(
+                    "carryAudioFlip", false);
         if (in != null && in.hasExtra("carryVideoSw"))
             videoSwFallback = in.getBooleanExtra(
                     "carryVideoSw", videoSwFallback);
@@ -961,7 +937,7 @@ public class PlayerActivity extends Activity {
     }
 
     /** Preview carry-over: take over the running player, no reconnect. */
-    private void adoptCarried(ExoPlayer carried, String carriedUrl,
+    private void adoptCarried(AltPlayer carried, String carriedUrl,
             boolean carriedVideoSw, boolean carriedSwAudio,
             String carriedVDec, String carriedADec,
             String carriedAMime, boolean carriedTunnelingOff,
@@ -1011,10 +987,7 @@ public class PlayerActivity extends Activity {
             silentFlipDone = false;
             runtimeFlipDone = true;
         } else if (carriedFlipDone || carriedMpegFlip
-                || carriedSwAudio
-                != StartLogic.swAudioFor(quran,
-                        store.setting("decoder",
-                                StartLogic.DECODER_AUTO))) {
+                || carriedSwAudio != StartLogic.ijkEngine(carried.engine())) {
             silentFlipDone = true;
             runtimeFlipDone = true;
         }
@@ -1034,8 +1007,7 @@ public class PlayerActivity extends Activity {
         builtinComboAltFmt = carriedComboAlt;
         seedCarriedZap(carriedZap, carriedRendered,
                 carriedReadyOnce
-                        || carried.getPlaybackState()
-                                == Player.STATE_READY);
+                        || carried.getPlaybackState() == 3);
         tunnelingOff = carriedTunnelingOff;
         passthroughOff = carriedPassthroughOff;
         // Stereo-track rescue already won in preview: keep the
@@ -1066,9 +1038,14 @@ public class PlayerActivity extends Activity {
                 && !pinProvenBeforeFrame;
         if (carriedRendered && pinnedFmt < 0 && !quran)
             pinnedFmt = fmtIdx; // rendered form stays pinned
-        engine = Learn.ENGINE_MEDIA3;
+        engine = carried.engine();
+        swAudio = StartLogic.ijkEngine(engine);
         adopted = true;
         player = carried;
+        altPlayer = carried;
+        loadControl = carried.loadControl();
+        carried.setCallback(altCallback(attemptGen, idx,
+                engine));
         trace("carried from preview (same connection)"
                 + (carriedDrift > 0 ? ", drift "
                         + StartLogic.formatSeconds(carriedDrift)
@@ -1091,9 +1068,6 @@ public class PlayerActivity extends Activity {
         // channel's learned choice must win in fullscreen).
         applyTrackPrefs();
         builtUa = uaIdx; builtSw = swAudio;
-        builtExtMode = StartLogic.playerTestExtensionMode(
-                pt(), carriedSafe, swAudio, audioMime,
-                formLive() && !quran);
         builtNoRange = Learn.noRange(store, host);
         builtLive = live; builtQuran = quran;
         builtSafe = carriedSafe;
@@ -1112,7 +1086,6 @@ public class PlayerActivity extends Activity {
         builtVideoSw = carriedVideoSw;
         builtPassthrough = passthroughSetting();
         applyCushion(false); // retune adopted preview cushion in place
-        player.addListener(exoListener);
         // Frame listener BEFORE the error/idle/ended
         // restart return: that restart reuses this same
         // player (ensureExo fingerprint hit) and the
@@ -1120,25 +1093,22 @@ public class PlayerActivity extends Activity {
         // only on the healthy path left a healthy
         // restarted channel with no frame stamps and
         // false-froze it through all 3 retries.
-        installFrameListener(player);
-        if (player.getPlayerError() != null
-                || player.getPlaybackState() == Player.STATE_IDLE
-                || player.getPlaybackState() == Player.STATE_ENDED) {
+        if (player.getPlaybackState() == 1
+                || player.getPlaybackState() == 4) {
             // Carried preview never got going: restart the stream
             // on this SAME player (old connection already closed
             // by the error), never a second player/connection.
             startCarriedRetryOrFresh();
             return;
         }
-        installAnalytics(player);
         player.setVideoSurfaceView(surface);
         zapAt = System.nanoTime();
         startAt = lastAdvanceAt = System.currentTimeMillis();
         lastPos = -1;
         player.setVolume(1f);
         player.setPlaybackSpeed(StartLogic.effectiveSpeed(speed, runtimeSpeedReset));
-        VideoSize vs = player.getVideoSize();
-        videoW = vs.width; videoH = vs.height;
+        videoW = player.videoWidth();
+        videoH = player.videoHeight();
         rememberMeasuredQuality(videoW, videoH);
         applyAspect();
         setPlayerTitle((idx + 1) + ". " + names.get(idx) + (live ? "   ● LIVE" : ""));
@@ -1149,7 +1119,7 @@ public class PlayerActivity extends Activity {
         // start watchdog. Rendered stays separate.
         readyOnce = carriedReadyOnce
                 || player.getPlaybackState()
-                        == Player.STATE_READY;
+                        == 3;
         renderedFrame = carriedRendered;
         if (carriedRendered) hideStaleCover();
         else showStaleCover();
@@ -1180,7 +1150,7 @@ public class PlayerActivity extends Activity {
         audioDecoder = carriedADec == null ? "" : carriedADec;
         audioMime = carriedAMime == null ? "" : carriedAMime;
         resolveDecoderNamesFromTracks();
-        if (player.getPlaybackState() == Player.STATE_READY)
+        if (player.getPlaybackState() == 3)
             checkAudio();
         if (videoW > 0) {
             matchDisplayMode(store.settingBool("afr", true));
@@ -1235,7 +1205,7 @@ public class PlayerActivity extends Activity {
                 carriedDrop[3], carriedDropWindow,
                 carriedDropFlags[3], carriedDropFlags[4]);
         // Spent in preview (either engine) stays spent:
-        // a later runtime switch to Media3 on this item
+        // a later runtime switch to Exo on this item
         // must not spend the form escape a second time.
         frozenFormDone = carriedFrozenForm;
         builtinFrozenStepDone =
@@ -1326,7 +1296,7 @@ public class PlayerActivity extends Activity {
             // here. Ready must not wait for videoW > 0: an
             // audio-only / size-late channel stayed not-ready
             // and the start-timeout ladder reconnected a stream
-            // that was playing (Media3 adopt already did this).
+            // that was playing (Exo adopt already did this).
             // renderedFrame is the carried rendered flag only:
             // videoW > 0 with audio-only playback (HEVC track
             // unselected/dropped by stagefright) marked picture
@@ -1410,11 +1380,8 @@ public class PlayerActivity extends Activity {
                     if (pendingBuiltIn) { pendingBuiltIn = false; startBuiltIn(); }
                     else if (mp != null) try { mp.setSurface(h.getSurface()); }
                             catch (Exception ignored) { }
-                } else if (StartLogic.altEngine(engine)) {
-                    if (altPlayer != null)
-                        altPlayer.setSurfaceView(surface);
-                } else if (player != null && !quran) {
-                    player.setVideoSurfaceView(surface);
+                } else if (altPlayer != null && !quran) {
+                    altPlayer.setSurfaceView(surface);
                 }
                 // Attach done: deferred controls build now,
                 // off the surface/prepare path (see onCreate).
@@ -1427,8 +1394,6 @@ public class PlayerActivity extends Activity {
                 surfaceReady = false;
                 if (mp != null) try { mp.setSurface(null); } catch (Exception ignored) { }
                 if (altPlayer != null) altPlayer.clearSurface();
-                if (player != null) try { player.clearVideoSurfaceView(surface); }
-                        catch (Exception ignored) { }
             }
         });
         root.addView(surface, new FrameLayout.LayoutParams(
@@ -1513,10 +1478,363 @@ public class PlayerActivity extends Activity {
         setContentView(root);
     }
 
-    /** Full controls, deferred off the start path (see
-     *  buildMinimalUi). Failure here finishes exactly as a
-     *  buildUi failure in onCreate used to: playing with no
-     *  controls is not a state Ahmed can use. */
+    private String chooseEngine() {
+        if (autoTestActive && autoEngine.length() > 0)
+            return autoEngine;
+        // Fresh start: explicit Apply-to-all for Live/
+        // Movies/Series, otherwise settled defaults. Quran
+        // always Exo modern / Built-in old Android.
+        // Normal runtime change is current item only.
+        // Player test overrides: forced engine, or the
+        // old-default by-type engine ignoring Apply.
+        return StartLogic.playerTestEngine(pt(), contentKind,
+                quran, StartLogic.engineForType(contentKind,
+                        quran,
+                store.setting("engine_all", ""),
+                        quran ? "" : store.setting(
+                                StartLogic.sectionEngineKey(
+                                        contentKind),
+                                ""),
+                        android.os.Build.VERSION.SDK_INT));
+    }
+
+    private void startFresh(int i) {
+        startFresh(i, false);
+    }
+
+    /** keepEngine: same item restart (carried preview that
+     *  never got going, Retry after dead) keeps the runtime
+     *  player Ahmed chose for this item. Every different
+     *  item (zap, next/previous, auto-next, Channels pick)
+     *  starts on Apply-to-all/default again. */
+    private void startFresh(int i, boolean keepEngine) {
+        // Zap to another item stops an Auto run (its
+        // option/record belong to the old item); the
+        // Auto runner itself reopens the SAME item.
+        if (autoTestActive && i != autoItemIdx)
+            stopAutoTest(false);
+        if (adopted && i != idx) {
+            // Leaving the carried item: rebuild next Exo use so the
+            // silent-audio probe is installed for the rest of the session.
+            adopted = false;
+            builtUa = -1;
+            builtReferer = null;
+        }
+        resetOpenState(i);
+        if (!keepEngine) engine = chooseEngine();
+        setPlayerTitle((idx + 1) + ". " + names.get(idx));
+        msg.setText("Loading…");
+        updateEngineBtn();
+        updateSeekRow();
+        startEngine();
+        armWatchdog(); // phase reset, single chain
+    }
+
+    /** (Re)start the current item on the current engine/form/UA. */
+    /** Start must never kill the app: an Error building
+     *  the player (FFmpeg link, Exo/platform API
+     *  mismatch) escaped every catch (Exception) and a
+     *  channel click crashed to the launcher (Ahmed video
+     *  2026-12-17). Release both engines (native state
+     *  unknown) and enter the existing ladder: Exo
+     *  runtime recovery removes our renderers step by
+     *  step (plain player), exactly 3 retries, then dead
+     *  with the one-tap switch. Same engine, no auto-switch. */
+    private void startEngine() {
+        // Native alt destroy still running off-thread:
+        // wait (capped in HangLogic) instead of opening a
+        // decoder/connection beside the dying IJK.
+        // Token: a newer zap/switch supersedes this repost,
+        // attempts are not counted for the wait.
+        final int token = ++startToken;
+        // An alt player alive at start always dies in
+        // startEngineInner (startAlt releases it, Exo/
+        // Built-in branches release it): release it HERE
+        // so the wait below covers this zap/switch/retry,
+        // not only a previous destroy.
+        releaseAlt();
+        if (AltPlayer.releaseBlocksStart()) {
+            // Attempt has not started: watchdog clocks must
+            // not ladder it while destroy finishes, and
+            // it must not start in background / while
+            // user-paused. Pending: resume/unpause (or
+            // the repost while resumed) starts it once.
+            altStartPending = true;
+            startAt = lastAdvanceAt =
+                    System.currentTimeMillis();
+            ui.postDelayed(() -> {
+                if (token == startToken
+                        && altStartPending
+                        && StartLogic
+                                .altReleaseWaitCanStart(
+                                        resumed, userPaused,
+                                        isFinishing()))
+                    startEngine();
+            }, 200);
+            return;
+        }
+        altStartPending = false;
+        try {
+            startEngineInner();
+        } catch (Throwable t) {
+            try { releaseExo(); } catch (Throwable ignored) { }
+            try { releaseBuiltIn(); } catch (Throwable ignored) { }
+            try { releaseAlt(); } catch (Throwable ignored) { }
+            lastErrorHint = " " + StartLogic.startErrorLabel(t);
+            if (StartLogic.fatalStartError(t)) {
+                // Error building this identical player:
+                // stops even on a worked-before forever
+                // channel, switch line, never auto-switch.
+                fatalExhausted = true;
+                exhausted("Player could not start: "
+                        + StartLogic.startErrorLabel(t));
+                return;
+            }
+            ladder("Player could not start: "
+                    + StartLogic.startErrorLabel(t),
+                    Learn.ENGINE_EXO.equals(engine)
+                            ? KIND_RUNTIME : KIND_ERROR);
+        }
+    }
+
+    private void startEngineInner() {
+        // Audio focus + pre-mute restore claim AFTER prepare
+        // (onReadyCommon: Built-in onPrepared before start,
+        // Exo READY), not here: claiming at attempt start
+        // ducked other apps through long buffering/failures
+        // and raised volume before any sound existed.
+        pendingSwitchLine = null; // stale line never replays
+        pendingSwitchFromDead = false;
+        transientNetworkError = false;
+        reconnectPending = false;
+        reconnectDeadlineMs = 0;
+        failureLogged = false;
+        playerCleared = false;
+        // Close any rebuffer episode the failed attempt left
+        // open: Built-in BUFFERING_END may never fire on the
+        // new attempt, leaving inRebuffer stuck true forever
+        // (drift return blocked, trace total growing, count
+        // frozen). One funnel: retry/switch/seek/live-edge.
+        traceRebufferEnd();
+        builtinBufferPct = -1;
+        builtinHoldActive = false;
+        traceLowBuffer = false;
+        builtinHealthy = false;
+        mpPrepared = false; // new attempt: preparing again
+        ladderSnapValid = false;
+        hideAudioLine(); // stale line never survives an attempt
+        rebufferSwitchShown = false; // re-offer if it recurs
+        // API 23-25: explicit IJK stays IJK, only a
+        // Exo pick falls to Built-in (StartLogic).
+        engine = StartLogic.engineAfterSdkGate(engine,
+                android.os.Build.VERSION.SDK_INT, quran);
+        swAudio = StartLogic.ijkEngine(engine);
+        // Hang context must name the real screen/engine:
+        // it stayed "Live catalogue shown player=none" from
+        // Main through fullscreen, hiding where the 8s
+        // alt draw hang actually was.
+        BugReport.setContext(quran ? "Quran"
+                : live ? "Live" : "VOD", "fullscreen", engine);
+        attemptGen++;
+        attemptsThisItem++;
+        // Reused player (zap/retry/seek): fresh analytics
+        // identity for this attempt, or the old item's
+        // queued dropped callback ladders this one.
+        if (switchLiveEdge && live && !quran)
+            trace("switch live edge start " + engine);
+        if (StartLogic.retryTraceDue(reconnects,
+                retryForever()))
+            trace("attempt " + attemptsThisItem + " " + engine
+                    + " " + formLabel() + " UA " + UAS[uaIdx]);
+        // Resume/retry/seek initial position on an invented
+        // TS/MPEG form cannot land: no index, Range ignored,
+        // extractor discards from the start (buffer 0) or
+        // READY at 0:03 for a 12:28 resume (LATM audio =
+        // TS form, Ahmed 2026-12-17). Manual seek already
+        // restarted on the original container; the initial
+        // position bypassed that guard. Every entry now:
+        // open, retry, player switch, both engines.
+        if (!live && !quran && pendingSeekMs > 0
+                && StartLogic.playerTestHoldFormatExt(pt())
+                        .isEmpty()
+                && StartLogic.seekNeedsOriginalContainer(
+                        formLive(), quran, urls.get(idx),
+                        StartLogic.AUTO_FORMAT,
+                        fmtIdx, allowedFormats())) {
+            fmtIdx = 0;
+            refreshDetectedFromFmt();
+        }
+        readyOnce = false;
+        renderedFrame = false;
+        showStaleCover(); // zap/retry/switch: no old frame
+        // Old-scene hash evidence is per attempt: samples
+        // of the retained frame must not count toward
+        // this attempt (fired-hash suppression per open
+        // stands, static logo restarts at most once).
+        mpHash = 0; mpHashSamples = 0;
+        mpHashSinceMs = mpHashPosMs = 0;
+        renderedAtMs = 0;
+        lastFrameAtMs = 0; lastFrameStampSeen = 0;
+        framePosAnchorMs = -1;
+        greenChecks = 0;
+        mpBuffering = false;
+        // builtinSeekRetried NOT reset here: the restart it
+        // triggered (incl. delayed ladder restart) must keep
+        // the one-retry guard. Fresh item/manual reset it.
+        seekDone(); // new attempt: seek state never carries over
+        // (cue-index / dead-seek restarts re-arm it after)
+        learnedDone = healthDone = false;
+        advancingMs = 0;
+        zapAt = System.nanoTime();
+        attemptPeakAheadMs = 0; // new attempt, fresh evidence
+        startAt = System.currentTimeMillis();
+        lastPos = -1;
+        lastAdvanceAt = startAt;
+        probeBytes = 0;
+        probePeak = 0;
+        Ui.PROBE.reset(probeInstalled);
+        videoDecoderSuspect = false;
+        audioDecoderSuspect = false;
+        audioTrackSuspect = false;
+        // Decoder names: cleared only when the player instance
+        // is rebuilt (below, after ensureExo). Clearing here
+        // blanked V/A on every zap/retry where Exo reuses
+        // the same decoder and never refires decoder-init.
+        AltPlayer playerBefore = player;
+        if (dropSeededForNextStart) {
+            // Carried retry-pending restart: evidence and
+            // attempt age survive the restart they caused.
+            dropSeededForNextStart = false;
+            lastSeekGraceAtMs = System.currentTimeMillis();
+        } else {
+            droppedFramesTotal = 0; lastDroppedNoteAt = 0;
+            clearDropEvidence();
+            dropAttemptStartedAtMs =
+                    System.currentTimeMillis();
+            lastSeekGraceAtMs = dropAttemptStartedAtMs;
+        }
+        videoW = videoH = 0;
+        if (Learn.ENGINE_BUILTIN.equals(engine)) {
+            videoDecoder = ""; audioDecoder = ""; audioMime = "";
+            decoderItemKey = keys.get(idx);
+            // AFR/cover NOT cleared at Built-in start: clearing
+            // per zap/retry forced an HDMI resync blank even
+            // when the next size re-requested the same mode.
+            // onPrepared decides: real size re-matches/clears
+            // cover, audio-only/no-size clears there.
+            // Release Exo fully, not just stop(): a stopped
+            // ExoPlayer releases its hardware decoder only
+            // asynchronously, so Built-in opened its decoder
+            // beside the dying one (Allwinner: few instances;
+            // green/corrupt frames, black, init failure).
+            // Switching back rebuilds a clean player.
+            releaseExo();
+            releaseAlt();
+            // Learned TS/MPEG form (Exo played it) is not a
+            // platform format: Built-in VOD starts original.
+            if (formLive() && !quran)
+                fmtIdx = StartLogic.builtInLiveFmt(urls.get(idx),
+                        StartLogic.AUTO_FORMAT,
+                        fmtIdx, allowedFormats());
+            // Held test MPEG/DASH/Smooth/TS must not start
+            // Built-in VOD unremapped (unparseable / hang
+            // label): original first, same as normal.
+            if (!formLive() && !quran
+                    && !StartLogic.builtInVodStartAllowed(
+                            StartLogic.AUTO_FORMAT,
+                            fmtIdx, allowedFormats(), fmtTried))
+                fmtIdx = 0;
+            refreshDetectedFromFmt();
+            if (!quran && StartLogic.builtInDirectManifest(
+                    urls.get(idx), currentUrl())) {
+                // Direct DASH/Smooth: Built-in can never
+                // parse it and no variant exists. Switch
+                // line at once, not 3 burned retries.
+                // His tap, never auto-switch.
+                gaveUp = true;
+                fatalExhausted = true; // identical build stops
+                builtinHealthy = false;
+                String fmtName = ".mpd".equals(
+                        StartLogic.addressExt(urls.get(idx)))
+                        ? "DASH" : "SmoothStreaming";
+                lastErrorHint = " " + fmtName
+                        + " needs Exo player";
+                logError("Playback error", fmtName
+                        + " cannot play on Built-in player");
+                msg.setText(fmtName + " cannot play on "
+                        + "Built-in player.");
+                showSwitchLine(fmtName
+                        + " needs Exo player. "
+                        + "Switch to Exo?",
+                        Learn.ENGINE_EXO, true);
+                Learn.rememberNeedsEngine(store,
+                        keys.get(idx), Learn.ENGINE_EXO);
+                showBar();
+                return;
+            }
+            startBuiltIn();
+        } else {
+            releaseBuiltIn();
+            startAlt();
+        }
+    }
+
+    private Button addBtn(LinearLayout row, String label, View.OnClickListener l) {
+        Button btn = Ui.button(this, label);
+        btn.setOnClickListener(l);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38));
+        lp.rightMargin = Ui.dp(this, 8);
+        row.addView(btn, lp);
+        return btn;
+    }
+
+    private void applyTestFormatUa() {
+        if (!ptTest()) return;
+        uaIdx = StartLogic.playerTestInitialUa(pt(),
+                uaIdx, defaultUaIdx);
+        if (quran) return;
+        String ext = StartLogic.playerTestFormatExt(pt());
+        if (!ext.isEmpty()) {
+            int k = StartLogic.fmtForExt(
+                    StartLogic.AUTO_FORMAT, ext, formLive(),
+                    allowedFormats());
+            if (k >= 0) {
+                fmtIdx = k;
+                refreshDetectedFromFmt();
+                detectedSource = "test";
+            } else if (StartLogic
+                    .playerTestIgnoreLearnedMaterial(pt())) {
+                // Pick filtered out by this server:
+                // daily start form, learned ignored.
+                fmtIdx = 0;
+                refreshDetectedFromFmt();
+            }
+        } else if (StartLogic
+                .playerTestIgnoreLearnedMaterial(pt())) {
+            fmtIdx = 0;
+            refreshDetectedFromFmt();
+        }
+    }
+
+    private void applyTestInitialMaterial() {
+        if (!ptTest()) return;
+        boolean plain = !quran && StartLogic
+                .playerTestPlain(pt(), safePlayer);
+        if (plain && !safePlayer) {
+            silentFlipDone = true;
+            runtimeFlipDone = true;
+            tunnelingOff = true;
+            passthroughOff = true;
+        }
+        safePlayer = plain;
+        safePlayerDone = plain;
+        videoSwFallback = !quran && StartLogic
+                .playerTestVideoSw(pt(), videoSwFallback);
+        swAudio = StartLogic.playerTestAudioFfmpeg(pt(),
+                swAudio);
+    }
+
     private void buildControls() {
         ui.removeCallbacks(controlsFallback);
         if (controlsBuilt || rootView == null
@@ -1540,7 +1858,7 @@ public class PlayerActivity extends Activity {
         FrameLayout root = rootView;
         // Built-in silent audio (AC3/EAC3/DTS, no platform
         // decoder): line under the picture + one-tap Switch to
-        // Media3. Picture keeps playing, nothing switches on
+        // Exo. Picture keeps playing, nothing switches on
         // its own (Ahmed). Stays up when controls auto-hide;
         // Left/Right reaches Switch, OK presses it.
         audioLine = new LinearLayout(this);
@@ -1560,12 +1878,12 @@ public class PlayerActivity extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         audioSwitchBtn = Ui.primaryButton(this, "Switch");
         audioSwitchBtn.setContentDescription(
-                "Switch to Media3 player for audio");
+                "Switch to IJK player for audio");
         audioSwitchBtn.setTextSize(13);
         audioSwitchBtn.setMinHeight(Ui.dp(this, 36));
         audioSwitchBtn.setMinimumHeight(Ui.dp(this, 36));
         // Target is set by whoever shows the line: silent
-        // Built-in audio -> Media3; dead on a decoder/
+        // Built-in audio -> Exo; dead on a decoder/
         // container error -> the other player, one tap.
         audioSwitchBtn.setOnClickListener(v ->
                 manualSwitchEngine(switchTarget, switchFromDead));
@@ -1965,8 +2283,8 @@ public class PlayerActivity extends Activity {
         addBtn(btnRow, "Next", v -> zap(1));
         speedBtn = addBtn(btnRow, speedLabel(), v -> speedDialog());
         aspectBtn = addBtn(btnRow, AspectLogic.label(fill), v -> toggleAspect());
-        addBtn(btnRow, "Audio", v -> pickTrack(C.TRACK_TYPE_AUDIO, "Audio track"));
-        addBtn(btnRow, "Subtitles", v -> pickTrack(C.TRACK_TYPE_TEXT, "Subtitles"));
+        addBtn(btnRow, "Audio", v -> pickTrack(1, "Audio track"));
+        addBtn(btnRow, "Subtitles", v -> pickTrack(3, "Subtitles"));
         addBtn(btnRow, "MENU", v -> actionMenu());
         if (live) { // hide seek in live; speed works on all
             back60.setVisibility(View.GONE);
@@ -2006,7 +2324,7 @@ public class PlayerActivity extends Activity {
         controlsBuilt = true;
         // Replay state set while controls did not exist:
         // title (start/adopt), one-tap switch line (dead /
-        // silent / needs-Media3 fired synchronously in
+        // silent / needs-Exo fired synchronously in
         // start), then the show/hide state last requested
         // (onCreate showBar, or a hide that beat us here).
         if (pendingTitle.length() > 0) setPlayerTitle(pendingTitle);
@@ -2023,20 +2341,40 @@ public class PlayerActivity extends Activity {
         pendingFocusPlay = false;
     }
 
-    private Button addBtn(LinearLayout row, String label, View.OnClickListener l) {
-        Button btn = Ui.button(this, label);
-        btn.setOnClickListener(l);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38));
-        lp.rightMargin = Ui.dp(this, 8);
-        row.addView(btn, lp);
-        return btn;
+    private void captureDropClocksForPause() {
+        long now = System.currentTimeMillis();
+        pausedDropWindow = dropWindow.snapshot(now);
+        pausedDropBurstAgeMs = lastDropBurstAtMs > 0
+                ? StartLogic.clockAgeMs(now,
+                        lastDropBurstAtMs) : -1;
     }
 
-    // ------------------------------------------------------------------
-    // Opening an item
-    // ------------------------------------------------------------------
-    // ---- Player test (StartLogic contract) -------------
+    private void clearDropEvidence() {
+        dropEvidenceTotal = 0;
+        dropWindow.clear();
+        lastDropBurstAtMs = 0;
+        dropLadderDone = false;
+        dropLadderPending = false;
+        swDropSuspect = false;
+    }
+
+    private boolean effectiveNoRange() {
+        return Learn.noRange(store, host) && !cuesForced;
+    }
+
+    private void graceFrozenFrame() {
+        lastFrameAtMs = System.currentTimeMillis();
+        lastSeekGraceAtMs = lastFrameAtMs;
+        lastFrameStampSeen = 0;
+        framePosAnchorMs = -1;
+    }
+
+    private long msSinceSignificantDrop(long now) {
+        return lastDropBurstAtMs > 0
+                ? now - lastDropBurstAtMs
+                : Long.MAX_VALUE / 2;
+    }
+
     private String[] pt() {
         if (testCfg == null && store != null)
             testCfg = Learn.playerTestCfg(store);
@@ -2047,24 +2385,30 @@ public class PlayerActivity extends Activity {
         return StartLogic.playerTestIsTest(pt());
     }
 
-    private void updateTestBadge() {
-        if (testBadge == null) return;
-        boolean test = ptTest() || autoTestActive;
-        testBadge.setVisibility(test ? View.VISIBLE
-                : View.GONE);
-        if (autoTestActive && autoOptions != null
-                && autoIndex < autoOptions.size())
-            testBadge.setText("AUTO TEST "
-                    + (autoIndex + 1) + "/"
-                    + autoOptions.size() + ": "
-                    + autoOptions.get(autoIndex)[1]);
-        else if (test) testBadge.setText("TEST: "
-                + StartLogic.playerTestLabel(pt()));
+    private void refirePendingDropLadder() {
+        if (!dropLadderPending || gaveUp || userPaused
+                || reconnectPending || !resumed) return;
+        dropLadderPending = false;
+        String why = "decoder cannot keep up (dropped "
+                + dropEvidenceTotal
+                + " frames; renderer hang)";
+        lastErrorHint = " " + why;
+        msg.setText(retryStatusText());
+        ladder(why, KIND_RUNTIME);
     }
 
-    /** Re-read the test cfg (zap/manual restart: a preset
-     *  changed in Settings while this activity lived must
-     *  apply to the next item, badge included). */
+    private void refreshDetectedFromFmt() {
+        if (keys == null || idx < 0 || idx >= keys.size()) return;
+        String lf = StartLogic.AUTO_FORMAT;
+        detectedExt = StartLogic.actualFormExt(urls.get(idx),
+                lf, fmtIdx, formLive(), allowedFormats());
+        detectedSource = StartLogic.directUnrewritten(
+                urls.get(idx), lf, fmtIdx, formLive(),
+                allowedFormats()) ? "address"
+                : "bytes".equals(detectedSource) ? "address"
+                : detectedSource;
+    }
+
     private void refreshTestCfg() {
         // Auto test drives testCfg per option; the
         // stored pick is restored when it ends/stops.
@@ -2074,60 +2418,31 @@ public class PlayerActivity extends Activity {
         updateTestBadge();
     }
 
-    /** Force the test initial material over the normal
-     *  learned/setting values already in the fields.
-     *  Current (not test) changes nothing at all. Plain is
-     *  Media3-only and never Quran, as learned-safe today;
-     *  video SW likewise. Audio FFmpeg/platform applies
-     *  to Quran too (that is the point of the test). */
-    private void applyTestInitialMaterial() {
-        if (!ptTest()) return;
-        boolean plain = !quran && StartLogic
-                .playerTestPlain(pt(), safePlayer);
-        if (plain && !safePlayer) {
-            silentFlipDone = true;
-            runtimeFlipDone = true;
-            tunnelingOff = true;
-            passthroughOff = true;
-        }
-        safePlayer = plain;
-        safePlayerDone = plain;
-        videoSwFallback = !quran && StartLogic
-                .playerTestVideoSw(pt(), videoSwFallback);
-        swAudio = StartLogic.playerTestAudioFfmpeg(pt(),
-                swAudio);
-    }
-
-    /** Force the test initial form/UA over the normal
-     *  learned values. Old defaults: start form (live TS
-     *  first / VOD original, fmt 0) and the setting UA,
-     *  learned form/UA ignored. */
-    private void applyTestFormatUa() {
-        if (!ptTest()) return;
-        uaIdx = StartLogic.playerTestInitialUa(pt(),
-                uaIdx, defaultUaIdx);
-        if (quran) return;
-        String ext = StartLogic.playerTestFormatExt(pt());
-        if (!ext.isEmpty()) {
-            int k = StartLogic.fmtForExt(
-                    StartLogic.AUTO_FORMAT, ext, formLive(),
-                    allowedFormats());
-            if (k >= 0) {
-                fmtIdx = k;
-                refreshDetectedFromFmt();
-                detectedSource = "test";
-            } else if (StartLogic
-                    .playerTestIgnoreLearnedMaterial(pt())) {
-                // Pick filtered out by this server:
-                // daily start form, learned ignored.
-                fmtIdx = 0;
-                refreshDetectedFromFmt();
-            }
-        } else if (StartLogic
-                .playerTestIgnoreLearnedMaterial(pt())) {
-            fmtIdx = 0;
-            refreshDetectedFromFmt();
-        }
+    private void resetFormAndUa() {
+        uaRotations = 0;
+        builtinComboStartFmt = builtinComboAltFmt = -1;
+        manifestMalformed = false;
+        containerBad = false;
+        lastHttpCode = 0;
+        for (int k = 0; k < fmtTried.length; k++)
+            fmtTried[k] = false;
+        String lf = StartLogic.AUTO_FORMAT;
+        String allowed = allowedFormats();
+        String[] srcOut = new String[1];
+        fmtIdx = Learn.initialFmtAndSource(store, keys.get(idx),
+                acctIdOf(), urls.get(idx), lf, formLive(),
+                allowed, srcOut);
+        detectedExt = StartLogic.actualFormExt(urls.get(idx),
+                lf, fmtIdx, formLive(), allowed);
+        detectedSource = StartLogic.directUnrewritten(
+                urls.get(idx), lf, fmtIdx, formLive(), allowed)
+                ? "address" : srcOut[0];
+        if (!live && !quran && !formLive()) fmtIdx = 0;
+        refreshDetectedFromFmt();
+        int learnedUa = Learn.learnedUa(store, keys.get(idx), host);
+        uaIdx = learnedUa >= 0 && learnedUa < UAS.length
+                ? learnedUa : defaultUaIdx;
+        applyTestFormatUa(); // test form/UA wins (Current: no-op)
     }
 
     private void resetOpenState(int i) {
@@ -2208,7 +2523,7 @@ public class PlayerActivity extends Activity {
         framePosAnchorMs = -1;
         // Plain/safe player is ONLY runtime-recovery step 2, never
         // the default: as default it meant DefaultLoadControl
-        // buffering, no FFmpeg (Media3 silent on AC3/EAC3/DTS,
+        // buffering, no FFmpeg (Exo silent on AC3/EAC3/DTS,
         // one-tap Switch included), no PCM probe, hidden load
         // retries. Fresh items start on the full player.
         // Learned hang material starts first (proven
@@ -2300,10 +2615,7 @@ public class PlayerActivity extends Activity {
         lastLiveEdgeAtMs = 0; // cooldown is per item, not zap
         // Platform audio first, FFmpeg fallback for AC3/DTS the
         // platform cannot decode; FFmpeg-first only if picked.
-        swAudio = StartLogic.swAudioFor(quran,
-                store.setting("decoder", StartLogic.DECODER_AUTO))
-                || (!quran && Learn.learnedFfmpeg(store,
-                        keys.get(idx)));
+        swAudio = StartLogic.ijkEngine(engine);
         fill = AspectLogic.isFill(
                 Learn.learnedAspect(store, keys.get(idx)),
                 store.setting("aspect", AspectLogic.DEFAULT));
@@ -2318,7 +2630,7 @@ public class PlayerActivity extends Activity {
         curTextLang = parts.length > 1 && parts[1].length() > 0
                 ? parts[1] : store.setting("text_lang", "ar");
         // Auto resume: stored point is the initial position
-        // (Media3 setMediaItem / Built-in onPrepared seek),
+        // (Exo setMediaItem / Built-in onPrepared seek),
         // every entry: open, zap, auto-next, Episodes dialog,
         // Channels dialog. Catch-up (noResume) starts at its
         // own time, never the stored point.
@@ -2350,70 +2662,6 @@ public class PlayerActivity extends Activity {
         updateInfoLine(); // clear last item's start time at once
     }
 
-    /** Fresh zap anchor: item open and manual restarts
-     *  (Retry / player switch / decoder pick / external
-     *  return / network-after-dead). Ladder retries keep
-     *  the anchor: their backoff is part of the zap total. */
-    private void resetZap() {
-        zapOpenAtNano = System.nanoTime();
-        zapPrepareAtNano = 0;
-        zapWaitingMs = zapConnectMs = -1;
-        readyMs = firstFrameMs = -1;
-        firstFrameUnproven = false;
-        zapTotalUnknown = false;
-    }
-
-    /** Seed zap timings carried from preview (same stream,
-     *  same connection): ready/picture already happened
-     *  there and their callbacks never refire here. Still
-     *  preparing: the carried anchor makes the later
-     *  ready/picture include the preview wait. */
-    private void seedCarriedZap(long[] zap, boolean rendered,
-            boolean ready) {
-        if (zap != null && zap.length >= 5 && zap[4] > 0) {
-            zapWaitingMs = zap[0];
-            zapConnectMs = zap[1];
-            readyMs = zap[2];
-            firstFrameMs = zap[3];
-            firstFrameUnproven = false;
-            zapOpenAtNano = zap[4];
-            zapTotalUnknown = false;
-        } else if (rendered || ready) {
-            // Already playing but no timing carried: total
-            // is unknown, never the adopt-to-now sliver.
-            zapTotalUnknown = true;
-        }
-    }
-
-    private long zapElapsedMs() {
-        return zapTotalUnknown || zapOpenAtNano <= 0 ? -1
-                : (System.nanoTime() - zapOpenAtNano)
-                        / 1_000_000;
-    }
-
-    private String zapLabelNow() {
-        return StartLogic.zapLabel(zapWaitingMs, zapConnectMs,
-                readyMs, firstFrameMs, zapElapsedMs(), quran);
-    }
-
-    /** Stream request starts now (prepare/prepareAsync):
-     *  waiting is measured once, connect per attempt. */
-    private void stampZapPrepare() {
-        // Catalogue downloads pause while this attempt starts
-        // (both engines: every prepare stamps here).
-        Learn.markStreamPreparing();
-        zapPrepareAtNano = System.nanoTime();
-        if (zapWaitingMs < 0 && zapOpenAtNano > 0)
-            zapWaitingMs = (zapPrepareAtNano - zapOpenAtNano)
-                    / 1_000_000;
-        zapConnectMs = -1;
-    }
-
-    /** Manual restart (Retry / player switch / list type /
-     *  external return / network revive): recovery state from
-     *  the failed attempt must not stick. Without this a manual
-     *  Retry after the runtime steps stayed on the plain safe
-     *  player (DefaultLoadControl buffering, no FFmpeg) forever. */
     private void resetRecovery() {
         fatalExhausted = false; // manual restart/switch/zap
         runtimeFlipDone = safePlayerDone = altUrlDone = false;
@@ -2439,478 +2687,110 @@ public class PlayerActivity extends Activity {
         bundledAudioFlip = false;
         audioFlipBackDone = false;
         mpegFlipDone = false;
-        swAudio = StartLogic.swAudioFor(quran,
-                store.setting("decoder", StartLogic.DECODER_AUTO))
-                || (!quran && Learn.learnedFfmpeg(store,
-                        keys.get(idx)));
+        swAudio = StartLogic.ijkEngine(engine);
         // Manual restart re-enters the test material, not
         // wherever the ladder ended (Current: no-op).
         applyTestInitialMaterial();
     }
 
-    /** Manual restart also starts from the proven form and
-     *  player name, not wherever the failed ladder ended.
-     *  Player switch reset the form FLAGS but not fmtIdx:
-     *  dead on alternate HLS, Ahmed switched Built-in ->
-     *  Media3 and Media3 restarted on that same alternate
-     *  HLS form, manifest malformed, burned retry 1/3 on a
-     *  UA rotation before reverting and playing (video
-     *  2026-12-16). Same trap in Retry, list-type change,
-     *  external return, network revive and dead-seek. */
-    private void resetFormAndUa() {
-        uaRotations = 0;
-        builtinComboStartFmt = builtinComboAltFmt = -1;
-        manifestMalformed = false;
-        containerBad = false;
-        lastHttpCode = 0;
-        for (int k = 0; k < fmtTried.length; k++)
-            fmtTried[k] = false;
-        String lf = StartLogic.AUTO_FORMAT;
-        String allowed = allowedFormats();
-        String[] srcOut = new String[1];
-        fmtIdx = Learn.initialFmtAndSource(store, keys.get(idx),
-                acctIdOf(), urls.get(idx), lf, formLive(),
-                allowed, srcOut);
-        detectedExt = StartLogic.actualFormExt(urls.get(idx),
-                lf, fmtIdx, formLive(), allowed);
-        detectedSource = StartLogic.directUnrewritten(
-                urls.get(idx), lf, fmtIdx, formLive(), allowed)
-                ? "address" : srcOut[0];
-        if (!live && !quran && !formLive()) fmtIdx = 0;
-        refreshDetectedFromFmt();
-        int learnedUa = Learn.learnedUa(store, keys.get(idx), host);
-        uaIdx = learnedUa >= 0 && learnedUa < UAS.length
-                ? learnedUa : defaultUaIdx;
-        applyTestFormatUa(); // test form/UA wins (Current: no-op)
+    private void resetZap() {
+        zapOpenAtNano = System.nanoTime();
+        zapPrepareAtNano = 0;
+        zapWaitingMs = zapConnectMs = -1;
+        readyMs = firstFrameMs = -1;
+        firstFrameUnproven = false;
+        zapTotalUnknown = false;
     }
 
-    /** Detected format follows fmtIdx after every remap
-     *  (VOD original reset, Built-in remap, carry adopt):
-     *  slot label from before the move reported e.g.
-     *  detected MPEG while Built-in played TS. Bytes
-     *  source is per-attempt and never survives a move. */
-    private void refreshDetectedFromFmt() {
-        if (keys == null || idx < 0 || idx >= keys.size()) return;
-        String lf = StartLogic.AUTO_FORMAT;
-        detectedExt = StartLogic.actualFormExt(urls.get(idx),
-                lf, fmtIdx, formLive(), allowedFormats());
-        detectedSource = StartLogic.directUnrewritten(
-                urls.get(idx), lf, fmtIdx, formLive(),
-                allowedFormats()) ? "address"
-                : "bytes".equals(detectedSource) ? "address"
-                : detectedSource;
-    }
-
-    private String chooseEngine() {
-        if (autoTestActive && autoEngine.length() > 0)
-            return autoEngine;
-        // Fresh start: explicit Apply-to-all for Live/
-        // Movies/Series, otherwise settled defaults. Quran
-        // always Media3 modern / Built-in old Android.
-        // Normal runtime change is current item only.
-        // Player test overrides: forced engine, or the
-        // old-default by-type engine ignoring Apply.
-        return StartLogic.playerTestEngine(pt(), contentKind,
-                quran, StartLogic.engineForType(contentKind,
-                        quran,
-                store.setting("engine_all", ""),
-                        quran ? "" : store.setting(
-                                StartLogic.sectionEngineKey(
-                                        contentKind),
-                                ""),
-                        android.os.Build.VERSION.SDK_INT));
-    }
-
-    private void startFresh(int i) {
-        startFresh(i, false);
-    }
-
-    /** keepEngine: same item restart (carried preview that
-     *  never got going, Retry after dead) keeps the runtime
-     *  player Ahmed chose for this item. Every different
-     *  item (zap, next/previous, auto-next, Channels pick)
-     *  starts on Apply-to-all/default again. */
-    private void startFresh(int i, boolean keepEngine) {
-        // Zap to another item stops an Auto run (its
-        // option/record belong to the old item); the
-        // Auto runner itself reopens the SAME item.
-        if (autoTestActive && i != autoItemIdx)
-            stopAutoTest(false);
-        if (adopted && i != idx) {
-            // Leaving the carried item: rebuild next Media3 use so the
-            // silent-audio probe is installed for the rest of the session.
-            adopted = false;
-            builtUa = -1;
-            builtReferer = null;
-        }
-        resetOpenState(i);
-        if (!keepEngine) engine = chooseEngine();
-        setPlayerTitle((idx + 1) + ". " + names.get(idx));
-        msg.setText("Loading…");
-        updateEngineBtn();
-        updateSeekRow();
-        startEngine();
-        armWatchdog(); // phase reset, single chain
-    }
-
-    /** (Re)start the current item on the current engine/form/UA. */
-    /** Start must never kill the app: an Error building
-     *  the player (FFmpeg link, Media3/platform API
-     *  mismatch) escaped every catch (Exception) and a
-     *  channel click crashed to the launcher (Ahmed video
-     *  2026-12-17). Release both engines (native state
-     *  unknown) and enter the existing ladder: Media3
-     *  runtime recovery removes our renderers step by
-     *  step (plain player), exactly 3 retries, then dead
-     *  with the one-tap switch. Same engine, no auto-switch. */
-    private void startEngine() {
-        // Native alt destroy still running off-thread:
-        // wait (capped in HangLogic) instead of opening a
-        // decoder/connection beside the dying IJK.
-        // Token: a newer zap/switch supersedes this repost,
-        // attempts are not counted for the wait.
-        final int token = ++startToken;
-        // An alt player alive at start always dies in
-        // startEngineInner (startAlt releases it, Media3/
-        // Built-in branches release it): release it HERE
-        // so the wait below covers this zap/switch/retry,
-        // not only a previous destroy.
-        releaseAlt();
-        if (AltPlayer.releaseBlocksStart()) {
-            // Attempt has not started: watchdog clocks must
-            // not ladder it while destroy finishes, and
-            // it must not start in background / while
-            // user-paused. Pending: resume/unpause (or
-            // the repost while resumed) starts it once.
-            altStartPending = true;
-            startAt = lastAdvanceAt =
-                    System.currentTimeMillis();
-            ui.postDelayed(() -> {
-                if (token == startToken
-                        && altStartPending
-                        && StartLogic
-                                .altReleaseWaitCanStart(
-                                        resumed, userPaused,
-                                        isFinishing()))
-                    startEngine();
-            }, 200);
-            return;
-        }
-        altStartPending = false;
-        try {
-            startEngineInner();
-        } catch (Throwable t) {
-            try { releaseExo(); } catch (Throwable ignored) { }
-            try { releaseBuiltIn(); } catch (Throwable ignored) { }
-            try { releaseAlt(); } catch (Throwable ignored) { }
-            lastErrorHint = " " + StartLogic.startErrorLabel(t);
-            if (StartLogic.fatalStartError(t)) {
-                // Error building this identical player:
-                // stops even on a worked-before forever
-                // channel, switch line, never auto-switch.
-                fatalExhausted = true;
-                exhausted("Player could not start: "
-                        + StartLogic.startErrorLabel(t));
-                return;
-            }
-            ladder("Player could not start: "
-                    + StartLogic.startErrorLabel(t),
-                    Learn.ENGINE_MEDIA3.equals(engine)
-                            ? KIND_RUNTIME : KIND_ERROR);
+    private void seedCarriedZap(long[] zap, boolean rendered,
+            boolean ready) {
+        if (zap != null && zap.length >= 5 && zap[4] > 0) {
+            zapWaitingMs = zap[0];
+            zapConnectMs = zap[1];
+            readyMs = zap[2];
+            firstFrameMs = zap[3];
+            firstFrameUnproven = false;
+            zapOpenAtNano = zap[4];
+            zapTotalUnknown = false;
+        } else if (rendered || ready) {
+            // Already playing but no timing carried: total
+            // is unknown, never the adopt-to-now sliver.
+            zapTotalUnknown = true;
         }
     }
 
-    private void startEngineInner() {
-        // Audio focus + pre-mute restore claim AFTER prepare
-        // (onReadyCommon: Built-in onPrepared before start,
-        // Media3 READY), not here: claiming at attempt start
-        // ducked other apps through long buffering/failures
-        // and raised volume before any sound existed.
-        pendingSwitchLine = null; // stale line never replays
-        pendingSwitchFromDead = false;
-        transientNetworkError = false;
-        reconnectPending = false;
-        reconnectDeadlineMs = 0;
-        failureLogged = false;
-        playerCleared = false;
-        // Close any rebuffer episode the failed attempt left
-        // open: Built-in BUFFERING_END may never fire on the
-        // new attempt, leaving inRebuffer stuck true forever
-        // (drift return blocked, trace total growing, count
-        // frozen). One funnel: retry/switch/seek/live-edge.
-        traceRebufferEnd();
-        builtinBufferPct = -1;
-        builtinHoldActive = false;
-        traceLowBuffer = false;
-        builtinHealthy = false;
-        mpPrepared = false; // new attempt: preparing again
-        ladderSnapValid = false;
-        hideAudioLine(); // stale line never survives an attempt
-        rebufferSwitchShown = false; // re-offer if it recurs
-        // API 23-25: explicit IJK stays IJK, only a
-        // Media3 pick falls to Built-in (StartLogic).
-        engine = StartLogic.engineAfterSdkGate(engine,
-                android.os.Build.VERSION.SDK_INT, quran);
-        // Hang context must name the real screen/engine:
-        // it stayed "Live catalogue shown player=none" from
-        // Main through fullscreen, hiding where the 8s
-        // alt draw hang actually was.
-        BugReport.setContext(quran ? "Quran"
-                : live ? "Live" : "VOD", "fullscreen", engine);
-        attemptGen++;
-        attemptsThisItem++;
-        // Reused player (zap/retry/seek): fresh analytics
-        // identity for this attempt, or the old item's
-        // queued dropped callback ladders this one.
-        if (player != null
-                && Learn.ENGINE_MEDIA3.equals(engine))
-            installAnalytics(player);
-        if (switchLiveEdge && live && !quran)
-            trace("switch live edge start " + engine);
-        if (StartLogic.retryTraceDue(reconnects,
-                retryForever()))
-            trace("attempt " + attemptsThisItem + " " + engine
-                    + " " + formLabel() + " UA " + UAS[uaIdx]);
-        // Resume/retry/seek initial position on an invented
-        // TS/MPEG form cannot land: no index, Range ignored,
-        // extractor discards from the start (buffer 0) or
-        // READY at 0:03 for a 12:28 resume (LATM audio =
-        // TS form, Ahmed 2026-12-17). Manual seek already
-        // restarted on the original container; the initial
-        // position bypassed that guard. Every entry now:
-        // open, retry, player switch, both engines.
-        if (!live && !quran && pendingSeekMs > 0
-                && StartLogic.playerTestHoldFormatExt(pt())
-                        .isEmpty()
-                && StartLogic.seekNeedsOriginalContainer(
-                        formLive(), quran, urls.get(idx),
-                        StartLogic.AUTO_FORMAT,
-                        fmtIdx, allowedFormats())) {
-            fmtIdx = 0;
-            refreshDetectedFromFmt();
-        }
-        readyOnce = false;
-        renderedFrame = false;
-        showStaleCover(); // zap/retry/switch: no old frame
-        // Old-scene hash evidence is per attempt: samples
-        // of the retained frame must not count toward
-        // this attempt (fired-hash suppression per open
-        // stands, static logo restarts at most once).
-        mpHash = 0; mpHashSamples = 0;
-        mpHashSinceMs = mpHashPosMs = 0;
-        renderedAtMs = 0;
-        lastFrameAtMs = 0; lastFrameStampSeen = 0;
-        framePosAnchorMs = -1;
-        greenChecks = 0;
-        mpBuffering = false;
-        // builtinSeekRetried NOT reset here: the restart it
-        // triggered (incl. delayed ladder restart) must keep
-        // the one-retry guard. Fresh item/manual reset it.
-        seekDone(); // new attempt: seek state never carries over
-        // (cue-index / dead-seek restarts re-arm it after)
-        learnedDone = healthDone = false;
-        advancingMs = 0;
-        zapAt = System.nanoTime();
-        attemptPeakAheadMs = 0; // new attempt, fresh evidence
-        startAt = System.currentTimeMillis();
-        lastPos = -1;
-        lastAdvanceAt = startAt;
-        probeBytes = 0;
-        probePeak = 0;
-        Ui.PROBE.reset(probeInstalled);
-        videoDecoderSuspect = false;
-        audioDecoderSuspect = false;
-        audioTrackSuspect = false;
-        // Decoder names: cleared only when the player instance
-        // is rebuilt (below, after ensureExo). Clearing here
-        // blanked V/A on every zap/retry where Media3 reuses
-        // the same decoder and never refires decoder-init.
-        ExoPlayer playerBefore = player;
-        if (dropSeededForNextStart) {
-            // Carried retry-pending restart: evidence and
-            // attempt age survive the restart they caused.
-            dropSeededForNextStart = false;
-            lastSeekGraceAtMs = System.currentTimeMillis();
-        } else {
-            droppedFramesTotal = 0; lastDroppedNoteAt = 0;
-            clearDropEvidence();
-            dropAttemptStartedAtMs =
-                    System.currentTimeMillis();
-            lastSeekGraceAtMs = dropAttemptStartedAtMs;
-        }
-        videoW = videoH = 0;
-        if (Learn.ENGINE_BUILTIN.equals(engine)) {
-            videoDecoder = ""; audioDecoder = ""; audioMime = "";
-            decoderItemKey = keys.get(idx);
-            // AFR/cover NOT cleared at Built-in start: clearing
-            // per zap/retry forced an HDMI resync blank even
-            // when the next size re-requested the same mode.
-            // onPrepared decides: real size re-matches/clears
-            // cover, audio-only/no-size clears there.
-            // Release Media3 fully, not just stop(): a stopped
-            // ExoPlayer releases its hardware decoder only
-            // asynchronously, so Built-in opened its decoder
-            // beside the dying one (Allwinner: few instances;
-            // green/corrupt frames, black, init failure).
-            // Switching back rebuilds a clean player.
-            releaseExo();
-            releaseAlt();
-            // Learned TS/MPEG form (Media3 played it) is not a
-            // platform format: Built-in VOD starts original.
-            if (formLive() && !quran)
-                fmtIdx = StartLogic.builtInLiveFmt(urls.get(idx),
-                        StartLogic.AUTO_FORMAT,
-                        fmtIdx, allowedFormats());
-            // Held test MPEG/DASH/Smooth/TS must not start
-            // Built-in VOD unremapped (unparseable / hang
-            // label): original first, same as normal.
-            if (!formLive() && !quran
-                    && !StartLogic.builtInVodStartAllowed(
-                            StartLogic.AUTO_FORMAT,
-                            fmtIdx, allowedFormats(), fmtTried))
-                fmtIdx = 0;
-            refreshDetectedFromFmt();
-            if (!quran && StartLogic.builtInDirectManifest(
-                    urls.get(idx), currentUrl())) {
-                // Direct DASH/Smooth: Built-in can never
-                // parse it and no variant exists. Switch
-                // line at once, not 3 burned retries.
-                // His tap, never auto-switch.
-                gaveUp = true;
-                fatalExhausted = true; // identical build stops
-                builtinHealthy = false;
-                String fmtName = ".mpd".equals(
-                        StartLogic.addressExt(urls.get(idx)))
-                        ? "DASH" : "SmoothStreaming";
-                lastErrorHint = " " + fmtName
-                        + " needs Media3 player";
-                logError("Playback error", fmtName
-                        + " cannot play on Built-in player");
-                msg.setText(fmtName + " cannot play on "
-                        + "Built-in player.");
-                if (StartLogic.media3Supported(
-                        android.os.Build.VERSION.SDK_INT)) {
-                    showSwitchLine(fmtName
-                            + " needs Media3 player. "
-                            + "Switch to Media3?",
-                            Learn.ENGINE_MEDIA3, true);
-                    Learn.rememberNeedsEngine(store,
-                            keys.get(idx), Learn.ENGINE_MEDIA3);
-                }
-                showBar();
-                return;
-            }
-            startBuiltIn();
-        } else if (StartLogic.altEngine(engine)) {
-            releaseExo();
-            releaseBuiltIn();
-            startAlt();
-        } else {
-            releaseAlt();
-            // Same rule the other way: release Built-in fully
-            // before Media3 opens its decoder.
-            releaseBuiltIn();
-            ensureExo();
-            boolean samePlayer = player != null
-                    && player == playerBefore;
-            boolean sameItem = keys.get(idx).equals(decoderItemKey);
-            videoDecoder = StartLogic.decoderNameAfterAttempt(
-                    videoDecoder, samePlayer, sameItem);
-            audioDecoder = StartLogic.decoderNameAfterAttempt(
-                    audioDecoder, samePlayer, sameItem);
-            if (!samePlayer || !sameItem) audioMime = "";
-            decoderItemKey = keys.get(idx);
-            applyTrackPrefs();
-            // VOD/Quran sync-frame seek tolerance (exact 4K seek
-            // decode-and-discard took seconds); live exact.
-            // Per attempt so adopted/safe players match too.
-            long tolUs = StartLogic.seekToleranceUs(live);
-            player.setSeekParameters(tolUs > 0
-                    ? new SeekParameters(tolUs, tolUs)
-                    : SeekParameters.DEFAULT);
-            applyCushion(false);
-            // Audio-only Quran never attaches the video surface:
-            // one less surface/decoder lifecycle to runtime-check.
-            if (quran) {
-                try { player.clearVideoSurfaceView(surface); }
-                catch (Exception ignored) { }
-            } else player.setVideoSurfaceView(surface);
-            // Resume as the INITIAL position: extractor opens at
-            // the resume point directly. Loading from 0, reaching
-            // READY, then seeking rebuffered a second time and
-            // inflated every resume start (2.8s movie starts).
-            // Stop + clear before the new item: setMediaItem on
-            // a playing player reconfigures the SAME hardware
-            // decoder in place across resolution/codec/interlace
-            // changes, which Allwinner OMX answers with green /
-            // corrupt frames when switching media (Ahmed).
-            // Stop disables the renderers and releases the
-            // codec; prepare() re-inits it clean for the new
-            // format. Same player, same connection rule: the
-            // old stream is closed either way on a zap/retry.
-            // First-version fast path: same player + same item
-            // + same URL (stall/error retry, seek restart)
-            // reuses the decoder/AudioTrack. Stop+clear on
-            // every attempt tore both down and re-init raced
-            // the releasing track (AudioTrack init failures,
-            // slow retry). A different item/URL still gets
-            // the clean stop+clear below.
-            String url = currentUrl();
-            boolean reuseDecoder = samePlayer && sameItem
-                    && keys.get(idx).equals(lastExoKey)
-                    && url.equals(lastExoUrl);
-            if (!reuseDecoder) {
-                try {
-                    player.stop();
-                    player.clearMediaItems();
-                } catch (Exception ignored) { }
-            }
-            initialSeekApplied = !live && pendingSeekMs > 0;
-            if (initialSeekApplied)
-                player.setMediaItem(mediaItemFor(url),
-                        pendingSeekMs);
-            else player.setMediaItem(mediaItemFor(url));
-            offsetRebakePending = false; // baked fresh
-            lastExoKey = keys.get(idx);
-            lastExoUrl = url;
-            // Reused player may carry preview mute (0) if it
-            // reached fullscreen without the adopt unmute;
-            // fullscreen volume is always full (system
-            // volume / mute toggle own loudness).
-            player.setVolume(1f);
-            // Material speed reset must actually apply on
-            // the retry attempt, before prepare: it was
-            // only set on first READY, so a never-ready
-            // hang retry ran at the old speed unchanged.
-            player.setPlaybackSpeed(StartLogic
-                    .effectiveSpeed(speed, runtimeSpeedReset));
-            stampZapPrepare();
-            player.prepare();
-            player.play();
-        }
+    private void seedDropState(long evidence, long infoTotal,
+            long burstAgeMs, boolean ladderDone,
+            boolean pending, boolean swSuspect,
+            long attemptAgeMs, long[] window,
+            boolean bundledFlip, boolean flipBackDone) {
+        long now = System.currentTimeMillis();
+        dropEvidenceTotal = Math.max(0, evidence);
+        droppedFramesTotal = Math.max(0, infoTotal);
+        lastDropBurstAtMs = burstAgeMs < 0 ? 0
+                : StartLogic.reseededClockMs(now, burstAgeMs);
+        dropLadderDone = ladderDone;
+        dropLadderPending = pending;
+        swDropSuspect = swSuspect;
+        dropAttemptStartedAtMs =
+                StartLogic.reseededClockMs(now, attemptAgeMs);
+        dropWindow.restore(now, window);
+        bundledAudioFlip = bundledFlip;
+        audioFlipBackDone = flipBackDone;
+        lastSeekGraceAtMs = now; // new surface: grace
+        dropSeededForNextStart = true;
     }
 
-    /** Live item stays close to the live edge (fast zap/low latency);
-     *  Media3 widens within min/max for long-segment HLS panels. */
-    private MediaItem mediaItemFor(String url) {
-        MediaItem.Builder b = new MediaItem.Builder()
-                .setUri(Uri.parse(url));
-        // Sniffed bytes first: extensionless manifest
-        // reopens with its real mime, not progressive.
-        String mime = "bytes".equals(detectedSource)
-                ? StartLogic.mimeTypeForExt(detectedExt) : "";
-        if (mime.isEmpty()) mime = StartLogic.mimeTypeForUrl(url);
-        if (!mime.isEmpty()) b.setMimeType(mime);
-        if (live && !quran) {
-            int[] o = StartLogic.switchLiveOffsetMs(pt(),
-                    cushionMs, switchLiveEdge);
-            b.setLiveTargetOffsetMs(o[0])
-                    .setLiveMinOffsetMs(o[1])
-                    .setLiveMaxOffsetMs(o[2])
-                    .setLiveMinPlaybackSpeed(StartLogic.liveMinSpeed())
-                    .setLiveMaxPlaybackSpeed(StartLogic.liveMaxSpeed());
+    private void shiftDropClocksForPause() {
+        long now = System.currentTimeMillis();
+        if (pausedDropWindow != null) {
+            dropWindow.restore(now, pausedDropWindow);
+            pausedDropWindow = null;
         }
-        return b.build();
+        if (pausedDropBurstAgeMs >= 0) {
+            lastDropBurstAtMs = StartLogic
+                    .reseededClockMs(now,
+                            pausedDropBurstAgeMs);
+            pausedDropBurstAgeMs = -1;
+        }
+        lastSeekGraceAtMs = now; // resume catch-up grace
+    }
+
+    private void stampZapPrepare() {
+        // Catalogue downloads pause while this attempt starts
+        // (both engines: every prepare stamps here).
+        Learn.markStreamPreparing();
+        zapPrepareAtNano = System.nanoTime();
+        if (zapWaitingMs < 0 && zapOpenAtNano > 0)
+            zapWaitingMs = (zapPrepareAtNano - zapOpenAtNano)
+                    / 1_000_000;
+        zapConnectMs = -1;
+    }
+
+    private void updateTestBadge() {
+        if (testBadge == null) return;
+        boolean test = ptTest() || autoTestActive;
+        testBadge.setVisibility(test ? View.VISIBLE
+                : View.GONE);
+        if (autoTestActive && autoOptions != null
+                && autoIndex < autoOptions.size())
+            testBadge.setText("AUTO TEST "
+                    + (autoIndex + 1) + "/"
+                    + autoOptions.size() + ": "
+                    + autoOptions.get(autoIndex)[1]);
+        else if (test) testBadge.setText("TEST: "
+                + StartLogic.playerTestLabel(pt()));
+    }
+
+    private long zapElapsedMs() {
+        return zapTotalUnknown || zapOpenAtNano <= 0 ? -1
+                : (System.nanoTime() - zapOpenAtNano)
+                        / 1_000_000;
+    }
+
+    private String zapLabelNow() {
+        return StartLogic.zapLabel(zapWaitingMs, zapConnectMs,
+                readyMs, firstFrameMs, zapElapsedMs(), quran);
     }
 
     /** Push the current cushion into the mutable load control (in
@@ -2975,60 +2855,10 @@ public class PlayerActivity extends Activity {
      *  Same player/factory, so UA/sniff/segment-retry
      *  and the one connection carry over. */
     private void maybeRebakeLiveOffset() {
-        if (offsetRebaking || !live || quran
-                || player == null
-                || !Learn.ENGINE_MEDIA3.equals(engine)
-                || gaveUp || reconnectPending || seekPending
-                || userPaused) return;
-        try {
-            boolean dyn = player.isCurrentMediaItemLive()
-                    && player.isCurrentMediaItemDynamic();
-            long baked = player.getCurrentMediaItem() != null
-                    ? player.getCurrentMediaItem()
-                            .liveConfiguration.targetOffsetMs
-                    : -1;
-            int act = StartLogic.liveOffsetRebakeAction(
-                    baked, pt(), cushionMs, dyn,
-                    inRebuffer && rebufferCounted);
-            if (act == StartLogic.OFFSET_REBAKE_NONE) {
-                offsetRebakePending = false;
-                return;
-            }
-            if (act == StartLogic.OFFSET_REBAKE_DEFER) {
-                if (!offsetRebakePending)
-                    trace("offset rebake deferred cushion "
-                            + StartLogic.formatSeconds(
-                                    cushionMs));
-                offsetRebakePending = true;
-                return;
-            }
-            long pos = Math.max(0,
-                    player.getCurrentPosition());
-            boolean playWhenReady =
-                    player.getPlayWhenReady();
-            offsetRebaking = true;
-            try {
-                player.replaceMediaItem(0,
-                        mediaItemFor(currentUrl()));
-                // Position preserved: rebake must never
-                // repeat a scene already seen. Seek
-                // buffering is not a second rebuffer.
-                seekPending = true;
-                seekTargetMs = pos;
-                graceFrozenFrame();
-                if (pos > 0) player.seekTo(pos);
-                player.prepare();
-                if (playWhenReady) player.play();
-                else player.pause();
-            } finally {
-                offsetRebaking = false;
-            }
-            offsetRebakePending = false;
-            trace("offset rebaked cushion "
-                    + StartLogic.formatSeconds(cushionMs));
-        } catch (Exception ignored) {
-            offsetRebaking = false;
-        }
+        // Live offset is baked at AltPlayer start;
+        // cushion growth banks through the load
+        // control in place, no source restart/repeat.
+        offsetRebakePending = false;
     }
 
     /** Quality tier from real height/bitrate once known (name
@@ -3039,7 +2869,7 @@ public class PlayerActivity extends Activity {
     private void applyQualityCushion() {
         if (quran || keys == null || idx < 0 || idx >= keys.size())
             return;
-        long bps = Learn.ENGINE_MEDIA3.equals(engine)
+        long bps = Learn.ENGINE_EXO.equals(engine)
                 ? streamBitrateBps() : 0;
         int tier = StartLogic.qualityCushionMs(videoH, bps,
                 names.get(idx));
@@ -3080,7 +2910,7 @@ public class PlayerActivity extends Activity {
         // (sub-2s, FHD cushion 15s) and discarded the bank.
         long cushionCoverMs = cushionMs;
         if (player != null
-                && Learn.ENGINE_MEDIA3.equals(engine)) {
+                && Learn.ENGINE_EXO.equals(engine)) {
             try {
                 dynamic = player.isCurrentMediaItemLive()
                         && player.isCurrentMediaItemDynamic();
@@ -3218,31 +3048,15 @@ public class PlayerActivity extends Activity {
         return true;
     }
 
-    // Bitrate cache keyed by Tracks identity: Media3 hands
+    // Bitrate cache keyed by Tracks identity: Exo hands
     // back the same immutable Tracks object until tracks or
     // selection change, so identity is the invalidation.
     // Tick/trace/info called this every second, walking
     // every group/format each time.
-    private Tracks cachedBitrateTracks;
-    private long cachedBitrateBps;
-
     /** Selected video+audio bitrate, 0 when unknown. */
     private long streamBitrateBps() {
-        if (player == null) return 0;
-        try {
-            Tracks tracks = player.getCurrentTracks();
-            if (tracks == cachedBitrateTracks)
-                return cachedBitrateBps;
-            long sum = 0;
-            for (Tracks.Group g : tracks.getGroups())
-                for (int i = 0; i < g.length; i++)
-                    if (g.isTrackSelected(i)
-                            && g.getTrackFormat(i).bitrate > 0)
-                        sum += g.getTrackFormat(i).bitrate;
-            cachedBitrateTracks = tracks;
-            cachedBitrateBps = sum;
-            return sum;
-        } catch (Exception ignored) { return 0; }
+        return player == null ? 0
+                : player.streamBitrateBps();
     }
 
     /** Total rebuffer time this open, current episode included. */
@@ -3266,12 +3080,12 @@ public class PlayerActivity extends Activity {
      *  (player callbacks/tick), no allocation while steady
      *  playing except the 1s aggregate sample. */
     private void trace(String event) {
-        boolean media3 = Learn.ENGINE_MEDIA3.equals(engine);
-        long ahead = media3 && player != null
+        boolean exo = Learn.ENGINE_EXO.equals(engine);
+        long ahead = exo && player != null
                 ? bufferedAheadMs() : -1;
-        long net = media3 && bandwidthMeter != null
-                ? bandwidthMeter.getBitrateEstimate() : 0;
-        long stream = media3 ? streamBitrateBps() : 0;
+        long net = exo && player != null
+                ? player.networkBitrateBps() : 0;
+        long stream = exo ? streamBitrateBps() : 0;
         traceEvents.add(StartLogic.traceEvent(
                 traceElapsedMs(), event, ahead, net, stream,
                 cushionMs));
@@ -3374,11 +3188,11 @@ public class PlayerActivity extends Activity {
         } catch (Exception e) { return 0; }
     }
 
-    /** Real measured ahead, both engines: Media3
+    /** Real measured ahead, both engines: Exo
      *  buffered position, Built-in platform percent
      *  of duration. -1 Built-in unknown. */
     private long realAheadMs() {
-        if (Learn.ENGINE_MEDIA3.equals(engine)
+        if (Learn.ENGINE_EXO.equals(engine)
                 || StartLogic.altEngine(engine))
             return bufferedAheadMs();
         return StartLogic.builtinAheadMs(durMs(),
@@ -3511,7 +3325,7 @@ public class PlayerActivity extends Activity {
         renderedFrame = true;
         switchSurfacePending = false;
         hideStaleCover(); // this attempt's frame is up
-        if (Learn.ENGINE_MEDIA3.equals(engine))
+        if (Learn.ENGINE_EXO.equals(engine))
             applyAfrStrategy(); // after first frame only
         // Rendered start proof + pin this form. Green
         // verdict below can still unpin a first-ever
@@ -3604,7 +3418,7 @@ public class PlayerActivity extends Activity {
                     renderedAtMs = 0;
                     showStaleCover(); // green frame is no picture
                     builtinHealthy = false;
-                    if ((Learn.ENGINE_MEDIA3.equals(engine)
+                    if ((Learn.ENGINE_EXO.equals(engine)
                             || StartLogic.altEngine(engine))
                             && StartLogic.hardwareDecoderName(
                                     videoDecoder))
@@ -3663,936 +3477,10 @@ public class PlayerActivity extends Activity {
         // proof; rememberWorked fires at healthy proof.
     }
 
-    // ------------------------------------------------------------------
-    // Media3 engine
-    // ------------------------------------------------------------------
-    private final Player.Listener exoListener = new Player.Listener() {
-        @Override public void onPlaybackStateChanged(int state) {
-            if (Learn.ENGINE_BUILTIN.equals(engine)) return;
-            // Automatic buffer: a rebuffer after ready grows the
-            // cushion in place (no restart); resume threshold stays
-            // fast, stability is the cushion behind the picture.
-            // Seek-induced buffering is not a rebuffer: no count,
-            // no cushion grow (the cushion did not fail).
-            if (readyOnce && !userPaused && !gaveUp && !seekPending
-                    && state == Player.STATE_BUFFERING && !inRebuffer) {
-                boolean flap = StartLogic.absurdAheadMs(
-                        bufferedAheadMs());
-                traceRebufferStart(!flap);
-                if (flap) return;
-                // Grow NOW, in place: growing only on exit left
-                // the loader capped at the old cushion during
-                // the whole episode, resuming with the cushion
-                // that just failed (buffering loop). Exit adds
-                // a second grow only if it lasted >3s.
-                if (Learn.manualBufferMs(store) <= 0
-                        && StartLogic
-                                .playerTestCushionAdaptAllowed(
-                                        pt())) {
-                    cushionMs = StartLogic
-                            .growCushionOnRebufferEntry(cushionMs);
-                    cushionGrown = true;
-                }
-                applyCushion(true);
-            } else if (state == Player.STATE_READY && inRebuffer) {
-                long dur = System.currentTimeMillis() - rebufferSinceMs;
-                boolean counted = rebufferCounted;
-                traceRebufferEnd();
-                if (counted && dur > 3000
-                        && Learn.manualBufferMs(store) <= 0
-                        && StartLogic
-                                .playerTestCushionAdaptAllowed(
-                                        pt())) {
-                    cushionMs = StartLogic
-                            .growCushionOnRebuffer(cushionMs, dur);
-                    cushionGrown = true;
-                }
-                applyCushion(true);
-                cleanSinceMs = System.currentTimeMillis();
-            }
-            if (state == Player.STATE_READY) {
-                boolean wasSeek = seekPending;
-                seekDone();
-                // Seek landed: queued target must not stick
-                // and pull a later retry back to it. First
-                // READY keeps it for the resume logic below.
-                if (wasSeek && readyOnce) pendingSeekMs = 0;
-            }
-            if (state == Player.STATE_READY && !readyOnce) {
-                onReadyCommon();
-                // Verify the resume initial position LANDED.
-                // Unseekable form/container ignored it and
-                // READY reports 0:03 for a 12:28 resume:
-                // clearing pending there lost the resume and
-                // the periodic save overwrote the stored
-                // point (Ahmed 2026-12-17). Not landed: seek
-                // through seekToMs, which restarts the
-                // original container with cues when needed.
-                if (!live && pendingSeekMs > 0
-                        && !StartLogic.resumeLanded(
-                                player.getCurrentPosition(),
-                                pendingSeekMs)) {
-                    long target = pendingSeekMs;
-                    initialSeekApplied = false;
-                    logError("Resume seek",
-                            "initial position ignored, at "
-                                    + fmtTime(player
-                                            .getCurrentPosition())
-                                    + " target " + fmtTime(target));
-                    seekToMs(target);
-                } else {
-                    // No second seek when resume was the
-                    // initial position (that seek was the
-                    // extra rebuffer), nor when a pre-ready
-                    // user seek already queued this target.
-                    if (!live && !initialSeekApplied
-                            && pendingSeekMs > 0
-                            && player.getDuration() > pendingSeekMs
-                            && Math.abs(player.getCurrentPosition()
-                                    - pendingSeekMs) > 1000) {
-                        graceFrozenFrame();
-                        player.seekTo(pendingSeekMs);
-                    }
-                    if (StartLogic.resumeLanded(
-                            player.getCurrentPosition(),
-                            resumeGuardMs))
-                        resumeGuardMs = 0;
-                    initialSeekApplied = false;
-                    pendingSeekMs = 0;
-                }
-                player.setPlaybackSpeed(StartLogic.effectiveSpeed(speed, runtimeSpeedReset));
-                applyBoost(player.getAudioSessionId());
-                checkAudio();
-            }
-            if (state == Player.STATE_ENDED && !gaveUp) onEnded(false);
-        }
-        @Override public void onPlayerError(PlaybackException e) {
-            if (Learn.ENGINE_BUILTIN.equals(engine) || gaveUp
-                    || reconnectPending) return;
-            lastErrorHint = causeText(e);
-            lastHttpCode = httpCodeOf(e);
-            // Clear transient class only: IO network failed/
-            // timeout after ready (not HTTP, not decoder/
-            // parsing). Ladder reconnects same form/UA first.
-            transientNetworkError = readyOnce
-                    && lastHttpCode == 0
-                    && (e.errorCode == PlaybackException
-                            .ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
-                        || e.errorCode == PlaybackException
-                            .ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT);
-            // Cause class/message into breadcrumbs (sanitized there:
-            // no URLs/secrets) so Ahmed's bug-report photo/share
-            // finally says WHY, not only the error code name.
-            // Video-decoder failure (not audio): ladder rebuilds
-            // this file on the software video decoder instead of
-            // retrying the failing hardware decoder unchanged.
-            // Runtime check on a video item is suspect too.
-            videoDecoderSuspect = !quran
-                    && !StartLogic.actualVideoSw(videoDecoder,
-                            videoSwFallback)
-                    && (StartLogic.videoDecoderFailure(e.errorCode,
-                            e.getErrorCodeName(), lastErrorHint)
-                        || (StartLogic.isRuntimeCheck(e.errorCode,
-                                e.getErrorCodeName())
-                            && (hasVideoTrack()
-                                || StartLogic.hardwareDecoderName(
-                                        videoDecoder))));
-            // Audio decoder rejected the stream (e.g. platform
-            // MP3 decoder refusing MP2 on some box): flip audio
-            // mode once instead of burning form/UA retries.
-            audioDecoderSuspect = StartLogic.audioDecoderFailure(
-                    e.errorCode, e.getErrorCodeName(), lastErrorHint);
-            audioTrackSuspect = StartLogic.isAudioTrackFailure(
-                    e.errorCode, e.getErrorCodeName());
-            // AudioTrack init/write (5001-5004) is in there too:
-            // sink rejected, not a form/UA problem.
-            manifestMalformed = StartLogic.isManifestMalformed(
-                    e.errorCode, e.getErrorCodeName());
-            containerBad = StartLogic.isContainerParsingFailure(
-                    e.errorCode, e.getErrorCodeName());
-            if (StartLogic.retryLogDue(reconnects,
-                    retryForever()))
-            BugReport.note("player error " + e.getErrorCodeName()
-                    + " quran=" + quran + " sw=" + swAudio
-                    + " vsw=" + videoSwFallback
-                    + " vdec=" + videoDecoder
-                    + " safe=" + safePlayer + " cause=" + lastErrorHint);
-            if (StartLogic.isRuntimeCheck(e.errorCode,
-                    e.getErrorCodeName()))
-                ladder(describe(e), KIND_RUNTIME);
-            else ladder(describe(e), KIND_ERROR);
-        }
-        @Override public void onTracksChanged(Tracks tracks) {
-            // Frame rate / audio mime can arrive after video
-            // size (HLS variant switch, TS PAT late): AFR and
-            // the A line must follow, not wait for a size change
-            // that may never come. matchDisplayMode dedupes the
-            // actual HDMI switch, so this cannot flicker modes.
-            if (Learn.ENGINE_BUILTIN.equals(engine)) return;
-            resolveDecoderNamesFromTracks();
-            // Selected audio track can arrive/change after
-            // READY: unsupported-selected must ladder then,
-            // not only at the READY checkAudio.
-            if (readyOnce && !reconnectPending && !gaveUp)
-                checkAudio();
-            if (videoW > 0) {
-                matchDisplayMode(store.settingBool("afr", true));
-            }
-            updateInfoLine();
-        }
-        @Override public void onVideoSizeChanged(VideoSize vs) {
-            videoW = vs.width; videoH = vs.height;
-            rememberMeasuredQuality(videoW, videoH);
-            applyQualityCushion();
-            applyAspect();
-            matchDisplayMode(store.settingBool("afr", true));
-        }
-        @Override public void onRenderedFirstFrame() {
-            onFirstFrame();
-        }
-        @Override public void onAudioSessionIdChanged(int sessionId) {
-            applyBoost(sessionId);
-        }
-        @Override public void onIsPlayingChanged(boolean playing) {
-            if (playing) lastAdvanceAt = System.currentTimeMillis();
-        }
-    };
-
-    /** Frame-render stamps for frozen-picture detection.
-     *  Replaces any preview listener on carry (single
-     *  listener slot, so installing is idempotent and
-     *  safe on every reuse/restart path: adopt, ensureExo
-     *  fingerprint hit, both builds). Cheap volatile
-     *  write, throttled: per-frame work on the renderer
-     *  thread is pacing. */
-    private void installFrameListener(ExoPlayer p) {
-        if (p == null) return;
-        try {
-            p.setVideoFrameMetadataListener(
-                    (ptsUs, releaseNs, format, mediaFormat) -> {
-                        long now = System.currentTimeMillis();
-                        if (now - lastFrameAtMs >= 200)
-                            lastFrameAtMs = now;
-                    });
-        } catch (Throwable ignored) { }
-    }
-
-    /** Clear eligible-drop evidence for a fresh attempt/
-     *  item or a proven-healthy incident. Info total is
-     *  the caller's choice (fresh attempt zeroes it,
-     *  healthy keeps the photo evidence). */
-    private void clearDropEvidence() {
-        dropEvidenceTotal = 0;
-        dropWindow.clear();
-        lastDropBurstAtMs = 0;
-        dropLadderDone = false;
-        dropLadderPending = false;
-        swDropSuspect = false;
-    }
-
-    /** Seed carried evidence at this surface's clock:
-     *  totals/burst age/ladder/window/attempt age all
-     *  preserved, grace from now (surface recreate), so
-     *  healthy/learn gates and the one-ladder rule read
-     *  exactly as they did on the other surface. */
-    private void seedDropState(long evidence, long infoTotal,
-            long burstAgeMs, boolean ladderDone,
-            boolean pending, boolean swSuspect,
-            long attemptAgeMs, long[] window,
-            boolean bundledFlip, boolean flipBackDone) {
-        long now = System.currentTimeMillis();
-        dropEvidenceTotal = Math.max(0, evidence);
-        droppedFramesTotal = Math.max(0, infoTotal);
-        lastDropBurstAtMs = burstAgeMs < 0 ? 0
-                : StartLogic.reseededClockMs(now, burstAgeMs);
-        dropLadderDone = ladderDone;
-        dropLadderPending = pending;
-        swDropSuspect = swSuspect;
-        dropAttemptStartedAtMs =
-                StartLogic.reseededClockMs(now, attemptAgeMs);
-        dropWindow.restore(now, window);
-        bundledAudioFlip = bundledFlip;
-        audioFlipBackDone = flipBackDone;
-        lastSeekGraceAtMs = now; // new surface: grace
-        dropSeededForNextStart = true;
-    }
-
-    /** Pause time is not clean playing time: snapshot
-     *  at pause, re-seed at resume, or drip -> pause 60s
-     *  -> resume earned healthy/learn and expired the
-     *  rolling window with no clean stretch played. */
-    private void captureDropClocksForPause() {
-        long now = System.currentTimeMillis();
-        pausedDropWindow = dropWindow.snapshot(now);
-        pausedDropBurstAgeMs = lastDropBurstAtMs > 0
-                ? StartLogic.clockAgeMs(now,
-                        lastDropBurstAtMs) : -1;
-    }
-
-    private void shiftDropClocksForPause() {
-        long now = System.currentTimeMillis();
-        if (pausedDropWindow != null) {
-            dropWindow.restore(now, pausedDropWindow);
-            pausedDropWindow = null;
-        }
-        if (pausedDropBurstAgeMs >= 0) {
-            lastDropBurstAtMs = StartLogic
-                    .reseededClockMs(now,
-                            pausedDropBurstAgeMs);
-            pausedDropBurstAgeMs = -1;
-        }
-        lastSeekGraceAtMs = now; // resume catch-up grace
-    }
-
-    private long msSinceSignificantDrop(long now) {
-        return lastDropBurstAtMs > 0
-                ? now - lastDropBurstAtMs
-                : Long.MAX_VALUE / 2;
-    }
-
-    /** Fire a claimed dropped ladder that throttle/pause
-     *  delayed, on resume/refire. Identity-guarded: a
-     *  zap/manual restart cleared pending with the
-     *  evidence, so a stale fire cannot ladder a fresh
-     *  item. Exactly the same 3-retry ladder. */
-    private void refirePendingDropLadder() {
-        if (!dropLadderPending || gaveUp || userPaused
-                || reconnectPending || !resumed) return;
-        dropLadderPending = false;
-        String why = "decoder cannot keep up (dropped "
-                + dropEvidenceTotal
-                + " frames; renderer hang)";
-        lastErrorHint = " " + why;
-        msg.setText(retryStatusText());
-        ladder(why, KIND_RUNTIME);
-    }
-
-    /** Seek/surface frame gap is not frozen picture:
-     *  grace from now, position anchor re-seeds in tick.
-     *  Every seek path funnels here (seekToMs, live-edge
-     *  seek, resume seek, repeat-one, Built-in prepared
-     *  seek, surface recreate). */
-    private void graceFrozenFrame() {
-        lastFrameAtMs = System.currentTimeMillis();
-        lastSeekGraceAtMs = lastFrameAtMs;
-        lastFrameStampSeen = 0;
-        framePosAnchorMs = -1;
-    }
-
-    /** Fresh analytics listener per attempt/item/player:
-     *  captured identity (attemptGen, idx, key, player)
-     *  makes a zap's queued callback inert instead of
-     *  laddering the fresh item for the old item's drops
-     *  or stamping its decoder names. Removing the old
-     *  listener stops future events; the identity check
-     *  stops already-queued ones. */
-    private void installAnalytics(ExoPlayer p) {
-        if (p == null) return;
-        if (analyticsListener != null
-                && analyticsPlayer != null) {
-            try {
-                analyticsPlayer.removeAnalyticsListener(
-                        analyticsListener);
-            } catch (Exception ignored) { }
-        }
-        final int gen = attemptGen, at = idx;
-        final String key = keys != null && idx >= 0
-                && idx < keys.size() ? keys.get(idx) : "";
-        final ExoPlayer owner = p;
-        AnalyticsListener listener = new AnalyticsListener() {
-        @Override public void onVideoDecoderInitialized(EventTime t, String name,
-                                                        long initMs, long totalMs) {
-            if (!StartLogic.dropCallbackCurrent(gen,
-                    attemptGen, at, idx, key,
-                    keys != null && idx >= 0
-                            && idx < keys.size()
-                            ? keys.get(idx) : "",
-                    owner == player)) return;
-            videoDecoder = name;
-            decoderItemKey = key;
-            // Which decoder actually initialised, in the
-            // trace photo: software HEVC dropping frames
-            // vs hardware is the whole diagnosis.
-            trace("video decoder " + name + " ("
-                    + StartLogic.decoderKind(name) + ")");
-            updateInfoLine();
-        }
-        @Override public void onAudioDecoderInitialized(EventTime t, String name,
-                                                        long initMs, long totalMs) {
-            if (!StartLogic.dropCallbackCurrent(gen,
-                    attemptGen, at, idx, key,
-                    keys != null && idx >= 0
-                            && idx < keys.size()
-                            ? keys.get(idx) : "",
-                    owner == player)) return;
-            audioDecoder = name;
-            decoderItemKey = key;
-            updateInfoLine();
-        }
-        // Audio-clock evidence in the trace photo: which
-        // audio track/format was selected, whether the sink
-        // position ever advanced, and any sink error
-        // (discontinuity/init). Renderer hang = frame +
-        // bank + no audio position advancing.
-        @Override public void onAudioInputFormatChanged(
-                EventTime t, androidx.media3.common.Format f,
-                androidx.media3.exoplayer.DecoderReuseEvaluation e) {
-            if (!StartLogic.dropCallbackCurrent(gen,
-                    attemptGen, at, idx, key,
-                    keys != null && idx >= 0
-                            && idx < keys.size()
-                            ? keys.get(idx) : "",
-                    owner == player)) return;
-            if (f.sampleMimeType != null)
-                audioMime = f.sampleMimeType;
-            trace("audio track " + f.sampleMimeType + " "
-                    + (f.language == null ? "" : f.language)
-                    + " " + f.channelCount + "ch "
-                    + f.sampleRate + "Hz");
-            updateInfoLine();
-        }
-        @Override public void onVideoInputFormatChanged(
-                EventTime t, androidx.media3.common.Format f,
-                androidx.media3.exoplayer.DecoderReuseEvaluation e) {
-            if (!StartLogic.dropCallbackCurrent(gen,
-                    attemptGen, at, idx, key,
-                    keys != null && idx >= 0
-                            && idx < keys.size()
-                            ? keys.get(idx) : "",
-                    owner == player)) return;
-            trace("video track " + f.sampleMimeType + " "
-                    + f.width + "x" + f.height);
-        }
-        @Override public void onAudioPositionAdvancing(
-                EventTime t, long positionUs) {
-            if (!StartLogic.dropCallbackCurrent(gen,
-                    attemptGen, at, idx, key,
-                    keys != null && idx >= 0
-                            && idx < keys.size()
-                            ? keys.get(idx) : "",
-                    owner == player)) return;
-            trace("audio position advancing "
-                    + StartLogic.formatSeconds(
-                            positionUs / 1000));
-        }
-        @Override public void onAudioSinkError(
-                EventTime t, Exception e) {
-            if (!StartLogic.dropCallbackCurrent(gen,
-                    attemptGen, at, idx, key,
-                    keys != null && idx >= 0
-                            && idx < keys.size()
-                            ? keys.get(idx) : "",
-                    owner == player)) return;
-            trace("audio sink error "
-                    + e.getClass().getSimpleName() + ": "
-                    + e.getMessage());
-        }
-        @Override public void onDroppedVideoFrames(EventTime t,
-                int droppedFrames, long elapsedMs) {
-            if (!StartLogic.dropCallbackCurrent(gen,
-                    attemptGen, at, idx, key,
-                    keys != null && idx >= 0
-                            && idx < keys.size()
-                            ? keys.get(idx) : "",
-                    owner == player)) return;
-            // Smoothness evidence for Ahmed's diagnostic
-            // photo: every drop counts in the Info total.
-            droppedFramesTotal += droppedFrames;
-            long now = System.currentTimeMillis();
-            if (droppedFrames >= 30
-                    && now - lastDroppedNoteAt > 30000)
-                trace("dropped " + droppedFrames
-                        + " frames (total "
-                        + droppedFramesTotal + ")");
-            if (now - lastDroppedNoteAt > 30000) {
-                lastDroppedNoteAt = now;
-                BugReport.note("dropped frames total="
-                        + droppedFramesTotal + " vdec=" + videoDecoder
-                        + " adec=" + audioDecoder + " " + videoW
-                        + "x" + videoH + " live=" + live);
-            }
-            // Evidence only while genuinely playing a
-            // proven picture at <=1.00x with banked ahead,
-            // whole drop window after the last join/seek/
-            // pause/surface/speed grace point, genuine
-            // radio/logo exempt. Pre-ready/seek/pause/
-            // speed catch-up drops never accumulate toward
-            // the total/window rules, never block healthy,
-            // never poison SW learning.
-            long graceAt = Math.max(lastSeekGraceAtMs,
-                    Math.max(readyAt, renderedAtMs));
-            boolean eligible = player != null
-                    && StartLogic.dropEvidenceEligible(
-                            readyOnce, renderedFrame,
-                            surfaceReady,
-                            player.getPlayWhenReady(),
-                            userPaused, seekPending,
-                            reconnectPending, gaveUp, resumed,
-                            Learn.ENGINE_MEDIA3.equals(engine),
-                            quran, genuineAudioOnly,
-                            StartLogic.effectiveSpeed(speed,
-                                    runtimeSpeedReset),
-                            bufferedAheadMs(),
-                            graceAt > 0 ? now - graceAt
-                                    : Long.MAX_VALUE / 2,
-                            elapsedMs, droppedFrames,
-                            lastSeekGraceAtMs > 0
-                                    ? now - lastSeekGraceAtMs
-                                    : Long.MAX_VALUE / 2);
-            if (!eligible) return;
-            dropEvidenceTotal += droppedFrames;
-            dropWindow.add(now, droppedFrames);
-            if (droppedFrames >= 10)
-                lastDropBurstAtMs = now;
-            // Decoder cannot keep up (photos 2026-12-30):
-            // ready + rendered + seconds banked, yet 511 /
-            // 53 frames dropped and picture frozen/corrupt
-            // while position advances on the audio clock.
-            // Stall needs position frozen, frozen-picture
-            // needs no frame for 5s: neither fires while
-            // frames still trickle. Material ladder inside
-            // the same 3 retries: HW dropping -> SW flip;
-            // SW dropping -> back to HW + unlearn SW (the
-            // learned SW was the hang). Explicit Hardware/
-            // Software picks are never overridden: runtime
-            // audio/safe steps run instead. Rolling window
-            // catches the sustained drip / residual burst.
-            if (!dropLadderDone
-                    && StartLogic.decoderCannotKeepUp(
-                            droppedFrames, elapsedMs,
-                            dropEvidenceTotal,
-                            dropAttemptStartedAtMs > 0
-                                    ? now
-                                      - dropAttemptStartedAtMs
-                                    : -1,
-                            dropWindow.count(now, 30000),
-                            dropWindow.count(now, 60000))) {
-                dropLadderDone = true;
-                dropLadderPending = true;
-                // Suspect even under an explicit pick:
-                // ladder routes explicit drops to the
-                // plain/safe player on the SAME decoder,
-                // never overriding the pick.
-                // Actual decoder, not requested flag:
-                // HW init fallback to SW (or SW request
-                // with no SW decoder, HW running) keyed
-                // the suspect on the wrong decoder and
-                // repeated it unchanged.
-                if (StartLogic.actualVideoSw(videoDecoder,
-                        videoSwFallback))
-                    swDropSuspect = true;
-                else videoDecoderSuspect = true;
-                refirePendingDropLadder();
-            }
-        }
-        };
-        analyticsListener = listener;
-        analyticsPlayer = p;
-        analyticsGen = gen;
-        analyticsIdx = at;
-        analyticsKey = key;
-        p.addAnalyticsListener(listener);
-    }
-
-    private void removeAnalytics() {
-        if (analyticsListener != null
-                && analyticsPlayer != null) {
-            try {
-                analyticsPlayer.removeAnalyticsListener(
-                        analyticsListener);
-            } catch (Exception ignored) { }
-        }
-        analyticsListener = null;
-        analyticsPlayer = null;
-        analyticsGen = -1;
-        analyticsIdx = -1;
-        analyticsKey = "";
-    }
-
-    private static String causeText(PlaybackException e) {
-        StringBuilder sb = new StringBuilder();
-        Throwable c = e.getCause();
-        int depth = 0;
-        while (c != null && depth++ < 8) {
-            sb.append(' ').append(c.getClass().getSimpleName());
-            if (c.getMessage() != null) sb.append(": ").append(c.getMessage());
-            c = c.getCause();
-        }
-        return sb.toString();
-    }
-
-    private static int httpCodeOf(PlaybackException e) {
-        return Ui.httpCodeOf(e); // shared with preview
-    }
-
-    private static String describe(PlaybackException e) {
-        switch (e.errorCode) {
-            case PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS: {
-                int code = httpCodeOf(e);
-                return "server refused the stream (HTTP "
-                        + (code > 0 ? code : "error") + ")"
-                        + (StartLogic.httpAuthOrLimit(code)
-                            ? " — login, player name or connection"
-                              + " limit" : "");
-            }
-            case PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED: return "network connection failed";
-            case PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT: return "network timed out";
-            case PlaybackException.ERROR_CODE_DECODER_INIT_FAILED: return "decoder could not start";
-            case PlaybackException.ERROR_CODE_DECODING_FAILED: return "decoding failed";
-            case PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED: return "stream format not recognised";
-            case PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW: return "fell behind the live window";
-            case PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK:
-                return "player internal error";
-            default: return e.getErrorCodeName();
-        }
-    }
-
-    /** Learned no-Range, unless a seek forced cues on for
-     *  this item (unseekable restart on original container). */
-    private boolean effectiveNoRange() {
-        return Learn.noRange(store, host) && !cuesForced;
-    }
-
-    private void ensureExo() {
-        boolean noRange = effectiveNoRange();
-        // Buffer is NOT in the fingerprint: the mutable load control
-        // retunes in place, so zapping never rebuilds for buffering.
-        // Live/Quran are part of the fingerprint: timeouts and the
-        // load-control back buffer are baked in at build, so Quran
-        // must not inherit a live IPTV player's tight timeouts
-        // (and vice versa) just because UA/decoder match.
-        // Cue mode is baked into the extractors: cue-less
-        // Matroska is Unseekable, so VOD keeps cues on.
-        boolean cuesOff = StartLogic.disableMatroskaCues(
-                live, noRange, pendingSeekMs);
-        // Referer origin + catch-up timeouts are baked into
-        // the HTTP factory: rebuild only when the ORIGIN
-        // changes (same-origin zap reuses the player) or the
-        // catch-up family changes, never per item.
-        String referer = currentReferer();
-        boolean catchup = isCatchup();
-        int extMode = StartLogic.playerTestExtensionMode(
-                pt(), safePlayer, swAudio, audioMime,
-                formLive() && !quran);
-        if (player != null && builtUa == uaIdx && builtSw == swAudio
-                && builtExtMode == extMode
-                && builtNoRange == noRange && builtLive == live
-                && builtQuran == quran && builtSafe == safePlayer
-                && builtVideoSw == videoSwFallback
-                && builtPassthrough == passthroughSetting()
-                && builtCuesOff == cuesOff
-                && builtCatchup == catchup
-                && referer.equals(builtReferer)) {
-            // Reuse path (retry/zap/carried restart): the
-            // frame listener slot may still hold the
-            // preview listener (gen-inert) or a dead
-            // activity's. Reinstall ours, idempotent.
-            installFrameListener(player);
-            return;
-        }
-        if (player != null) player.release();
-        buildPlayer(noRange);
-        builtUa = uaIdx; builtSw = swAudio;
-        builtExtMode = extMode;
-        builtNoRange = noRange;
-        builtLive = live; builtQuran = quran; builtSafe = safePlayer;
-        builtCatchup = catchup;
-        builtReferer = referer;
-        builtVideoSw = videoSwFallback;
-        builtPassthrough = passthroughSetting();
-        builtCuesOff = cuesOff;
-        adopted = false;
-    }
-
-    /**
-     * Plain Media3, nothing of ours in the path: default load
-     * control (not AdaptiveLoadControl), no PCM tap, no forced
-     * audio capabilities, no FFmpeg extension, default track
-     * selector, no bandwidth listener. Runtime-check recovery
-     * step 2: if our configuration is what throws inside Media3,
-     * this removes every suspect at once.
-     */
-    private void buildSafePlayer(boolean noRange) {
-        DefaultHttpDataSource.Factory http =
-                new DefaultHttpDataSource.Factory()
-                        .setUserAgent(UAS[uaIdx])
-                        .setAllowCrossProtocolRedirects(true)
-                        .setConnectTimeoutMs(StartLogic
-                                .connectTimeoutMs(live, quran,
-                                        isCatchup()))
-                        .setReadTimeoutMs(StartLogic
-                                .readTimeoutMs(live, quran,
-                                        isCatchup()));
-        String safeRef = currentReferer();
-        if (!safeRef.isEmpty())
-            http.setDefaultRequestProperties(
-                    java.util.Collections.singletonMap(
-                            "Referer", safeRef));
-        // Plain, but NOT surround-claiming: the bare factory's
-        // default sink reads HDMI capabilities (8ch on a TV)
-        // and re-opens the same rejected surround AudioTrack
-        // the audio rescue is escaping. Stereo PCM floor,
-        // no tap, no FFmpeg: still nothing of ours to blame.
-        DefaultRenderersFactory renderers =
-                new DefaultRenderersFactory(this) {
-            @Override protected androidx.media3.exoplayer.audio.AudioSink
-                    buildAudioSink(android.content.Context c,
-                            boolean floatOut,
-                            boolean playbackParams) {
-                // Plain = stock sink path, same identity
-                // as Ui.safeMedia3Renderers: no retrying
-                // wrapper, no offload provider extra.
-                // No-arg Builder: Builder(context)
-                // discards custom capabilities in
-                // Media3 1.11.1 (see Ui.media3Renderers).
-                return new androidx.media3.exoplayer.audio
-                        .DefaultAudioSink.Builder()
-                        .setEnableFloatOutput(false)
-                        .setEnableAudioTrackPlaybackParams(
-                                playbackParams)
-                        .setAudioCapabilities(
-                                new androidx.media3.exoplayer.audio
-                                        .AudioCapabilities(new int[]{
-                                        android.media.AudioFormat
-                                                .ENCODING_PCM_16BIT},
-                                        2))
-                        .build();
-            }
-
-            // Same hardware-first decoder try order as the
-            // full player: the stock renderer demotes the
-            // vendor decoder below software on declared
-            // caps and safe mode dropped frames the same
-            // way (HEVC software, Ahmed 2026-12-22).
-            @Override protected void buildVideoRenderers(
-                    android.content.Context c, int extensionMode,
-                    androidx.media3.exoplayer.mediacodec
-                            .MediaCodecSelector selector,
-                    boolean decoderFallback,
-                    android.os.Handler handler,
-                    androidx.media3.exoplayer.video
-                            .VideoRendererEventListener listener,
-                    long allowedJoiningMs,
-                    java.util.ArrayList<androidx.media3
-                            .exoplayer.Renderer> out) {
-                int before = out.size();
-                super.buildVideoRenderers(c, extensionMode,
-                        selector, decoderFallback, handler,
-                        listener, allowedJoiningMs, out);
-                for (int i = before; i < out.size(); i++) {
-                    if (out.get(i) instanceof androidx.media3
-                            .exoplayer.video
-                            .MediaCodecVideoRenderer) {
-                        out.set(i, new Ui.FieldRateVideoRenderer(
-                                c, getCodecAdapterFactory(),
-                                selector, allowedJoiningMs,
-                                decoderFallback, handler, listener,
-                                DefaultRenderersFactory
-                                        .MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY,
-                                videoSwFallback, true));
-                        break;
-                    }
-                }
-            }
-        };
-        // Safe audio mode is swAudio as decided by
-        // StartLogic.safeAudioSw at safe entry: FFmpeg
-        // only when that mode is on. Re-forcing FFmpeg
-        // from the mime undid the MPEG flip-back.
-        int safeExtMode = StartLogic
-                .playerTestExtensionMode(pt(), true, swAudio,
-                        audioMime, formLive() && !quran);
-        renderers.setExtensionRendererMode(
-                        safeExtMode == StartLogic.EXT_PREFER
-                        ? DefaultRenderersFactory
-                                .EXTENSION_RENDERER_MODE_PREFER
-                        : safeExtMode == StartLogic.EXT_ON
-                        ? DefaultRenderersFactory
-                                .EXTENSION_RENDERER_MODE_ON
-                        : DefaultRenderersFactory
-                                .EXTENSION_RENDERER_MODE_OFF)
-                .setEnableDecoderFallback(true)
-                // Plain player must not resurrect the hardware
-                // decoder this file already failed on.
-                .setMediaCodecSelector(
-                        Ui.decoderSelector(videoSwFallback));
-        int safeManual = Learn.manualBufferMs(store);
-        if (safeManual > 0) cushionMs = safeManual;
-        else cushionMs = StartLogic.dropSafeCushionMs(
-                cushionMs, false); // cap baked durations,
-                // not only the field applyCushion retunes
-        int[] safeD = StartLogic.playerTestDurationsMs(pt(),
-                cushionMs, live, quran, safeManual > 0);
-        DefaultExtractorsFactory safeExtractors = Ui.media3Extractors(
-                StartLogic.disableMatroskaCues(live, noRange,
-                        pendingSeekMs));
-        // Plain keeps the parity subset Built-in honours:
-        // byte-sniff (detected form/connect timing), track
-        // selector with preferred audio/text language,
-        // text-off, display cap, force-stereo when the
-        // stereo rescue claimed it. Still no tee probe,
-        // no Normalize/Boost, no tunneling, stock
-        // adaptiveness (applyTrackPrefs safe subset).
-        DefaultTrackSelector safeTracks =
-                new DefaultTrackSelector(this);
-        int[] safeMaxMode = Ui.displayMaxSize(this);
-        int safeCapH = StartLogic.videoCapHeightForDisplay(
-                getResources().getDisplayMetrics().widthPixels,
-                getResources().getDisplayMetrics().heightPixels,
-                safeMaxMode[0], safeMaxMode[1]);
-        DefaultTrackSelector.Parameters.Builder safeParams =
-                safeTracks.buildUponParameters()
-                .setPreferredAudioLanguage(curAudioLang)
-                .setPreferredTextLanguage(
-                        "off".equals(curTextLang)
-                                ? null : curTextLang)
-                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT,
-                        "off".equals(curTextLang))
-                .setTunnelingEnabled(false)
-                .setMaxAudioChannelCount(forceStereo ? 2
-                        : Integer.MAX_VALUE);
-        if (safeCapH > 0) safeParams.setMaxVideoSize(
-                safeCapH * 16 / 9, safeCapH);
-        else safeParams.clearVideoSizeConstraints();
-        safeTracks.setParameters(safeParams);
-        player = Ui.media3Builder(this, renderers)
-                .setMediaSourceFactory(Ui.media3SourceFactory(
-                        this, safeExtractors, Ui.sniffFactory(
-                                http, this::onSniff)))
-                .setTrackSelector(safeTracks)
-                // Plain renderers/sink, real managed
-                // buffer: same mutable auto load control
-                // as full, so cushion adaptation and the
-                // Buffer pick apply in place here too
-                // (baked DefaultLoadControl made plain
-                // buffer fake: next-start only).
-                .setLoadControl(loadControl = new AdaptiveLoadControl(
-                        safeD, StartLogic
-                                .targetBufferBytesFor(cushionMs, 0,
-                                        live, quran,
-                                        safeManual > 0), live))
-                .setSeekBackIncrementMs(10000)
-                .setSeekForwardIncrementMs(30000)
-                .build();
-        probeInstalled = false;
-        Ui.PROBE.installed = false; // plain: no tee
-        player.addListener(exoListener);
-        installAnalytics(player);
-        installFrameListener(player);
-    }
-
-    private void buildPlayer(boolean noRange) {
-        if (safePlayer) { buildSafePlayer(noRange); return; }
-        if (bandwidthMeter == null)
-            // Default initial estimate (~1Mb/s) made ABR start on
-            // the lowest variant and climb; 5Mb/s is a sane IPTV
-            // starting point, real transfers correct it fast.
-            bandwidthMeter = new DefaultBandwidthMeter.Builder(this)
-                    .setInitialBitrateEstimate(5_000_000L).build();
-        DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
-                .setUserAgent(UAS[uaIdx])
-                .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(StartLogic.connectTimeoutMs(
-                        live, quran, isCatchup()))
-                .setReadTimeoutMs(StartLogic.readTimeoutMs(
-                        live, quran, isCatchup()))
-                .setTransferListener(bandwidthMeter.getTransferListener());
-        String ref = currentReferer();
-        if (!ref.isEmpty())
-            http.setDefaultRequestProperties(
-                    java.util.Collections.singletonMap(
-                            "Referer", ref));
-        // PCM tap for silent-audio detection: shared
-        // holder sink (Ui.PROBE), same one preview writes,
-        // so carry either way keeps real counters.
-        TeeAudioProcessor.AudioBufferSink probeSink =
-                Ui.PROBE.sink();
-        // Same renderers/sink preview builds (Ui.media3Renderers):
-        // one player setup, whichever side built it. Decoder
-        // choice: Software = FFmpeg audio preferred (fixes silent
-        // AC3/DTS); Hardware = platform preferred, FFmpeg fallback.
-        DefaultRenderersFactory renderers = Ui.media3Renderers(this,
-                swAudio, videoSwFallback,
-                passthroughSetting(), probeSink, audioMime,
-                formLive() && !quran);
-        if (ptTest()) {
-            int extMode = StartLogic.playerTestExtensionMode(
-                    pt(), false, swAudio, audioMime,
-                    formLive() && !quran);
-            renderers.setExtensionRendererMode(
-                    extMode == StartLogic.EXT_PREFER
-                    ? DefaultRenderersFactory
-                            .EXTENSION_RENDERER_MODE_PREFER
-                    : extMode == StartLogic.EXT_ON
-                    ? DefaultRenderersFactory
-                            .EXTENSION_RENDERER_MODE_ON
-                    : DefaultRenderersFactory
-                            .EXTENSION_RENDERER_MODE_OFF);
-        }
-        DefaultTrackSelector tracks = new DefaultTrackSelector(this);
-        tracks.setParameters(tracks.buildUponParameters()
-                .setPreferredAudioLanguage(curAudioLang)
-                .setPreferredTextLanguage("off".equals(curTextLang) ? null : curTextLang)
-                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, "off".equals(curTextLang))
-                .setTunnelingEnabled(StartLogic.tunnelingAllowed(
-                        tunnelingSetting(),
-                        StartLogic.effectiveSpeed(speed,
-                                runtimeSpeedReset), swAudio)));
-        int[] maxMode = Ui.displayMaxSize(this);
-        int capH = StartLogic.videoCapHeightForDisplay(
-                getResources().getDisplayMetrics().widthPixels,
-                getResources().getDisplayMetrics().heightPixels,
-                maxMode[0], maxMode[1]);
-        if (capH > 0)
-            tracks.setParameters(tracks.buildUponParameters()
-                    .setMaxVideoSize(capH * 16 / 9, capH));
-        else
-            tracks.setParameters(tracks.buildUponParameters()
-                    .clearVideoSizeConstraints());
-        // Automatic buffer: near-zero startup threshold (first frame
-        // fast at any cushion), learned cushion behind the picture,
-        // retuned live by stall/rebuffer/clean/network adaptation.
-        int buildManual = Learn.manualBufferMs(store);
-        if (buildManual > 0) cushionMs = buildManual;
-        loadControl = new AdaptiveLoadControl(
-                StartLogic.playerTestDurationsMs(pt(),
-                        cushionMs, live, quran,
-                        buildManual > 0),
-                StartLogic.targetBufferBytesFor(cushionMs, 0, live,
-                        quran, buildManual > 0), live);
-        // TS: non-IDR keyframes for direct .ts from IPTV panels
-        // (progressive extraction; HLS segment extraction is
-        // stock inside Ui.media3SourceFactory, chunkless off).
-        // No-Range safe mode: Matroska must not seek for cues (that needs
-        // HTTP Range), so cue-seek-off + retry is the safe mode.
-        // VOD MKV always reads cues: cue-less Matroska is
-        // Unseekable and seek reset to 0 (Ahmed 2026-12-17).
-        // No-Range hosts cannot read cues regardless.
-        DefaultExtractorsFactory extractors = Ui.media3Extractors(
-                StartLogic.disableMatroskaCues(live, noRange,
-                        pendingSeekMs));
-        player = Ui.media3Builder(this, renderers)
-                .setMediaSourceFactory(Ui.media3SourceFactory(
-                        this, extractors, Ui.sniffFactory(
-                                http, this::onSniff)))
-                .setTrackSelector(tracks)
-                .setLoadControl(loadControl)
-                .setBandwidthMeter(bandwidthMeter)
-                .setSeekBackIncrementMs(10000)
-                .setSeekForwardIncrementMs(30000)
-                .build();
-        probeInstalled = true;
-        Ui.PROBE.installed = true;
-        player.addListener(exoListener);
-        installAnalytics(player);
-        installFrameListener(player);
-    }
-
-
     /** Tunneling OPT-IN, default OFF (StartLogic.
      *  TUNNELING_DEFAULT): default-on broke AudioTrack init
      *  on Ahmed's box, live and movies, retry 1/3 on every
-     *  Media3 start. Gated to 1.00x + platform audio in
+     *  Exo start. Gated to 1.00x + platform audio in
      *  StartLogic, selector falls back where no tunneling
      *  decoder exists, ladder turns it off for this item if
      *  it black-screens / runtime-checks, and an AudioTrack
@@ -4623,45 +3511,33 @@ public class PlayerActivity extends Activity {
      *  never plain/safe, never preview. */
     private void applyAfrStrategy() {
         if (player == null) return;
-        player.setVideoChangeFrameRateStrategy(
+        player.setFrameRateStrategy(
                 StartLogic.afrSeamlessAllowed(
                         store.settingBool("afr", true),
                         safePlayer, renderedFrame)
-                    ? C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
-                    : C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF);
+                    ? 1
+                    : 0);
     }
 
     private void applyTrackPrefs() {
-        // Safe/plain applies the parity subset (language,
-        // text-off, display cap, force-stereo) with
-        // tunneling off; it no longer early-returns and
-        // leaves default tracks/cap/surround in place.
         applyAfrStrategy();
+        if (player == null) return;
         int[] maxMode = Ui.displayMaxSize(this);
         int capH = StartLogic.videoCapHeightForDisplay(
                 getResources().getDisplayMetrics().widthPixels,
                 getResources().getDisplayMetrics().heightPixels,
                 maxMode[0], maxMode[1]);
-        Ui.applyMedia3TrackPrefs(player, curAudioLang, curTextLang,
+        player.applyTrackPrefs(curAudioLang, curTextLang,
                 !safePlayer && tunnelingSetting(),
-                StartLogic.effectiveSpeed(speed, runtimeSpeedReset),
-                swAudio, forceStereo, capH);
+                StartLogic.effectiveSpeed(speed,
+                        runtimeSpeedReset),
+                forceStereo, capH);
     }
 
     /** Speed change must re-gate tunneling in place (no rebuild,
      *  no override loss): tunneling at 1.50x is incompatible. */
     private void applyTunneling() {
-        if (safePlayer || player == null
-                || !(player.getTrackSelector()
-                        instanceof DefaultTrackSelector))
-            return;
-        DefaultTrackSelector ts =
-                (DefaultTrackSelector) player.getTrackSelector();
-        ts.setParameters(ts.buildUponParameters()
-                .setTunnelingEnabled(StartLogic.tunnelingAllowed(
-                        tunnelingSetting(),
-                        StartLogic.effectiveSpeed(speed,
-                                runtimeSpeedReset), swAudio)));
+        applyTrackPrefs();
     }
 
     /** Fill blank decoder names from the selected tracks via
@@ -4673,72 +3549,46 @@ public class PlayerActivity extends Activity {
      *  audio is in use: FFmpeg-first audio has no MediaCodec
      *  name to resolve (analytics reports it). */
     private void resolveDecoderNamesFromTracks() {
-        if (player == null || quran
-                || Learn.ENGINE_BUILTIN.equals(engine)) return;
-        try {
-            for (Tracks.Group g
-                    : player.getCurrentTracks().getGroups()) {
-                for (int i = 0; i < g.length; i++) {
-                    if (!g.isTrackSelected(i)) continue;
-                    String mime = g.getTrackFormat(i).sampleMimeType;
-                    if (mime == null) continue;
-                    // Selected track is authoritative: a kept
-                    // mime from a previous attempt/channel must
-                    // not survive a codec change (blank-only
-                    // fill kept the old A codec forever).
-                    if (g.getType() == C.TRACK_TYPE_AUDIO)
-                        audioMime = mime;
-                    boolean wantVideo = g.getType()
-                            == C.TRACK_TYPE_VIDEO
-                            && videoDecoder.length() == 0;
-                    boolean wantAudio = g.getType()
-                            == C.TRACK_TYPE_AUDIO
-                            && audioDecoder.length() == 0 && !swAudio;
-                    if (!wantVideo && !wantAudio) continue;
-                    java.util.List<androidx.media3.exoplayer
-                            .mediacodec.MediaCodecInfo> infos =
-                            Ui.decoderSelector(videoSwFallback)
-                                    .getDecoderInfos(mime, false,
-                                            false);
-                    if (infos == null || infos.isEmpty()) continue;
-                    if (wantVideo) videoDecoder = infos.get(0).name;
-                    if (wantAudio) audioDecoder = infos.get(0).name;
-                }
-            }
-        } catch (Exception ignored) { }
+        if (player == null
+                || Learn.ENGINE_BUILTIN.equals(engine))
+            return;
+        if (videoDecoder.length() == 0)
+            videoDecoder = player.videoDecoder();
+        if (audioDecoder.length() == 0)
+            audioDecoder = player.audioDecoder();
+        if (player.audioMime().length() > 0)
+            audioMime = player.audioMime();
     }
 
     /** Warn honestly when a stream has audio the box cannot decode. */
     private void checkAudio() {
-        if (!Learn.ENGINE_MEDIA3.equals(engine) || player == null) return;
-        boolean anyAudio = false, selected = false, supported = false;
-        for (Tracks.Group g : player.getCurrentTracks().getGroups()) {
-            if (g.getType() != C.TRACK_TYPE_AUDIO) continue;
-            anyAudio = true;
-            for (int i = 0; i < g.length; i++) {
-                if (!g.isTrackSelected(i)) continue;
-                selected = true;
-                audioMime = g.getTrackFormat(i).sampleMimeType == null
-                        ? "" : g.getTrackFormat(i).sampleMimeType;
-                // SELECTED track only: another supported but
-                // unselected track (language pref) is silent.
-                if (g.isTrackSupported(i)) supported = true;
-            }
+        // Exo platform audio: encoded AC3/EAC3/DTS/
+        // TrueHD with no selected/supported track is
+        // silent here; one-tap IJK (FFmpeg audio),
+        // never auto-switch. MP2 remaps to platform
+        // MP3 in the selector; if still unselected/
+        // silent the probe ladder offers IJK too.
+        if (player == null || gaveUp
+                || Learn.ENGINE_BUILTIN.equals(engine))
+            return;
+        if (!player.hasAudioTrack()) {
+            if (readyOnce)
+                msg.setText(
+                        "This stream carries no audio track.");
+            return;
         }
-        if (selected && !supported && !gaveUp && !reconnectPending) {
-            // Same-engine decoder flip / stereo step, then
-            // same-engine retries: counts in the 3-retry
-            // budget, never auto-switch.
-            ladder("audio codec unsupported on " + engine, KIND_SILENT);
-        } else if (!anyAudio) {
-            msg.setText("This stream carries no audio track.");
-        } else if (selected && supported
-                && "This stream carries no audio track."
-                        .equals(msg.getText().toString())) {
-            msg.setText(""); // audio track arrived late
+        if (!player.audioSelected()
+                && Learn.ENGINE_EXO.equals(engine)
+                && StartLogic.ijkSupported(
+                        android.os.Build.VERSION.SDK_INT)) {
+            String line = StartLogic
+                    .audioNeedsFfmpegLine(audioMime);
+            showSwitchLine(line + ". Switch to IJK?",
+                    Learn.ENGINE_IJK, false);
+            if (!quran)
+                Learn.rememberNeedsEngine(store,
+                        keys.get(idx), Learn.ENGINE_IJK);
         }
-        // anyAudio but none selected yet: selection still
-        // settling, onTracksChanged rechecks. No verdict.
     }
 
     // ------------------------------------------------------------------
@@ -4905,7 +3755,7 @@ public class PlayerActivity extends Activity {
                 // / unselected HEVC track): audio-only picture
                 // that never errors. Same no-picture ladder:
                 // form escape TS -> HLS, fresh instance, exact
-                // 3 retries, then dead + one-tap Media3. Never
+                // 3 retries, then dead + one-tap Exo. Never
                 // auto-switch. Guards: a surface teardown /
                 // pause / already-rendered frame is not this.
                 // Radio/audio-file guard: 803 is TRUE for a
@@ -4933,13 +3783,13 @@ public class PlayerActivity extends Activity {
                 // playing. Codec name if the track check knows it.
                 // Same state guards as 803: a queued 804 from
                 // the previous item (zap reuses this instance)
-                // marked the new/paused item "needs Media3".
+                // marked the new/paused item "needs Exo".
                 if (p != mp || userPaused || !resumed
                         || !mpPrepared || gaveUp
                         || reconnectPending
                         || !Learn.ENGINE_BUILTIN.equals(engine))
                     return true;
-                String line = Ui.builtInAudioNeedsMedia3(mp);
+                String line = Ui.builtInAudioNeedsIjk(mp);
                 // Empty = selected track decodes/unknown: no
                 // line, no mark. Fallback line only below
                 // API 26, where the track check cannot run
@@ -4949,7 +3799,7 @@ public class PlayerActivity extends Activity {
                 else if (line != null
                         && android.os.Build.VERSION.SDK_INT < 26)
                     showAudioLine(
-                            StartLogic.audioNeedsMedia3Line(""));
+                            StartLogic.audioNeedsFfmpegLine(""));
                 else hideAudioLine();
             } else if (what == 700) { // VIDEO_TRACK_LAGGING
                 // Decoder cannot keep up: broken picture
@@ -4996,7 +3846,7 @@ public class PlayerActivity extends Activity {
                     traceRebufferStart();
                     // Built-in buffer is platform-owned, but the
                     // learned cushion is ours: grow+remember it
-                    // so Media3/preview on this channel start
+                    // so Exo/preview on this channel start
                     // with the bigger cushion this channel needs.
                     if (Learn.manualBufferMs(store) <= 0) {
                         cushionMs = StartLogic
@@ -5008,7 +3858,7 @@ public class PlayerActivity extends Activity {
                     // Growing the cushion does nothing on
                     // Built-in (platform buffer, photo:
                     // 30.0s cushion, rebuffers 10 / 49.0s).
-                    // Repeated rebuffers: one-tap Media3
+                    // Repeated rebuffers: one-tap Exo
                     // line with the real cushion. His tap,
                     // never auto-switch, no row mark.
                     if (!rebufferSwitchShown
@@ -5018,7 +3868,7 @@ public class PlayerActivity extends Activity {
                                     rebufferTotalNowMs(),
                                     Learn.ENGINE_BUILTIN
                                         .equals(engine),
-                                    StartLogic.media3Supported(
+                                    StartLogic.ijkSupported(
                                         android.os.Build
                                             .VERSION.SDK_INT),
                                     quran, gaveUp)) {
@@ -5027,11 +3877,11 @@ public class PlayerActivity extends Activity {
                         showSwitchLine(
                             "Built-in keeps buffering \u2014 "
                             + "auto buffer hold is on. "
-                            + "Switch to Media3 (buffer "
+                            + "Switch to Exo (buffer "
                             + StartLogic
                                 .formatSeconds(cushionMs)
                             + ")?",
-                            Learn.ENGINE_MEDIA3, false);
+                            Learn.ENGINE_EXO, false);
                     }
                 }
                 mpBuffering = true;
@@ -5052,15 +3902,15 @@ public class PlayerActivity extends Activity {
             if (!Learn.ENGINE_BUILTIN.equals(engine) || gaveUp
                     || reconnectPending)
                 return true;
-            if (quran && StartLogic.media3Supported(
+            if (quran && StartLogic.ijkSupported(
                     android.os.Build.VERSION.SDK_INT)) {
-                // Unreachable by construction (Quran is Media3 only);
+                // Unreachable by construction (Quran is Exo only);
                 // defensive restart still counts in the 3 retries.
                 logError("Playback error",
                         StartLogic.builtInErrorLabel(what, extra)
                                 + " (Quran)");
                 if (!claimRetry("Quran player error")) return true;
-                engine = Learn.ENGINE_MEDIA3;
+                engine = Learn.ENGINE_EXO;
                 msg.setText(retryStatusText());
                 scheduleRetryStart(true); // counted: backoff too
             } else {
@@ -5183,61 +4033,23 @@ public class PlayerActivity extends Activity {
         mp = null;
     }
 
-    /** Full release of the Media3 player (decoder freed,
-     *  instance dropped; ensureExo rebuilds on next use). */
-    private void releaseExo() {
-        if (player == null) return;
-        try { player.clearVideoSurfaceView(surface); }
-        catch (Exception ignored) { }
-        try { player.release(); } catch (Exception ignored) { }
-        player = null;
-        loadControl = null;
-        builtUa = -1; // fingerprint must not claim a live player
-        builtReferer = null;
-        adopted = false;
-    }
+    /** Full release of the Exo/IJK player. */
+    private void releaseExo() { releaseAlt(); }
 
     private void releaseAlt() {
         if (altPlayer != null) altPlayer.release();
         altPlayer = null;
+        player = null;
+        loadControl = null;
+        adopted = false;
     }
 
-    /** Alt engine start (ExoPlayer2 / IJK GSY):
-     *  same URL form/UA/Referer/buffer
-     *  durations, plain platform audio, callbacks feed
-     *  the same ready/frame/rebuffer state as Media3.
-     *  Errors ladder/reconnect same engine inside the
-     *  same budget. */
-    private void startAlt() {
-        releaseAlt();
-        videoDecoder = ""; audioDecoder = ""; audioMime = "";
-        decoderItemKey = keys.get(idx);
-        String url = currentUrl();
-        String mime = "bytes".equals(detectedSource)
-                ? StartLogic.mimeTypeForExt(detectedExt) : "";
-        if (mime.isEmpty())
-            mime = StartLogic.mimeTypeForUrl(url);
-        int manual = Learn.manualBufferMs(store);
-        int[] durations = StartLogic.playerTestDurationsMs(
-                pt(), cushionMs, live, quran, manual > 0);
-        int[] maxMode = Ui.displayMaxSize(this);
-        int capH = StartLogic.videoCapHeightForDisplay(
-                getResources().getDisplayMetrics().widthPixels,
-                getResources().getDisplayMetrics().heightPixels,
-                maxMode[0], maxMode[1]);
-        final int gen = attemptGen, at = idx;
-        final String eng = engine;
-        stampZapPrepare();
-        altPlayer = AltPlayer.create(this, eng,
-                quran ? null : surface, url, mime,
-                UAS[uaIdx], currentReferer(),
-                videoSwFallback, durations,
-                StartLogic.targetBufferBytesFor(cushionMs, 0,
-                        live, quran, manual > 0),
-                live, curAudioLang, curTextLang, capH,
-                !live && pendingSeekMs > 0 ? pendingSeekMs : 0,
-                switchLiveEdge && live && !quran,
-                new AltPlayer.Callback() {
+    /** Shared Exo/IJK callback: fresh start and carried
+     *  preview adopt rebind this, same connection. */
+    private AltPlayer.Callback altCallback(
+            final int gen, final int at,
+            final String eng) {
+        return new AltPlayer.Callback() {
             private boolean stale() {
                 return gen != attemptGen || at != idx
                         || !eng.equals(engine) || gaveUp;
@@ -5245,7 +4057,6 @@ public class PlayerActivity extends Activity {
             @Override public void onReady() {
                 if (stale()) return;
                 altBuffering = false;
-                // Boost/Normalize on the alt session.
                 if (altPlayer != null)
                     applyBoost(altPlayer.audioSessionId());
                 seekDone();
@@ -5254,9 +4065,11 @@ public class PlayerActivity extends Activity {
                     pendingSeekMs = 0;
                     initialSeekApplied = false;
                 }
+                checkAudio();
             }
             @Override public void onFirstFrame() {
-                if (!stale()) PlayerActivity.this.onFirstFrame();
+                if (!stale())
+                    PlayerActivity.this.onFirstFrame();
             }
             @Override public void onBuffering(
                     boolean buffering) {
@@ -5273,14 +4086,21 @@ public class PlayerActivity extends Activity {
                 altBuffering = false;
                 if (stale() || reconnectPending) return;
                 lastErrorHint = " " + why;
+                if (altPlayer != null
+                        && altPlayer.httpCode() > 0)
+                    lastHttpCode = altPlayer.httpCode();
                 ladder(why, KIND_ERROR);
             }
             @Override public void onEnded() {
-                if (!stale()) PlayerActivity.this.onEnded(false);
+                if (!stale())
+                    PlayerActivity.this.onEnded(false);
             }
             @Override public void onVideoSize(int w, int h) {
                 if (stale()) return;
                 videoW = w; videoH = h;
+                rememberMeasuredQuality(w, h);
+                applyQualityCushion();
+                applyAspect();
                 updateInfoLine();
             }
             @Override public void onDecoder(boolean video,
@@ -5296,29 +4116,158 @@ public class PlayerActivity extends Activity {
                     applyBoost(altPlayer.audioSessionId());
                 updateInfoLine();
             }
-        });
+            @Override public void onSniff(String uri,
+                    String ext) {
+                if (stale()) return;
+                onSniff(uri, ext);
+            }
+            @Override public void onDropped(int count,
+                    long elapsedMs) {
+                if (stale()) return;
+                onDroppedFrames(count, elapsedMs);
+            }
+        };
+    }
+
+    private void onDroppedFrames(int droppedFrames,
+            long elapsedMs) {
+        droppedFramesTotal += droppedFrames;
+        long now = System.currentTimeMillis();
+        if (droppedFrames >= 30
+                && now - lastDroppedNoteAt > 30000)
+            trace("dropped " + droppedFrames
+                    + " frames (total "
+                    + droppedFramesTotal + ")");
+        if (now - lastDroppedNoteAt > 30000) {
+            lastDroppedNoteAt = now;
+            BugReport.note("dropped " + droppedFrames
+                    + " total " + droppedFramesTotal
+                    + " vdec=" + videoDecoder
+                    + " adec=" + audioDecoder + " " + videoW
+                    + "x" + videoH + " live=" + live);
+        }
+        long graceAt = Math.max(lastSeekGraceAtMs,
+                Math.max(readyAt, renderedAtMs));
+        boolean eligible = player != null
+                && StartLogic.dropEvidenceEligible(
+                        readyOnce, renderedFrame,
+                        surfaceReady,
+                        player.getPlayWhenReady(),
+                        userPaused, seekPending,
+                        reconnectPending, gaveUp, resumed,
+                        Learn.ENGINE_EXO.equals(engine),
+                        quran, genuineAudioOnly,
+                        StartLogic.effectiveSpeed(speed,
+                                runtimeSpeedReset),
+                        bufferedAheadMs(),
+                        graceAt > 0 ? now - graceAt
+                                : Long.MAX_VALUE / 2,
+                        elapsedMs, droppedFrames,
+                        lastSeekGraceAtMs > 0
+                                ? now - lastSeekGraceAtMs
+                                : Long.MAX_VALUE / 2);
+        if (!eligible) return;
+        dropEvidenceTotal += droppedFrames;
+        dropWindow.add(now, droppedFrames);
+        if (droppedFrames >= 10) lastDropBurstAtMs = now;
+        if (!dropLadderDone
+                && StartLogic.decoderCannotKeepUp(
+                        droppedFrames, elapsedMs,
+                        dropEvidenceTotal,
+                        dropAttemptStartedAtMs > 0
+                                ? now - dropAttemptStartedAtMs
+                                : -1,
+                        dropWindow.count(now, 30000),
+                        dropWindow.count(now, 60000))) {
+            dropLadderDone = true;
+            dropLadderPending = true;
+            if (StartLogic.actualVideoSw(videoDecoder,
+                    videoSwFallback))
+                swDropSuspect = true;
+            else videoDecoderSuspect = true;
+            refirePendingDropLadder();
+        }
+    }
+
+    /** Exo default / one IJK start: same form/UA/
+     *  Referer/buffer, Exo platform audio (MP2 remap),
+     *  IJK FFmpeg audio OpenSL (AudioTrack fallback
+     *  route only). */
+    private void startAlt() {
+        releaseAlt();
+        videoDecoder = ""; audioDecoder = "";
+        audioMime = "";
+        decoderItemKey = keys.get(idx);
+        String url = currentUrl();
+        String mime = "bytes".equals(detectedSource)
+                ? StartLogic.mimeTypeForExt(detectedExt) : "";
+        if (mime.isEmpty())
+            mime = StartLogic.mimeTypeForUrl(url);
+        int manual = Learn.manualBufferMs(store);
+        int[] durations = StartLogic.playerTestDurationsMs(
+                pt(), cushionMs, live, quran, manual > 0);
+        int[] maxMode = Ui.displayMaxSize(this);
+        int capH = StartLogic.videoCapHeightForDisplay(
+                getResources().getDisplayMetrics().widthPixels,
+                getResources().getDisplayMetrics().heightPixels,
+                maxMode[0], maxMode[1]);
+        AltPlayer.Options opts = new AltPlayer.Options();
+        opts.safePlain = safePlayer;
+        opts.passthrough = passthroughSetting();
+        opts.tunneling = tunnelingSetting();
+        opts.forceStereo = forceStereo;
+        opts.sniff = true;
+        opts.cuesOff = Learn.noRange(store, host)
+                && !cuesForced;
+        opts.audioTrackFallback = ijkAudioTrackFallback
+                || StartLogic.playerTestAudioTrack(pt());
+        opts.probe = !safePlayer;
+        opts.volume = 1f;
+        opts.connectTimeoutMs = StartLogic
+                .connectTimeoutMs(live, quran, isCatchup());
+        opts.readTimeoutMs = StartLogic
+                .readTimeoutMs(live, quran, isCatchup());
+        opts.audioMime = audioMime;
+        probeInstalled = !safePlayer
+                && Learn.ENGINE_EXO.equals(engine);
+        claimAudioAfterPrepare();
+        stampZapPrepare();
+        altPlayer = AltPlayer.create(this, engine,
+                quran ? null : surface, url, mime,
+                UAS[uaIdx], currentReferer(),
+                videoSwFallback, durations,
+                StartLogic.targetBufferBytesFor(cushionMs, 0,
+                        live, quran, manual > 0),
+                live, curAudioLang, curTextLang, capH,
+                !live && pendingSeekMs > 0
+                        ? pendingSeekMs : 0,
+                switchLiveEdge && live && !quran,
+                altCallback(attemptGen, idx, engine), opts);
+        player = altPlayer;
+        loadControl = altPlayer == null ? null
+                : altPlayer.loadControl();
         if (altPlayer != null)
             altPlayer.setSpeed(StartLogic.effectiveSpeed(
                     speed, runtimeSpeedReset));
     }
 
-    /** Show/hide the one-tap Media3 line. Never steals focus:
+    /** Show/hide the one-tap Exo line. Never steals focus:
      *  an OK meant for Pause must not switch player. Remote
      *  Left/Right cycles onto Switch (moveControlFocus). */
     private void showAudioLine(String line) {
-        if (line == null || line.length() == 0
-                || !StartLogic.media3Supported(
+        if (line == null || line.length() == 0 || gaveUp
+                || !StartLogic.ijkSupported(
                         android.os.Build.VERSION.SDK_INT)
-                || !Learn.ENGINE_BUILTIN.equals(engine) || gaveUp) {
+                || Learn.ENGINE_IJK.equals(engine)) {
             hideAudioLine();
             return;
         }
-        showSwitchLine(line, Learn.ENGINE_MEDIA3, false);
-        // Proven codec need: mark the row "Media3 only".
+        showSwitchLine(line + ". Switch to IJK?",
+                Learn.ENGINE_IJK, false);
         if (!quran && keys != null && idx >= 0
                 && idx < keys.size())
             Learn.rememberNeedsEngine(store, keys.get(idx),
-                    Learn.ENGINE_MEDIA3);
+                    Learn.ENGINE_IJK);
     }
 
     /** One-tap player switch, never auto-switch, never
@@ -5329,7 +4278,7 @@ public class PlayerActivity extends Activity {
         if (audioLine == null) {
             // Controls not built yet (deferred): keep the
             // line, buildControls replays it. Dropping it
-            // lost the dead/needs-Media3 one-tap switch.
+            // lost the dead/needs-Exo one-tap switch.
             pendingSwitchLine = line;
             pendingSwitchTarget = target;
             pendingSwitchFromDead = fromDead;
@@ -5361,8 +4310,8 @@ public class PlayerActivity extends Activity {
             hideAudioLine();
             return;
         }
-        String line = Ui.builtInAudioNeedsMedia3(mp);
-        if (line == null) { // no audio track: Media3 cannot help
+        String line = Ui.builtInAudioNeedsIjk(mp);
+        if (line == null) { // no audio track: Exo cannot help
             hideAudioLine();
             msg.setText("This stream carries no audio track.");
         } else if (line.length() == 0 && rebufferSwitchShown) {
@@ -5374,7 +4323,7 @@ public class PlayerActivity extends Activity {
     /** Built-in exposes no decoder callback; resolve the
      *  platform decoder the selected tracks map to (API 26+
      *  track format + MediaCodecList), so info shows actual
-     *  audio/video decoder + hardware/software like Media3. */
+     *  audio/video decoder + hardware/software like Exo. */
     private void refreshBuiltInDecoders() {
         if (mp == null || !Learn.ENGINE_BUILTIN.equals(engine)
                 || !mpPrepared
@@ -5539,7 +4488,7 @@ public class PlayerActivity extends Activity {
               .append(StartLogic.bufferLabel(
                       store.setting("buffer_cushion_ms", ""),
                       cushionMs));
-            if (Learn.ENGINE_MEDIA3.equals(engine)) {
+            if (Learn.ENGINE_EXO.equals(engine)) {
                 long ahead = bufferedAheadMs();
                 if (ahead > peakBufferedAheadMs)
                     peakBufferedAheadMs = ahead;
@@ -5563,7 +4512,7 @@ public class PlayerActivity extends Activity {
                   .append(") \u00b7 dropped ")
                   .append(droppedFramesTotal);
             }
-            if (!Learn.ENGINE_MEDIA3.equals(engine)) {
+            if (!Learn.ENGINE_EXO.equals(engine)) {
                 long bAhead = realAheadMs();
                 sb.append("\nbuffer ahead "
                         + (bAhead >= 0 ? StartLogic
@@ -5702,7 +4651,7 @@ public class PlayerActivity extends Activity {
         if (manualHoldVideoSw >= 0 && !quran)
             videoSwFallback = manualHoldVideoSw == 1;
         if (manualHoldAudioFfmpeg >= 0
-                && Learn.ENGINE_MEDIA3.equals(engine))
+                && Learn.ENGINE_EXO.equals(engine))
             swAudio = manualHoldAudioFfmpeg == 1;
         if (!ptTest()) return;
         boolean changed = false;
@@ -5751,10 +4700,7 @@ public class PlayerActivity extends Activity {
             builtinFreshNext = true;
         if (releaseConnection) {
             playerCleared = true;
-            if (player != null) {
-                player.stop();
-                player.clearMediaItems(); // codec frees in backoff
-            }
+            releaseAlt(); // codec/connection free in backoff
             stopBuiltIn();
             releaseAlt();
         }
@@ -5831,7 +4777,7 @@ public class PlayerActivity extends Activity {
      *  gate), no forever, Apply ignored at start. */
     private void oldDefaultLadder(String why, int kind) {
         if (kind == KIND_SILENT
-                && Learn.ENGINE_MEDIA3.equals(engine)) {
+                && Learn.ENGINE_EXO.equals(engine)) {
             String eff = StartLogic.effectiveAudioMime(
                     audioMime, audioDecoder);
             if (swAudio && !safePlayer
@@ -5902,7 +4848,7 @@ public class PlayerActivity extends Activity {
                 && oldUaStep(why)) return;
         // Decoder/safe: plain player, software video
         // where the setting allows, platform audio.
-        if (Learn.ENGINE_MEDIA3.equals(engine) && !quran
+        if (Learn.ENGINE_EXO.equals(engine) && !quran
                 && !safePlayer) {
             if (!claimRetry(why)) return;
             safePlayer = true;
@@ -6104,15 +5050,7 @@ public class PlayerActivity extends Activity {
             if (!claimRetry(cleanWhy)) return;
             altDecoderFlipDone = true;
             videoSwFallback = !videoSwFallback;
-            // IJK SW variant forces SW regardless of the
-            // flag: flip the variant itself (AudioTrack
-            // keeps its output route, flag drives it).
-            if (StartLogic.ENGINE_IJK_SW.equals(engine)
-                    && !videoSwFallback)
-                engine = StartLogic.ENGINE_IJK;
-            else if (StartLogic.ENGINE_IJK.equals(engine)
-                    && videoSwFallback)
-                engine = StartLogic.ENGINE_IJK_SW;
+            // One IJK: HW/SW is the flag only.
             if (videoSwFallback)
                 videoDecoderSuspect = true;
             if (!live && pendingSeekMs == 0)
@@ -6139,7 +5077,7 @@ public class PlayerActivity extends Activity {
         // attempts 3-5 UA VLC/Dalvik/Smarters, same
         // material). Matrix exhausted: reconnect same
         // material under the retry policy, never UA.
-        if (!quran && Learn.ENGINE_MEDIA3.equals(engine)
+        if (!quran && Learn.ENGINE_EXO.equals(engine)
                 && (StartLogic.decodingFailedLabel(cleanWhy)
                     || StartLogic.greenPictureLabel(
                             cleanWhy))) {
@@ -6222,7 +5160,7 @@ public class PlayerActivity extends Activity {
         // Fourth safe combo before any repeat: safe SW
         // failing after the audio flip flips the clock
         // back inside safe SW (HW+flipped already failed).
-        if (!quran && Learn.ENGINE_MEDIA3.equals(engine)
+        if (!quran && Learn.ENGINE_EXO.equals(engine)
                 && StartLogic.audioFlipBackStep(
                         droppedLabel || materialLabel
                                 || (audioDecoderSuspect
@@ -6258,7 +5196,7 @@ public class PlayerActivity extends Activity {
         // Safe start included: learned safe+FFmpeg
         // must still flip, or it hangs forever.
         if (!quran
-                && Learn.ENGINE_MEDIA3.equals(engine)
+                && Learn.ENGINE_EXO.equals(engine)
                 && (droppedLabel
                     || StartLogic.videoMaterialLabel(cleanWhy)
                     || cleanWhy.contains(
@@ -6343,7 +5281,7 @@ public class PlayerActivity extends Activity {
         // Frozen/hanging SW: same safe-HW step as SW
         // dropping, not audio flip / safe-still-SW.
         int dropStep = !quran
-                && Learn.ENGINE_MEDIA3.equals(engine)
+                && Learn.ENGINE_EXO.equals(engine)
                 ? materialLabel
                     ? StartLogic.materialRecoveryStep(true,
                             safePlayer, actualVideoSw,
@@ -6431,7 +5369,7 @@ public class PlayerActivity extends Activity {
         // are the next material change.
         boolean frozen = StartLogic.frozenPictureLabel(cleanWhy)
                 && !quran
-                && Learn.ENGINE_MEDIA3.equals(engine);
+                && Learn.ENGINE_EXO.equals(engine);
         if (frozen && !frozenFormDone && formLive()
                 && StartLogic.materialFormFlipAllowed(
                         pinnedFmt, fmtIdx, rescueForm)
@@ -6460,7 +5398,7 @@ public class PlayerActivity extends Activity {
 
         // Built-in frozen/old-scene: fresh instance once,
         // form escape once (unpin for this verdict), then
-        // UA once. Never Media3-only swAudio/safe runtime
+        // UA once. Never Exo-only swAudio/safe runtime
         // steps (kind was RUNTIME, so flip/safe flags
         // spent Built-in retries changing nothing).
         if (!quran && Learn.ENGINE_BUILTIN.equals(engine)
@@ -6503,7 +5441,7 @@ public class PlayerActivity extends Activity {
         // the audio sink (Ahmed video 2026-12-16).
         if (audioDecoderSuspect
                 && !(frozen && videoDecoderSuspect)
-                && Learn.ENGINE_MEDIA3.equals(engine)) {
+                && Learn.ENGINE_EXO.equals(engine)) {
             // Learn broken whenever tunneling was actually
             // enabled on the failed attempt, passthrough or
             // not: requiring passthrough off meant the retry
@@ -6605,7 +5543,7 @@ public class PlayerActivity extends Activity {
         if (!tunnelingOff && !quran
                 && (kind == KIND_NOPICTURE || kind == KIND_RUNTIME)
                 && !cleanWhy.contains("audio renderer hang")
-                && Learn.ENGINE_MEDIA3.equals(engine)
+                && Learn.ENGINE_EXO.equals(engine)
                 && StartLogic.tunnelingAllowed(tunnelingSetting(),
                         StartLogic.effectiveSpeed(speed,
                                 runtimeSpeedReset), swAudio)) {
@@ -6639,7 +5577,7 @@ public class PlayerActivity extends Activity {
                 && !(droppedLabel && safePlayer)
                 && StartLogic.videoSwFlipAllowed(
                         store.setting("video_decoder", "Auto"))
-                && Learn.ENGINE_MEDIA3.equals(engine)) {
+                && Learn.ENGINE_EXO.equals(engine)) {
             if (!claimRetry(cleanWhy)) return;
             videoDecoderSuspect = false;
             videoSwFallback = true;
@@ -6655,9 +5593,9 @@ public class PlayerActivity extends Activity {
             scheduleRetryStart(true, false); // material, no HTTP delay
             return;
         }
-        // No-Range safe mode first for Matroska/range failures (Media3).
+        // No-Range safe mode first for Matroska/range failures (Exo).
         if (kind == KIND_ERROR && !noRangeDone
-                && Learn.ENGINE_MEDIA3.equals(engine)
+                && Learn.ENGINE_EXO.equals(engine)
                 && looksNoRange(cleanWhy + " " + lastErrorHint)) {
             if (!claimRetry(cleanWhy)) return;
             noRangeDone = true;
@@ -6718,70 +5656,31 @@ public class PlayerActivity extends Activity {
             return;
         }
         if (kind == KIND_SILENT) {
-            // Bundled flip went silent: flip BACK to the
-            // original audio mode once. Audio never proved
-            // bad before the bundle, and marking the flip
-            // spent at bundle time stranded this mode
-            // silent with only reconnects left.
-            if (StartLogic.bundledFlipBackAllowed(
-                    bundledAudioFlip, audioFlipBackDone)
-                    && Learn.ENGINE_MEDIA3.equals(engine)) {
+            if (Learn.ENGINE_IJK.equals(engine)
+                    && !ijkAudioTrackFallback
+                    && kind == KIND_SILENT) {
+                // One IJK, internal route: OpenSL silent
+                // -> AudioTrack fallback once, same
+                // player entry, inside the budget.
                 if (!claimRetry(cleanWhy)) return;
-                bundledAudioFlip = false;
-                audioFlipBackDone = true;
+                ijkAudioTrackFallback = true;
                 silentFlipDone = true;
-                runtimeFlipDone = true;
-                swAudio = !swAudio;
-                passthroughOff = true;
-                tunnelingOff = true;
                 if (!live && pendingSeekMs == 0)
                     pendingSeekMs = curPosMs();
                 msg.setText(retryStatusText());
                 scheduleRetryStart(true, false);
                 return;
             }
-            // Safe/plain player has no FFmpeg: unsupported
-            // audio there must go to the stereo FFmpeg step,
-            // not reconnect the same plain player until dead
-            // (silentFlipDone was set entering safe mode).
-            if (safePlayer && !stereoDone
-                    && Learn.ENGINE_MEDIA3.equals(engine)) {
-                if (!claimRetry(cleanWhy)) return;
-                bundledAudioFlip = false;
-                stereoDone = true;
-                forceStereo = true;
-                safePlayer = false;
+            if (Learn.ENGINE_EXO.equals(engine)
+                    && kind == KIND_SILENT
+                    && !silentFlipDone) {
+                // Exo platform audio silent (MP2 remap
+                // already applied / AC3-DTS no decoder):
+                // one-tap IJK, picture keeps playing,
+                // never auto-switch, no retry burned.
                 silentFlipDone = true;
-                tunnelingOff = true;
-                passthroughOff = true;
-                // FFmpeg, except flipped MPEG on platform
-                // (stereo change still material).
-                swAudio = StartLogic.stereoStepSwAudio(
-                        audioMime, swAudio, mpegFlipDone);
-                if (!live && pendingSeekMs == 0)
-                    pendingSeekMs = curPosMs();
-                msg.setText(retryStatusText());
-                scheduleRetryStart(true, false); // material, no HTTP delay
-                return;
-            }
-            if (Learn.ENGINE_MEDIA3.equals(engine) && !silentFlipDone) {
-                if (!claimRetry(cleanWhy)) return;
-                bundledAudioFlip = false;
-                silentFlipDone = true;
-                runtimeFlipDone = true;
-                // AC3/EAC3/DTS: both renderer orders decode via
-                // FFmpeg (no platform decoder), so toggling was
-                // an identical retry and passthrough stayed on.
-                // Force FFmpeg + PCM. Other codecs: flip decoder.
-                if (StartLogic.media3AudioCodec(audioMime).length() > 0) {
-                    swAudio = true;
-                    passthroughOff = true;
-                    tunnelingOff = true;
-                } else swAudio = !swAudio;
-                if (!live && pendingSeekMs == 0)
-                    pendingSeekMs = curPosMs(); // keep queued seek
-                msg.setText(retryStatusText());
-                scheduleRetryStart(kind != KIND_SILENT, false);
+                showAudioLine(StartLogic
+                        .audioNeedsFfmpegLine(audioMime));
                 return;
             }
             // Flip already tried: remaining retries reconnect the
@@ -6793,7 +5692,7 @@ public class PlayerActivity extends Activity {
         // the same 3 retries (StartLogic.builtInComboAction).
         // Built-in hides the HTTP code, so a UA/slot refusal
         // looked like a form failure and start-form + new UA
-        // was never tried; Media3 rotated UA, learned it,
+        // was never tried; Exo rotated UA, learned it,
         // and switch-back then worked (Ahmed 2026-12-26).
         if (!quran && formLive() && !readyOnce && !skipForm
                 && StartLogic.materialFormFlipAllowed(
@@ -6887,7 +5786,7 @@ public class PlayerActivity extends Activity {
                     ? cleanWhy : "stall");
             return;
         }
-        // Transient after ready (clear class only: Media3
+        // Transient after ready (clear class only: Exo
         // IO network failed/timeout with no HTTP code, or
         // live stream ended early): reconnect the SAME
         // proven form/UA first, inside the same 3 retries.
@@ -7066,11 +5965,11 @@ public class PlayerActivity extends Activity {
         if (rescue && applyDetectedFmt()) return true;
         String lf = StartLogic.AUTO_FORMAT;
         // Built-in VOD rescue (proven-bad form only, like
-        // Media3): all forms in list-type order. Ordinary
+        // Exo): all forms in list-type order. Ordinary
         // error after ready must not cycle invented forms.
         // Built-in live/catch-up form escape only when the
         // list type allows alternates or the form is proven
-        // bad (rescue), same gate as preview/Media3: an
+        // bad (rescue), same gate as preview/Exo: an
         // ordinary post-ready error under TS-only flipped
         // HLS/bare and burned the 3 retries.
         if (Learn.ENGINE_BUILTIN.equals(engine) && formLive()
@@ -7086,7 +5985,7 @@ public class PlayerActivity extends Activity {
                 ? StartLogic.nextBuiltInVodFmt(urls.get(idx), lf,
                         fmtIdx, fmtTried, allowedFormats())
                 : rescue && !formLive() && !quran
-                ? StartLogic.nextMedia3VodFmt(urls.get(idx), lf,
+                ? StartLogic.nextExoVodFmt(urls.get(idx), lf,
                         fmtIdx, fmtTried, allowedFormats(),
                         StartLogic.declaredOrSniffedTs(
                                 urls.get(idx), detectedExt,
@@ -7165,8 +6064,7 @@ public class PlayerActivity extends Activity {
         showStaleCover(); // dead screen never shows old frame
         hideAudioLine();
         if (player != null) {
-            player.stop();
-            player.clearMediaItems(); // dead: free the decoder
+            releaseAlt(); // dead: free the decoder
         }
         stopBuiltIn();
         releaseAlt();
@@ -7187,8 +6085,8 @@ public class PlayerActivity extends Activity {
         // Decoder/container/audio death is engine-specific:
         // one tap to the other player right here, instead of
         // only naming the Player menu (Ahmed had to open it
-        // and pick Media3 by hand after Built-in -38/0 dead;
-        // Media3 then played the same episode). His tap,
+        // and pick Exo by hand after Built-in -38/0 dead;
+        // Exo then played the same episode). His tap,
         // never an auto-switch. HTTP/network death: no line,
         // the other engine gets the same refusal.
         String target = StartLogic.deadSwitchTarget(engine,
@@ -7246,7 +6144,7 @@ public class PlayerActivity extends Activity {
             if (tickAheadMs > attemptPeakAheadMs)
                 attemptPeakAheadMs = tickAheadMs;
         }
-        if (player != null && Learn.ENGINE_MEDIA3.equals(engine)) {
+        if (player != null && Learn.ENGINE_EXO.equals(engine)) {
             tickAheadMs = bufferedAheadMs();
             if (tickAheadMs > peakBufferedAheadMs)
                 peakBufferedAheadMs = tickAheadMs;
@@ -7264,7 +6162,7 @@ public class PlayerActivity extends Activity {
         // Buffer-trace sample (~1s tick): aggregates over
         // the whole watch, so a buffer minutes in still
         // shows whether net fell below stream / ahead
-        // drained / byte cap filled before it. Media3
+        // drained / byte cap filled before it. Exo
         // numbers only; Built-in hides them (dash in Info,
         // its rebuffer episodes are still traced/counted).
         if (readyOnce && !userPaused && traceOpenAtMs > 0) {
@@ -7272,7 +6170,7 @@ public class PlayerActivity extends Activity {
                     ? Math.min(2000, Math.max(0,
                             now - traceLastSampleAtMs)) : 0;
             traceLastSampleAtMs = now;
-            if (Learn.ENGINE_MEDIA3.equals(engine)
+            if (Learn.ENGINE_EXO.equals(engine)
                     && player != null) {
                 long ahead = tickAheadMs;
                 // Min/low ahead only while actually playing:
@@ -7297,8 +6195,8 @@ public class PlayerActivity extends Activity {
                 // seek) as network falling behind, same
                 // fault the min-ahead gate above fixed.
                 if (!seekPending) {
-                long net = bandwidthMeter != null
-                        ? bandwidthMeter.getBitrateEstimate() : 0;
+                long net = player != null
+                        ? player.networkBitrateBps() : 0;
                 long stream = streamBitrateBps();
                 if (net > 0 && (traceMinNetBps == 0
                         || net < traceMinNetBps))
@@ -7458,7 +6356,7 @@ public class PlayerActivity extends Activity {
             // alone must not earn the reset while the
             // ahead/window evidence is absurd (the frozen
             // photo family): Built-in live duration far
-            // past position, Media3 tunneling absurd
+            // past position, Exo tunneling absurd
             // buffered-ahead. Sane evidence keeps the
             // exemption (documented limit: a sane-ahead
             // frozen picture on Built-in/tunneling still
@@ -7485,7 +6383,7 @@ public class PlayerActivity extends Activity {
                     || now - mpHashSinceMs < 4000;
             boolean frameRecent = builtinHashOk
                     && (!renderedFrame || quran
-                    || (!Learn.ENGINE_MEDIA3.equals(engine)
+                    || (!Learn.ENGINE_EXO.equals(engine)
                         && !absurdEvidence)
                     || (StartLogic.tunnelingAllowed(
                             tunnelingSetting(),
@@ -7532,7 +6430,7 @@ public class PlayerActivity extends Activity {
                                         droppedFramesTotal),
                                 dropWindow.count(now, 30000),
                                 msSinceSignificantDrop(now))
-                        && Learn.ENGINE_MEDIA3.equals(engine))
+                        && Learn.ENGINE_EXO.equals(engine))
                     Learn.rememberVideoSw(store, keys.get(idx));
                 // Proven healthy after a clean stretch:
                 // evidence clears and the dropped ladder
@@ -7560,11 +6458,10 @@ public class PlayerActivity extends Activity {
                 if (!autoTestActive)
                     attemptsThisItem = 1; // this incident only
                 if (audioMime.length() > 0
-                        && Learn.ENGINE_MEDIA3.equals(engine) && probeBytes > 0
+                        && Learn.ENGINE_EXO.equals(engine) && probeBytes > 0
                         && probePeak >= 32)
-                    Learn.rememberAmode(store, audioMime, swAudio);
-                if (!quran
-                        && Learn.ENGINE_MEDIA3.equals(engine))
+                        if (!quran
+                        && Learn.ENGINE_EXO.equals(engine))
                     Learn.rememberMaterial(store,
                             keys.get(idx), safePlayer,
                             swAudio && StartLogic
@@ -7600,7 +6497,7 @@ public class PlayerActivity extends Activity {
         // network headroom. In place, never a restart.
         if (readyOnce && playing && !inRebuffer
                 && !StartLogic.absurdAheadMs(tickAheadMs)
-                && Learn.ENGINE_MEDIA3.equals(engine)
+                && Learn.ENGINE_EXO.equals(engine)
                 && Learn.manualBufferMs(store) == 0
                 && StartLogic.playerTestCushionAdaptAllowed(
                         pt())
@@ -7609,9 +6506,9 @@ public class PlayerActivity extends Activity {
             int adapted = StartLogic.shrinkCushionOnClean(cushionMs,
                     now - cleanSinceMs, bufferedAheadMs(),
                     cushionTierMs);
-            if (bandwidthMeter != null)
+            if (player != null)
                 adapted = StartLogic.adjustCushionForNetwork(adapted,
-                        bandwidthMeter.getBitrateEstimate(),
+                        player.networkBitrateBps(),
                         streamBitrateBps(), cushionTierMs);
             if (adapted > cushionMs) cushionGrown = true;
             if (adapted != cushionMs) {
@@ -7637,7 +6534,7 @@ public class PlayerActivity extends Activity {
         // ahead 15s, dropped 0, picture hung).
         if (!quran && !genuineAudioOnly && surfaceReady
                 && !seekPending && readyOnce
-                && Learn.ENGINE_MEDIA3.equals(engine)
+                && Learn.ENGINE_EXO.equals(engine)
                 && player != null && player.getPlayWhenReady()
                 && !StartLogic.tunnelingAllowed(
                         tunnelingSetting(),
@@ -7743,11 +6640,11 @@ public class PlayerActivity extends Activity {
         // Stall: playing (or stuck buffering) but position frozen.
         boolean buffering = mpBuffering || altBuffering
                 || (player != null
-                && Learn.ENGINE_MEDIA3.equals(engine)
+                && Learn.ENGINE_EXO.equals(engine)
                 && player.getPlayWhenReady()
-                && player.getPlaybackState() == Player.STATE_BUFFERING);
+                && player.getPlaybackState() == 2);
         // Should-be-playing but neither playing nor
-        // buffering: Built-in prepared frozen, Media3
+        // buffering: Built-in prepared frozen, Exo
         // READY+playWhenReady suppressed, Quran/radio
         // ready frozen. userPaused/reconnectPending/
         // background already returned above; seek keeps
@@ -7761,9 +6658,9 @@ public class PlayerActivity extends Activity {
                         : player != null
                                 && player.getPlayWhenReady()
                                 && (player.getPlaybackState()
-                                        == Player.STATE_READY
+                                        == 3
                                     || player.getPlaybackState()
-                                        == Player.STATE_BUFFERING)));
+                                        == 2)));
         if (surfaceReady && readyOnce && shouldPlay
                 && now - lastAdvanceAt > (seekPending
                         ? StartLogic.seekStallLimitMs(live)
@@ -7775,7 +6672,7 @@ public class PlayerActivity extends Activity {
             // threshold should have resumed; frozen past
             // the stall limit is decoder/clock, not
             // network. Low ahead stays a plain stall.
-            if (Learn.ENGINE_MEDIA3.equals(engine)
+            if (Learn.ENGINE_EXO.equals(engine)
                     && !seekPending
                     && tickAheadMs >= StartLogic
                             .stallMaterialAheadMs(cushionMs,
@@ -7801,7 +6698,7 @@ public class PlayerActivity extends Activity {
                 // watchdog required playing/buffering, so
                 // suppressed/prepared-frozen black reached
                 // here instead. Material, not plain stall.
-                if (Learn.ENGINE_MEDIA3.equals(engine)
+                if (Learn.ENGINE_EXO.equals(engine)
                         && !videoSwFallback
                         && StartLogic.hardwareDecoderName(
                                 videoDecoder))
@@ -7843,10 +6740,10 @@ public class PlayerActivity extends Activity {
         // Material ladder (tunneling/software/audio/safe
         // via KIND_RUNTIME), not form/UA rotation.
         if (!quran && surfaceReady && !seekPending
-                && Learn.ENGINE_MEDIA3.equals(engine)
+                && Learn.ENGINE_EXO.equals(engine)
                 && player != null && player.getPlayWhenReady()
                 && player.getPlaybackState()
-                        == Player.STATE_BUFFERING
+                        == 2
                 && StartLogic.rendererHang(renderedFrame,
                         readyOnce, Math.max(tickAheadMs,
                                 attemptPeakAheadMs),
@@ -7868,10 +6765,10 @@ public class PlayerActivity extends Activity {
         // never READY. Material ladder, tunneling gated
         // out by the label in ladder().
         if (surfaceReady && !seekPending
-                && Learn.ENGINE_MEDIA3.equals(engine)
+                && Learn.ENGINE_EXO.equals(engine)
                 && player != null && player.getPlayWhenReady()
                 && player.getPlaybackState()
-                        == Player.STATE_BUFFERING
+                        == 2
                 && tickAheadMs >= 2000
                 && now - startAt >= 2000
                 && now - lastAdvanceAt >= 2000
@@ -7904,7 +6801,8 @@ public class PlayerActivity extends Activity {
             // same material ladder. Form/UA already proved
             // itself by decoding a frame.
             if (!quran
-                    && Learn.ENGINE_MEDIA3.equals(engine)
+                    && (Learn.ENGINE_EXO.equals(engine)
+                        || StartLogic.altEngine(engine))
                     && StartLogic.renderedNeverReady(
                             renderedFrame, readyOnce)) {
                 if (!videoSwFallback
@@ -7923,7 +6821,7 @@ public class PlayerActivity extends Activity {
             // 2026-12-31 TS ahead 3.7s then HLS, both
             // timeouts, form/UA only). First earned the
             // form escape; now SW/audio/plain steps.
-            if (Learn.ENGINE_MEDIA3.equals(engine)
+            if (Learn.ENGINE_EXO.equals(engine)
                     && StartLogic.startTimeoutMaterial(
                             readyOnce, renderedFrame,
                             hasVideoTrack(),
@@ -7950,7 +6848,7 @@ public class PlayerActivity extends Activity {
         // Checked BEFORE the playing gate: Built-in reports
         // not-playing while buffering a black picture, and that
         // exempted exactly the black channels from reconnect.
-        // Suspect both engines: preview ladders a Media3
+        // Suspect both engines: preview ladders a Exo
         // HD/movie item whose video track was dropped, but
         // fullscreen gated the suspect to Built-in, so the
         // same item played black audio-only forever there.
@@ -7962,7 +6860,7 @@ public class PlayerActivity extends Activity {
                         || hasVideoTrack(),
                 userPaused, playing,
                 buffering, advancingMs > 0, now - readyAt, live)) {
-            if (!quran && Learn.ENGINE_MEDIA3.equals(engine)
+            if (!quran && Learn.ENGINE_EXO.equals(engine)
                     && StartLogic.hardwareDecoderName(videoDecoder))
                 videoDecoderSuspect = true;
             lastErrorHint = " no picture";
@@ -7971,7 +6869,7 @@ public class PlayerActivity extends Activity {
             return;
         }
         if (!readyOnce || !playing) return;
-        // Silent audio (Media3 PCM probe only; adopted preview
+        // Silent audio (Exo PCM probe only; adopted preview
         // players and Built-in have no tap and are exempt).
         // Zero bytes counts only when the tap is guaranteed
         // in-path: tunneling and passthrough both bypass it,
@@ -7980,7 +6878,7 @@ public class PlayerActivity extends Activity {
         // Bytes flowing at near-zero peak proves the tap IS
         // in-path, so that verdict applies either way.
         if (surfaceReady
-                && Learn.ENGINE_MEDIA3.equals(engine) && probeInstalled
+                && Learn.ENGINE_EXO.equals(engine) && probeInstalled
                 && audioTrackSelected()) {
             long sinceReady = now - readyAt;
             if (sinceReady > 4000 && probeBytes == 0
@@ -8014,24 +6912,15 @@ public class PlayerActivity extends Activity {
     }
 
     private boolean hasVideoTrack() {
-        if (Learn.ENGINE_BUILTIN.equals(engine)) return builtInHasVideo();
-        if (StartLogic.altEngine(engine))
-            return altPlayer != null
-                    && altPlayer.hasVideoTrack();
-        if (player == null) return false;
-        // Any video group, selected or not (preview rule):
-        // a present-but-unselected video track is black
-        // picture, not genuine radio.
-        for (Tracks.Group g : player.getCurrentTracks().getGroups())
-            if (g.getType() == C.TRACK_TYPE_VIDEO) return true;
-        return false;
+        if (Learn.ENGINE_BUILTIN.equals(engine))
+            return builtInHasVideo();
+        return altPlayer != null
+                && altPlayer.hasVideoTrack();
     }
 
     private boolean audioTrackSelected() {
-        if (player == null) return false;
-        for (Tracks.Group g : player.getCurrentTracks().getGroups())
-            if (g.getType() == C.TRACK_TYPE_AUDIO && g.isSelected()) return true;
-        return false;
+        return altPlayer != null
+                && altPlayer.audioSelected();
     }
 
     // ------------------------------------------------------------------
@@ -8079,7 +6968,7 @@ public class PlayerActivity extends Activity {
                     ? (altPlayer == null ? 0
                             : altPlayer.durationMs())
                     : (player == null ? 0 : player.getDuration());
-            if (d == C.TIME_UNSET || d < 0) return 0;
+            if (d < 0) return 0;
             return StartLogic.saneDurationMs(d, live);
         } catch (Exception e) { return 0; }
     }
@@ -8200,7 +7089,7 @@ public class PlayerActivity extends Activity {
                 // In place, same player/connection/decoder:
                 // Matroska cue index / MP4 index / HLS segment,
                 // sync-frame tolerance + fast seek-resume.
-                if (!player.isCurrentMediaItemSeekable()
+                if (durMs() <= 0
                         && target > 0) {
                     // Unseekable (cue-less Matroska): seekTo
                     // resets to 0, never do it. Restart the
@@ -8564,21 +7453,6 @@ public class PlayerActivity extends Activity {
         }
     }
 
-    private void cycleSpeed() {
-        if (speedUnsupported()) {
-            Toast.makeText(this,
-                    "Speed not supported on this Android version",
-                    Toast.LENGTH_SHORT).show();
-            return;
-        }
-        // Not cyclic: stops at 2.00x, no wrap to 0.50x.
-        speed = StartLogic.nextSpeed(speed);
-        runtimeSpeedReset = false;
-        lastSeekGraceAtMs = System.currentTimeMillis();
-        if (speedBtn != null) speedBtn.setText(speedLabel());
-        setSpeedNow();
-        showBar();
-    }
 
     private void toggleAspect() {
         fill = !fill;
@@ -8683,10 +7557,10 @@ public class PlayerActivity extends Activity {
     }
 
     /** Buffer size drop list (Ahmed, top bar): Auto learned,
-     *  or fixed cushion ahead. Applies in place on Media3
+     *  or fixed cushion ahead. Applies in place on Exo
      *  (same player/connection, no restart, position kept);
      *  Built-in buffer is platform-owned, so the size applies
-     *  to Media3 + preview. Startup threshold unchanged. */
+     *  to Exo + preview. Startup threshold unchanged. */
     private void pickBuffer() {
         String cur = store.setting("buffer_cushion_ms", "");
         int sel = StartLogic.bufferIndex(cur);
@@ -8720,7 +7594,7 @@ public class PlayerActivity extends Activity {
                     msg.setText("Buffer: " + StartLogic.bufferLabel(
                             store.setting("buffer_cushion_ms", ""),
                             cushionMs)
-                            + (Learn.ENGINE_MEDIA3.equals(engine)
+                            + (Learn.ENGINE_EXO.equals(engine)
                                     ? "" : " (Built-in auto hold)"));
                     updateTopButtons();
                     showBar();
@@ -8823,25 +7697,19 @@ public class PlayerActivity extends Activity {
         stopAutoTest(false);
         String type = quran ? "Quran" : contentKind == 0 ? "Live"
                 : contentKind == 1 ? "Movies" : "Series";
-        if (Learn.ENGINE_MEDIA3.equals(picked)
-                && !StartLogic.media3Supported(
+        picked = StartLogic.normalizeEngine(picked);
+        if (picked.isEmpty()) picked = Learn.ENGINE_EXO;
+        if (Learn.ENGINE_IJK.equals(picked)
+                && !StartLogic.ijkSupported(
                         android.os.Build.VERSION.SDK_INT))
-            picked = Learn.ENGINE_BUILTIN;
+            picked = Learn.ENGINE_EXO;
         hideAudioLine();
         int[] grid = StartLogic.playerGridClamp(picked,
                 quran, videoSw, audioFfmpeg);
-        if (videoSw >= 0 || audioFfmpeg >= 0) {
-            // IJK HW/SW is the engine variant itself.
-            if (StartLogic.ENGINE_IJK.equals(picked)
-                    || StartLogic.ENGINE_IJK_SW
-                            .equals(picked))
-                picked = grid[0] == 1
-                        ? StartLogic.ENGINE_IJK_SW
-                        : StartLogic.ENGINE_IJK;
-        }
+        // One IJK: HW/SW column is the flag.
         // Actual material + holds, every engine: the
         // old check read the requested flag and ignored
-        // audio outside Media3, so a flipped decoder /
+        // audio outside Exo, so a flipped decoder /
         // IJK audio column read as same and never applied.
         int[] actual = StartLogic.gridActualMaterial(
                 engine, videoDecoder, audioDecoder,
@@ -8872,12 +7740,12 @@ public class PlayerActivity extends Activity {
                         readyOnce, renderedFrame);
         int keepFmt = fmtIdx, keepUa = uaIdx;
         // Snapshot proven material BEFORE reset: only
-        // Media3 state is evidence. Switching away to
+        // Exo state is evidence. Switching away to
         // Built-in stores it; Built-in healthy play
         // (form/UA proof) does not clear HW-bad, and
         // switching back must not overwrite the snapshot
         // with Built-in defaults.
-        if (Learn.ENGINE_MEDIA3.equals(engine)
+        if (Learn.ENGINE_EXO.equals(engine)
                 && keys != null && idx >= 0
                 && idx < keys.size()) {
             boolean sameCarry = keys.get(idx)
@@ -8922,10 +7790,10 @@ public class PlayerActivity extends Activity {
         videoSwFallback = !quran && StartLogic.videoSwFor(
                 store.setting("video_decoder", "Auto"),
                 Learn.learnedVideoSw(store, keys.get(idx)));
-        // Return to Media3: restore proven material.
+        // Return to Exo: restore proven material.
         // HW-bad -> plain SW, flipped audio kept;
         // explicit Hardware -> plain HW flipped-audio.
-        if (Learn.ENGINE_MEDIA3.equals(picked)
+        if (Learn.ENGINE_EXO.equals(picked)
                 && !quran && keys != null && idx >= 0
                 && idx < keys.size()
                 && keys.get(idx).equals(switchCarryKey)) {
@@ -8978,9 +7846,7 @@ public class PlayerActivity extends Activity {
                 ? grid[1] : -1;
         if (manualHoldVideoSw >= 0 && !quran)
             videoSwFallback = manualHoldVideoSw == 1;
-        if (manualHoldAudioFfmpeg >= 0
-                && Learn.ENGINE_MEDIA3.equals(picked))
-            swAudio = manualHoldAudioFfmpeg == 1;
+        swAudio = StartLogic.ijkEngine(picked);
         // Live position resets in the new engine: old
         // anchor read drift 55.5s in Info. Re-anchor on
         // ready; cooldown from the switch.
@@ -9002,7 +7868,7 @@ public class PlayerActivity extends Activity {
         // Dead-line switch on a movie/series/episode starts
         // the other player on the ORIGINAL container, not
         // a learned/invented stream form: Built-in dead on
-        // an .mkv, one tap must land Media3 on that .mkv.
+        // an .mkv, one tap must land Exo on that .mkv.
         if (fromDead && !live && !quran && !formLive()
                 && StartLogic.playerTestFormatExt(pt())
                         .isEmpty())
@@ -9011,6 +7877,8 @@ public class PlayerActivity extends Activity {
         attemptsThisItem = 0;
         resetZap(); // player switch: fresh zap
         engine = picked;
+        swAudio = StartLogic.ijkEngine(engine);
+        ijkAudioTrackFallback = false;
         if (!live) {
             // Never carry an absurd/end position into the
             // new player (92:28:44 initial seek = instant
@@ -9045,7 +7913,7 @@ public class PlayerActivity extends Activity {
                 ? "Live" : contentKind == 1 ? "Movies"
                 : "Series";
         int sdk = android.os.Build.VERSION.SDK_INT;
-        boolean modern = StartLogic.media3Supported(sdk);
+        boolean modern = StartLogic.ijkSupported(sdk);
         String[] rows = StartLogic.playerGridOpts(quran, sdk);
         String all = StartLogic.storedApplyEngine(
                 store.setting("engine_all", ""));
@@ -9073,8 +7941,6 @@ public class PlayerActivity extends Activity {
         int curV = actualMat[0], curA = actualMat[1];
         // IJK AudioTrack is its own row: the IJK grid
         // row is not current while AudioTrack plays.
-        boolean ijkAtCurrent = StartLogic.ENGINE_IJK_AT
-                .equals(engine);
         int[] start = StartLogic.playerGridClamp(
                 rows[curRow], quran, curV, curA);
         final int[] pending = {curRow, start[0], start[1]};
@@ -9082,7 +7948,6 @@ public class PlayerActivity extends Activity {
         // in the fit-screen row height below).
         java.util.ArrayList<String> extra =
                 new java.util.ArrayList<>();
-        if (sdk >= 23) extra.add(StartLogic.ENGINE_IJK_AT);
         extra.add("External");
         if (!quran) {
             extra.add("ApplySection");
@@ -9209,7 +8074,7 @@ public class PlayerActivity extends Activity {
             }
             root.addView(line);
         }
-        final int curRow0 = ijkAtCurrent ? -1 : curRow;
+        final int curRow0 = curRow;
         final int curV0 = start[0], curA0 = start[1];
         refresh[0] = () -> {
             for (int i = 0; i < rows.length; i++) {
@@ -9273,9 +8138,7 @@ public class PlayerActivity extends Activity {
             // not the runtime player (alt/manual switch
             // must not unmark the stored Apply), and
             // IJK AudioTrack marks its own row.
-            boolean current = StartLogic.ENGINE_IJK_AT
-                    .equals(opt) ? ijkAtCurrent
-                    : StartLogic.applyRowCurrent(opt,
+            boolean current = StartLogic.applyRowCurrent(opt,
                             engine, all, section,
                             anySection, sdk);
             Button b = Ui.button(this,
@@ -9300,9 +8163,6 @@ public class PlayerActivity extends Activity {
                 dialog.dismiss();
                 if ("External".equals(opt)) {
                     external(); return;
-                }
-                if (StartLogic.ENGINE_IJK_AT.equals(opt)) {
-                    manualSwitchEngine(opt); return;
                 }
                 // Apply stores ANY embedded player,
                 // Exo/IJK variants included (Ahmed:
@@ -9462,7 +8322,7 @@ public class PlayerActivity extends Activity {
     }
 
     /** Video decoder drop list (Smarters HW/SW lesson):
-     *  Auto / Hardware / Software, Media3 + preview.
+     *  Auto / Hardware / Software, Exo + preview.
      *  Software plays channels the vendor hardware decoder
      *  flickers on; Hardware never falls back. */
     private void pickVideoDecoder() {
@@ -9477,12 +8337,12 @@ public class PlayerActivity extends Activity {
                     d.dismiss();
                     store.setSetting("video_decoder", values[w]);
                     // Built-in is the platform decoder: the pick
-                    // applies to Media3 + preview, it does not
+                    // applies to Exo + preview, it does not
                     // change the picture playing now.
                     msg.setText("Video decoder: " + values[w]
-                            + (Learn.ENGINE_MEDIA3.equals(engine)
-                                    ? "" : " (Media3 player)"));
-                    if (Learn.ENGINE_MEDIA3.equals(engine)
+                            + (Learn.ENGINE_EXO.equals(engine)
+                                    ? "" : " (Exo player)"));
+                    if (Learn.ENGINE_EXO.equals(engine)
                             && !quran) {
                         videoSwFallback = StartLogic.videoSwFor(
                                 values[w],
@@ -9501,53 +8361,44 @@ public class PlayerActivity extends Activity {
     }
 
     private void pickTrack(int type, String label) {
-        if (Learn.ENGINE_BUILTIN.equals(engine)) { pickTrackBuiltIn(type, label); return; }
+        if (Learn.ENGINE_BUILTIN.equals(engine)) {
+            pickTrackBuiltIn(type, label); return;
+        }
         if (player == null) {
             Toast.makeText(this, "Stream not ready yet",
                     Toast.LENGTH_SHORT).show();
             return;
         }
-        Tracks tracks = player.getCurrentTracks();
-        List<String> labels = new ArrayList<>();
-        List<TrackSelectionOverride> overrides = new ArrayList<>();
-        List<String> langs = new ArrayList<>();
-        labels.add(type == C.TRACK_TYPE_TEXT ? "Off" : "Auto");
-        overrides.add(null);
-        langs.add(type == C.TRACK_TYPE_TEXT ? "off" : "");
-        int checked = 0; // Off/Auto until a playing track is found
-        for (Tracks.Group g : tracks.getGroups()) {
-            if (g.getType() != type) continue;
-            for (int i = 0; i < g.length; i++) {
-                if (!g.isTrackSupported(i)) continue;
-                if (g.isTrackSelected(i)) checked = labels.size();
-                androidx.media3.common.Format f = g.getTrackFormat(i);
-                String s = (f.label != null ? f.label : "")
-                        + (f.language != null ? " " + f.language : "")
-                        + (f.codecs != null ? " " + f.codecs : "")
-                        + (f.channelCount > 0 ? " " + f.channelCount + "ch" : "");
-                labels.add(s.trim().isEmpty() ? "Track " + (labels.size()) : s.trim());
-                overrides.add(new TrackSelectionOverride(g.getMediaTrackGroup(), i));
-                langs.add(f.language == null ? "" : f.language);
-            }
+        java.util.List<String> labels =
+                new java.util.ArrayList<>();
+        java.util.List<String[]> rows =
+                new java.util.ArrayList<>();
+        int checked = -1;
+        for (String[] r : player.trackOptions()) {
+            if (!String.valueOf(type).equals(r[0]))
+                continue;
+            if (!"1".equals(r[5])) continue;
+            if ("1".equals(r[4])) checked = labels.size();
+            labels.add(r[1]);
+            rows.add(r);
         }
-        if (labels.size() <= 1) {
-            Toast.makeText(this, "No " + label.toLowerCase(Locale.US)
-                    + " tracks in this stream", Toast.LENGTH_SHORT).show();
+        if (labels.isEmpty()) {
+            Toast.makeText(this, "No "
+                    + label.toLowerCase(Locale.US)
+                    + " tracks in this stream",
+                    Toast.LENGTH_SHORT).show();
             return;
         }
         Ui.showCyclic(Ui.dialog(this).setTitle(label)
-                .setSingleChoiceItems(labels.toArray(new String[0]),
+                .setSingleChoiceItems(
+                        labels.toArray(new String[0]),
                         checked, (d, w) -> {
                     if (player == null || w < 0
-                            || w >= overrides.size()) return;
-                    if (!(player.getTrackSelector() instanceof DefaultTrackSelector)) return;
-                    DefaultTrackSelector ts = (DefaultTrackSelector) player.getTrackSelector();
-                    DefaultTrackSelector.Parameters.Builder b = ts.buildUponParameters();
-                    b.clearOverridesOfType(type);
-                    if (overrides.get(w) != null) b.addOverride(overrides.get(w));
-                    if (type == C.TRACK_TYPE_TEXT) b.setTrackTypeDisabled(type, w == 0);
-                    ts.setParameters(b);
-                    rememberTrackChoice(type, langs.get(w));
+                            || w >= rows.size()) return;
+                    String[] r = rows.get(w);
+                    player.selectTrack(type,
+                            Integer.parseInt(r[2]),
+                            Integer.parseInt(r[3]));
                 }));
     }
 
@@ -9560,9 +8411,9 @@ public class PlayerActivity extends Activity {
         List<String> labels = new ArrayList<>();
         List<Integer> trackIdx = new ArrayList<>();
         List<String> langs = new ArrayList<>();
-        // Subtitles Off, like Media3: deselectTrack is
+        // Subtitles Off, like Exo: deselectTrack is
         // API 26+, so old Android keeps track rows only.
-        boolean offRow = type == C.TRACK_TYPE_TEXT
+        boolean offRow = type == 3
                 && android.os.Build.VERSION.SDK_INT >= 26;
         if (offRow) {
             labels.add("Off"); trackIdx.add(-1);
@@ -9572,7 +8423,7 @@ public class PlayerActivity extends Activity {
             MediaPlayer.TrackInfo[] infos = mp.getTrackInfo();
             for (int i = 0; i < infos.length; i++) {
                 int t = infos[i].getTrackType();
-                boolean match = type == C.TRACK_TYPE_AUDIO
+                boolean match = type == 1
                         ? t == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO
                         : t == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_SUBTITLE
                                 || t == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT;
@@ -9608,10 +8459,10 @@ public class PlayerActivity extends Activity {
             // the track menu on Android 5-7 (Built-in forced).
             if (android.os.Build.VERSION.SDK_INT < 26)
                 throw new IllegalStateException("old Android");
-            int sel = mp.getSelectedTrack(type == C.TRACK_TYPE_AUDIO
+            int sel = mp.getSelectedTrack(type == 1
                     ? MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO
                     : MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_SUBTITLE);
-            if (sel < 0 && type != C.TRACK_TYPE_AUDIO)
+            if (sel < 0 && type != 1)
                 sel = mp.getSelectedTrack(
                         MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT);
             checked = trackIdx.indexOf(sel);
@@ -9646,18 +8497,23 @@ public class PlayerActivity extends Activity {
     }
 
     private void rememberTrackChoice(int type, String lang) {
-        if (type == C.TRACK_TYPE_AUDIO) curAudioLang = lang;
+        if (type == 1) curAudioLang = lang;
         else curTextLang = lang;
         Learn.rememberTracks(store, keys.get(idx), curAudioLang, curTextLang);
     }
 
     // Volume boost past system max (LoudnessEnhancer on the audio session).
-    // Normalize rides the same call sites (Media3 READY +
+    // Normalize rides the same call sites (Exo READY +
     // session change, Built-in prepared, adopted player), so
     // both engines and every zap/switch keep it on the live
     // session; Normalize itself is a no-op while the setting
     // is off (default) or on Android below 9.
     private void applyBoost(int sessionId) {
+        if (!StartLogic.sessionEffectsAllowed(engine)) {
+            Normalize.apply(sessionId, false);
+            releaseLoudness();
+            return;
+        }
         Normalize.apply(sessionId,
                 StartLogic.normalizeEffective(
                         store.settingBool("normalize", false),
@@ -9718,7 +8574,7 @@ public class PlayerActivity extends Activity {
                     ? (altPlayer == null ? -1
                             : altPlayer.audioSessionId())
                     : (player == null ? -1
-                            : player.getAudioSessionId());
+                            : player.audioSessionId());
         } catch (Exception ignored) {
             return -1;
         }
@@ -9787,16 +8643,6 @@ public class PlayerActivity extends Activity {
         return w;
     }
 
-    private TextView chevron(String glyph, String desc, Runnable act) {
-        TextView t = Ui.text(this, glyph, 40, Ui.TXT, true);
-        t.setGravity(Gravity.CENTER);
-        t.setShadowLayer(5, 0, 0, 0xFF000000);
-        t.setContentDescription(desc);
-        t.setClickable(true);
-        t.setFocusable(true);
-        t.setOnClickListener(v -> { act.run(); showBar(); });
-        return t;
-    }
 
     private android.graphics.drawable.GradientDrawable edgeFade(
             boolean right) {
@@ -10846,11 +9692,7 @@ public class PlayerActivity extends Activity {
      *  Stop and a manual pick stops the run first. */
     private void autoMenu() {
         java.util.ArrayList<String[]> options =
-                StartLogic.autoTestOptions(
-                        StartLogic.media3Supported(
-                                android.os.Build.VERSION
-                                        .SDK_INT),
-                        quran);
+                StartLogic.autoTestOptions(android.os.Build.VERSION.SDK_INT, quran);
         String[] labels = StartLogic.autoMenuLabels(
                 options, pt(), engine);
         if (autoTestActive)
@@ -10879,8 +9721,8 @@ public class PlayerActivity extends Activity {
     /** Manual switch to one of the five options:
      *  same material the Auto run would use, stored
      *  as the Player test pick (learning off), applied
-     *  to the current item at once. Media3 options
-     *  fresh-open on Media3 (test cfg forces it);
+     *  to the current item at once. Exo options
+     *  fresh-open on Exo (test cfg forces it);
      *  Built-in is a runtime engine switch for this
      *  item, exactly like the Player menu. Picking
      *  the option already playing does not restart. */
@@ -10890,23 +9732,18 @@ public class PlayerActivity extends Activity {
         stopAutoTest(false);
         String[] before = pt();
         store.setSetting(StartLogic.PT_PRESET, o[2]);
-        store.setSetting(StartLogic.PT_ENGINE, "auto");
+        store.setSetting(StartLogic.PT_ENGINE,
+                    StartLogic.playerTestEngineToken(o[0]));
         store.setSetting(StartLogic.PT_PLAYER, o[3]);
         store.setSetting(StartLogic.PT_VIDEO, o[4]);
         store.setSetting(StartLogic.PT_AUDIO, o[5]);
         store.setSetting(StartLogic.PT_FORMAT, o[6]);
         store.setSetting(StartLogic.PT_LADDER, o[7]);
         store.setSetting(StartLogic.PT_LEARNING, "off");
-        testCfg = StartLogic.playerTestCfg(o[2], "auto",
+        testCfg = StartLogic.playerTestCfg(o[2],
+                StartLogic.playerTestEngineToken(o[0]),
                 o[3], o[4], o[5], o[6], o[7], "off");
         updateTestBadge();
-        if (Learn.ENGINE_BUILTIN.equals(o[0])) {
-            manualSwitchEngine(o[0]);
-            msg.setText("Auto option: " + o[1]
-                    + " (manual, this item)");
-            showBar();
-            return;
-        }
         if (!StartLogic.playerTestChanged(before, pt())
                 && o[0].equals(engine) && !gaveUp) {
             msg.setText("Auto option: " + o[1]
@@ -10928,10 +9765,7 @@ public class PlayerActivity extends Activity {
         manualHoldVideoSw = -1;
         manualHoldAudioFfmpeg = -1;
         autoSavedCfg = pt();
-        autoOptions = StartLogic.autoTestOptions(
-                StartLogic.media3Supported(
-                        android.os.Build.VERSION.SDK_INT),
-                quran);
+        autoOptions = StartLogic.autoTestOptions(android.os.Build.VERSION.SDK_INT, quran);
         autoResults.clear();
         autoWorked.clear();
         autoIndex = 0;
@@ -10949,7 +9783,8 @@ public class PlayerActivity extends Activity {
         }
         String[] o = autoOptions.get(autoIndex);
         autoEngine = o[0];
-        testCfg = StartLogic.playerTestCfg(o[2], "auto",
+        testCfg = StartLogic.playerTestCfg(o[2],
+                StartLogic.playerTestEngineToken(o[0]),
                 o[3], o[4], o[5], o[6], o[7], "off");
         autoOptionSinceMs = System.currentTimeMillis();
         updateTestBadge();
@@ -10981,7 +9816,8 @@ public class PlayerActivity extends Activity {
             autoTestActive = false;
             autoEngine = "";
             store.setSetting(StartLogic.PT_PRESET, o[2]);
-            store.setSetting(StartLogic.PT_ENGINE, "auto");
+            store.setSetting(StartLogic.PT_ENGINE,
+                    StartLogic.playerTestEngineToken(o[0]));
             store.setSetting(StartLogic.PT_PLAYER, o[3]);
             store.setSetting(StartLogic.PT_VIDEO, o[4]);
             store.setSetting(StartLogic.PT_AUDIO, o[5]);
@@ -10989,8 +9825,8 @@ public class PlayerActivity extends Activity {
             store.setSetting(StartLogic.PT_LADDER, o[7]);
             store.setSetting(StartLogic.PT_LEARNING, "off");
             testCfg = StartLogic.playerTestCfg(o[2],
-                    "auto", o[3], o[4], o[5], o[6], o[7],
-                    "off");
+                    StartLogic.playerTestEngineToken(o[0]),
+                    o[3], o[4], o[5], o[6], o[7], "off");
             updateTestBadge();
             msg.setText("Auto test: " + o[1]
                     + " worked on try " + tries + "/"
@@ -11094,10 +9930,8 @@ public class PlayerActivity extends Activity {
                         + "/" + autoOptions.size()
                         + " \u2014 results / stop"
                 : StartLogic.autoRunLabel(StartLogic
-                        .autoTestOptions(StartLogic
-                                .media3Supported(android.os
-                                        .Build.VERSION
-                                        .SDK_INT), quran)
+                        .autoTestOptions(android.os
+                                .Build.VERSION.SDK_INT, quran)
                         .size());
         int customAt = StartLogic.PT_MENU_CUSTOM_AT;
         android.app.AlertDialog d = Ui.showCyclic(
@@ -11295,7 +10129,7 @@ public class PlayerActivity extends Activity {
 
     /** Display mode for this video. Two jobs, one window
      *  preference (StartLogic.pickDisplayModeIndex):
-     *  AFR rate match at the same resolution (Media3 only,
+     *  AFR rate match at the same resolution (Exo only,
      *  setting-gated: allowRateSwitch), and resolution
      *  cover when the video exceeds the current physical
      *  mode (3840x2160 video, HDMI AUTO negotiated
@@ -11315,16 +10149,8 @@ public class PlayerActivity extends Activity {
         if (builtin) allowRateSwitch = false;
         else if (player == null) return;
         try {
-            float fps = 0;
-            if (!builtin) {
-                for (Tracks.Group g : player.getCurrentTracks()
-                        .getGroups()) {
-                    if (g.getType() != C.TRACK_TYPE_VIDEO) continue;
-                    for (int i = 0; i < g.length; i++)
-                        if (g.isTrackSelected(i))
-                            fps = g.getTrackFormat(i).frameRate;
-                }
-            }
+            float fps = builtin ? 0
+                    : player.selectedFrameRate();
             android.view.Display display =
                     getWindowManager().getDefaultDisplay();
             android.view.Display.Mode cur = display.getMode();
@@ -11472,60 +10298,16 @@ public class PlayerActivity extends Activity {
                 ? servers.get(idx) : "";
         String videoLine = "", audioLine = "", subLine = "";
         int videoTracks = 0, audioTracks = 0, textTracks = 0;
-        if (Learn.ENGINE_MEDIA3.equals(engine) && player != null) {
-            for (Tracks.Group g : player.getCurrentTracks().getGroups()) {
-                if (g.getType() == C.TRACK_TYPE_VIDEO) videoTracks += g.length;
-                else if (g.getType() == C.TRACK_TYPE_AUDIO) audioTracks += g.length;
-                else if (g.getType() == C.TRACK_TYPE_TEXT) textTracks += g.length;
-                for (int i = 0; i < g.length; i++) {
-                    if (!g.isTrackSelected(i)) continue;
-                    androidx.media3.common.Format f = g.getTrackFormat(i);
-                    if (g.getType() == C.TRACK_TYPE_VIDEO) {
-                        videoLine = (f.width > 0
-                                ? f.width + "x" + f.height
-                                : videoW + "x" + videoH)
-                                + " \u00b7 " + emptyDash(f.sampleMimeType)
-                                + (f.codecs != null
-                                        ? " (" + f.codecs + ")" : "")
-                                + " \u00b7 " + StartLogic.formatFps(f.frameRate)
-                                + " \u00b7 "
-                                + StartLogic.formatBitrate(f.bitrate)
-                                + (f.rotationDegrees != 0
-                                        ? " \u00b7 rotation "
-                                                + f.rotationDegrees + "\u00b0"
-                                        : "")
-                                + (f.colorInfo != null
-                                        && !StartLogic.colorLabel(
-                                                f.colorInfo.colorSpace,
-                                                f.colorInfo.colorRange,
-                                                f.colorInfo.colorTransfer,
-                                                f.colorInfo.lumaBitdepth)
-                                                .isEmpty()
-                                        ? " \u00b7 " + StartLogic
-                                                .colorLabel(
-                                                f.colorInfo.colorSpace,
-                                                f.colorInfo.colorRange,
-                                                f.colorInfo.colorTransfer,
-                                                f.colorInfo.lumaBitdepth)
-                                        : "");
-                    } else if (g.getType() == C.TRACK_TYPE_AUDIO) {
-                        audioLine = emptyDash(f.sampleMimeType)
-                                + (f.codecs != null
-                                        ? " (" + f.codecs + ")" : "")
-                                + " \u00b7 "
-                                + StartLogic.formatBitrate(f.bitrate)
-                                + (f.channelCount > 0
-                                        ? " \u00b7 " + f.channelCount + "ch" : "")
-                                + (f.sampleRate > 0
-                                        ? " \u00b7 " + f.sampleRate + " Hz" : "")
-                                + (f.language != null
-                                        ? " \u00b7 " + f.language : "");
-                    } else if (g.getType() == C.TRACK_TYPE_TEXT) {
-                        subLine = emptyDash(f.sampleMimeType)
-                                + (f.language != null
-                                        ? " \u00b7 " + f.language : "");
-                    }
-                }
+        if (!Learn.ENGINE_BUILTIN.equals(engine)
+                && player != null) {
+            for (String[] r : player.trackOptions()) {
+                if ("2".equals(r[0])) videoTracks++;
+                else if ("1".equals(r[0])) audioTracks++;
+                else if ("3".equals(r[0])) textTracks++;
+                if (!"1".equals(r[4])) continue;
+                if ("2".equals(r[0])) videoLine = r[1];
+                else if ("1".equals(r[0])) audioLine = r[1];
+                else if ("3".equals(r[0])) subLine = r[1];
             }
             if (videoLine.length() == 0 && videoW > 0)
                 videoLine = videoW + "x" + videoH;
@@ -11544,9 +10326,8 @@ public class PlayerActivity extends Activity {
                 .append(" \u00b7 ").append(emptyDash(host)).append("\n");
         // Important first: player, list type, actual form.
         sb.append("Player: ").append(engine)
-                .append(Learn.ENGINE_MEDIA3.equals(engine)
-                        ? " " + androidx.media3.common
-                                .MediaLibraryInfo.VERSION : "")
+                .append(Learn.ENGINE_EXO.equals(engine)
+                        ? " 2.19.1" : "")
                 .append(" \u00b7 Format: ")
                 .append(quran ? "\u2014 (as given)" : listTypeLabel()
                         + (StartLogic.serverFormatsLabel(
@@ -11586,20 +10367,10 @@ public class PlayerActivity extends Activity {
             sb.append("Audio: ").append(audioLine).append("\n");
         sb.append("A decoder: ")
                 .append(StartLogic.decoderLabel(audioDecoder))
-                .append(Learn.ENGINE_MEDIA3.equals(engine)
-                        ? StartLogic
-                                .audioModeLabelForBuiltMode(
-                                        builtExtMode >= 0
-                                                ? builtExtMode
-                                                : StartLogic
-                                                        .playerTestExtensionMode(
-                                                                pt(),
-                                                                safePlayer,
-                                                                swAudio,
-                                                                audioMime,
-                                                                formLive()
-                                                                        && !quran),
-                                        audioDecoder)
+                .append(Learn.ENGINE_EXO.equals(engine)
+                        ? StartLogic.audioModeLabel(
+                                safePlayer, swAudio,
+                                audioMime)
                         : "")
                 .append(" \u00b7 Passthrough ")
                 .append(passthroughSetting() ? "On" : "Off")
@@ -11620,26 +10391,26 @@ public class PlayerActivity extends Activity {
                     .append(", subtitles ").append(textTracks)
                     .append("\n");
         long streamBps = streamBitrateBps();
-        long netBps = bandwidthMeter != null
-                ? bandwidthMeter.getBitrateEstimate() : 0;
+        long netBps = player != null
+                ? player.networkBitrateBps() : 0;
         // Effective max, not just cushion: Auto VOD banks
         // 2x, Auto Quran at least 30s; manual is exact.
         // Built-in buffer is platform-owned: say so instead
-        // of showing Media3 numbers as if they applied.
+        // of showing Exo numbers as if they applied.
         int[] durations = StartLogic.playerTestDurationsMs(
                 pt(), cushionMs, live, quran,
                 Learn.manualBufferMs(store) > 0);
         int effMax = durations[1];
-        boolean media3 = Learn.ENGINE_MEDIA3.equals(engine);
+        boolean exo = Learn.ENGINE_EXO.equals(engine);
         long aheadMs = realAheadMs();
         if (aheadMs > peakBufferedAheadMs)
             peakBufferedAheadMs = aheadMs;
-        long heldBytes = media3 && loadControl != null
+        long heldBytes = exo && loadControl != null
                 ? loadControl.heldBytes() : 0;
-        long capBytes = media3 && loadControl != null
+        long capBytes = exo && loadControl != null
                 ? loadControl.byteCap() : 0;
         sb.append("Buffer ahead ")
-                .append(media3
+                .append(exo
                         ? StartLogic.formatSeconds(aheadMs)
                                 + " (peak "
                                 + StartLogic.formatSeconds(
@@ -11672,7 +10443,7 @@ public class PlayerActivity extends Activity {
                                         + " absurd, no frame"
                                         + " check on Built-in"
                                     : ""))
-                .append(media3 && capBytes > 0
+                .append(exo && capBytes > 0
                         ? " \u00b7 held "
                                 + StartLogic.formatMb(heldBytes)
                                 + " / "
@@ -11686,9 +10457,9 @@ public class PlayerActivity extends Activity {
                 .append(StartLogic.bufferLabel(
                         store.setting("buffer_cushion_ms", ""),
                         cushionMs))
-                .append(media3 ? "" : ", Built-in auto hold)")
+                .append(exo ? "" : ", Built-in auto hold)")
                 .append(")")
-                .append(media3
+                .append(exo
                         ? " \u00b7 start at "
                                 + StartLogic.formatSeconds(
                                         durations[2])
@@ -11707,7 +10478,7 @@ public class PlayerActivity extends Activity {
                                     : liveDriftNow(curPosMs())));
         // Behind live only when the player really reports it
         // (dynamic HLS); TS reports 0 = unknown, never fake it.
-        if (media3 && live && player != null) {
+        if (exo && live && player != null) {
             try {
                 long behind = player.isCurrentMediaItemLive()
                         && player.isCurrentMediaItemDynamic()
@@ -11734,7 +10505,7 @@ public class PlayerActivity extends Activity {
                         rebufferTotalNowMs()))
                 .append(")")
                 .append(" \u00b7 stalls ").append(stallCount)
-                .append(Learn.ENGINE_MEDIA3.equals(engine)
+                .append(Learn.ENGINE_EXO.equals(engine)
                         ? " \u00b7 dropped " + droppedFramesTotal
                         : "")
                 .append(" \u00b7 reconnects ").append(reconnects)
@@ -12196,9 +10967,9 @@ public class PlayerActivity extends Activity {
         }
         switch (code) {
             case KeyEvent.KEYCODE_PROG_RED:
-                pickTrack(C.TRACK_TYPE_AUDIO, "Audio track"); return true;
+                pickTrack(1, "Audio track"); return true;
             case KeyEvent.KEYCODE_PROG_GREEN:
-                pickTrack(C.TRACK_TYPE_TEXT, "Subtitles"); return true;
+                pickTrack(3, "Subtitles"); return true;
             case KeyEvent.KEYCODE_PROG_YELLOW:
                 toggleAspect(); return true;
             case KeyEvent.KEYCODE_PROG_BLUE:
@@ -12424,13 +11195,11 @@ public class PlayerActivity extends Activity {
                 && !Learn.ENGINE_BUILTIN.equals(engine)
                 && StartLogic.handBackToPreview(live, quran,
                         true, player.getPlaybackState(),
-                        player.getPlayerError() != null, gaveUp)) {
+                        gaveUp, gaveUp)) {
             try {
-                player.removeListener(exoListener);
-                removeAnalytics();
                 player.clearVideoSurfaceView(surface);
             } catch (Exception ignored) { }
-            Learn.handOver(player, loadControl,
+            Learn.handOver(player,
                     keys.get(idx), currentUrl(), videoSwFallback,
                     swAudio, videoDecoder, audioDecoder, audioMime,
                     tunnelingOff, passthroughOff, forceStereo,
@@ -12476,9 +11245,10 @@ public class PlayerActivity extends Activity {
                     bundledAudioFlip, audioFlipBackDone);
             Learn.setCarryRestart(StartLogic.handBackRestart(
                     gaveUp, reconnectPending,
-                    player.getPlayerError() != null,
+                    gaveUp,
                     player.getPlaybackState()));
             handedBack = true;
+            altPlayer = null;
             player = null;
             loadControl = null;
             builtReferer = null;
@@ -12488,7 +11258,7 @@ public class PlayerActivity extends Activity {
             // Every state hands back (Ahmed 2026-12-29):
             // healthy/paused-prepared continues same
             // connection (preview start() unpauses, like
-            // Media3 play()); dead/error/retry-pending
+            // Exo play()); dead/error/retry-pending
             // restarts at once in preview on this instance
             // instead of releasing beside a second preview
             // connection. readyOnce NOT required: Back while

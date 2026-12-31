@@ -807,9 +807,6 @@ final class Ui {
     }
 
     /** Category background; selected fill yields to the one highlight. */
-    static android.graphics.drawable.Drawable catBg(Context c, boolean selected) {
-        return new HighlightDrawable(c, HighlightDrawable.CAT, selected);
-    }
 
     /** Slim text-labelled control: fixed 38dp height so every
      *  control in a row aligns; label never wraps. */
@@ -830,26 +827,23 @@ final class Ui {
         return b;
     }
 
-    /** HTTP status behind a Media3 error (403/404/511...),
+    /** HTTP status behind a Exo error (403/404/511...),
      *  0 = not HTTP. Shared: fullscreen ladder and preview
      *  retry both need the code (auth/limit waits longer). */
     static int httpCodeOf(
-            androidx.media3.common.PlaybackException e) {
+            Throwable e) {
         Throwable c = e;
         int depth = 0;
         while (c != null && depth++ < 6) {
-            if (c instanceof androidx.media3.datasource
-                    .HttpDataSource.InvalidResponseCodeException)
-                return ((androidx.media3.datasource
-                        .HttpDataSource
-                        .InvalidResponseCodeException) c)
+            if (c instanceof com.google.android.exoplayer2.upstream.HttpDataSource.InvalidResponseCodeException)
+                return ((com.google.android.exoplayer2.upstream.HttpDataSource.InvalidResponseCodeException) c)
                         .responseCode;
             c = c.getCause();
         }
         return 0;
     }
 
-    /** Shared Media3 decoder order for fullscreen, safe
+    /** Shared Exo decoder order for fullscreen, safe
      *  player and preview (Ahmed: preview = fullscreen). Normal:
      *  vendor hardware first, software last (vendor-first fixes
      *  green-cast/no-picture where software was picked ahead of
@@ -860,13 +854,13 @@ final class Ui {
      *  re-picking the failing Allwinner/vendor decoder; with no
      *  software decoder the full list stays (never unplayable).
      *  MP1/MP2 audio: no platform codec declares audio/mpeg-L2,
-     *  so Media3 fell to FFmpeg software audio (SD live flicker,
+     *  so Exo fell to FFmpeg software audio (SD live flicker,
      *  Built-in smooth); fall back to the platform MP3 decoder
      *  infos (StartLogic.decoderQueryMime), configured as
      *  audio/mpeg exactly like Built-in. Direct L2 decoders,
      *  where a box declares them, still win. FFmpeg preference
      *  itself is the extension renderer mode. */
-    static androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+    static com.google.android.exoplayer2.mediacodec.MediaCodecSelector
             decoderSelector(boolean softwareFirst) {
         return (mimeType, requiresSecureDecoder,
                 requiresTunnelingDecoder) -> {
@@ -881,26 +875,31 @@ final class Ui {
             // never satisfy. The renderer then plays
             // untunneled; smooth where supported, never
             // unplayable where not.
-            java.util.List<androidx.media3.exoplayer.mediacodec
+            java.util.List<com.google.android.exoplayer2.mediacodec
                     .MediaCodecInfo> infos =
                     java.util.Collections.emptyList();
             for (String attempt : StartLogic
                     .decoderQueryAttempts(mimeType,
                             requiresTunnelingDecoder)) {
                 int bar = attempt.lastIndexOf('|');
-                infos = androidx.media3.exoplayer.mediacodec
-                        .MediaCodecSelector.DEFAULT
-                        .getDecoderInfos(
-                                attempt.substring(0, bar),
-                                requiresSecureDecoder,
-                                "1".equals(attempt
-                                        .substring(bar + 1)));
+                try {
+                    infos = com.google.android.exoplayer2
+                            .mediacodec.MediaCodecUtil
+                            .getDecoderInfos(
+                                    attempt.substring(0, bar),
+                                    requiresSecureDecoder,
+                                    "1".equals(attempt
+                                            .substring(bar + 1)));
+                } catch (Exception e) {
+                    infos = java.util.Collections
+                            .emptyList();
+                }
                 if (!infos.isEmpty()) break;
             }
             if (mimeType == null || infos.size() < 2)
                 return infos;
             if (mimeType.startsWith("audio/")) {
-                java.util.List<androidx.media3.exoplayer.mediacodec
+                java.util.List<com.google.android.exoplayer2.mediacodec
                         .MediaCodecInfo> sorted =
                         new java.util.ArrayList<>(infos);
                 java.util.Collections.sort(sorted, (a, b) ->
@@ -917,14 +916,14 @@ final class Ui {
             }
             if (!mimeType.startsWith("video/"))
                 return infos;
-            java.util.List<androidx.media3.exoplayer.mediacodec
+            java.util.List<com.google.android.exoplayer2.mediacodec
                     .MediaCodecInfo> sorted =
                     new java.util.ArrayList<>(infos);
             if (softwareFirst) {
-                java.util.List<androidx.media3.exoplayer.mediacodec
+                java.util.List<com.google.android.exoplayer2.mediacodec
                         .MediaCodecInfo> sw =
                         new java.util.ArrayList<>();
-                for (androidx.media3.exoplayer.mediacodec
+                for (com.google.android.exoplayer2.mediacodec
                         .MediaCodecInfo i : infos)
                     if (StartLogic.softwareVideoDecoder(i.name,
                             i.softwareOnly, i.hardwareAccelerated))
@@ -945,33 +944,33 @@ final class Ui {
         };
     }
 
-    /** Media3 video renderer with SD field-rate decoder hints
+    /** Exo video renderer with SD field-rate decoder hints
      *  (see StartLogic.sdFieldRateHint): 576i25/480i29.97 must
      *  reach the decoder as 50/59.94 fields, not 25/29.97
      *  frames, or Allwinner OMX deinterlace/output can run at
-     *  frame rate (Ahmed: 720x576 Media3 flickering, Built-in
-     *  smooth, audio fine). Everything else is Media3's own:
+     *  frame rate (Ahmed: 720x576 Exo flickering, Built-in
+     *  smooth, audio fine). Everything else is Exo's own:
      *  same decoder selector, fallback, joining time and
      *  adapter factory the default factory would have used.
-     *  Preview and fullscreen share it via media3Renderers.
+     *  Preview and fullscreen share it via exoRenderers.
      *  Plain (safe player): stock operating rate, stock
      *  drop threshold, no frame-rate hint -- only the
      *  hardware-first try order stays, so safe recovery
      *  removes our pacing suspects (photo 2026-12-31:
      *  safe still carried the 2x operating-rate hint). */
     static final class FieldRateVideoRenderer extends
-            androidx.media3.exoplayer.video.MediaCodecVideoRenderer {
+            com.google.android.exoplayer2.video.MediaCodecVideoRenderer {
         private final boolean softwareFirst;
         private final boolean plain;
 
         FieldRateVideoRenderer(Context c,
-                androidx.media3.exoplayer.mediacodec
+                com.google.android.exoplayer2.mediacodec
                         .MediaCodecAdapter.Factory adapterFactory,
-                androidx.media3.exoplayer.mediacodec
+                com.google.android.exoplayer2.mediacodec
                         .MediaCodecSelector selector,
                 long allowedJoiningMs, boolean decoderFallback,
                 android.os.Handler handler,
-                androidx.media3.exoplayer.video
+                com.google.android.exoplayer2.video
                         .VideoRendererEventListener listener,
                 int maxDroppedToNotify, boolean softwareFirst,
                 boolean plain) {
@@ -982,7 +981,7 @@ final class Ui {
             this.plain = plain;
         }
 
-        /** Hardware first at init, bypassing Media3's
+        /** Hardware first at init, bypassing Exo's
          *  declared-capability demotion (see
          *  StartLogic.decoderTryRank): super sorts by
          *  isFormatSupported, which put c2.android software
@@ -991,22 +990,19 @@ final class Ui {
          *  Same list, reordered only; decoder fallback to
          *  software on init failure stays. Software pick /
          *  per-file fallback keeps super's order. */
-        @Override protected java.util.List<androidx.media3
-                .exoplayer.mediacodec.MediaCodecInfo>
+        @Override protected java.util.List<com.google.android.exoplayer2.mediacodec.MediaCodecInfo>
                 getDecoderInfos(
-                        androidx.media3.exoplayer.mediacodec
+                        com.google.android.exoplayer2.mediacodec
                                 .MediaCodecSelector selector,
-                        androidx.media3.common.Format format,
+                        com.google.android.exoplayer2.Format format,
                         boolean requiresSecureDecoder)
-                throws androidx.media3.exoplayer.mediacodec
+                throws com.google.android.exoplayer2.mediacodec
                         .MediaCodecUtil.DecoderQueryException {
-            java.util.List<androidx.media3.exoplayer
-                    .mediacodec.MediaCodecInfo> infos =
+            java.util.List<com.google.android.exoplayer2.mediacodec.MediaCodecInfo> infos =
                     super.getDecoderInfos(selector, format,
                             requiresSecureDecoder);
             if (softwareFirst || infos.size() < 2) return infos;
-            java.util.List<androidx.media3.exoplayer
-                    .mediacodec.MediaCodecInfo> sorted =
+            java.util.List<com.google.android.exoplayer2.mediacodec.MediaCodecInfo> sorted =
                     new java.util.ArrayList<>(infos);
             java.util.Collections.sort(sorted, (a, b) ->
                     Integer.compare(
@@ -1023,8 +1019,8 @@ final class Ui {
 
         @Override protected float getCodecOperatingRateV23(
                 float operatingRate,
-                androidx.media3.common.Format format,
-                androidx.media3.common.Format[] streamFormats) {
+                com.google.android.exoplayer2.Format format,
+                com.google.android.exoplayer2.Format[] streamFormats) {
             float base = super.getCodecOperatingRateV23(
                     operatingRate, format, streamFormats);
             return plain ? base
@@ -1036,7 +1032,7 @@ final class Ui {
 
         @Override protected void onCodecInitialized(
                 String decoderName,
-                androidx.media3.exoplayer.mediacodec
+                com.google.android.exoplayer2.mediacodec
                         .MediaCodecAdapter.Configuration config,
                 long initializedTimestampMs,
                 long initializationDurationMs) {
@@ -1061,15 +1057,15 @@ final class Ui {
                             isLastBuffer, softwareDecoder);
         }
 
-        @Override protected androidx.media3.exoplayer.mediacodec
+        @Override protected com.google.android.exoplayer2.mediacodec
                 .MediaCodecAdapter.Configuration
                 getMediaCodecConfiguration(
-                androidx.media3.exoplayer.mediacodec.MediaCodecInfo
+                com.google.android.exoplayer2.mediacodec.MediaCodecInfo
                         codecInfo,
-                androidx.media3.common.Format format,
+                com.google.android.exoplayer2.Format format,
                 android.media.MediaCrypto crypto,
                 float codecMaxInputSize) {
-            androidx.media3.exoplayer.mediacodec
+            com.google.android.exoplayer2.mediacodec
                     .MediaCodecAdapter.Configuration cfg =
                     super.getMediaCodecConfiguration(codecInfo,
                             format, crypto, codecMaxInputSize);
@@ -1087,30 +1083,30 @@ final class Ui {
 
     /** AudioSink wrapper: hold a transient AudioTrack init
      *  failure inside the sink instead of surfacing it as a
-     *  player error. Media3 retries init for only 200ms;
+     *  player error. Exo retries init for only 200ms;
      *  Ahmed's box rejected a plain stereo PCM16 track once
      *  and played the same config on the counted retry
      *  (Attempts 2, Stream info 2026-12-16) -- previous
      *  track still releasing / HDMI renegotiating. Retrying
      *  the same unconsumed buffer (init throws before the
-     *  buffer is taken, verified in Media3 1.8.1) for up to
+     *  buffer is taken, verified in Exo 1.8.1) for up to
      *  StartLogic.AUDIO_INIT_HOLD_MS rides that out with no
      *  restart, no counted retry, no backoff. A config the
      *  box truly rejects still throws after the window and
      *  the ladder (sink-off/flip/plain/stereo) runs as
      *  before. Shared preview + fullscreen + safe player. */
-    static androidx.media3.exoplayer.audio.AudioSink retryingSink(
-            androidx.media3.exoplayer.audio.AudioSink delegate) {
+    static com.google.android.exoplayer2.audio.AudioSink retryingSink(
+            com.google.android.exoplayer2.audio.AudioSink delegate) {
         return new RetryingAudioSink(delegate);
     }
 
     static final class RetryingAudioSink implements
-            androidx.media3.exoplayer.audio.AudioSink {
-        private final androidx.media3.exoplayer.audio.AudioSink d;
+            com.google.android.exoplayer2.audio.AudioSink {
+        private final com.google.android.exoplayer2.audio.AudioSink d;
         private long initFailSinceMs, initLastTryMs;
 
         RetryingAudioSink(
-                androidx.media3.exoplayer.audio.AudioSink d) {
+                com.google.android.exoplayer2.audio.AudioSink d) {
             this.d = d;
         }
 
@@ -1122,9 +1118,9 @@ final class Ui {
         @Override public boolean handleBuffer(
                 java.nio.ByteBuffer buffer,
                 long presentationTimeUs, int encodedAccessUnitCount)
-                throws androidx.media3.exoplayer.audio.AudioSink
+                throws com.google.android.exoplayer2.audio.AudioSink
                         .InitializationException,
-                androidx.media3.exoplayer.audio.AudioSink
+                com.google.android.exoplayer2.audio.AudioSink
                         .WriteException {
             long now = android.os.SystemClock.elapsedRealtime();
             if (initFailSinceMs > 0
@@ -1137,7 +1133,7 @@ final class Ui {
                         encodedAccessUnitCount);
                 clearHold();
                 return done;
-            } catch (androidx.media3.exoplayer.audio.AudioSink
+            } catch (com.google.android.exoplayer2.audio.AudioSink
                     .InitializationException e) {
                 now = android.os.SystemClock.elapsedRealtime();
                 if (initFailSinceMs == 0) initFailSinceMs = now;
@@ -1151,39 +1147,30 @@ final class Ui {
         }
 
         @Override public void setListener(
-                androidx.media3.exoplayer.audio.AudioSink
+                com.google.android.exoplayer2.audio.AudioSink
                         .Listener listener) {
             d.setListener(listener);
         }
         @Override public void setPlayerId(
-                androidx.media3.exoplayer.analytics.PlayerId id) {
+                com.google.android.exoplayer2.analytics.PlayerId id) {
             d.setPlayerId(id);
         }
-        @Override public void setClock(
-                androidx.media3.common.util.Clock clock) {
-            d.setClock(clock);
-        }
-        @Override public boolean supportsFormat(
-                androidx.media3.common.Format format) {
+                @Override public boolean supportsFormat(
+                com.google.android.exoplayer2.Format format) {
             return d.supportsFormat(format);
         }
         @Override public int getFormatSupport(
-                androidx.media3.common.Format format) {
+                com.google.android.exoplayer2.Format format) {
             return d.getFormatSupport(format);
         }
-        @Override public androidx.media3.exoplayer.audio
-                .AudioOffloadSupport getFormatOffloadSupport(
-                androidx.media3.common.Format format) {
-            return d.getFormatOffloadSupport(format);
-        }
-        @Override public long getCurrentPositionUs(
+                @Override public long getCurrentPositionUs(
                 boolean sourceEnded) {
             return d.getCurrentPositionUs(sourceEnded);
         }
         @Override public void configure(
-                androidx.media3.common.Format inputFormat,
+                com.google.android.exoplayer2.Format inputFormat,
                 int specifiedBufferSize, int[] outputChannels)
-                throws androidx.media3.exoplayer.audio.AudioSink
+                throws com.google.android.exoplayer2.audio.AudioSink
                         .ConfigurationException {
             clearHold(); // new format: fresh hold window
             d.configure(inputFormat, specifiedBufferSize,
@@ -1194,7 +1181,7 @@ final class Ui {
             d.handleDiscontinuity();
         }
         @Override public void playToEndOfStream()
-                throws androidx.media3.exoplayer.audio.AudioSink
+                throws com.google.android.exoplayer2.audio.AudioSink
                         .WriteException {
             d.playToEndOfStream();
         }
@@ -1203,11 +1190,10 @@ final class Ui {
             return d.hasPendingData();
         }
         @Override public void setPlaybackParameters(
-                androidx.media3.common.PlaybackParameters params) {
+                com.google.android.exoplayer2.PlaybackParameters params) {
             d.setPlaybackParameters(params);
         }
-        @Override public androidx.media3.common
-                .PlaybackParameters getPlaybackParameters() {
+        @Override public com.google.android.exoplayer2.PlaybackParameters getPlaybackParameters() {
             return d.getPlaybackParameters();
         }
         @Override public void setSkipSilenceEnabled(
@@ -1218,10 +1204,10 @@ final class Ui {
             return d.getSkipSilenceEnabled();
         }
         @Override public void setAudioAttributes(
-                androidx.media3.common.AudioAttributes attrs) {
+                com.google.android.exoplayer2.audio.AudioAttributes attrs) {
             d.setAudioAttributes(attrs);
         }
-        @Override public androidx.media3.common.AudioAttributes
+        @Override public com.google.android.exoplayer2.audio.AudioAttributes
                 getAudioAttributes() {
             return d.getAudioAttributes();
         }
@@ -1229,7 +1215,7 @@ final class Ui {
             d.setAudioSessionId(sessionId);
         }
         @Override public void setAuxEffectInfo(
-                androidx.media3.common.AuxEffectInfo info) {
+                com.google.android.exoplayer2.audio.AuxEffectInfo info) {
             d.setAuxEffectInfo(info);
         }
         @Override public void setPreferredDevice(
@@ -1240,10 +1226,7 @@ final class Ui {
                 long offsetUs) {
             d.setOutputStreamOffsetUs(offsetUs);
         }
-        @Override public long getAudioTrackBufferSizeUs() {
-            return d.getAudioTrackBufferSizeUs();
-        }
-        @Override public void enableTunnelingV21() {
+                @Override public void enableTunnelingV21() {
             clearHold();
             d.enableTunnelingV21();
         }
@@ -1251,14 +1234,7 @@ final class Ui {
             clearHold();
             d.disableTunneling();
         }
-        @Override public void setOffloadMode(int mode) {
-            d.setOffloadMode(mode);
-        }
-        @Override public void setOffloadDelayPadding(
-                int delay, int padding) {
-            d.setOffloadDelayPadding(delay, padding);
-        }
-        @Override public void setVolume(float volume) {
+                        @Override public void setVolume(float volume) {
             d.setVolume(volume);
         }
         @Override public void pause() {
@@ -1268,6 +1244,11 @@ final class Ui {
         @Override public void flush() {
             clearHold();
             d.flush();
+        }
+        @Override public void
+                experimentalFlushWithoutAudioTrackRelease() {
+            clearHold();
+            d.experimentalFlushWithoutAudioTrackRelease();
         }
         @Override public void reset() {
             clearHold();
@@ -1279,7 +1260,7 @@ final class Ui {
         }
     }
 
-    /** ONE Media3 renderers setup for preview AND fullscreen
+    /** ONE Exo renderers setup for preview AND fullscreen
      *  (Ahmed: preview and players use same player): preview
      *  built a bare DefaultRenderersFactory, so it had no
      *  passthrough/forced-PCM audio sink and no PCM tap, and a
@@ -1304,9 +1285,9 @@ final class Ui {
             bytes = 0; peak = 0; encoding = 0;
             installed = teeInstalled;
         }
-        androidx.media3.exoplayer.audio.TeeAudioProcessor
+        com.google.android.exoplayer2.audio.TeeAudioProcessor
                 .AudioBufferSink sink() {
-            return new androidx.media3.exoplayer.audio
+            return new com.google.android.exoplayer2.audio
                     .TeeAudioProcessor.AudioBufferSink() {
                 @Override public void flush(int sampleRate,
                         int channelCount, int enc) {
@@ -1352,9 +1333,9 @@ final class Ui {
      *  (StartLogic.segmentLoadRetryCount): one retry
      *  for DATA_TYPE_MEDIA segments, none for manifest/
      *  init/progressive loads the visible ladder owns. */
-    static androidx.media3.exoplayer.upstream
+    static com.google.android.exoplayer2.upstream
             .LoadErrorHandlingPolicy segmentRetryPolicy() {
-        return new androidx.media3.exoplayer.upstream
+        return new com.google.android.exoplayer2.upstream
                 .DefaultLoadErrorHandlingPolicy(0) {
             @Override public int getMinimumLoadableRetryCount(
                     int dataType) {
@@ -1364,29 +1345,30 @@ final class Ui {
         };
     }
 
-    static androidx.media3.exoplayer.DefaultRenderersFactory
-            media3Renderers(Context ctx, boolean swAudio,
+    static com.google.android.exoplayer2.DefaultRenderersFactory
+            exoRenderers(Context ctx, boolean swAudio,
                     boolean videoSw, boolean passthrough,
-                    androidx.media3.exoplayer.audio
+                    com.google.android.exoplayer2.audio
                             .TeeAudioProcessor.AudioBufferSink sink,
                     String audioMime) {
-        return media3Renderers(ctx, swAudio, videoSw,
+        return exoRenderers(ctx, swAudio, videoSw,
                 passthrough, sink, audioMime, false);
     }
 
-    static androidx.media3.exoplayer.DefaultRenderersFactory
-            media3Renderers(Context ctx, boolean swAudio,
+    static com.google.android.exoplayer2.DefaultRenderersFactory
+            exoRenderers(Context ctx, boolean swAudio,
                     boolean videoSw, boolean passthrough,
-                    androidx.media3.exoplayer.audio
+                    com.google.android.exoplayer2.audio
                             .TeeAudioProcessor.AudioBufferSink sink,
                     String audioMime, boolean liveFamily) {
-        final androidx.media3.exoplayer.audio.TeeAudioProcessor tee =
-                new androidx.media3.exoplayer.audio.TeeAudioProcessor(sink);
-        androidx.media3.exoplayer.DefaultRenderersFactory renderers =
-                new androidx.media3.exoplayer.DefaultRenderersFactory(ctx) {
-            @Override protected androidx.media3.exoplayer.audio.AudioSink
+        final com.google.android.exoplayer2.audio.TeeAudioProcessor tee =
+                new com.google.android.exoplayer2.audio.TeeAudioProcessor(sink);
+        com.google.android.exoplayer2.DefaultRenderersFactory renderers =
+                new com.google.android.exoplayer2.DefaultRenderersFactory(ctx) {
+            @Override protected com.google.android.exoplayer2.audio.AudioSink
                     buildAudioSink(Context c, boolean floatOut,
-                            boolean playbackParams) {
+                            boolean playbackParams,
+                            boolean offload) {
                 // Float output OFF always: DefaultAudioSink's
                 // float pipeline (high-resolution PCM input)
                 // drops the whole audio-processor chain, tee
@@ -1396,7 +1378,7 @@ final class Ui {
                 // tunneling/passthrough, Ahmed 2026-12-16).
                 // 16-bit PCM out is what our forced-PCM
                 // capabilities claim anyway.
-                // Media3 1.11.1: Builder(context) DISCARDS
+                // Exo 1.11.1: Builder(context) DISCARDS
                 // setAudioCapabilities (build() passes null
                 // when context != null, provider then uses
                 // device/HDMI caps). That made forced-PCM and
@@ -1405,18 +1387,14 @@ final class Ui {
                 // (Ahmed 2026-12-17). No-arg Builder is the
                 // custom-capabilities route; offload provider
                 // keeps the context explicitly.
-                androidx.media3.exoplayer.audio.DefaultAudioSink.Builder b =
-                        new androidx.media3.exoplayer.audio
+                com.google.android.exoplayer2.audio.DefaultAudioSink.Builder b =
+                        new com.google.android.exoplayer2.audio
                                 .DefaultAudioSink.Builder()
-                                .setAudioOffloadSupportProvider(
-                                        new androidx.media3.exoplayer
-                                                .audio
-                                                .DefaultAudioOffloadSupportProvider(c))
                                 .setEnableFloatOutput(false)
                                 .setEnableAudioTrackPlaybackParams(
                                         playbackParams)
                                 .setAudioProcessors(
-                                        new androidx.media3.common.audio
+                                        new com.google.android.exoplayer2.audio
                                                 .AudioProcessor[]{tee});
                 // Device-true capabilities: we override the
                 // encodings (forced PCM, or passthrough list),
@@ -1428,8 +1406,8 @@ final class Ui {
                 // the box rejects: ERROR_CODE_AUDIO_TRACK_
                 // INIT_FAILED, movie dead, while Built-in
                 // (platform downmix) played it.
-                androidx.media3.exoplayer.audio.AudioCapabilities
-                        device = androidx.media3.exoplayer.audio
+                com.google.android.exoplayer2.audio.AudioCapabilities
+                        device = com.google.android.exoplayer2.audio
                                 .AudioCapabilities
                                 .getCapabilities(c);
                 int maxCh = StartLogic.audioMaxChannels(
@@ -1511,7 +1489,7 @@ final class Ui {
                     for (int i = 0; i < enc.size(); i++)
                         encodings[i] = enc.get(i);
                     b.setAudioCapabilities(
-                            new androidx.media3.exoplayer.audio
+                            new com.google.android.exoplayer2.audio
                                     .AudioCapabilities(
                                             encodings, maxCh));
                 } else {
@@ -1522,7 +1500,7 @@ final class Ui {
                     // rejected by real boxes (audio track init
                     // failed); encoded surround = passthrough.
                     b.setAudioCapabilities(
-                            new androidx.media3.exoplayer.audio
+                            new com.google.android.exoplayer2.audio
                                     .AudioCapabilities(new int[]{
                                     android.media.AudioFormat
                                             .ENCODING_PCM_16BIT},
@@ -1533,15 +1511,14 @@ final class Ui {
 
             @Override protected void buildVideoRenderers(
                     Context c, int extensionMode,
-                    androidx.media3.exoplayer.mediacodec
+                    com.google.android.exoplayer2.mediacodec
                             .MediaCodecSelector selector,
                     boolean decoderFallback,
                     android.os.Handler handler,
-                    androidx.media3.exoplayer.video
+                    com.google.android.exoplayer2.video
                             .VideoRendererEventListener listener,
                     long allowedJoiningMs,
-                    java.util.ArrayList<androidx.media3.exoplayer
-                            .Renderer> out) {
+                    java.util.ArrayList<com.google.android.exoplayer2.Renderer> out) {
                 // Default list first (extension renderer, if
                 // ever shipped, stays), then swap the stock
                 // video renderer for the field-rate-hint one
@@ -1551,16 +1528,12 @@ final class Ui {
                         selector, decoderFallback, handler,
                         listener, allowedJoiningMs, out);
                 for (int i = before; i < out.size(); i++) {
-                    if (out.get(i) instanceof androidx.media3
-                            .exoplayer.video
-                            .MediaCodecVideoRenderer) {
+                    if (out.get(i) instanceof com.google.android.exoplayer2.video.MediaCodecVideoRenderer) {
                         out.set(i, new FieldRateVideoRenderer(c,
                                 getCodecAdapterFactory(), selector,
                                 allowedJoiningMs, decoderFallback,
                                 handler, listener,
-                                androidx.media3.exoplayer
-                                        .DefaultRenderersFactory
-                                        .MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY,
+                                com.google.android.exoplayer2.DefaultRenderersFactory.MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY,
                                 videoSw, false));
                         break;
                     }
@@ -1574,22 +1547,19 @@ final class Ui {
         // weak box (audio clock = frame clock) and blocked
         // tunneling, while Built-in platform AAC was smooth.
         // NO forced asynchronous MediaCodec queueing:
-        // Media3 enables it only on SDK 31+; forcing it on
+        // Exo enables it only on SDK 31+; forcing it on
         // Ahmed's Android 9 Allwinner box was our extra,
         // in every hang photo (HW/SW, FFmpeg/platform MP3,
         // dropped frames, then c2.mp3 IllegalState), while
         // Built-in and other ExoPlayer apps play the same
         // channel on the stock path. Plain first: stock
-        // queueing, like every other Media3 app.
+        // queueing, like every other Exo app.
         // MP1/MP2 platform attempt is OFF, not ON:
         // FFmpeg HANDLED beats remapped platform MP3
         // EXCEEDS under ON and PREFER alike, so the
         // flip never changed the audio clock
         // (StartLogic.extensionRendererMode).
-        renderers.setExtensionRendererMode(
-                        StartLogic.extensionRendererMode(
-                                false, swAudio, audioMime,
-                                liveFamily))
+        renderers.setExtensionRendererMode(com.google.android.exoplayer2.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
                 .setEnableDecoderFallback(true)
                 .setMediaCodecSelector(decoderSelector(videoSw));
         return renderers;
@@ -1603,32 +1573,33 @@ final class Ui {
      *  no forced async queueing. Preview's hang safe step
      *  and a plain player carried either way must be this,
      *  labelled safe, never the full player in disguise. */
-    static androidx.media3.exoplayer.DefaultRenderersFactory
-            safeMedia3Renderers(Context ctx, boolean videoSw) {
-        return safeMedia3Renderers(ctx, videoSw, false);
+    static com.google.android.exoplayer2.DefaultRenderersFactory
+            safeExoRenderers(Context ctx, boolean videoSw) {
+        return safeExoRenderers(ctx, videoSw, false);
     }
 
-    static androidx.media3.exoplayer.DefaultRenderersFactory
-            safeMedia3Renderers(Context ctx, boolean videoSw,
+    static com.google.android.exoplayer2.DefaultRenderersFactory
+            safeExoRenderers(Context ctx, boolean videoSw,
                     boolean ffmpegAudio) {
-        androidx.media3.exoplayer.DefaultRenderersFactory renderers =
-                new androidx.media3.exoplayer.DefaultRenderersFactory(ctx) {
-            @Override protected androidx.media3.exoplayer.audio.AudioSink
+        com.google.android.exoplayer2.DefaultRenderersFactory renderers =
+                new com.google.android.exoplayer2.DefaultRenderersFactory(ctx) {
+            @Override protected com.google.android.exoplayer2.audio.AudioSink
                     buildAudioSink(Context c, boolean floatOut,
-                            boolean playbackParams) {
+                            boolean playbackParams,
+                            boolean offload) {
                 // Plain = stock sink path: no retrying
                 // wrapper (its false-return hold is one
                 // more audio-clock variable in a hang),
                 // no offload provider extra. Stereo PCM
                 // floor only, so a rejected surround
                 // AudioTrack is never re-opened.
-                return new androidx.media3.exoplayer.audio
+                return new com.google.android.exoplayer2.audio
                         .DefaultAudioSink.Builder()
                         .setEnableFloatOutput(false)
                         .setEnableAudioTrackPlaybackParams(
                                 playbackParams)
                         .setAudioCapabilities(
-                                new androidx.media3.exoplayer.audio
+                                new com.google.android.exoplayer2.audio
                                         .AudioCapabilities(new int[]{
                                         android.media.AudioFormat
                                                 .ENCODING_PCM_16BIT},
@@ -1637,30 +1608,25 @@ final class Ui {
             }
             @Override protected void buildVideoRenderers(
                     Context c, int extensionMode,
-                    androidx.media3.exoplayer.mediacodec
+                    com.google.android.exoplayer2.mediacodec
                             .MediaCodecSelector selector,
                     boolean decoderFallback,
                     android.os.Handler handler,
-                    androidx.media3.exoplayer.video
+                    com.google.android.exoplayer2.video
                             .VideoRendererEventListener listener,
                     long allowedJoiningMs,
-                    java.util.ArrayList<androidx.media3
-                            .exoplayer.Renderer> out) {
+                    java.util.ArrayList<com.google.android.exoplayer2.Renderer> out) {
                 int before = out.size();
                 super.buildVideoRenderers(c, extensionMode,
                         selector, decoderFallback, handler,
                         listener, allowedJoiningMs, out);
                 for (int i = before; i < out.size(); i++) {
-                    if (out.get(i) instanceof androidx.media3
-                            .exoplayer.video
-                            .MediaCodecVideoRenderer) {
+                    if (out.get(i) instanceof com.google.android.exoplayer2.video.MediaCodecVideoRenderer) {
                         out.set(i, new FieldRateVideoRenderer(
                                 c, getCodecAdapterFactory(),
                                 selector, allowedJoiningMs,
                                 decoderFallback, handler, listener,
-                                androidx.media3.exoplayer
-                                        .DefaultRenderersFactory
-                                        .MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY,
+                                com.google.android.exoplayer2.DefaultRenderersFactory.MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY,
                                 videoSw, true));
                         break;
                     }
@@ -1670,20 +1636,15 @@ final class Ui {
         // MPEG audio only: FFmpeg preferred, platform
         // MP3 decoder is the hanging suspect. All other
         // safe audio stays extension OFF / platform.
-        renderers.setExtensionRendererMode(ffmpegAudio
-                        ? androidx.media3.exoplayer
-                                .DefaultRenderersFactory
-                                .EXTENSION_RENDERER_MODE_PREFER
-                        : androidx.media3.exoplayer
-                                .DefaultRenderersFactory
-                                .EXTENSION_RENDERER_MODE_OFF)
+        renderers.setExtensionRendererMode(
+                        com.google.android.exoplayer2.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
                 .setEnableDecoderFallback(true)
                 .setMediaCodecSelector(decoderSelector(videoSw));
         return renderers;
     }
 
     /** ONE ExoPlayer builder base for preview AND fullscreen:
-     *  movie audio attributes (Media3 default content type is
+     *  movie audio attributes (Exo default content type is
      *  UNKNOWN; Built-in sets CONTENT_TYPE_MOVIE, and TV audio
      *  policy/HDMI routing treats them differently), network
      *  wake mode (official streaming guidance; CPU must not
@@ -1693,28 +1654,25 @@ final class Ui {
      *  browsing, fullscreen turns ONLY_IF_SEAMLESS on in
      *  place (PlayerActivity.applyTrackPrefs) and hand-back
      *  turns it off again (MainActivity preview prefs).
-     *  Media3's builder default strategy is OFF everywhere,
+     *  Exo's builder default strategy is OFF everywhere,
      *  so Surface.setFrameRate was never called and Android
      *  11+ seamless rate matching never engaged. */
-    static androidx.media3.exoplayer.ExoPlayer.Builder
-            media3Builder(Context ctx,
-                    androidx.media3.exoplayer
-                            .DefaultRenderersFactory renderers) {
-        return new androidx.media3.exoplayer.ExoPlayer.Builder(
+    static com.google.android.exoplayer2.ExoPlayer.Builder
+            exoBuilder(Context ctx,
+                    com.google.android.exoplayer2.DefaultRenderersFactory renderers) {
+        return new com.google.android.exoplayer2.ExoPlayer.Builder(
                 ctx, renderers)
                 .setAudioAttributes(
-                        new androidx.media3.common.AudioAttributes
+                        new com.google.android.exoplayer2.audio.AudioAttributes
                                 .Builder()
-                                .setUsage(androidx.media3.common.C
+                                .setUsage(com.google.android.exoplayer2.C
                                         .USAGE_MEDIA)
-                                .setContentType(androidx.media3
-                                        .common.C
-                                        .AUDIO_CONTENT_TYPE_MOVIE)
+                                .setContentType(com.google.android.exoplayer2.C.AUDIO_CONTENT_TYPE_MOVIE)
                                 .build(), false)
-                .setWakeMode(androidx.media3.common.C
+                .setWakeMode(com.google.android.exoplayer2.C
                         .WAKE_MODE_NETWORK)
                 .setVideoChangeFrameRateStrategy(
-                        androidx.media3.common.C
+                        com.google.android.exoplayer2.C
                                 .VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF);
     }
 
@@ -1730,24 +1688,24 @@ final class Ui {
      *  HLS segment bytes (TS inside HLS) never overwrite
      *  the playlist detection. Range/seek opens past
      *  position 0 are not sniffed. */
-    static androidx.media3.datasource.DataSource.Factory
+    static com.google.android.exoplayer2.upstream.DataSource.Factory
             sniffFactory(
-                    androidx.media3.datasource.DataSource.Factory
+                    com.google.android.exoplayer2.upstream.DataSource.Factory
                             inner,
                     SniffListener listener) {
-        return () -> new androidx.media3.datasource.DataSource() {
-            private final androidx.media3.datasource.DataSource
+        return () -> new com.google.android.exoplayer2.upstream.DataSource() {
+            private final com.google.android.exoplayer2.upstream.DataSource
                     ds = inner.createDataSource();
             private final byte[] head = new byte[1024];
             private int headLen;
             private boolean done;
             private String uri = "";
             @Override public void addTransferListener(
-                    androidx.media3.datasource.TransferListener l) {
+                    com.google.android.exoplayer2.upstream.TransferListener l) {
                 ds.addTransferListener(l);
             }
             @Override public long open(
-                    androidx.media3.datasource.DataSpec spec)
+                    com.google.android.exoplayer2.upstream.DataSpec spec)
                     throws java.io.IOException {
                 uri = spec.uri == null ? ""
                         : spec.uri.toString();
@@ -1805,14 +1763,14 @@ final class Ui {
      *  and the renderer never readies, while Built-in
      *  plays the same TS. cuesOff = Matroska cue-seek off
      *  (live/no-Range only; see StartLogic). */
-    static androidx.media3.extractor.DefaultExtractorsFactory
-            media3Extractors(boolean cuesOff) {
-        androidx.media3.extractor.DefaultExtractorsFactory ex =
-                new androidx.media3.extractor.DefaultExtractorsFactory()
+    static com.google.android.exoplayer2.extractor.DefaultExtractorsFactory
+            exoExtractors(boolean cuesOff) {
+        com.google.android.exoplayer2.extractor.DefaultExtractorsFactory ex =
+                new com.google.android.exoplayer2.extractor.DefaultExtractorsFactory()
                 .setTsExtractorFlags(
                         StartLogic.tsExtractorFlags());
         if (cuesOff) ex.setMatroskaExtractorFlags(
-                androidx.media3.extractor.mkv.MatroskaExtractor
+                com.google.android.exoplayer2.extractor.mkv.MatroskaExtractor
                         .FLAG_DISABLE_SEEK_FOR_CUES);
         return ex;
     }
@@ -1831,22 +1789,21 @@ final class Ui {
      *  the default factory + our extractors. Same data
      *  source (UA/Referer/sniff) and segment retry either
      *  way, so carry preview<->fullscreen is unchanged. */
-    static androidx.media3.exoplayer.source.MediaSource.Factory
-            media3SourceFactory(Context ctx,
-                    androidx.media3.extractor
-                            .DefaultExtractorsFactory extractors,
-                    androidx.media3.datasource.DataSource.Factory
+    static com.google.android.exoplayer2.source.MediaSource.Factory
+            exoSourceFactory(Context ctx,
+                    com.google.android.exoplayer2.extractor.DefaultExtractorsFactory extractors,
+                    com.google.android.exoplayer2.upstream.DataSource.Factory
                             dataSource) {
-        final androidx.media3.exoplayer.source
+        final com.google.android.exoplayer2.source
                 .DefaultMediaSourceFactory progressive =
-                new androidx.media3.exoplayer.source
+                new com.google.android.exoplayer2.source
                         .DefaultMediaSourceFactory(ctx, extractors)
                         .setDataSourceFactory(dataSource)
                         .setLoadErrorHandlingPolicy(
                                 segmentRetryPolicy());
-        final androidx.media3.exoplayer.hls.HlsMediaSource
+        final com.google.android.exoplayer2.source.hls.HlsMediaSource
                 .Factory hls =
-                new androidx.media3.exoplayer.hls
+                new com.google.android.exoplayer2.source.hls
                         .HlsMediaSource.Factory(dataSource)
                         .setAllowChunklessPreparation(false)
                         .setTimestampAdjusterInitializationTimeoutMs(
@@ -1854,11 +1811,11 @@ final class Ui {
                                 .HLS_TIMESTAMP_ADJUSTER_TIMEOUT_MS)
                         .setLoadErrorHandlingPolicy(
                                 segmentRetryPolicy());
-        return new androidx.media3.exoplayer.source
+        return new com.google.android.exoplayer2.source
                 .MediaSource.Factory() {
-            @Override public androidx.media3.exoplayer.source
+            @Override public com.google.android.exoplayer2.source
                     .MediaSource createMediaSource(
-                            androidx.media3.common.MediaItem item) {
+                            com.google.android.exoplayer2.MediaItem item) {
                 String mime = item.localConfiguration == null
                         ? null
                         : item.localConfiguration.mimeType;
@@ -1873,72 +1830,33 @@ final class Ui {
             @Override public int[] getSupportedTypes() {
                 return progressive.getSupportedTypes();
             }
-            @Override public androidx.media3.exoplayer.source
+            @Override public com.google.android.exoplayer2.source
                     .MediaSource.Factory
                     setDrmSessionManagerProvider(
-                            androidx.media3.exoplayer.drm
+                            com.google.android.exoplayer2.drm
                                     .DrmSessionManagerProvider p) {
                 progressive.setDrmSessionManagerProvider(p);
                 hls.setDrmSessionManagerProvider(p);
                 return this;
             }
-            @Override public androidx.media3.exoplayer.source
+            @Override public com.google.android.exoplayer2.source
                     .MediaSource.Factory
                     setLoadErrorHandlingPolicy(
-                            androidx.media3.exoplayer.upstream
+                            com.google.android.exoplayer2.upstream
                                     .LoadErrorHandlingPolicy p) {
                 progressive.setLoadErrorHandlingPolicy(p);
                 hls.setLoadErrorHandlingPolicy(p);
                 return this;
             }
-            @Override public androidx.media3.exoplayer.source
+            @Override public com.google.android.exoplayer2.source
                     .MediaSource.Factory setCmcdConfigurationFactory(
-                            androidx.media3.exoplayer.upstream
+                            com.google.android.exoplayer2.upstream
                                     .CmcdConfiguration.Factory f) {
                 progressive.setCmcdConfigurationFactory(f);
                 hls.setCmcdConfigurationFactory(f);
                 return this;
             }
-            @Override public androidx.media3.exoplayer.source
-                    .MediaSource.Factory
-                    experimentalParseSubtitlesDuringExtraction(
-                            boolean parse) {
-                progressive
-                        .experimentalParseSubtitlesDuringExtraction(
-                                parse);
-                hls.experimentalParseSubtitlesDuringExtraction(
-                        parse);
-                return this;
-            }
-            @Override public androidx.media3.exoplayer.source
-                    .MediaSource.Factory setSubtitleParserFactory(
-                            androidx.media3.extractor.text
-                                    .SubtitleParser.Factory f) {
-                progressive.setSubtitleParserFactory(f);
-                hls.setSubtitleParserFactory(f);
-                return this;
-            }
-            @Override public androidx.media3.exoplayer.source
-                    .MediaSource.Factory
-                    experimentalSetCodecsToParseWithinGopSampleDependencies(
-                            int codecs) {
-                progressive
-                        .experimentalSetCodecsToParseWithinGopSampleDependencies(
-                                codecs);
-                hls.experimentalSetCodecsToParseWithinGopSampleDependencies(
-                        codecs);
-                return this;
-            }
-            @Override public androidx.media3.exoplayer.source
-                    .MediaSource.Factory setDownloadExecutor(
-                            com.google.common.base.Supplier<
-                                    androidx.media3.exoplayer.util
-                                            .ReleasableExecutor> s) {
-                progressive.setDownloadExecutor(s);
-                hls.setDownloadExecutor(s);
-                return this;
-            }
-        };
+                                                        };
     }
 
     /** ONE track-prefs application for preview AND fullscreen:
@@ -1948,20 +1866,20 @@ final class Ui {
      *  fullscreen's, so the carried player kept default tracks
      *  (wrong/silent audio language) and no tunneling. In-place
      *  on the same player/connection, no reconnect. */
-    static void applyMedia3TrackPrefs(
-            androidx.media3.exoplayer.ExoPlayer player,
+    static void applyExoTrackPrefs(
+            com.google.android.exoplayer2.ExoPlayer player,
             String audioLang, String textLang,
             boolean tunneling, float speed, boolean ffmpegFirst) {
-        applyMedia3TrackPrefs(player, audioLang, textLang,
+        applyExoTrackPrefs(player, audioLang, textLang,
                 tunneling, speed, ffmpegFirst, false);
     }
 
-    static void applyMedia3TrackPrefs(
-            androidx.media3.exoplayer.ExoPlayer player,
+    static void applyExoTrackPrefs(
+            com.google.android.exoplayer2.ExoPlayer player,
             String audioLang, String textLang,
             boolean tunneling, float speed, boolean ffmpegFirst,
             boolean forceStereo) {
-        applyMedia3TrackPrefs(player, audioLang, textLang,
+        applyExoTrackPrefs(player, audioLang, textLang,
                 tunneling, speed, ffmpegFirst, forceStereo, -1);
     }
 
@@ -1972,16 +1890,16 @@ final class Ui {
      *  audio language, subtitles forced on, a 4K variant
      *  on a 1080p panel, or the rejected surround track
      *  reselected -- Built-in honours all of those. */
-    static void applyMedia3TrackPrefs(
-            androidx.media3.exoplayer.ExoPlayer player,
+    static void applyExoTrackPrefs(
+            com.google.android.exoplayer2.ExoPlayer player,
             String audioLang, String textLang,
             boolean tunneling, float speed, boolean ffmpegFirst,
             boolean forceStereo, int capH) {
         if (player == null || !(player.getTrackSelector()
-                instanceof androidx.media3.exoplayer.trackselection
+                instanceof com.google.android.exoplayer2.trackselection
                         .DefaultTrackSelector)) return;
-        androidx.media3.exoplayer.trackselection.DefaultTrackSelector ts =
-                (androidx.media3.exoplayer.trackselection
+        com.google.android.exoplayer2.trackselection.DefaultTrackSelector ts =
+                (com.google.android.exoplayer2.trackselection
                         .DefaultTrackSelector) player.getTrackSelector();
         // Idempotent (StartLogic.trackPrefsChanged): adopt /
         // hand-back reapplied identical prefs and cleared
@@ -2002,7 +1920,7 @@ final class Ui {
         int wantCapH = capH > 0 ? capH
                 : capH == 0 ? Integer.MAX_VALUE : -1;
         int wantMaxCh = forceStereo ? 2 : Integer.MAX_VALUE;
-        androidx.media3.exoplayer.trackselection
+        com.google.android.exoplayer2.trackselection
                 .DefaultTrackSelector.Parameters cur =
                 ts.getParameters();
         String curAudio = cur.preferredAudioLanguages.isEmpty()
@@ -2010,7 +1928,7 @@ final class Ui {
         String curText = cur.preferredTextLanguages.isEmpty()
                 ? null : cur.preferredTextLanguages.get(0);
         boolean curTextOff = cur.disabledTrackTypes.contains(
-                androidx.media3.common.C.TRACK_TYPE_TEXT);
+                com.google.android.exoplayer2.C.TRACK_TYPE_TEXT);
         if (capH < 0) {
             wantCapW = cur.maxVideoWidth;
             wantCapH = cur.maxVideoHeight;
@@ -2018,38 +1936,37 @@ final class Ui {
         if (!StartLogic.trackPrefsChanged(curAudio, curText,
                 curTextOff, cur.tunnelingEnabled,
                 cur.allowVideoNonSeamlessAdaptiveness,
-                cur.allowAudioNonSeamlessAdaptiveness,
+                true,
                 cur.maxVideoWidth, cur.maxVideoHeight,
                 cur.maxAudioChannelCount, wantAudio, wantText,
                 textOff, wantTunneling, wantCapW, wantCapH,
                 wantMaxCh))
             return;
-        androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+        com.google.android.exoplayer2.trackselection.DefaultTrackSelector
                 .Parameters.Builder b = ts.buildUponParameters();
         if (wantAudio == null ? curAudio != null
                 : !wantAudio.equals(curAudio))
             b.clearOverridesOfType(
-                    androidx.media3.common.C.TRACK_TYPE_AUDIO);
+                    com.google.android.exoplayer2.C.TRACK_TYPE_AUDIO);
         if ((wantText == null ? curText != null
                 : !wantText.equals(curText))
                 || textOff != curTextOff)
             b.clearOverridesOfType(
-                    androidx.media3.common.C.TRACK_TYPE_TEXT);
+                    com.google.android.exoplayer2.C.TRACK_TYPE_TEXT);
         b.setPreferredAudioLanguage(wantAudio);
         b.setPreferredTextLanguage(wantText);
-        b.setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_TEXT,
+        b.setTrackTypeDisabled(com.google.android.exoplayer2.C.TRACK_TYPE_TEXT,
                 textOff);
         b.setTunnelingEnabled(wantTunneling);
         // Stock adaptiveness (allow non-seamless, the
-        // Media3 default every other player ships):
+        // Exo default every other player ships):
         // forbidding it pinned ABR to the starting
         // variant on panels whose variants differ in
-        // codec/profile, so Media3 stuck on a bad/low
+        // codec/profile, so Exo stuck on a bad/low
         // variant Built-in adapts away from. Set true
         // explicitly: a reused player built under the
         // old false must not keep it.
         b.setAllowVideoNonSeamlessAdaptiveness(true);
-        b.setAllowAudioNonSeamlessAdaptiveness(true);
         if (capH > 0) b.setMaxVideoSize(capH * 16 / 9, capH);
         else if (capH == 0) b.clearVideoSizeConstraints();
         // Audio rescue last step: stereo track only. A
@@ -2071,7 +1988,7 @@ final class Ui {
      *  fullscreen kept the bare setup. Call after reset(),
      *  before setDataSource/prepareAsync, on every start. */
     /** Built-in setup shared preview/fullscreen: movie audio
-     *  attributes + network wake mode. Media3 got
+     *  attributes + network wake mode. Exo got
      *  WAKE_MODE_NETWORK, Built-in (the Live default) had
      *  none: CPU could doze/throttle mid-play on a TV box
      *  (Smarters holds WAKE_LOCK). MediaPlayer holds the
@@ -2235,7 +2152,7 @@ final class Ui {
     }
 
     // ---- Audio focus: ONE app-level request ----
-    // Neither engine ever requested audio focus (Media3
+    // Neither engine ever requested audio focus (Exo
     // builder handleAudioFocus=false, Built-in nothing).
     // Ahmed 2026-12-18: started, many channels no sound;
     // another app played fine, back here sound worked.
@@ -2420,7 +2337,7 @@ final class Ui {
             // Video first, explicitly: vendor stagefright can
             // prepare a multi-audio HEVC TS with no video
             // track selected (audio only, no picture ever),
-            // while Media3/other apps select it and play.
+            // while Exo/other apps select it and play.
             // Isolated: a vendor selectTrack throw must not
             // block the audio/subtitle selection below (it
             // did: one try around everything).
@@ -2585,7 +2502,7 @@ final class Ui {
     /** Prepared Built-in track state for the trace/Error log:
      *  proves from one Info photo whether stagefright exposed
      *  a video track at all and whether it is selected (the
-     *  HEVC audio-only channel: Media3 hardware picture,
+     *  HEVC audio-only channel: Exo hardware picture,
      *  Built-in sound only). Mime is the SELECTED video
      *  track's (the last track's mime misled multi-video).
      *  No name/URL/credentials. */
@@ -2636,16 +2553,16 @@ final class Ui {
     /**
      * Built-in (platform MediaPlayer) silent-audio check, shared
      * by fullscreen and preview. Returns the one-tap line text
-     * ("AC3 audio needs Media3 player") when an audio track is
+     * ("AC3 audio needs Exo player") when an audio track is
      * present but this device has no platform decoder for its
      * codec, or no audio track is selected; "" when audio is
      * fine/unknown; null when the stream has no audio track at
-     * all (Media3 cannot invent one, so no Switch is offered).
+     * all (Exo cannot invent one, so no Switch is offered).
      * Track format/selected-track APIs are API 26+; older
      * Android relies on MEDIA_INFO_AUDIO_NOT_PLAYING instead.
      * Picture keeps playing either way: never auto-switch.
      */
-    static String builtInAudioNeedsMedia3(
+    static String builtInAudioNeedsIjk(
             android.media.MediaPlayer mp) {
         if (mp == null) return "";
         try {
@@ -2689,13 +2606,13 @@ final class Ui {
                 if (i == selected && hasDecoder)
                     return ""; // playing track decodes: silent no more
                 if ((selected < 0 || i == selected)
-                        && StartLogic.audioNeedsMedia3(mime, hasDecoder))
-                    needs = StartLogic.audioNeedsMedia3Line(mime);
+                        && StartLogic.audioNeedsFfmpeg(mime, hasDecoder))
+                    needs = StartLogic.audioNeedsFfmpegLine(mime);
             }
             if (!hasAudio) return null;
             if (needs.length() > 0) return needs;
             if (selected == -1)
-                return StartLogic.audioNeedsMedia3Line("");
+                return StartLogic.audioNeedsFfmpegLine("");
             return "";
         } catch (Exception e) {
             return ""; // unknown: never cry wolf, picture plays

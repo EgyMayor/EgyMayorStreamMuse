@@ -8,15 +8,13 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
-/** Fast old-version engines beside Media3 1.11.2:
- *  ExoPlayer2 2.19.1 and IJK GSY FFmpeg 6.1.7,
- *  one version each. Plain stock player,
- *  platform audio only (no second FFmpeg native stack),
- *  same UA/Referer/form/buffer durations as the current
- *  engine, explicit source factories (no reflective
- *  DefaultMediaSourceFactory). Fullscreen manual Player menu
- *  only in this prototype: preview/hand-back stay
- *  current Media3/Built-in, Apply never stores these. */
+/** The two non-platform engines: ExoPlayer2 2.19.1
+ *  (default, platform audio, MP2 remapped to platform
+ *  MP3) and one IJK GSY FFmpeg 6.1.7 (FFmpeg audio,
+ *  OpenSL default, AudioTrack internal fallback only).
+ *  Preview and fullscreen share this player and carry
+ *  it across surfaces on one connection: the callback
+ *  is rebound, the player is never rebuilt. */
 final class AltPlayer {
     interface Callback {
         void onReady();
@@ -27,10 +25,66 @@ final class AltPlayer {
         void onVideoSize(int w, int h);
         void onDecoder(boolean video, String name,
                 String mime);
+        default void onSniff(String uri, String ext) { }
+        default void onDropped(int count, long elapsedMs) { }
     }
 
+    /** Start options beyond the common transport. */
+    static final class Options {
+        boolean safePlain;
+        boolean passthrough;
+        boolean tunneling;
+        boolean forceStereo;
+        boolean sniff = true;
+        boolean cuesOff;
+        boolean audioTrackFallback;
+        boolean probe = true;
+        float volume = 1f;
+        int connectTimeoutMs = 5000;
+        int readTimeoutMs = 12000;
+        String audioMime = "";
+    }
+
+    private static final Callback NOOP = new Callback() {
+        public void onReady() { }
+        public void onFirstFrame() { }
+        public void onBuffering(boolean b) { }
+        public void onError(String w) { }
+        public void onEnded() { }
+        public void onVideoSize(int w, int h) { }
+        public void onDecoder(boolean v, String n,
+                String m) { }
+    };
     private final String engine;
-    private final Callback cb;
+    private Callback cb;
+    private Options opts = new Options();
+    private AdaptiveLoadControl loadControl;
+    private com.google.android.exoplayer2.upstream
+            .DefaultBandwidthMeter bandwidth;
+    volatile boolean readyOnce, rendered, buffering;
+    volatile int videoW, videoH, httpCode;
+    volatile String videoDecoder = "", audioDecoder = "";
+    volatile String audioMime = "";
+    volatile long droppedTotal;
+    private float volume = 1f;
+
+    void setCallback(Callback cb) {
+        this.cb = cb == null ? NOOP : cb;
+    }
+    boolean readyOnce() { return readyOnce; }
+    boolean rendered() { return rendered; }
+    boolean buffering() { return buffering; }
+    int videoWidth() { return videoW; }
+    int videoHeight() { return videoH; }
+    int httpCode() { return httpCode; }
+    String videoDecoder() { return videoDecoder; }
+    String audioDecoder() { return audioDecoder; }
+    String audioMime() { return audioMime; }
+    long droppedTotal() { return droppedTotal; }
+    boolean audioTrackFallback() {
+        return opts.audioTrackFallback;
+    }
+    boolean safePlain() { return opts.safePlain; }
     private com.google.android.exoplayer2.ExoPlayer p2;
     private tv.danmaku.ijk.media.player.IjkMediaPlayer ijk;
     private int ijkBufferPct;
@@ -84,7 +138,7 @@ final class AltPlayer {
 
     private AltPlayer(String engine, Callback cb) {
         this.engine = engine;
-        this.cb = cb;
+        this.cb = cb == null ? NOOP : cb;
     }
 
     static AltPlayer create(Context ctx, String engine,
@@ -94,11 +148,29 @@ final class AltPlayer {
             boolean live, String audioLang, String textLang,
             int capH, long startPosMs,
             boolean switchEdge, Callback cb) {
-        AltPlayer a = new AltPlayer(engine, cb);
+        return create(ctx, engine, surface, url, mime,
+                ua, referer, videoSw, durationsMs,
+                targetBytes, live, audioLang, textLang,
+                capH, startPosMs, switchEdge, cb,
+                new Options());
+    }
+
+    static AltPlayer create(Context ctx, String engine,
+            SurfaceView surface, String url, String mime,
+            String ua, String referer, boolean videoSw,
+            int[] durationsMs, int targetBytes,
+            boolean live, String audioLang, String textLang,
+            int capH, long startPosMs,
+            boolean switchEdge, Callback cb,
+            Options opts) {
+        AltPlayer a = new AltPlayer(
+                StartLogic.normalizeEngine(engine), cb);
+        if (opts != null) a.opts = opts;
+        a.volume = a.opts.volume;
         a.surfaceView = surface;
         if (StartLogic.ijkEngine(engine))
             a.startIjkAsync(ctx, surface, url, ua, referer,
-                    StartLogic.ijkVideoSw(engine, videoSw),
+                    videoSw,
                     audioLang, startPosMs, durationsMs,
                     targetBytes, switchEdge);
         else
@@ -126,66 +198,57 @@ final class AltPlayer {
                         .DefaultHttpDataSource.Factory()
                         .setUserAgent(ua)
                         .setAllowCrossProtocolRedirects(true)
-                        .setConnectTimeoutMs(5000)
-                        .setReadTimeoutMs(12000);
+                        .setConnectTimeoutMs(
+                                opts.connectTimeoutMs)
+                        .setReadTimeoutMs(
+                                opts.readTimeoutMs);
         if (referer != null && !referer.isEmpty())
             http.setDefaultRequestProperties(
                     Collections.singletonMap(
                             "Referer", referer));
+        // Full Exo setup shared preview/fullscreen:
+        // field-rate video, retrying sink, silent probe
+        // tee, forced-PCM/passthrough capabilities.
+        // Safe/plain: stock sink, stereo floor, no tee.
+        if (!opts.safePlain && opts.probe)
+            Ui.PROBE.reset(true);
         com.google.android.exoplayer2.DefaultRenderersFactory
-                renderers = new com.google.android
-                        .exoplayer2.DefaultRenderersFactory(ctx);
-        renderers.setExtensionRendererMode(
-                com.google.android.exoplayer2
-                        .DefaultRenderersFactory
-                        .EXTENSION_RENDERER_MODE_OFF)
-                .setEnableDecoderFallback(true)
-                .setMediaCodecSelector(selector2(videoSw));
+                renderers = opts.safePlain
+                ? Ui.safeExoRenderers(ctx, videoSw)
+                : Ui.exoRenderers(ctx, false, videoSw,
+                        opts.passthrough, Ui.PROBE.sink(),
+                        opts.audioMime, live);
         com.google.android.exoplayer2.trackselection
                 .DefaultTrackSelector tracks =
                 new com.google.android.exoplayer2
                         .trackselection.DefaultTrackSelector(ctx);
-        com.google.android.exoplayer2.trackselection
-                .DefaultTrackSelector.Parameters.Builder tb =
-                tracks.buildUponParameters()
-                        .setPreferredAudioLanguage(audioLang)
-                        .setPreferredTextLanguage(
-                                "off".equals(textLang)
-                                        ? null : textLang)
-                        .setRendererDisabled(
-                                com.google.android.exoplayer2
-                                        .C.TRACK_TYPE_TEXT,
-                                "off".equals(textLang))
-                        .setTunnelingEnabled(false);
-        if (capH > 0) tb.setMaxVideoSize(capH * 16 / 9, capH);
-        tracks.setParameters(tb);
-        com.google.android.exoplayer2.DefaultLoadControl load =
-                new com.google.android.exoplayer2
-                        .DefaultLoadControl.Builder()
-                        .setBufferDurationsMs(d[0], d[1],
-                                d[2], d[3])
-                        .setTargetBufferBytes(
-                                Math.max(1, targetBytes))
-                        .setPrioritizeTimeOverSizeThresholds(
-                                true)
-                        .build();
-        p2 = new com.google.android.exoplayer2.ExoPlayer
-                .Builder(ctx, renderers)
-                .setTrackSelector(tracks)
-                .setLoadControl(load)
-                .setWakeMode(com.google.android.exoplayer2
-                        .C.WAKE_MODE_NETWORK)
+        loadControl = new AdaptiveLoadControl(d, targetBytes,
+                live);
+        bandwidth = new com.google.android.exoplayer2
+                .upstream.DefaultBandwidthMeter.Builder(ctx)
                 .build();
+        p2 = Ui.exoBuilder(ctx, renderers)
+                .setTrackSelector(tracks)
+                .setLoadControl(loadControl)
+                .setBandwidthMeter(bandwidth)
+                .build();
+        Ui.applyExoTrackPrefs(p2, audioLang, textLang,
+                opts.tunneling && !opts.safePlain, 1f,
+                false, opts.forceStereo || opts.safePlain,
+                capH);
         p2.addListener(new com.google.android.exoplayer2
                 .Player.Listener() {
             @Override public void onPlaybackStateChanged(
                     int state) {
                 if (released) return;
                 if (state == com.google.android.exoplayer2
-                        .Player.STATE_BUFFERING)
+                        .Player.STATE_BUFFERING) {
+                    buffering = true;
                     cb.onBuffering(true);
-                else if (state == com.google.android
+                } else if (state == com.google.android
                         .exoplayer2.Player.STATE_READY) {
+                    buffering = false;
+                    readyOnce = true;
                     cb.onBuffering(false);
                     cb.onReady();
                 } else if (state == com.google.android
@@ -195,17 +258,22 @@ final class AltPlayer {
             @Override public void onPlayerError(
                     com.google.android.exoplayer2
                             .PlaybackException e) {
+                httpCode = Ui.httpCodeOf(e);
                 if (!released) cb.onError(errorText(
                         e.errorCode, e));
             }
             @Override public void onRenderedFirstFrame() {
+                rendered = true;
                 if (!released) cb.onFirstFrame();
             }
             @Override public void onVideoSizeChanged(
                     com.google.android.exoplayer2.video
                             .VideoSize s) {
-                if (!released && s.width > 0)
-                    cb.onVideoSize(s.width, s.height);
+                if (s.width > 0) {
+                    videoW = s.width; videoH = s.height;
+                    if (!released)
+                        cb.onVideoSize(s.width, s.height);
+                }
             }
         });
         p2.addAnalyticsListener(new com.google.android
@@ -213,11 +281,13 @@ final class AltPlayer {
             @Override public void onVideoDecoderInitialized(
                     EventTime t, String name, long a,
                     long b) {
+                videoDecoder = name == null ? "" : name;
                 if (!released) cb.onDecoder(true, name, "");
             }
             @Override public void onAudioDecoderInitialized(
                     EventTime t, String name, long a,
                     long b) {
+                audioDecoder = name == null ? "" : name;
                 if (!released) cb.onDecoder(false, name, "");
             }
             @Override public void onAudioInputFormatChanged(
@@ -225,9 +295,17 @@ final class AltPlayer {
                     com.google.android.exoplayer2.Format f,
                     com.google.android.exoplayer2.decoder
                             .DecoderReuseEvaluation r) {
-                if (!released && f.sampleMimeType != null)
-                    cb.onDecoder(false, "",
+                if (f.sampleMimeType != null) {
+                    audioMime = f.sampleMimeType;
+                    if (!released) cb.onDecoder(false, "",
                             f.sampleMimeType);
+                }
+            }
+            @Override public void onDroppedVideoFrames(
+                    EventTime t, int count, long elapsedMs) {
+                droppedTotal += count;
+                if (!released) cb.onDropped(count,
+                        elapsedMs);
             }
         });
         com.google.android.exoplayer2.MediaItem.Builder ib =
@@ -236,7 +314,7 @@ final class AltPlayer {
         if (mime != null && !mime.isEmpty())
             ib.setMimeType(mime);
         if (live) {
-            // Same live-edge offset family as Media3:
+            // Same live-edge offset family as Exo:
             // cushion is the target behind the edge,
             // except an explicit player switch starts
             // at the edge (4s target, widen to 16s).
@@ -252,24 +330,44 @@ final class AltPlayer {
         }
         com.google.android.exoplayer2.MediaItem item =
                 ib.build();
+        com.google.android.exoplayer2.upstream
+                .DataSource.Factory dataSource = opts.sniff
+                ? Ui.sniffFactory(http,
+                        (uri, ext) -> {
+                            if (!released)
+                                cb.onSniff(uri, ext);
+                        })
+                : http;
         com.google.android.exoplayer2.source.MediaSource
                 source;
         switch (sourceKind(url, mime)) {
             case 1:
                 source = new com.google.android.exoplayer2
-                        .source.hls.HlsMediaSource.Factory(http)
+                        .source.hls.HlsMediaSource
+                        .Factory(dataSource)
                         .setAllowChunklessPreparation(false)
+                        .setTimestampAdjusterInitializationTimeoutMs(
+                                StartLogic
+                                .HLS_TIMESTAMP_ADJUSTER_TIMEOUT_MS)
+                        .setLoadErrorHandlingPolicy(
+                                Ui.segmentRetryPolicy())
                         .createMediaSource(item);
                 break;
             case 2:
                 source = new com.google.android.exoplayer2
                         .source.dash.DashMediaSource
-                        .Factory(http).createMediaSource(item);
+                        .Factory(dataSource)
+                        .setLoadErrorHandlingPolicy(
+                                Ui.segmentRetryPolicy())
+                        .createMediaSource(item);
                 break;
             case 3:
                 source = new com.google.android.exoplayer2
                         .source.smoothstreaming.SsMediaSource
-                        .Factory(http).createMediaSource(item);
+                        .Factory(dataSource)
+                        .setLoadErrorHandlingPolicy(
+                                Ui.segmentRetryPolicy())
+                        .createMediaSource(item);
                 break;
             case 4:
                 source = new com.google.android.exoplayer2
@@ -281,13 +379,14 @@ final class AltPlayer {
             default:
                 source = new com.google.android.exoplayer2
                         .source.ProgressiveMediaSource
-                        .Factory(http, new com.google.android
-                                .exoplayer2.extractor
-                                .DefaultExtractorsFactory())
+                        .Factory(dataSource,
+                                Ui.exoExtractors(opts.cuesOff))
+                        .setLoadErrorHandlingPolicy(
+                                Ui.segmentRetryPolicy())
                         .createMediaSource(item);
         }
         if (surface != null) p2.setVideoSurfaceView(surface);
-        p2.setVolume(1f);
+        p2.setVolume(volume);
         p2.setAudioAttributes(new com.google.android
                 .exoplayer2.audio.AudioAttributes.Builder()
                 .setUsage(com.google.android.exoplayer2.C
@@ -310,7 +409,7 @@ final class AltPlayer {
             // MP2 no sound: no platform codec declares
             // audio/mpeg-L2, exact query came back empty,
             // Exo2 left the audio track unselected.
-            // Same query plan as Media3: exact, then
+            // Same query plan as Exo: exact, then
             // remapped audio/mpeg (platform MP3 decoder,
             // configured as audio/mpeg like Built-in).
             List<com.google.android.exoplayer2.mediacodec
@@ -342,7 +441,7 @@ final class AltPlayer {
     private interface Name<T> { String of(T t); }
     private interface Flag<T> { boolean of(T t); }
 
-    /** Same HW-first / SW-first rank as current Media3. */
+    /** Same HW-first / SW-first rank as current Exo. */
     private static <T> void sortDecoders(List<T> infos,
             String mimeType, boolean videoSw, Name<T> name,
             Flag<T> swOnly, Flag<T> hw, Flag<T> vendor) {
@@ -618,17 +717,17 @@ final class AltPlayer {
         ijk.setOption(player, "max-fps", sync[1]);
         ijk.setOption(player, "mediacodec-sync", sync[2]);
         ijk.setOption(player, "sync-av-start", sync[3]);
-        // OpenSL ES audio output by default: the SDL/
-        // AudioTrack route played picture with no sound
-        // on Ahmed's box. IJK AudioTrack row keeps the
-        // old route for boxes where OpenSL is silent.
+        // One IJK: OpenSL ES default; AudioTrack only
+        // as internal fallback route (silent OpenSL /
+        // Quran Auto), never a separate player row.
         ijk.setOption(player, "opensles",
-                StartLogic.ijkOpenSl(engine) ? 1 : 0);
+                StartLogic.ijkOpenSl(
+                        opts.audioTrackFallback) ? 1 : 0);
         ijk.setOption(player, "overlay-format",
                 tv.danmaku.ijk.media.player.IjkMediaPlayer
                         .SDL_FCC_RV32);
         ijk.setOption(player, "packet-buffering", 1);
-        // Same buffer durations/size as Media3/Exo2
+        // Same buffer durations/size as Exo/Exo2
         // (manual size exact), mapped to IJK options.
         int[] buf = StartLogic.ijkBufferOptions(
                 durationsMs, targetBytes);
@@ -660,7 +759,7 @@ final class AltPlayer {
         try {
             ijk.setAudioStreamType(
                     android.media.AudioManager.STREAM_MUSIC);
-            ijk.setVolume(1f, 1f);
+            ijk.setVolume(volume, volume);
         } catch (Throwable ignored) { }
         ijk.setOnPreparedListener(mp -> {
             if (released) return;
@@ -668,13 +767,18 @@ final class AltPlayer {
             // with none selected played silent while Info
             // claimed FFmpeg audio. Report the real codec.
             String audioCodec = selectIjkAudio(audioLang);
-            cb.onDecoder(true, videoSw
-                    ? "FFmpeg" : "MediaCodec", "");
-            cb.onDecoder(false,
-                    audioCodec == null ? "none" : "FFmpeg",
-                    audioCodec == null ? "" : audioCodec);
-            try { ijk.setVolume(1f, 1f); }
-            catch (Throwable ignored) { }
+            videoDecoder = videoSw ? "FFmpeg" : "MediaCodec";
+            audioDecoder = audioCodec == null
+                    ? "none" : "FFmpeg";
+            audioMime = audioCodec == null ? "" : audioCodec;
+            readyOnce = true;
+            buffering = false;
+            cb.onDecoder(true, videoDecoder, "");
+            cb.onDecoder(false, audioDecoder, audioMime);
+            try {
+                ijk.setVolume(volume, volume);
+                if (!ijk.isPlaying()) ijk.start();
+            } catch (Throwable ignored) { }
             if (startPosMs > 0) seekTo(startPosMs);
             cb.onBuffering(false);
             cb.onReady();
@@ -683,9 +787,10 @@ final class AltPlayer {
             if (released) return true;
             if (what == tv.danmaku.ijk.media.player
                     .IMediaPlayer
-                    .MEDIA_INFO_VIDEO_RENDERING_START)
+                    .MEDIA_INFO_VIDEO_RENDERING_START) {
+                rendered = true;
                 cb.onFirstFrame();
-            else if (what == tv.danmaku.ijk.media.player
+            } else if (what == tv.danmaku.ijk.media.player
                     .IMediaPlayer.MEDIA_INFO_BUFFERING_START)
                 cb.onBuffering(true);
             else if (what == tv.danmaku.ijk.media.player
@@ -706,6 +811,7 @@ final class AltPlayer {
                     if (released || w <= 0) return;
                     int[] s = StartLogic.ijkEffectiveSize(
                             w, h, sarNum, sarDen);
+                    videoW = s[0]; videoH = s[1];
                     cb.onVideoSize(s[0], s[1]);
                 });
         ijk.setOnErrorListener((mp, what, extra) -> {
@@ -799,7 +905,7 @@ final class AltPlayer {
     }
 
     /** Audio session for Boost/Normalize (alt was
-     *  excluded: effects stayed on the stale Media3
+     *  excluded: effects stayed on the stale Exo
      *  session). -1 when not started yet. */
     int audioSessionId() {
         try {
@@ -927,7 +1033,11 @@ final class AltPlayer {
 
     void setSpeed(float speed) {
         if (p2 != null) p2.setPlaybackSpeed(speed);
-        if (ijk != null) ijk.setSpeed(speed);
+        // 1.00x: never call setSpeed (SoundTouch path
+        // engaged before prepared, silent MP2 photo).
+        if (ijk != null
+                && StartLogic.ijkSpeedCallNeeded(speed))
+            ijk.setSpeed(speed);
     }
 
     boolean hasVideoTrack() {
@@ -943,5 +1053,276 @@ final class AltPlayer {
         return false;
     }
 
+
+    void setVolume(float v) {
+        volume = v;
+        try {
+            if (p2 != null) p2.setVolume(v);
+            if (ijk != null) ijk.setVolume(v, v);
+        } catch (Throwable ignored) { }
+    }
+    float volume() { return volume; }
+
+    /** Buffer pick in place (Exo): thresholds only,
+     *  same player/connection/scene. IJK options are
+     *  start-time; caller restarts IJK if it must. */
+    boolean setBuffer(int[] durationsMs, int targetBytes) {
+        if (loadControl == null) return false;
+        loadControl.update(durationsMs, targetBytes);
+        return true;
+    }
+    void setSeekResume(boolean seekResume) {
+        if (loadControl != null)
+            loadControl.setSeekResume(seekResume);
+    }
+    int cushionMs() {
+        return loadControl == null ? 0
+                : loadControl.cushionMs();
+    }
+    int heldBytes() {
+        return loadControl == null ? 0
+                : loadControl.heldBytes();
+    }
+    int byteCap() {
+        return loadControl == null ? 0
+                : loadControl.byteCap();
+    }
+    long networkBitrateBps() {
+        try {
+            return bandwidth == null ? 0
+                    : bandwidth.getBitrateEstimate();
+        } catch (Throwable e) { return 0; }
+    }
+    boolean playWhenReady() {
+        if (ijk != null) return ijk.isPlaying();
+        return p2 != null && p2.getPlayWhenReady();
+    }
+    int playbackState() {
+        if (p2 != null) return p2.getPlaybackState();
+        return readyOnce ? 3 : 2;
+    }
+    long bufferedPositionMs() {
+        if (ijk != null) {
+            long d = durationMs();
+            return d <= 0 ? positionMs()
+                    : d * ijkBufferPct / 100;
+        }
+        return p2 != null ? p2.getBufferedPosition() : 0;
+    }
+    void setFrameRateStrategy(int strategy) {
+        try {
+            if (p2 != null)
+                p2.setVideoChangeFrameRateStrategy(strategy);
+        } catch (Throwable ignored) { }
+    }
+    void applyTrackPrefs(String audioLang, String textLang,
+            boolean tunneling, float speed,
+            boolean forceStereo, int capH) {
+        if (p2 != null) Ui.applyExoTrackPrefs(p2, audioLang,
+                textLang, tunneling, speed, false,
+                forceStereo, capH);
+    }
+
+    /** Track options for picker: rows
+     *  {type,label,groupIndex,trackIndex,selected,
+     *  supported}. Exo from current tracks; IJK from
+     *  track info. */
+    java.util.List<String[]> trackOptions() {
+        java.util.List<String[]> out =
+                new java.util.ArrayList<>();
+        if (p2 != null) {
+            com.google.android.exoplayer2.Tracks tracks =
+                    p2.getCurrentTracks();
+            int gi = 0;
+            for (com.google.android.exoplayer2.Tracks
+                    .Group g : tracks.getGroups()) {
+                for (int i = 0; i < g.length; i++) {
+                    com.google.android.exoplayer2.Format f =
+                            g.getTrackFormat(i);
+                    out.add(new String[]{
+                            String.valueOf(g.getType()),
+                            trackLabel(f),
+                            String.valueOf(gi),
+                            String.valueOf(i),
+                            g.isTrackSelected(i) ? "1" : "0",
+                            g.isTrackSupported(i)
+                                    ? "1" : "0"});
+                }
+                gi++;
+            }
+        } else if (ijk != null) {
+            try {
+                tv.danmaku.ijk.media.player.misc
+                        .IjkTrackInfo[] tracks =
+                        ijk.getTrackInfo();
+                if (tracks != null)
+                    for (int i = 0; i < tracks.length; i++) {
+                        int type = tracks[i].getTrackType();
+                        int exoType = type == 2 ? 1
+                                : type == 1 ? 2
+                                : type == 3 ? 3 : 0;
+                        int sel = ijk.getSelectedTrack(type);
+                        String lang = tracks[i].getLanguage();
+                        out.add(new String[]{
+                                String.valueOf(exoType),
+                                (lang == null || lang.isEmpty()
+                                        ? "Track " + (i + 1)
+                                        : lang),
+                                String.valueOf(i), "0",
+                                sel == i ? "1" : "0", "1"});
+                    }
+            } catch (Throwable ignored) { }
+        }
+        return out;
+    }
+
+    private static String trackLabel(
+            com.google.android.exoplayer2.Format f) {
+        StringBuilder b = new StringBuilder();
+        if (f.language != null && !f.language.isEmpty())
+            b.append(f.language).append(' ');
+        if (f.label != null && !f.label.isEmpty())
+            b.append(f.label).append(' ');
+        if (f.sampleMimeType != null)
+            b.append(f.sampleMimeType).append(' ');
+        if (f.width > 0)
+            b.append(f.width).append('x').append(f.height)
+                    .append(' ');
+        if (f.channelCount > 0)
+            b.append(f.channelCount).append("ch ");
+        if (f.bitrate > 0)
+            b.append(f.bitrate / 1000).append("kbps");
+        String s = b.toString().trim();
+        return s.isEmpty() ? "Track" : s;
+    }
+
+    boolean selectTrack(int type, int groupIndex,
+            int trackIndex) {
+        try {
+            if (ijk != null) {
+                ijk.selectTrack(groupIndex);
+                return true;
+            }
+            if (p2 == null) return false;
+            com.google.android.exoplayer2.Tracks tracks =
+                    p2.getCurrentTracks();
+            if (groupIndex < 0
+                    || groupIndex >= tracks.getGroups().size())
+                return false;
+            com.google.android.exoplayer2.Tracks.Group g =
+                    tracks.getGroups().get(groupIndex);
+            if (!(p2.getTrackSelector() instanceof
+                    com.google.android.exoplayer2
+                            .trackselection
+                            .DefaultTrackSelector))
+                return false;
+            com.google.android.exoplayer2.trackselection
+                    .DefaultTrackSelector ts =
+                    (com.google.android.exoplayer2
+                            .trackselection
+                            .DefaultTrackSelector)
+                            p2.getTrackSelector();
+            ts.setParameters(ts.buildUponParameters()
+                    .setTrackTypeDisabled(type, false)
+                    .clearOverridesOfType(type)
+                    .addOverride(new com.google.android
+                            .exoplayer2.trackselection
+                            .TrackSelectionOverride(
+                                    g.getMediaTrackGroup(),
+                                    trackIndex)));
+            return true;
+        } catch (Throwable e) { return false; }
+    }
+
+    boolean audioSelected() {
+        if (ijk != null) {
+            try {
+                return ijk.getSelectedTrack(
+                        tv.danmaku.ijk.media.player.misc
+                                .ITrackInfo
+                                .MEDIA_TRACK_TYPE_AUDIO) >= 0;
+            } catch (Throwable e) { return false; }
+        }
+        return p2 != null && p2.getCurrentTracks()
+                .isTypeSelected(com.google.android
+                        .exoplayer2.C.TRACK_TYPE_AUDIO);
+    }
+    boolean hasAudioTrack() {
+        if (ijk != null) {
+            for (String[] r : trackOptions())
+                if ("1".equals(r[0])) return true;
+            return false;
+        }
+        return p2 != null && p2.getCurrentTracks()
+                .containsType(com.google.android
+                        .exoplayer2.C.TRACK_TYPE_AUDIO);
+    }
+    long streamBitrateBps() {
+        long best = 0;
+        if (p2 != null) {
+            for (com.google.android.exoplayer2.Tracks
+                    .Group g : p2.getCurrentTracks()
+                    .getGroups())
+                for (int i = 0; i < g.length; i++)
+                    if (g.isTrackSelected(i)) {
+                        int br = g.getTrackFormat(i).bitrate;
+                        if (br > best) best = br;
+                    }
+        }
+        return best;
+    }
+    String tracksSummary() {
+        StringBuilder b = new StringBuilder();
+        for (String[] r : trackOptions()) {
+            if (b.length() > 0) b.append("\n");
+            b.append(r[0]).append(": ").append(r[1])
+                    .append("1".equals(r[4])
+                            ? " [selected]" : "")
+                    .append("1".equals(r[5])
+                            ? "" : " [unsupported]");
+        }
+        return b.toString();
+    }
+
+    AdaptiveLoadControl loadControl() { return loadControl; }
+    int getPlaybackState() { return playbackState(); }
+    long getCurrentPosition() { return positionMs(); }
+    long getDuration() { return durationMs(); }
+    long getBufferedPosition() { return bufferedPositionMs(); }
+    boolean getPlayWhenReady() { return playWhenReady(); }
+    void setPlaybackSpeed(float s) { setSpeed(s); }
+    void setVideoSurfaceView(SurfaceView sv) {
+        setSurfaceView(sv);
+    }
+    void clearVideoSurfaceView(SurfaceView sv) {
+        clearSurface();
+    }
+    long getCurrentLiveOffset() {
+        try {
+            return p2 == null ? 0
+                    : p2.getCurrentLiveOffset();
+        } catch (Throwable e) { return 0; }
+    }
+    boolean isCurrentMediaItemLive() {
+        return p2 != null && p2.isCurrentMediaItemLive();
+    }
+    boolean isCurrentMediaItemDynamic() {
+        return p2 != null
+                && p2.isCurrentMediaItemDynamic();
+    }
+    void seekToDefaultPosition() {
+        if (p2 != null) p2.seekToDefaultPosition();
+    }
+    float selectedFrameRate() {
+        if (p2 == null) return 0;
+        for (com.google.android.exoplayer2.Tracks.Group g
+                : p2.getCurrentTracks().getGroups()) {
+            if (g.getType() != 2) continue;
+            for (int i = 0; i < g.length; i++)
+                if (g.isTrackSelected(i))
+                    return g.getTrackFormat(i).frameRate;
+        }
+        return 0;
+    }
     String engine() { return engine; }
 }

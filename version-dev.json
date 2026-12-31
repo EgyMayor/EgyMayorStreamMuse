@@ -1,9 +1,9 @@
 {
-  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/dev-apk/EgyMayorStreamMuse-v0.9.171.apk",
-  "apkUrlAlt": "https://github.com/EgyMayor/EgyMayorStreamMuse/releases/download/distribution-v0.9.171/EgyMayorStreamMuse-v0.9.171.apk",
-  "notes": "Dev manual only. Update download resume-retries, TLS, exact error.",
-  "sha256": "1b9d17e46a88003c84bee24e62d7f94a874c70b0402f53d91ad5ee120afc811d",
-  "size": 15859304,
-  "versionCode": 191,
-  "versionName": "0.9.171"
+  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/dev-apk/EgyMayorStreamMuse-v0.9.172.apk",
+  "apkUrlAlt": "https://github.com/EgyMayor/EgyMayorStreamMuse/releases/download/distribution-v0.9.172/EgyMayorStreamMuse-v0.9.172.apk",
+  "notes": "Dev manual only. Media3 removed, ExoPlayer2 default all sections, one IJK, Exo MP2 remap, Apply exact, SW auto, cushion in place.",
+  "sha256": "da7dd2f31f3a763aaf788f5f14d20a88d1cc5e6879433b8d3a1439113d1382e1",
+  "size": 13245856,
+  "versionCode": 192,
+  "versionName": "0.9.172"
 }

@@ -373,7 +373,7 @@ final class StartLogic {
         if (!passthrough) return false;
         if (audioMime == null || audioMime.trim().length() == 0)
             return true;
-        String codec = media3AudioCodec(audioMime);
+        String codec = ffmpegAudioCodec(audioMime);
         return codec.equals("AC3") || codec.equals("EAC3")
                 || codec.equals("DTS");
     }
@@ -736,7 +736,7 @@ final class StartLogic {
      *  not serve. Declared/sniffed TS (address or bytes
      *  prove TS, or the panel declares ts only) keeps
      *  TS before HLS: that TS is real, not invented. */
-    static int nextMedia3VodFmt(String url, String format,
+    static int nextExoVodFmt(String url, String format,
             int currentFmt, boolean[] tried, String allowed,
             boolean declaredOrSniffedTs) {
         if (tried == null || tried.length == 0) return -1;
@@ -1184,7 +1184,7 @@ final class StartLogic {
      *  Releasing it and restarting preview beside the dying
      *  connection was the stop/restart he saw. */
     static boolean handBackToPreview(boolean live, boolean quran,
-            boolean media3, int state, boolean hasError,
+            boolean exo, int state, boolean hasError,
             boolean gaveUp) {
         return live && !quran;
     }
@@ -1194,9 +1194,9 @@ final class StartLogic {
      *  Media3 idle/ended. Paused ready/buffering continues. */
     static boolean handBackRestart(boolean gaveUp,
             boolean reconnectPending, boolean hasError,
-            int media3State) {
+            int exoState) {
         return gaveUp || reconnectPending || hasError
-                || media3State == 1 || media3State == 4;
+                || exoState == 1 || exoState == 4;
     }
 
     /** Delay before restarting preview after a player that could
@@ -1606,7 +1606,7 @@ final class StartLogic {
      *  a different sniffed byte format. */
     static boolean learnServerFmtOnSuccess(String engine,
             String existingExt, String winningExt) {
-        if (!"Media3".equals(engine)) return false;
+        if (!ENGINE_EXOPLAYER2.equals(engine)) return false;
         if (winningExt == null || winningExt.isEmpty())
             return false;
         return existingExt == null || existingExt.isEmpty()
@@ -2147,9 +2147,6 @@ final class StartLogic {
     }
 
     /** Back-compat byte guard by legacy level. */
-    static int targetBufferBytes(String level, boolean live) {
-        return targetBufferBytesFor(cushionForLegacyLevel(level), 0, live);
-    }
 
     /**
      * Mutable-load-control decisions (pure, tested). Start as soon as
@@ -2745,7 +2742,7 @@ final class StartLogic {
             {".ts", ".m3u8", ".mpeg", ".mpd", ".ism", ""};
     // DASH/Smooth slots exist for an explicit Player
     // test pick; normal VOD rescue order stays
-    // original/HLS/TS/MPEG (nextMedia3VodFmt /
+    // original/HLS/TS/MPEG (nextExoVodFmt /
     // nextBuiltInVodFmt name their forms, and the
     // generic rescue below caps VOD at the first four
     // unless the current form is a test DASH/Smooth).
@@ -3758,19 +3755,19 @@ final class StartLogic {
             boolean rendered, boolean surfaceReady,
             boolean playWhenReady, boolean userPaused,
             boolean seekPending, boolean retryPending,
-            boolean gaveUp, boolean resumed, boolean media3,
+            boolean gaveUp, boolean resumed, boolean exo,
             boolean quran, boolean genuineAudioOnly,
             float speed, long aheadMs,
             long msSinceGrace, long elapsedMs) {
         if (!readyOnce || !rendered || !surfaceReady
                 || !playWhenReady || userPaused || seekPending
                 || retryPending || gaveUp || !resumed
-                || !media3 || quran || genuineAudioOnly)
+                || !exo || quran || genuineAudioOnly)
             return false;
         return dropEvidenceEligible(readyOnce, rendered,
                 surfaceReady, playWhenReady, userPaused,
                 seekPending, retryPending, gaveUp, resumed,
-                media3, quran, genuineAudioOnly, speed,
+                exo, quran, genuineAudioOnly, speed,
                 aheadMs, msSinceGrace, elapsedMs, 0, 0);
     }
 
@@ -3792,7 +3789,7 @@ final class StartLogic {
             boolean rendered, boolean surfaceReady,
             boolean playWhenReady, boolean userPaused,
             boolean seekPending, boolean retryPending,
-            boolean gaveUp, boolean resumed, boolean media3,
+            boolean gaveUp, boolean resumed, boolean exo,
             boolean quran, boolean genuineAudioOnly,
             float speed, long aheadMs,
             long msSinceGrace, long elapsedMs,
@@ -3800,7 +3797,7 @@ final class StartLogic {
         if (!readyOnce || !rendered || !surfaceReady
                 || !playWhenReady || userPaused || seekPending
                 || retryPending || gaveUp || !resumed
-                || !media3 || quran || genuineAudioOnly)
+                || !exo || quran || genuineAudioOnly)
             return false;
         if (speed > 1.001f) return false;
         if (aheadMs < 2000) return false;
@@ -4345,8 +4342,7 @@ final class StartLogic {
      *  preserved. Non-MPEG keeps current mode. */
     static boolean safeAudioSw(String mime,
             boolean currentSwAudio, boolean flipDone) {
-        if (flipDone) return currentSwAudio;
-        return mpegAudioMime(mime) ? true : currentSwAudio;
+        return currentSwAudio;
     }
 
     /** Safe renderer extension: FFmpeg only for MPEG,
@@ -4358,13 +4354,6 @@ final class StartLogic {
      *  Unknown mime trusts swAudio (learned FFmpeg /
      *  explicit pick / flipped mode); a known non-MPEG
      *  mime keeps safe on platform audio. */
-    static boolean safeFfmpegAudio(boolean swAudio,
-            String mime) {
-        return swAudio && (mime == null
-                || mime.trim().length() == 0
-                || audioClockFlipMime(mime)
-                || encodedAudioMime(mime));
-    }
 
     /** MPEG Layer I/II only (not MP3 / audio/mpeg):
      *  the TS broadcast form Built-in decodes on the
@@ -4382,9 +4371,6 @@ final class StartLogic {
 
     // Extension renderer modes, Media3 values:
     // OFF=0, ON=1, PREFER=2.
-    static final int EXT_OFF = 0;
-    static final int EXT_ON = 1;
-    static final int EXT_PREFER = 2;
 
     /** Extension mode actually built. MP1/MP2 platform
      *  attempt MUST be OFF, not ON: Media3 1.11.2
@@ -4404,11 +4390,6 @@ final class StartLogic {
      *  stays; other codecs keep ON so AC3/DTS FFmpeg
      *  fallback survives. Safe player: FFmpeg only
      *  for MPEG as safeFfmpegAudio decides, else OFF. */
-    static int extensionRendererMode(boolean safePlayer,
-            boolean swAudio, String mime) {
-        return extensionRendererMode(safePlayer, swAudio,
-                mime, false);
-    }
 
     /** Live-family first attempt: mime is UNKNOWN at
      *  build (tracks not read), and ON let the FFmpeg
@@ -4428,15 +4409,6 @@ final class StartLogic {
      *  probe proving sound. VOD/Quran keep ON: AC3 is
      *  common there and a flip would lose seek place.
      *  Explicit/learned FFmpeg (swAudio) stays PREFER. */
-    static int extensionRendererMode(boolean safePlayer,
-            boolean swAudio, String mime, boolean liveFamily) {
-        if (safePlayer) return safeFfmpegAudio(swAudio,
-                mime) ? EXT_PREFER : EXT_OFF;
-        if (swAudio) return EXT_PREFER;
-        if (liveFamily && !encodedAudioMime(mime))
-            return EXT_OFF;
-        return mpegLayer12Mime(mime) ? EXT_OFF : EXT_ON;
-    }
 
     /** MPEG flip direction from the decoder ACTUALLY
      *  running, not the swAudio label: Auto MP2 already
@@ -4552,9 +4524,8 @@ final class StartLogic {
 
     static String audioModeLabel(boolean safePlayer,
             boolean swAudio, String mime, boolean liveFamily) {
-        int mode = extensionRendererMode(safePlayer,
-                swAudio, mime, liveFamily);
-        return audioModeLabelForBuiltMode(mode, null);
+        return swAudio ? " (FFmpeg audio)"
+                : " (platform audio)";
     }
 
     /** Info label from the extension mode actually BUILT
@@ -4569,10 +4540,8 @@ final class StartLogic {
         if (audioDecoder != null && audioDecoder
                 .toLowerCase(java.util.Locale.US)
                 .contains("ffmpeg"))
-            return " (FFmpeg first)";
-        return mode == EXT_PREFER ? " (FFmpeg first)"
-                : mode == EXT_OFF ? " (platform only)"
-                : " (hardware first)";
+            return " (FFmpeg audio)";
+        return " (platform audio)";
     }
 
     static boolean videoMaterialLabel(String why) {
@@ -4875,26 +4844,53 @@ final class StartLogic {
      *  other player, Built-in (platform MediaPlayer), is
      *  forced for every type incl. Quran, External stays
      *  available in the Player menu. One APK, minSdk 21. */
-    static final int MEDIA3_MIN_SDK = 26;
+    static final int IJK_MIN_SDK = 23;
 
-    static boolean media3Supported(int sdk) {
-        return sdk >= MEDIA3_MIN_SDK;
+    static boolean ijkSupported(int sdk) {
+        return sdk >= IJK_MIN_SDK;
+    }
+
+    /** Stored engine value -> current engine, or "":
+     *  Media3 (removed) migrates to ExoPlayer2, the old
+     *  IJK SW / IJK AudioTrack rows merge into the one
+     *  IJK player (HW/SW is a column, AudioTrack is an
+     *  internal fallback route, never a player row). */
+    static String normalizeEngine(String stored) {
+        if (stored == null) return "";
+        if ("Media3".equals(stored)
+                || ENGINE_EXOPLAYER2.equals(stored))
+            return ENGINE_EXOPLAYER2;
+        if ("Built-in".equals(stored)) return stored;
+        if (ENGINE_IJK.equals(stored)
+                || "IJK SW".equals(stored)
+                || "IJK AudioTrack".equals(stored))
+            return ENGINE_IJK;
+        return "";
+    }
+
+    static boolean engineSupported(String engine, int sdk) {
+        String e = normalizeEngine(engine);
+        if (e.isEmpty()) return false;
+        return !ENGINE_IJK.equals(e) || ijkSupported(sdk);
     }
 
     static String defaultEngine(int kind, boolean quran) {
-        return defaultEngine(kind, quran, MEDIA3_MIN_SDK);
+        return defaultEngine(kind, quran, IJK_MIN_SDK);
     }
 
     static String defaultEngine(int kind, boolean quran,
             int sdk) {
-        if (!media3Supported(sdk)) return "Built-in";
-        return !quran && kind == 0 ? "Built-in" : "Media3";
+        // ExoPlayer2 2.19.1 default for EVERY section
+        // (Live/Movies/Series/Quran, Ahmed), every
+        // Android: its AAR floor is API 16, below our
+        // minSdk 21, so no old-Android fallback player.
+        return ENGINE_EXOPLAYER2;
     }
 
     static String engineForType(int kind, boolean quran,
             String stored) {
         return engineForType(kind, quran, stored,
-                MEDIA3_MIN_SDK);
+                IJK_MIN_SDK);
     }
 
     /** Normal runtime player changes store nothing. Only
@@ -4965,13 +4961,8 @@ final class StartLogic {
      *  Media3/ExoPlayer2 API 26+ in this app.
      *  Invalid/imported/removed values never apply. */
     static String appliedAllEngine(String stored, int sdk) {
-        if ("Built-in".equals(stored)) return stored;
-        if (ijkEngine(stored))
-            return sdk >= 23 ? stored : "";
-        return media3Supported(sdk)
-                && ("Media3".equals(stored)
-                    || ENGINE_EXOPLAYER2.equals(stored))
-                ? stored : "";
+        String e = normalizeEngine(stored);
+        return engineSupported(e, sdk) ? e : "";
     }
 
     /** Preview engine for a fresh-start choice: the
@@ -4981,8 +4972,12 @@ final class StartLogic {
      *  starts the applied player fresh, never carrying
      *  the preview player into the wrong engine. */
     static String previewEngineFor(String freshEngine) {
-        return "Media3".equals(freshEngine)
-                ? "Media3" : "Built-in";
+        // Preview follows the Live fresh-start player
+        // (Apply section > Apply all > Exo default):
+        // Exo/Built-in/IJK all preview and carry into
+        // fullscreen on the same player/connection.
+        String e = normalizeEngine(freshEngine);
+        return e.isEmpty() ? ENGINE_EXOPLAYER2 : e;
     }
 
     static String engineForType(int kind, boolean quran,
@@ -5010,16 +5005,12 @@ final class StartLogic {
     static final String ENGINE_EXOPLAYER2 =
             "ExoPlayer2 2.19.1";
     static final String ENGINE_IJK = "IJK";
-    static final String ENGINE_IJK_SW = "IJK SW";
-    static final String ENGINE_IJK_AT = "IJK AudioTrack";
+    static final String ENGINE_BUILTIN = "Built-in";
     static final String[] ALT_ENGINES = {
-            ENGINE_EXOPLAYER2, ENGINE_IJK,
-            ENGINE_IJK_SW, ENGINE_IJK_AT};
+            ENGINE_EXOPLAYER2, ENGINE_IJK};
 
     static boolean ijkEngine(String e) {
-        return ENGINE_IJK.equals(e)
-                || ENGINE_IJK_SW.equals(e)
-                || ENGINE_IJK_AT.equals(e);
+        return ENGINE_IJK.equals(e);
     }
 
     /** IJK manual material: default HW video + OpenSL ES
@@ -5032,10 +5023,29 @@ final class StartLogic {
      *  second IJK/FFmpeg native stack
      *  shares libijk*.so names and cannot coexist. */
     static boolean ijkVideoSw(String e, boolean fallback) {
-        return ENGINE_IJK_SW.equals(e) ? true : fallback;
+        return fallback;
     }
-    static boolean ijkOpenSl(String e) {
-        return !ENGINE_IJK_AT.equals(e);
+    /** One IJK player: OpenSL ES audio by default;
+     *  AudioTrack is only the internal fallback route
+     *  when OpenSL proves silent on this item/box. */
+    static boolean ijkOpenSl(boolean audioTrackFallback) {
+        return !audioTrackFallback;
+    }
+
+    /** IJK silent picture (photo 2027-01-01: IJK SW
+     *  Playing 1920x1080, MP2 FFmpeg audio selected,
+     *  no sound; HW OpenSL had voice). Two suspects
+     *  in our own path: setSpeed(1.00) before prepared
+     *  engages SoundTouch resampling for no reason,
+     *  and Normalize/Boost session effects attach to
+     *  the IJK/OpenSL session on ready. At 1.00x skip
+     *  both; a real speed pick / other engines keep
+     *  them. */
+    static boolean ijkSpeedCallNeeded(float speed) {
+        return speed > 0 && Math.abs(speed - 1f) > 0.001f;
+    }
+    static boolean sessionEffectsAllowed(String engine) {
+        return !ijkEngine(engine);
     }
 
     /** IJK audio track to select on prepared: keep a
@@ -5117,7 +5127,8 @@ final class StartLogic {
             int holdVideoSw) {
         return altEngine(engine) && !flipDone
                 && (decodingFailedLabel(why)
-                    || greenPictureLabel(why))
+                    || greenPictureLabel(why)
+                    || rendererHangLabel(why))
                 && videoSwFlipAllowed(videoDecoderSetting)
                 && holdVideoSw < 0;
     }
@@ -5130,12 +5141,13 @@ final class StartLogic {
      *  alt pick, else Media3 modern / Built-in old. */
     static String engineAfterSdkGate(String engine,
             int sdk, boolean quran) {
-        if (altEngine(engine))
-            return sdk >= 23 ? engine : "Built-in";
-        if (!media3Supported(sdk)) return "Built-in";
-        if (quran) return "Media3";
-        return engine == null || engine.isEmpty()
-                ? "Built-in" : engine;
+        String e = normalizeEngine(engine);
+        if (e.isEmpty()) return ENGINE_EXOPLAYER2;
+        // IJK GSY floor API 23: below it Exo (default)
+        // plays, never a forced Built-in.
+        if (ENGINE_IJK.equals(e) && !ijkSupported(sdk))
+            return ENGINE_EXOPLAYER2;
+        return e;
     }
 
     /** Alt source factory kind: 0 progressive, 1 HLS,
@@ -5279,34 +5291,23 @@ final class StartLogic {
     }
 
     static String[] playerMenuOpts(boolean quran, int sdk) {
-        // GSY IJK API 23+, Exo2 and
-        // Media3 rows follow the Media3 gate (26+).
+        // One row per player: Exo (default), Built-in,
+        // one IJK (API 23+). HW/SW + Platform/FFmpeg are
+        // grid columns, never extra player rows.
         if (quran)
-            return media3Supported(sdk)
-                    ? new String[]{"Media3",
-                            ENGINE_EXOPLAYER2,
-                            ENGINE_IJK, ENGINE_IJK_SW,
-                            ENGINE_IJK_AT,
+            return ijkSupported(sdk)
+                    ? new String[]{ENGINE_EXOPLAYER2,
+                            "Built-in", ENGINE_IJK,
                             "External"}
-                    : sdk >= 23
-                    ? new String[]{"Built-in",
-                            ENGINE_IJK, ENGINE_IJK_SW,
-                            ENGINE_IJK_AT, "External"}
-                    : new String[]{"Built-in", "External"};
-        return media3Supported(sdk)
-                ? new String[]{"Media3", "Built-in",
-                        ENGINE_EXOPLAYER2,
-                        ENGINE_IJK, ENGINE_IJK_SW,
-                        ENGINE_IJK_AT,
+                    : new String[]{ENGINE_EXOPLAYER2,
+                            "Built-in", "External"};
+        return ijkSupported(sdk)
+                ? new String[]{ENGINE_EXOPLAYER2,
+                        "Built-in", ENGINE_IJK,
                         "External", "ApplySection",
                         "ApplyAll", "UseDefaults"}
-                : sdk >= 23
-                ? new String[]{"Built-in",
-                        ENGINE_IJK, ENGINE_IJK_SW,
-                        ENGINE_IJK_AT, "External",
-                        "ApplySection", "ApplyAll",
-                        "UseDefaults"}
-                : new String[]{"Built-in", "External",
+                : new String[]{ENGINE_EXOPLAYER2,
+                        "Built-in", "External",
                         "ApplySection", "ApplyAll",
                         "UseDefaults"};
     }
@@ -5316,9 +5317,10 @@ final class StartLogic {
      *  (or imported) even where appliedAllEngine rightly
      *  refuses to run Media3 (old Android). */
     static String storedApplyEngine(String stored) {
-        return "Media3".equals(stored)
-                || "Built-in".equals(stored)
-                || altEngine(stored) ? stored : "";
+        // Normalised: stored Media3 reads as Exo, old
+        // IJK variants read as the one IJK, so the
+        // (current) marker matches the real player.
+        return normalizeEngine(stored);
     }
 
     /** Exact Player-menu row label. current marks the
@@ -5327,22 +5329,15 @@ final class StartLogic {
     static String playerMenuLabel(String opt, String engine,
             String type, boolean modern, boolean current) {
         String mark = current ? " (current)" : "";
-        if ("Media3".equals(opt))
+        if (ENGINE_EXOPLAYER2.equals(opt))
             return "Quran".equals(type)
-                    ? "Media3 (Quran player)" : "Media3";
+                    ? ENGINE_EXOPLAYER2 + " (Quran player)"
+                    : ENGINE_EXOPLAYER2;
         if ("Built-in".equals(opt))
-            return modern ? "Built-in (platform player)"
-                    : "Built-in (old Android player)";
+            return "Built-in (platform player)";
         if (ENGINE_IJK.equals(opt))
-            return "IJK GSY HW + OpenSL (this item only)";
-        if (ENGINE_IJK_SW.equals(opt))
-            return "IJK GSY SW FFmpeg video"
+            return "IJK GSY (FFmpeg audio)"
                     + " (this item only)";
-        if (ENGINE_IJK_AT.equals(opt))
-            return "IJK GSY HW + AudioTrack"
-                    + " (this item only)";
-        if (altEngine(opt))
-            return opt + " (this item only)";
         if ("External".equals(opt))
             return "External (choose app)";
         if ("ApplySection".equals(opt))
@@ -5367,27 +5362,16 @@ final class StartLogic {
             GRID_PLATFORM = 4, GRID_FFMPEG = 8;
 
     static String[] playerGridOpts(boolean quran, int sdk) {
-        if (quran)
-            return media3Supported(sdk)
-                    ? new String[]{"Media3",
-                            ENGINE_EXOPLAYER2, ENGINE_IJK}
-                    : sdk >= 23
-                    ? new String[]{"Built-in", ENGINE_IJK}
-                    : new String[]{"Built-in"};
-        return media3Supported(sdk)
-                ? new String[]{"Media3", "Built-in",
-                        ENGINE_EXOPLAYER2, ENGINE_IJK}
-                : sdk >= 23
-                ? new String[]{"Built-in", ENGINE_IJK}
-                : new String[]{"Built-in"};
+        return ijkSupported(sdk)
+                ? new String[]{ENGINE_EXOPLAYER2,
+                        "Built-in", ENGINE_IJK}
+                : new String[]{ENGINE_EXOPLAYER2,
+                        "Built-in"};
     }
 
     static int playerGridCaps(String opt, boolean quran) {
         int caps;
-        if ("Media3".equals(opt))
-            caps = GRID_HW | GRID_SW | GRID_PLATFORM
-                    | GRID_FFMPEG;
-        else if ("Built-in".equals(opt))
+        if ("Built-in".equals(opt))
             caps = GRID_HW | GRID_PLATFORM;
         else if (ENGINE_EXOPLAYER2.equals(opt))
             caps = GRID_HW | GRID_SW | GRID_PLATFORM;
@@ -5459,15 +5443,10 @@ final class StartLogic {
             String videoDecoder, String audioDecoder,
             boolean videoSwFallback, boolean swAudio,
             boolean safePlayer) {
-        int v = ENGINE_IJK_SW.equals(engine) ? 1
-                : "Built-in".equals(engine) ? 0
+        int v = "Built-in".equals(engine) ? 0
                 : actualVideoSw(videoDecoder,
                         videoSwFallback) ? 1 : 0;
-        int a = ijkEngine(engine) ? 1
-                : "Media3".equals(engine)
-                ? (!safePlayer && actualSwAudio(
-                        audioDecoder, swAudio) ? 1 : 0)
-                : 0;
+        int a = ijkEngine(engine) ? 1 : 0;
         return new int[]{v, a};
     }
 
@@ -5519,7 +5498,6 @@ final class StartLogic {
     }
 
     static String playerGridLabel(String opt) {
-        if ("Media3".equals(opt)) return "Media3 1.11.2";
         if (ijkEngine(opt)) return "IJK GSY";
         return opt == null ? "" : opt;
     }
@@ -5574,7 +5552,7 @@ final class StartLogic {
     // a line under the picture, user taps Switch (Ahmed).
     /** Display label for audio codecs FFmpeg-in-Media3 decodes
      *  but the platform player usually cannot; "" otherwise. */
-    static String media3AudioCodec(String mime) {
+    static String ffmpegAudioCodec(String mime) {
         if (mime == null) return "";
         String m = mime.trim().toLowerCase(java.util.Locale.US);
         if (m.equals("audio/ac3") || m.equals("audio/vnd.dolby.ac3")
@@ -5608,18 +5586,18 @@ final class StartLogic {
      *  here: an incomplete track format would cry wolf on
      *  every channel. That case is caught by the platform's
      *  AUDIO_NOT_PLAYING / no-selected-audio-track signals. */
-    static boolean audioNeedsMedia3(String mime,
+    static boolean audioNeedsFfmpeg(String mime,
             boolean hasPlatformDecoder) {
         return !hasPlatformDecoder
-                && media3AudioCodec(mime).length() > 0;
+                && ffmpegAudioCodec(mime).length() > 0;
     }
 
     /** Line under the picture; codec named when known. */
-    static String audioNeedsMedia3Line(String mime) {
-        String codec = media3AudioCodec(mime);
+    static String audioNeedsFfmpegLine(String mime) {
+        String codec = ffmpegAudioCodec(mime);
         return codec.length() > 0
-                ? codec + " audio needs Media3 player"
-                : "Audio needs Media3 player";
+                ? codec + " audio needs IJK player"
+                : "Audio needs IJK player";
     }
 
     // ---- FAILED_RUNTIME_CHECK recovery (Ahmed 2026-12-12) ----------
@@ -5651,7 +5629,6 @@ final class StartLogic {
             boolean speedResetDone) {
         if (speedSuspect && !speedResetDone)
             return RUNTIME_SPEED_RESET;
-        if (!decoderFlipDone) return RUNTIME_FLIP_DECODER;
         if (!safePlayerDone) return RUNTIME_SAFE_PLAYER;
         if (hasAltUrl && !altUrlDone) return RUNTIME_ALT_URL;
         return RUNTIME_GIVE_UP;
@@ -5667,26 +5644,11 @@ final class StartLogic {
      *  video decoder) was smooth, and tunneling could never
      *  engage. The silent/runtime decoder flip still rescues
      *  a platform decoder that fails, within the 3 retries. */
-    static final String DECODER_AUTO =
-            "Auto (hardware first, FFmpeg fallback)";
-    static final String DECODER_FFMPEG_FIRST = "FFmpeg first";
-
-    /** Stored value -> current label. The old default
-     *  "Software (FFmpeg audio)" and "Hardware" both mean Auto
-     *  now (FFmpeg fallback was always on in both), so an
-     *  existing install gets the smooth order without Ahmed
-     *  having to find the setting. */
-    static String decoderSettingLabel(String stored) {
-        return DECODER_FFMPEG_FIRST.equals(stored)
-                ? DECODER_FFMPEG_FIRST : DECODER_AUTO;
-    }
-
-    /** True only for explicit FFmpeg-first (manual pick or the
-     *  decoder-flip rescue). Quran MP3/AAC is platform-first
-     *  whatever the IPTV setting says. */
-    static boolean swAudioFor(boolean quran, String decoderSetting) {
-        if (quran) return false;
-        return DECODER_FFMPEG_FIRST.equals(decoderSetting);
+    /** Stored audio-decoder setting is ignored: Exo/
+     *  Built-in decode platform audio, IJK FFmpeg. */
+    static boolean swAudioFor(boolean quran,
+            String decoderSetting) {
+        return false;
     }
 
     // ---- video decoder choice (Smarters HW/SW lesson) -------------
@@ -5870,7 +5832,8 @@ final class StartLogic {
             boolean sinkDone, boolean flipDone, boolean safeDone,
             boolean stereoDone) {
         if (sinkSuspect && !sinkDone) return AUDIO_RESCUE_SINK;
-        if (!flipDone) return AUDIO_RESCUE_FLIP;
+        // No platform<->FFmpeg flip inside Exo: audio
+        // follows engine (IJK is the FFmpeg player).
         // Sink suspect: sink + flip already spent 2 of the 3
         // retries, so stereo must come before plain or it is
         // unreachable (4-step ladder, 3-retry budget) and a
@@ -5911,16 +5874,14 @@ final class StartLogic {
     static String deadSwitchTarget(String engine, String why,
             boolean quran, boolean vod) {
         return deadSwitchTarget(engine, why, quran, vod,
-                MEDIA3_MIN_SDK);
+                IJK_MIN_SDK);
     }
 
     static String deadSwitchTarget(String engine, String why,
             boolean quran, boolean vod, int sdk) {
-        if (quran || engine == null) return "";
-        // Old Android has no Media3 to switch to; External
-        // is already named in the dead message/menu.
-        if (!media3Supported(sdk)
-                && "Built-in".equals(engine)) return "";
+        if (engine == null
+                || normalizeEngine(engine).isEmpty())
+            return "";
         String w = why == null ? ""
                 : why.toLowerCase(java.util.Locale.US)
                         .replace('_', ' ');
@@ -5942,13 +5903,22 @@ final class StartLogic {
                 || w.contains("player internal error")
                 || w.contains("could not start")
                 || w.contains("cannot play")
-                || w.contains("needs media3")
+                || w.contains("needs ijk")
+                || w.contains("needs exo")
                 || w.contains("needs built-in")
                 || (vod && (w.contains("timed out")
                         || w.contains("stall")
                         || w.contains("stream ended")));
         if (!engineSpecific) return "";
-        return "Built-in".equals(engine) ? "Media3" : "Built-in";
+        // Built-in dead -> Exo (default, real cushion);
+        // Exo dead -> IJK FFmpeg (API 23+) else Built-in;
+        // IJK dead -> Exo. One tap, never auto-switch.
+        if ("Built-in".equals(engine))
+            return ENGINE_EXOPLAYER2;
+        if (ENGINE_IJK.equals(engine))
+            return ENGINE_EXOPLAYER2;
+        return ijkSupported(sdk) ? ENGINE_IJK
+                : "Built-in";
     }
 
     // ---- proven engine need: mark, never pre-pick ----------
@@ -5966,8 +5936,13 @@ final class StartLogic {
     // Dead alone proves nothing about the other engine.
     /** Row label for a CONFIRMED engine need; "" otherwise. */
     static String needsEngineLabel(String confirmed) {
-        if ("Media3".equals(confirmed)) return "Media3 only";
-        if ("Built-in".equals(confirmed)) return "Built-in only";
+        if (ENGINE_EXOPLAYER2.equals(confirmed))
+            return "Exo only";
+        if ("Built-in".equals(confirmed))
+            return "Built-in only";
+        if (ENGINE_IJK.equals(confirmed))
+            return "IJK only";
+        // Stored Media3 mark: dropped, never shown.
         return "";
     }
 
@@ -5985,14 +5960,17 @@ final class StartLogic {
     static String needsAfterHealthy(String stored, String engine) {
         if (stored == null) return "";
         if (stored.startsWith("try:")) {
-            String cand = stored.substring(4);
+            String cand = normalizeEngine(
+                    stored.substring(4));
+            // try:Media3 candidate is dropped too.
+            if ("Media3".equals(stored.substring(4)))
+                return "";
             return cand.equals(engine) ? cand : "";
         }
-        if (("Media3".equals(stored)
-                || "Built-in".equals(stored))
-                && !stored.equals(engine))
-            return "";
-        return stored;
+        if ("Media3".equals(stored)) return "";
+        String s = normalizeEngine(stored);
+        if (!s.isEmpty() && !s.equals(engine)) return "";
+        return s;
     }
 
     /** Dead-screen switch target when the OTHER engine
@@ -6006,13 +5984,11 @@ final class StartLogic {
     static String deadSwitchTarget(String engine, String why,
             boolean quran, boolean vod, int sdk,
             String provenOther) {
-        if (!quran && engine != null
-                && (("Built-in".equals(engine)
-                        && "Media3".equals(provenOther)
-                        && media3Supported(sdk))
-                    || ("Media3".equals(engine)
-                        && "Built-in".equals(provenOther))))
-            return provenOther;
+        String proven = normalizeEngine(provenOther);
+        if (engine != null && !proven.isEmpty()
+                && !proven.equals(engine)
+                && engineSupported(proven, sdk))
+            return proven;
         return deadSwitchTarget(engine, why, quran, vod, sdk);
     }
 
@@ -6295,7 +6271,7 @@ final class StartLogic {
             String audioLabel, String resolution, String type) {
         StringBuilder sb = new StringBuilder();
         // Ahmed layout: line 1 title + start/response + clock,
-        // line 2 "1280x720 · Media3 · Live", line 3
+        // line 2 "1280x720 · ExoPlayer2 2.19.1 · Live", line 3
         // "V: ... · A: ..." full, wrap if needed.
         StringBuilder head = new StringBuilder();
         for (String p : new String[]{resolution, engine, type}) {
@@ -6572,10 +6548,10 @@ final class StartLogic {
      *  player not yet tried. After safe, the remaining
      *  retry reconnects the same material (never form/UA). */
     static boolean previewHangSafeStep(boolean hang,
-            boolean media3, boolean tunnelingFallback,
+            boolean exo, boolean tunnelingFallback,
             boolean decoderFallback, boolean audioFallback,
             boolean safeDone) {
-        return hang && media3 && !tunnelingFallback
+        return hang && exo && !tunnelingFallback
                 && !decoderFallback && !audioFallback
                 && !safeDone;
     }
@@ -6714,9 +6690,9 @@ final class StartLogic {
      *  line. Old Android has no Media3 to offer. */
     static boolean builtInRebufferSwitchLine(int rebuffers,
             long rebufferTotalMs, boolean builtin,
-            boolean media3Supported, boolean quran,
+            boolean exoSupported, boolean quran,
             boolean gaveUp) {
-        if (!builtin || !media3Supported || quran || gaveUp)
+        if (!builtin || !exoSupported || quran || gaveUp)
             return false;
         return rebuffers >= 3
                 || (rebuffers >= 2 && rebufferTotalMs >= 10_000);
@@ -7489,17 +7465,9 @@ final class StartLogic {
     static final String PT_LADDER = "player_test_ladder";
     static final String PT_LEARNING = "player_test_learning";
     static final String[] PLAYER_TEST_PRESETS = {
-            "current",
-            "day_1211", "day_1212", "day_1213", "day_1214",
-            "day_1215", "day_1216", "day_1217_v110",
-            "day_1218_v120", "day_1219", "day_1220",
-            "day_1221", "day_1222", "day_1226", "day_1227",
-            "day_1229", "day_1230", "day_1231",
-            "plain", "plain_ffmpeg", "software",
-            "software_ffmpeg", "hardware_only",
-            "platform_only", "ffmpeg_first",
-            "ts_first", "hls_first",
-            "freeze"};
+            "current", "plain", "software",
+            "hardware_only", "platform_only",
+            "ts_first", "hls_first", "freeze"};
 
     private static String ptNorm(String v, String dflt,
             String... allowed) {
@@ -7514,28 +7482,21 @@ final class StartLogic {
             String engine, String player, String video,
             String audio, String format, String ladder,
             String learning) {
-        String presetIn = preset == null ? ""
-                : preset.trim().toLowerCase(
-                        java.util.Locale.US);
-        // Stored v110/v120 picks from before the daily
-        // presets land on their day, never reset.
-        if ("default_v110".equals(presetIn))
-            presetIn = "day_1217_v110";
-        else if ("default_v120".equals(presetIn))
-            presetIn = "day_1218_v120";
+        // Stored daily / FFmpeg presets (Media3 era)
+        // normalise to current: deleted, never revived.
         return new String[]{
-                ptNorm(presetIn, "current",
+                ptNorm(preset, "current",
                         PLAYER_TEST_PRESETS),
-                // Legacy custom Engine choice removed:
-                // Player test is Media3-only; changing to
-                // Built-in/External is the separate
-                // fullscreen Player menu, current item.
-                "auto",
+                // PT_ENGINE is real: Auto winner / manual
+                // Auto switch persists here (exo/builtin/
+                // ijk), auto = normal Apply/default.
+                ptNorm(engine, "auto", "auto", "exo",
+                        "builtin", "ijk"),
                 ptNorm(player, "auto", "auto", "full", "plain"),
                 ptNorm(video, "auto", "auto", "hardware",
                         "software"),
                 ptNorm(audio, "auto", "auto", "platform",
-                        "ffmpeg"),
+                        "ffmpeg", "opensl", "audiotrack"),
                 ptNorm(format, "auto", "auto", "ts", "hls",
                         "mpeg", "dash", "smooth", "bare",
                         "original", "mp4", "mkv"),
@@ -7551,16 +7512,27 @@ final class StartLogic {
                 null, null, null);
     }
 
-    static String playerTestPreset(String[] cfg) {
-        return ptCfg(cfg)[0];
-    }
 
     static boolean playerTestIsTest(String[] cfg) {
         String[] c = ptCfg(cfg);
         return !"current".equals(c[0])
+                || !"auto".equals(c[1])
                 || !"auto".equals(c[2])
                 || !"auto".equals(c[3]) || !"auto".equals(c[4])
                 || !"auto".equals(c[5]) || "off".equals(c[6]);
+    }
+
+    /** PT_ENGINE token for an engine (Auto winner). */
+    static String playerTestEngineToken(String engine) {
+        if ("Built-in".equals(engine)) return "builtin";
+        if (ENGINE_IJK.equals(engine)) return "ijk";
+        return "exo";
+    }
+    static String playerTestTokenEngine(String token) {
+        if ("builtin".equals(token)) return "Built-in";
+        if ("ijk".equals(token)) return ENGINE_IJK;
+        if ("exo".equals(token)) return ENGINE_EXOPLAYER2;
+        return "";
     }
 
     static boolean playerTestLearningAllowed(String[] cfg) {
@@ -7590,141 +7562,39 @@ final class StartLogic {
     // reproduced inside the current player; Media3-only
     // test points + old ladder + muted preview
     // approximate them.
-    static final int PT_PROFILE_NONE = 0;
-    static final int PT_PROFILE_1211 = 1;
-    static final int PT_PROFILE_1212 = 2;
-    static final int PT_PROFILE_1213 = 3;
-    static final int PT_PROFILE_1215 = 4;
-    static final int PT_PROFILE_1216 = 5;
-    static final int PT_PROFILE_1217 = 6; // v110
-    static final int PT_PROFILE_1218 = 7; // v120
-    static final int PT_PROFILE_1226 = 8;
-    static final int PT_PROFILE_1229 = 9;
-    static final int PT_PROFILE_1230 = 10;
-    static final int PT_PROFILE_1231 = 11;
-
-    static int playerTestProfile(String[] cfg) {
-        switch (ptCfg(cfg)[0]) {
-            case "day_1211": return PT_PROFILE_1211;
-            case "day_1212": return PT_PROFILE_1212;
-            case "day_1213": case "day_1214":
-                return PT_PROFILE_1213;
-            case "day_1215": return PT_PROFILE_1215;
-            case "day_1216": return PT_PROFILE_1216;
-            case "day_1217_v110": return PT_PROFILE_1217;
-            case "day_1218_v120": case "day_1219":
-            case "day_1220": case "day_1221":
-            case "day_1222": return PT_PROFILE_1218;
-            case "day_1226": case "day_1227":
-                return PT_PROFILE_1226;
-            case "day_1229": return PT_PROFILE_1229;
-            case "day_1230": return PT_PROFILE_1230;
-            case "day_1231": return PT_PROFILE_1231;
-            default: return PT_PROFILE_NONE;
-        }
-    }
-
+    // Daily presets deleted (Media3 era): stored picks
+    // normalise to current in playerTestCfg. These
+    // tri-states stay as neutral answers for callers.
     static boolean playerTestDaily(String[] cfg) {
-        return playerTestProfile(cfg) != PT_PROFILE_NONE;
+        return false;
     }
-
-    /** 110 / 120 only on their own days, else 0. */
-    static int playerTestOldVersion(String[] cfg) {
-        String p = ptCfg(cfg)[0];
-        return "day_1217_v110".equals(p) ? 110
-                : "day_1218_v120".equals(p) ? 120 : 0;
-    }
-
-    /** Daily days through 12-29 run the old ladder
-     *  approximation, never the current matrix. 12-30 /
-     *  12-31 keep the current matrix with their retry /
-     *  offset / duration values. */
     static boolean playerTestOldDefault(String[] cfg) {
-        int pr = playerTestProfile(cfg);
-        return pr >= PT_PROFILE_1211
-                && pr <= PT_PROFILE_1229;
+        return false;
     }
-
-    /** Daily presets start from clean material: learned
-     *  safe/video/audio/form/UA/cushion and Apply must
-     *  not leak the current matrix into the comparison. */
     static boolean playerTestIgnoreLearnedMaterial(
             String[] cfg) {
-        return playerTestDaily(cfg);
+        return false;
     }
-
-    /** Preview mute tri-state: -1 normal/stored pick,
-     *  1 muted by the day, 0 sound on by the day
-     *  (12-29 onward; stored pick untouched). */
     static int playerTestPreviewMutedState(String[] cfg) {
-        int pr = playerTestProfile(cfg);
-        if (pr == PT_PROFILE_NONE) return -1;
-        return pr >= PT_PROFILE_1229 ? 0 : 1;
+        return -1;
     }
-
-    /** Aspect tri-state: -1 normal, 0 Fit (12-11/12-12),
-     *  1 Fill (12-13 onward). Initial only; the stored
-     *  aspect setting is never written by a test. */
     static int playerTestAspectFillState(String[] cfg) {
-        int pr = playerTestProfile(cfg);
-        if (pr == PT_PROFILE_NONE) return -1;
-        return pr <= PT_PROFILE_1212 ? 0 : 1;
+        return -1;
     }
-
-    /** Clean initial cushion for a daily preset: manual
-     *  pick clamped to that day's range, else the day's
-     *  base with the quality tier from 12-16 onward.
-     *  Non-daily returns -1 (caller keeps normal). */
     static int playerTestInitialCushionMs(String[] cfg,
             int manualMs, int tierMs) {
-        int pr = playerTestProfile(cfg);
-        if (pr == PT_PROFILE_NONE) return -1;
-        if (manualMs > 0) {
-            int lo = pr <= PT_PROFILE_1212 ? 15000 : 6000;
-            int hi = pr <= PT_PROFILE_1212 ? 50000
-                    : pr <= PT_PROFILE_1215 ? 45000
-                    : pr <= PT_PROFILE_1217 ? 30000
-                    : MANUAL_BUFFER_MAX_MS;
-            return Math.max(lo, Math.min(hi, manualMs));
-        }
-        int base = pr <= PT_PROFILE_1212 ? 15000
-                : CUSHION_DEFAULT_MS;
-        if (pr >= PT_PROFILE_1216 && tierMs > 0)
-            return applyQualityCushion(base, tierMs, false);
-        return base;
+        return -1;
     }
 
     static String playerTestPresetLabel(String preset) {
         String p = ptNorm(preset, "current",
                 PLAYER_TEST_PRESETS);
         switch (p) {
-            case "day_1211": return "12-11 v0.9.1";
-            case "day_1212": return "12-12 v0.9.8";
-            case "day_1213": return "12-13 v0.9.47";
-            case "day_1214": return "12-14 v0.9.69";
-            case "day_1215": return "12-15 v0.9.78";
-            case "day_1216": return "12-16 v0.9.100";
-            case "day_1217_v110":
-                return "12-17 Default v110";
-            case "day_1218_v120":
-                return "12-18 Default v120";
-            case "day_1219": return "12-19 v0.9.124";
-            case "day_1220": return "12-20 v0.9.126";
-            case "day_1221": return "12-21 v0.9.130";
-            case "day_1222": return "12-22 v0.9.135";
-            case "day_1226": return "12-26 v0.9.142";
-            case "day_1227": return "12-27 v0.9.144";
-            case "day_1229": return "12-29 v0.9.147";
-            case "day_1230": return "12-30 v0.9.150";
-            case "day_1231": return "12-31 v0.9.162";
             case "plain": return "Plain";
-            case "plain_ffmpeg": return "Plain + FFmpeg";
             case "software": return "Software video";
-            case "software_ffmpeg":
-                return "Software video + FFmpeg";
             case "hardware_only": return "Hardware only";
-            case "platform_only": return "Platform audio only";
-            case "ffmpeg_first": return "FFmpeg first";
+            case "platform_only":
+                return "Platform audio only";
             case "ts_first": return "TS first";
             case "hls_first": return "HLS first";
             case "freeze": return "Freeze";
@@ -7741,16 +7611,16 @@ final class StartLogic {
         StringBuilder sb = new StringBuilder(
                 "current".equals(c[0]) ? "Custom"
                         : playerTestPresetLabel(c[0]));
-        String[] names = {"player", "video",
-                "audio", "format"};
+        String[] names = {"engine", "player",
+                "video", "audio", "format"};
         StringBuilder over = new StringBuilder();
         for (int i = 0; i < names.length; i++)
-            if (!"auto".equals(c[i + 2])) {
+            if (!"auto".equals(c[i + 1])) {
                 if (over.length() > 0) over.append(", ");
                 over.append(names[i]).append('=')
                         .append("format".equals(names[i])
-                                ? playerTestValueLabel(c[i + 2])
-                                : c[i + 2]);
+                                ? playerTestValueLabel(c[i + 1])
+                                : c[i + 1]);
             }
         if ("off".equals(c[6])) {
             if (over.length() > 0) over.append(", ");
@@ -7773,19 +7643,19 @@ final class StartLogic {
     // Media3. Built-in/External remain the separate
     // fullscreen Player menu (current item / Apply).
     static final String[] PT_CUSTOM_TITLES = {
-            "Player", "Video", "Audio", "Format", "Ladder",
-            "Learning in test"};
+            "Engine", "Player", "Video", "Audio",
+            "Format", "Ladder", "Learning in test"};
     static final String[] PT_CUSTOM_KEYS = {
-            PT_PLAYER, PT_VIDEO, PT_AUDIO, PT_FORMAT,
-            PT_LADDER, PT_LEARNING};
-    // cfg index per custom row (cfg[1] is the legacy
-    // engine slot, always normalised to auto).
+            PT_ENGINE, PT_PLAYER, PT_VIDEO, PT_AUDIO,
+            PT_FORMAT, PT_LADDER, PT_LEARNING};
     static final int[] PT_CUSTOM_CFG_INDEX = {
-            2, 3, 4, 5, 6, 7};
+            1, 2, 3, 4, 5, 6, 7};
     static final String[][] PT_CUSTOM_VALUES = {
+        {"auto", "exo", "builtin", "ijk"},
         {"auto", "full", "plain"},
         {"auto", "hardware", "software"},
-        {"auto", "platform", "ffmpeg"},
+        {"auto", "platform", "ffmpeg", "opensl",
+                "audiotrack"},
         {"auto", "ts", "hls", "mpeg", "dash",
                 "smooth", "bare", "original", "mp4",
                 "mkv"},
@@ -8008,32 +7878,62 @@ final class StartLogic {
     static final long AUTO_TEST_OPTION_CAP_MS = 180_000;
     static final long AUTO_TEST_WORKED_MS = 5000;
 
+    /** Auto options exactly (Ahmed): Exo HW platform,
+     *  Exo SW platform, Built-in HW platform, IJK HW
+     *  FFmpeg, IJK SW FFmpeg; 5 tries each, stop at
+     *  first that plays, formats rotate inside an
+     *  option. Quran audio: Exo, Built-in, IJK OpenSL,
+     *  IJK AudioTrack. Android 21-22 (no IJK): Exo HW,
+     *  Exo SW, Built-in. Option =
+     *  {engine,label,preset,player,video,audio,format,
+     *  ladder}; winner persists via PT_ENGINE token. */
     static java.util.ArrayList<String[]> autoTestOptions(
-            boolean media3Supported, boolean quran) {
+            int sdk, boolean quran) {
         java.util.ArrayList<String[]> out =
                 new java.util.ArrayList<>();
-        if (media3Supported) {
-            out.add(new String[]{"Media3",
-                    "Media3, hardware video, platform audio",
-                    "current", "auto", "hardware",
+        if (quran) {
+            out.add(new String[]{ENGINE_EXOPLAYER2,
+                    "ExoPlayer2, platform audio",
+                    "current", "auto", "auto",
                     "platform", "auto", "on"});
-            out.add(new String[]{"Media3",
-                    "Media3, hardware video, FFmpeg audio",
+            out.add(new String[]{"Built-in",
+                    "Built-in, platform audio",
+                    "current", "auto", "auto",
+                    "platform", "auto", "on"});
+            if (ijkSupported(sdk)) {
+                out.add(new String[]{ENGINE_IJK,
+                        "IJK, FFmpeg audio (OpenSL)",
+                        "current", "auto", "auto",
+                        "opensl", "auto", "on"});
+                out.add(new String[]{ENGINE_IJK,
+                        "IJK, FFmpeg audio (AudioTrack)",
+                        "current", "auto", "auto",
+                        "audiotrack", "auto", "on"});
+            }
+            return out;
+        }
+        out.add(new String[]{ENGINE_EXOPLAYER2,
+                "ExoPlayer2, hardware video, platform audio",
+                "current", "auto", "hardware",
+                "platform", "auto", "on"});
+        out.add(new String[]{ENGINE_EXOPLAYER2,
+                "ExoPlayer2, software video, platform audio",
+                "current", "auto", "software",
+                "platform", "auto", "on"});
+        out.add(new String[]{"Built-in",
+                "Built-in, hardware video, platform audio",
+                "current", "auto", "hardware",
+                "platform", "auto", "on"});
+        if (ijkSupported(sdk)) {
+            out.add(new String[]{ENGINE_IJK,
+                    "IJK, hardware video, FFmpeg audio",
                     "current", "auto", "hardware",
                     "ffmpeg", "auto", "on"});
-            out.add(new String[]{"Media3",
-                    "Media3, software video, platform audio",
-                    "current", "auto", "software",
-                    "platform", "auto", "on"});
-            out.add(new String[]{"Media3",
-                    "Media3, software video, FFmpeg audio",
+            out.add(new String[]{ENGINE_IJK,
+                    "IJK, software video, FFmpeg audio",
                     "current", "auto", "software",
                     "ffmpeg", "auto", "on"});
         }
-        if (!quran || !media3Supported)
-            out.add(new String[]{"Built-in", "Built-in",
-                    "current", "auto", "auto", "auto",
-                    "auto", "on"});
         return out;
     }
 
@@ -8074,6 +7974,8 @@ final class StartLogic {
         for (int i = 0; i < options.size(); i++) {
             String[] o = options.get(i);
             boolean current = o[0].equals(engine)
+                    && playerTestEngineToken(o[0])
+                            .equals(c[1])
                     && o[2].equals(c[0]) && o[3].equals(c[2])
                     && o[4].equals(c[3]) && o[5].equals(c[4])
                     && o[6].equals(c[5]) && o[7].equals(c[6]);
@@ -8114,58 +8016,43 @@ final class StartLogic {
     // not a test field: any test point runs Media3.
     private static String ptPlayerValue(String[] c) {
         if (!"auto".equals(c[2])) return c[2];
-        if (playerTestDaily(c)) return "full";
         switch (c[0]) {
-            case "plain": case "plain_ffmpeg": return "plain";
-            case "software": case "software_ffmpeg":
-            case "hardware_only": case "platform_only":
-            case "ffmpeg_first":
-                return "full";
+            case "plain": return "plain";
+            case "software": case "hardware_only":
+            case "platform_only": return "full";
             default: return "auto";
         }
     }
 
     private static String ptVideoValue(String[] c) {
         if (!"auto".equals(c[3])) return c[3];
-        if (playerTestDaily(c)) return "hardware";
         switch (c[0]) {
-            case "software": case "software_ffmpeg":
-                return "software";
-            case "hardware_only":
-                return "hardware";
+            case "software": return "software";
+            case "hardware_only": return "hardware";
             default: return "auto";
         }
     }
 
     private static String ptAudioValue(String[] c) {
         if (!"auto".equals(c[4])) return c[4];
-        int pr = playerTestProfile(c);
-        if (pr != PT_PROFILE_NONE)
-            // FFmpeg/software audio through 12-15,
-            // platform first from 12-16 onward.
-            return pr <= PT_PROFILE_1215
-                    ? "ffmpeg" : "platform";
         switch (c[0]) {
-            case "plain_ffmpeg": case "software_ffmpeg":
-            case "ffmpeg_first": return "ffmpeg";
             case "plain": case "software":
-            case "platform_only":
-                return "platform";
+            case "platform_only": return "platform";
             default: return "auto";
         }
     }
 
+    /** IJK audio route from test audio pick:
+     *  true = AudioTrack fallback route. */
+    static boolean playerTestAudioTrack(String[] cfg) {
+        return "audiotrack".equals(ptAudioValue(ptCfg(cfg)));
+    }
+
     private static String ptFormatValue(String[] c) {
         if (!"auto".equals(c[5])) return c[5];
-        int pr = playerTestProfile(c);
-        if (pr == PT_PROFILE_1211
-                || pr == PT_PROFILE_1212
-                || pr == PT_PROFILE_1213)
-            return "hls"; // HLS first through 12-14
-        if (pr == PT_PROFILE_1215) return "ts";
         if ("ts_first".equals(c[0])) return "ts";
         if ("hls_first".equals(c[0])) return "hls";
-        return "auto"; // 12-16 onward: TS live / original VOD
+        return "auto";
     }
 
     /** Initial engine: Player test points are Media3
@@ -8178,7 +8065,15 @@ final class StartLogic {
      *  build time (Media3 never loads there). */
     static String playerTestEngine(String[] cfg, int kind,
             boolean quran, String normalEngine) {
-        return playerTestIsTest(cfg) ? "Media3"
+        String[] c = ptCfg(cfg);
+        String picked = playerTestTokenEngine(c[1]);
+        if (!picked.isEmpty()) return picked;
+        String audio = ptAudioValue(c);
+        if ("ffmpeg".equals(audio)
+                || "opensl".equals(audio)
+                || "audiotrack".equals(audio))
+            return ENGINE_IJK;
+        return playerTestIsTest(c) ? ENGINE_EXOPLAYER2
                 : normalEngine;
     }
 
@@ -8199,8 +8094,8 @@ final class StartLogic {
 
     static int playerTestInitialAudioFfmpeg(String[] cfg) {
         String v = ptAudioValue(ptCfg(cfg));
-        return "ffmpeg".equals(v) ? 1
-                : "platform".equals(v) ? 0 : -1;
+        return "platform".equals(v) ? 0
+                : "auto".equals(v) ? -1 : 1;
     }
 
     /** Initial plain/safe player (Media3 only; caller
@@ -8224,8 +8119,8 @@ final class StartLogic {
     static boolean playerTestAudioFfmpeg(String[] cfg,
             boolean normalFfmpeg) {
         String v = ptAudioValue(ptCfg(cfg));
-        return "ffmpeg".equals(v) ? true
-                : "platform".equals(v) ? false : normalFfmpeg;
+        return "platform".equals(v) ? false
+                : "auto".equals(v) ? normalFfmpeg : true;
     }
 
     /** Initial forced form extension, "" = auto/normal. */
@@ -8251,8 +8146,8 @@ final class StartLogic {
 
     static int playerTestHoldAudioFfmpeg(String[] cfg) {
         String[] c = ptCfg(cfg);
-        if ("ffmpeg".equals(c[4])) return 1;
         if ("platform".equals(c[4])) return 0;
+        if (!"auto".equals(c[4])) return 1;
         return "platform_only".equals(c[0]) ? 0 : -1;
     }
 
@@ -8284,27 +8179,12 @@ final class StartLogic {
      *  A ladder flip away from the initial pick reads
      *  normal again (swAudio no longer matches the pick),
      *  except held picks, which the caller reverts. */
-    static int playerTestExtensionMode(String[] cfg,
-            boolean safePlayer, boolean swAudio,
-            String mime, boolean liveFamily) {
-        String v = ptAudioValue(ptCfg(cfg));
-        if ("ffmpeg".equals(v) && swAudio) return EXT_PREFER;
-        if ("platform".equals(v) && !swAudio) {
-            if (!safePlayer && encodedAudioMime(
-                    effectiveAudioMime(mime, null)))
-                return EXT_ON;
-            return EXT_OFF;
-        }
-        return extensionRendererMode(safePlayer, swAudio,
-                mime, liveFamily);
-    }
 
     /** Initial UA: daily presets start on the own name
      *  (learned and setting UA ignored); every other
      *  mode keeps learned-then-default. */
     static int playerTestInitialUa(String[] cfg,
             int learnedUa, int defaultUa) {
-        if (playerTestDaily(cfg)) return 0;
         return learnedUa >= 0 && learnedUa < UAS.length
                 ? learnedUa : defaultUa;
     }
@@ -8312,79 +8192,37 @@ final class StartLogic {
     /** Old UA rotation: own(0) -> ExoPlayer(1) ->
      *  VLC(2) -> Mozilla(3) -> own. Smarters/Dalvik
      *  (appended later) rotate back to own. */
-    static int playerTestOldUaIndex(int cur) {
-        return cur >= 0 && cur < 3 ? cur + 1 : 0;
-    }
 
     /** Next UA under a test preset: daily through
      *  12-29 old rotation, 12-30 onward (Smarters /
      *  Dalvik appended) and every other mode current. */
     static int playerTestNextUaIndex(String[] cfg,
             int cur) {
-        int pr = playerTestProfile(cfg);
-        return pr >= PT_PROFILE_1211
-                && pr <= PT_PROFILE_1229
-                ? playerTestOldUaIndex(cur)
-                : nextUaIndex(cur);
+        return nextUaIndex(cur);
     }
 
     /** UA rotations the old ladder may spend: the
      *  early 5-6 retry days rotate more than the
      *  3-retry days. */
     static int playerTestMaxUaRotations(String[] cfg) {
-        int pr = playerTestProfile(cfg);
-        return pr >= PT_PROFILE_1211
-                && pr <= PT_PROFILE_1215 ? 5 : 3;
+        return 3;
     }
 
     // Retry policy per day; non-daily is current.
     static int playerTestMaxReconnects(String[] cfg) {
-        switch (playerTestProfile(cfg)) {
-            case PT_PROFILE_1211: return 6;
-            case PT_PROFILE_1212: case PT_PROFILE_1213:
-            case PT_PROFILE_1215: return 5;
-            case PT_PROFILE_1216: case PT_PROFILE_1217:
-            case PT_PROFILE_1218: case PT_PROFILE_1226:
-            case PT_PROFILE_1229: return 3;
-            default: return MAX_RECONNECTS;
-        }
+        return MAX_RECONNECTS;
     }
 
     static long playerTestRetryDelayMs(String[] cfg,
             int attempt, long normalDelayMs) {
-        long[] steps;
-        switch (playerTestProfile(cfg)) {
-            case PT_PROFILE_1211: case PT_PROFILE_1212:
-            case PT_PROFILE_1213: case PT_PROFILE_1215:
-                steps = new long[]{500, 1500, 3000, 6000,
-                        12000};
-                break;
-            case PT_PROFILE_1216: case PT_PROFILE_1217:
-                steps = new long[]{500, 1500, 3000};
-                break;
-            case PT_PROFILE_1218: case PT_PROFILE_1226:
-            case PT_PROFILE_1229:
-                steps = new long[]{250, 750, 1500};
-                break;
-            case PT_PROFILE_1230: case PT_PROFILE_1231:
-                steps = new long[]{2000, 4000, 8000,
-                        16000, 30000};
-                break;
-            default: return normalDelayMs;
-        }
-        int i = attempt < 1 ? 0
-                : Math.min(attempt - 1, steps.length - 1);
-        return steps[i];
+        return normalDelayMs;
     }
 
     /** Worked-before forever only from 12-30 onward
      *  (and Current / other presets as today). */
     static boolean playerTestRetryForever(String[] cfg,
             boolean normalForever) {
-        int pr = playerTestProfile(cfg);
-        if (pr == PT_PROFILE_NONE)
-            return normalForever;
-        return pr >= PT_PROFILE_1230 && normalForever;
+        return normalForever;
     }
 
     static boolean playerTestShouldReconnect(String[] cfg,
@@ -8435,33 +8273,8 @@ final class StartLogic {
     static int[] playerTestDurationsMs(String[] cfg,
             int cushionMs, boolean live, boolean quran,
             boolean manual) {
-        int[] d = adaptiveDurationsMs(cushionMs, live,
+        return adaptiveDurationsMs(cushionMs, live,
                 quran, manual);
-        int pr = playerTestProfile(cfg);
-        if (pr == PT_PROFILE_NONE
-                || pr == PT_PROFILE_1231) return d;
-        int c = clampManualBufferMs(cushionMs);
-        if (pr <= PT_PROFILE_1212) {
-            d[0] = 15000; d[1] = 50000;
-            d[2] = 1200; d[3] = 3000;
-        } else if (pr <= PT_PROFILE_1215) {
-            int cc = Math.max(6000, Math.min(45000, c));
-            d[0] = cc; d[1] = cc;
-            d[2] = quran ? 200 : live ? 80 : 300;
-            d[3] = Math.max(350,
-                    Math.min(1500, cc / 20));
-        } else if (pr <= PT_PROFILE_1217) {
-            d[2] = quran ? 300 : live ? 600 : 500;
-            if (live && !quran)
-                d[3] = Math.max(2000,
-                        Math.min(4000, c / 6));
-        } else {
-            d[2] = quran ? 300 : live ? 400 : 350;
-            if (live && !quran)
-                d[3] = Math.max(1200,
-                        Math.min(2500, c / 8));
-        }
-        return d;
     }
 
     /** Preview durations under a daily preset: same
@@ -8471,15 +8284,7 @@ final class StartLogic {
      *  previewBufferDurationsMs. */
     static int[] playerTestPreviewDurationsMs(
             String[] cfg, int cushionMs) {
-        int pr = playerTestProfile(cfg);
-        if (pr == PT_PROFILE_NONE)
-            return previewBufferDurationsMs(cushionMs);
-        int[] d = playerTestDurationsMs(cfg, cushionMs,
-                true, false, false);
-        d[2] = pr <= PT_PROFILE_1212 ? 1200
-                : pr <= PT_PROFILE_1215 ? 50
-                : pr <= PT_PROFILE_1217 ? 400 : 250;
-        return d;
+        return previewBufferDurationsMs(cushionMs);
     }
 
     /** Repeat-rebuffer resume: flat through 12-22;
@@ -8488,22 +8293,8 @@ final class StartLogic {
      *  material. */
     static int playerTestRebufferResumeMs(String[] cfg,
             int cushionMs, int rebuffers) {
-        int pr = playerTestProfile(cfg);
-        if (pr != PT_PROFILE_NONE
-                && pr <= PT_PROFILE_1218)
-            return playerTestDurationsMs(cfg, cushionMs,
-                    true, false, false)[3];
         if (!playerTestLadderOn(cfg))
-            return rebufferMs(cushionMs); // same material
-        if (pr == PT_PROFILE_1226
-                || pr == PT_PROFILE_1229
-                || pr == PT_PROFILE_1230) {
-            int base = playerTestDurationsMs(cfg,
-                    cushionMs, true, false, false)[3];
-            return rebuffers <= 1 ? base
-                    : Math.min(6000,
-                            base + (rebuffers - 1) * 1000);
-        }
+            return rebufferMs(cushionMs);
         return rebufferResumeMs(cushionMs, rebuffers);
     }
 
@@ -8512,14 +8303,7 @@ final class StartLogic {
      *  12-31/current cushion-deep. */
     static int[] playerTestLiveOffsetMs(String[] cfg,
             int cushionMs) {
-        int pr = playerTestProfile(cfg);
-        if (pr == PT_PROFILE_NONE
-                || pr == PT_PROFILE_1231)
-            return liveOffsetMs(cushionMs);
-        if (pr == PT_PROFILE_1213
-                || pr == PT_PROFILE_1215)
-            return new int[]{2500, 1250, 14500};
-        return new int[]{4000, 2000, 16000};
+        return liveOffsetMs(cushionMs);
     }
 
     /** Player switch is an explicit return event (Ahmed

@@ -608,26 +608,6 @@ final class BugReport {
 
     /** QR bitmap of the short summary, white quiet zone included.
      *  Null when the summary somehow exceeds QR capacity. */
-    static Bitmap qrBitmap(String summary, int px) {
-        boolean[][] m = Qr.encode(summary);
-        if (m == null) return null;
-        int quiet = 4;
-        int modules = m.length + quiet * 2;
-        int scale = Math.max(1, px / modules);
-        int size = modules * scale;
-        Bitmap bmp = Bitmap.createBitmap(size, size,
-                Bitmap.Config.ARGB_8888);
-        bmp.eraseColor(Color.WHITE);
-        for (int y = 0; y < m.length; y++)
-            for (int x = 0; x < m.length; x++)
-                if (m[y][x])
-                    for (int dy = 0; dy < scale; dy++)
-                        for (int dx = 0; dx < scale; dx++)
-                            bmp.setPixel((x + quiet) * scale + dx,
-                                    (y + quiet) * scale + dy,
-                                    Color.BLACK);
-        return bmp;
-    }
 
     // ---- Small helpers ----
 

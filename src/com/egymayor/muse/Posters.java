@@ -716,17 +716,6 @@ final class Posters {
     static long diskCacheBytes() { return diskBytes.get(); }
 
     /** Delete every cached poster file (Settings "clear cache"). */
-    static void clearDiskCache() {
-        synchronized (FAILED) { FAILED.clear(); }
-        CACHE.evictAll();
-        File dir = diskDir;
-        if (dir == null) return;
-        PREFETCH.submit(() -> {
-            File[] files = dir.listFiles();
-            if (files != null) for (File f : files) f.delete();
-            diskBytes.set(0);
-        });
-    }
 
     /** Measure the cache and delete oldest files until under the cap. */
     private static void measureAndTrim() {
