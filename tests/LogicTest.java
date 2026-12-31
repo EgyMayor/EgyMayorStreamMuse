@@ -2137,6 +2137,40 @@ public final class LogicTest {
         System.out.println("Player Info (top bar + info box)");
         check("info button label is Info",
                 StartLogic.INFO_LABEL.equals("Info"));
+        check("Test beside Player, clear labels",
+                StartLogic.TEST_LABEL.equals("Test")
+                && StartLogic.PLAYER_LABEL.equals("Player \u25be"));
+        check("top bar shrinks narrow, settled wide",
+                StartLogic.topBarButtonTextSp(962) == 13
+                && StartLogic.topBarButtonTextSp(640) == 12
+                && StartLogic.topBarButtonTextSp(360) == 11
+                && StartLogic.topBarButtonPadDp(962) == 10
+                && StartLogic.topBarButtonPadDp(360) == 5
+                && StartLogic.topBarButtonGapDp(962) == 6
+                && StartLogic.topBarButtonGapDp(360) == 3
+                && StartLogic.topBarFavWidthDp(962) == 40
+                && StartLogic.topBarFavWidthDp(360) == 34);
+        check("MENU duplicates removed, kept rows exact",
+                java.util.Arrays.equals(
+                        StartLogic.menuOpts(true, false),
+                        new String[]{"repeat", "boost", "sleep",
+                                "pip", "retry", "decoder",
+                                "normalize"})
+                && java.util.Arrays.equals(
+                        StartLogic.menuOpts(false, false),
+                        new String[]{"fromStart", "repeat",
+                                "boost", "sleep", "pip", "retry",
+                                "decoder", "normalize"})
+                && java.util.Arrays.equals(
+                        StartLogic.menuOpts(false, true),
+                        new String[]{"favourite", "fromStart",
+                                "repeat", "boost", "sleep",
+                                "pip", "retry", "normalize"})
+                && java.util.Arrays.equals(
+                        StartLogic.menuOpts(true, true),
+                        new String[]{"favourite", "repeat",
+                                "boost", "sleep", "pip", "retry",
+                                "normalize"}));
         check("bitrate format Mb/s, kb/s, unknown",
                 StartLogic.formatBitrate(8000000).equals("8.0 Mb/s")
                 && StartLogic.formatBitrate(192000).equals("192 kb/s")

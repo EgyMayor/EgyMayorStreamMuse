@@ -6123,6 +6123,49 @@ final class StartLogic {
 
     // ---- player Info (top bar button + info box) ---------------------
     static final String INFO_LABEL = "Info";
+    // Top-bar Player + Test (Ahmed): clear text labels,
+    // Test beside Player, opens the Player test picker.
+    static final String PLAYER_LABEL = "Player \u25be";
+    static final String TEST_LABEL = "Test";
+
+    /** Top-bar button sizing by screen width (dp): the
+     *  title column takes the leftover weight, so the
+     *  buttons must shrink on narrow/portrait widths or
+     *  the last labels clip (Player showed as "Player '").
+     *  Wide TV keeps the settled 13sp look. */
+    static int topBarButtonTextSp(int widthDp) {
+        return widthDp < 560 ? 11 : widthDp < 720 ? 12 : 13;
+    }
+
+    static int topBarButtonPadDp(int widthDp) {
+        return widthDp < 560 ? 5 : widthDp < 720 ? 7 : 10;
+    }
+
+    static int topBarButtonGapDp(int widthDp) {
+        return widthDp < 560 ? 3 : 6;
+    }
+
+    static int topBarFavWidthDp(int widthDp) {
+        return widthDp < 560 ? 34 : 40;
+    }
+
+    /** Fullscreen MENU rows (Ahmed: clean duplicates).
+     *  Removed, function kept on its visible control:
+     *  Info (top bar), Player test (top Test), External
+     *  player (Player menu), Mute (speaker), favourite
+     *  outside Quran (top star), Back to list (Back).
+     *  Kept: everything with no visible control. Quran
+     *  has no star, so favourite stays there. */
+    static String[] menuOpts(boolean live, boolean quran) {
+        java.util.List<String> m = new java.util.ArrayList<>();
+        if (quran) m.add("favourite");
+        if (!live) m.add("fromStart");
+        m.add("repeat"); m.add("boost"); m.add("sleep");
+        m.add("pip"); m.add("retry");
+        if (!quran) m.add("decoder");
+        m.add("normalize");
+        return m.toArray(new String[0]);
+    }
 
     /** Favourite identity for the playing item. An episode
      *  favourites its SERIES (kind 2 parent) when the link is

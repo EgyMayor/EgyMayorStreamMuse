@@ -141,7 +141,7 @@ public class PlayerActivity extends Activity {
     private View dimView, volFade, brightFade, edgeL, edgeR;
     private EdgeSlider volumeBar, brightnessBar;
     private Button engineBtn, boostBtn, speedBtn, playBtn, aspectBtn;
-    private Button bufferBtn, favBtn;
+    private Button bufferBtn, favBtn, testBtn;
     private long seekAccumMs;
     // User seek in flight (any input, both engines): watchdog
     // stall patience + no rebuffer-grow + fast resume apply
@@ -1530,12 +1530,14 @@ public class PlayerActivity extends Activity {
         favBtn.setOnClickListener(v -> toggleFavourite());
         compactTopButton(favBtn);
         favBtn.setTextSize(18);
-        favBtn.setMinWidth(Ui.dp(this, 40));
-        favBtn.setMinimumWidth(Ui.dp(this, 40));
+        int favW = StartLogic.topBarFavWidthDp(topBarWidthDp());
+        favBtn.setMinWidth(Ui.dp(this, favW));
+        favBtn.setMinimumWidth(Ui.dp(this, favW));
         LinearLayout.LayoutParams favLp =
                 new LinearLayout.LayoutParams(
-                Ui.dp(this, 40), Ui.dp(this, 32));
-        favLp.leftMargin = Ui.dp(this, 6);
+                Ui.dp(this, favW), Ui.dp(this, 32));
+        favLp.leftMargin = Ui.dp(this,
+                StartLogic.topBarButtonGapDp(topBarWidthDp()));
         topBar.addView(favBtn, favLp);
         updateFavBtn();
         Button infoBtn = Ui.button(this, StartLogic.INFO_LABEL);
@@ -1545,7 +1547,8 @@ public class PlayerActivity extends Activity {
         LinearLayout.LayoutParams infoLp =
                 new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 32));
-        infoLp.leftMargin = Ui.dp(this, 6);
+        infoLp.leftMargin = Ui.dp(this,
+                StartLogic.topBarButtonGapDp(topBarWidthDp()));
         topBar.addView(infoBtn, infoLp);
         // Buffer size in the top bar. No format button:
         // stream format is automatic (Ahmed 2026-12-18).
@@ -1557,7 +1560,8 @@ public class PlayerActivity extends Activity {
                 new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Ui.dp(this, 32));
-        bufLp.leftMargin = Ui.dp(this, 6);
+        bufLp.leftMargin = Ui.dp(this,
+                StartLogic.topBarButtonGapDp(topBarWidthDp()));
         topBar.addView(bufferBtn, bufLp);
         updateTopButtons();
         Button listBtn = Ui.button(this, listLabel());
@@ -1565,15 +1569,31 @@ public class PlayerActivity extends Activity {
         compactTopButton(listBtn);
         LinearLayout.LayoutParams listLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 32));
-        listLp.leftMargin = Ui.dp(this, 6);
+        listLp.leftMargin = Ui.dp(this,
+                StartLogic.topBarButtonGapDp(topBarWidthDp()));
         topBar.addView(listBtn, listLp);
-        engineBtn = Ui.button(this, "Player ▾");
+        engineBtn = Ui.button(this, StartLogic.PLAYER_LABEL);
         engineBtn.setOnClickListener(v -> pickEngine());
         compactTopButton(engineBtn);
         LinearLayout.LayoutParams engLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 32));
-        engLp.leftMargin = Ui.dp(this, 6);
+        engLp.leftMargin = Ui.dp(this,
+                StartLogic.topBarButtonGapDp(topBarWidthDp()));
         topBar.addView(engineBtn, engLp);
+        // Test beside Player (Ahmed): opens the Player
+        // test picker directly, all sections. Player
+        // change stays separate in the Player menu.
+        testBtn = Ui.button(this, StartLogic.TEST_LABEL);
+        testBtn.setContentDescription("Player test");
+        testBtn.setOnClickListener(v -> playerTestMenu());
+        compactTopButton(testBtn);
+        LinearLayout.LayoutParams testLp =
+                new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Ui.dp(this, 32));
+        testLp.leftMargin = Ui.dp(this,
+                StartLogic.topBarButtonGapDp(topBarWidthDp()));
+        topBar.addView(testBtn, testLp);
         root.addView(topBar, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
@@ -7980,20 +8000,29 @@ public class PlayerActivity extends Activity {
     // Pickers: engine, tracks, boost, brightness
     // ------------------------------------------------------------------
     /** Top-bar buttons only: shorter, tighter padding. */
+    private int topBarWidthDp() {
+        android.util.DisplayMetrics dm =
+                getResources().getDisplayMetrics();
+        return Math.round(dm.widthPixels / dm.density);
+    }
+
     private void compactTopButton(Button b) {
-        boolean narrow = getResources().getDisplayMetrics()
-                .widthPixels < Ui.dp(this, 720);
-        b.setTextSize(narrow ? 11 : 13);
+        int w = topBarWidthDp();
+        b.setTextSize(StartLogic.topBarButtonTextSp(w));
         b.setIncludeFontPadding(false);
+        // Never ellipsise a top-bar label (Player showed
+        // clipped); sizing above makes room instead.
+        b.setEllipsize(null);
+        b.setSingleLine(true);
         b.setMinHeight(Ui.dp(this, 32));
         b.setMinimumHeight(Ui.dp(this, 32));
-        b.setPadding(Ui.dp(this, narrow ? 6 : 10),
-                Ui.dp(this, 2),
-                Ui.dp(this, narrow ? 6 : 10), Ui.dp(this, 2));
+        int pad = StartLogic.topBarButtonPadDp(w);
+        b.setPadding(Ui.dp(this, pad), Ui.dp(this, 2),
+                Ui.dp(this, pad), Ui.dp(this, 2));
     }
 
     private void updateEngineBtn() {
-        if (engineBtn != null) engineBtn.setText("Player ▾");
+        if (engineBtn != null) engineBtn.setText(StartLogic.PLAYER_LABEL);
         updateTopButtons();
         updateInfoLine();
     }
@@ -9823,63 +9852,48 @@ public class PlayerActivity extends Activity {
         showBar();
     }
 
-    /** MENU: secondary actions in one cyclic list. */
+    /** MENU: secondary actions only (Ahmed: clean
+     *  duplicates). Info / Test / Player / star /
+     *  speaker / Back already cover the removed rows;
+     *  see StartLogic.menuOpts. */
     private void actionMenu() {
-        // Auto resume default; start over here for VOD/Quran.
-        java.util.List<String> menu = new ArrayList<>();
-        menu.add(isFavourite()
-                ? "★ Remove favourite" : "☆ Add favourite");
-        if (!live) menu.add("↺ Play from start");
-        menu.add(StartLogic.repeatLabel(repeatMode));
-        menu.add(boostDb > 0 ? "Boost: +" + boostDb + "dB"
-                : "Boost: Off");
-        menu.add("Sleep timer"); menu.add("Picture in picture");
-        menu.add("Info"); menu.add("External player");
-        menu.add("Retry"); menu.add("Mute / Unmute");
-        if (!quran) menu.add("Video decoder: "
-                + StartLogic.videoDecoderLabel(
-                        store.setting("video_decoder", "Auto"))
-                + " \u25be");
-        menu.add("Player test: "
-                + StartLogic.playerTestLabel(pt())
-                + " \u25be");
-        menu.add("Volume normalize: "
-                + (store.settingBool("normalize", false)
-                        ? "On" : "Off"));
-        menu.add("Back to list");
-        String[] opts = menu.toArray(new String[0]);
+        String[] ids = StartLogic.menuOpts(live, quran);
+        String[] opts = new String[ids.length];
+        for (int i = 0; i < ids.length; i++) {
+            switch (ids[i]) {
+                case "favourite": opts[i] = isFavourite()
+                        ? "\u2605 Remove favourite"
+                        : "\u2606 Add favourite"; break;
+                case "fromStart":
+                    opts[i] = "\u21ba Play from start"; break;
+                case "repeat": opts[i] = StartLogic
+                        .repeatLabel(repeatMode); break;
+                case "boost": opts[i] = boostDb > 0
+                        ? "Boost: +" + boostDb + "dB"
+                        : "Boost: Off"; break;
+                case "sleep": opts[i] = "Sleep timer"; break;
+                case "pip": opts[i] = "Picture in picture"; break;
+                case "retry": opts[i] = "Retry"; break;
+                case "decoder": opts[i] = "Video decoder: "
+                        + StartLogic.videoDecoderLabel(
+                                store.setting("video_decoder",
+                                        "Auto"))
+                        + " \u25be"; break;
+                default: opts[i] = "Volume normalize: "
+                        + (store.settingBool("normalize", false)
+                                ? "On" : "Off"); break;
+            }
+        }
         Ui.showCyclic(Ui.dialog(this).setTitle("MENU")
                 .setItems(opts, (d, w) -> {
-                    String picked = opts[w];
-                    if (picked.startsWith("Video decoder")) {
-                        pickVideoDecoder();
-                        return;
-                    }
-                    if (picked.startsWith("Player test")) {
-                        playerTestMenu();
-                        return;
-                    }
-                    if (picked.startsWith("Volume normalize")) {
-                        toggleNormalize();
-                        showBar();
-                        return;
-                    }
-                    if (picked.equals("Back to list")) {
-                        savePos(); finish(); showBar();
-                        return;
-                    }
-                    if (picked.contains("from start")) {
-                        store.setResume(keys.get(idx), 0, 0);
-                        endedIdx = -1;
-                        seekToMs(0);
-                        showBar();
-                        return;
-                    }
-                    // Index shift when Play from start is present.
-                    if (!live && w > 0) w--;
-                    switch (w) {
-                        case 0: toggleFavourite(); break;
-                        case 1:
+                    switch (ids[w]) {
+                        case "favourite":
+                            toggleFavourite(); break;
+                        case "fromStart":
+                            store.setResume(keys.get(idx), 0, 0);
+                            endedIdx = -1;
+                            seekToMs(0); break;
+                        case "repeat":
                             repeatMode = StartLogic
                                     .nextRepeatMode(repeatMode);
                             store.setSetting(quran && !live
@@ -9887,21 +9901,21 @@ public class PlayerActivity extends Activity {
                                     String.valueOf(repeatMode));
                             Toast.makeText(this, StartLogic
                                     .repeatLabel(repeatMode),
-                                    Toast.LENGTH_SHORT).show(); break;
-                        case 2: pickBoost(); break;
-                        case 3: sleepTimer(); break;
-                        case 4: pip(); break;
-                        case 5: diagnostics(); break;
-                        case 6: external(); break;
-                        case 7: retryNow(); break;
-                        case 8: muteToggle(); break;
-                        case 9: savePos(); finish(); break;
+                                    Toast.LENGTH_SHORT).show();
+                            break;
+                        case "boost": pickBoost(); break;
+                        case "sleep": sleepTimer(); break;
+                        case "pip": pip(); break;
+                        case "retry": retryNow(); break;
+                        case "decoder":
+                            pickVideoDecoder(); return;
+                        default: toggleNormalize(); break;
                     }
                     showBar();
                 }));
     }
 
-    /** Player test from fullscreen MENU: same presets /
+    /** Player test from the top-bar Test button: same presets /
      *  custom switches as Settings (shared StartLogic
      *  labels), active marked. A pick applies to the
      *  CURRENT item at once (fresh open on the new
@@ -9931,8 +9945,8 @@ public class PlayerActivity extends Activity {
                     }
                 })
                 .setNegativeButton("Back",
-                        (dlg, w) -> actionMenu())
-                .setOnCancelListener(dlg -> actionMenu()));
+                        (dlg, w) -> showBar())
+                .setOnCancelListener(dlg -> showBar()));
         // Open on the active preset, in context (rows
         // above visible), never pinned to the top.
         android.widget.ListView lv = d.getListView();
