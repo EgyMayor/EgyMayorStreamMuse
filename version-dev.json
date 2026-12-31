@@ -1,9 +1,1 @@
-{
-  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/dev-apk/EgyMayorStreamMuse-v0.9.172.apk",
-  "apkUrlAlt": "https://github.com/EgyMayor/EgyMayorStreamMuse/releases/download/distribution-v0.9.172/EgyMayorStreamMuse-v0.9.172.apk",
-  "notes": "Dev manual only. Media3 removed, ExoPlayer2 default all sections, one IJK, Exo MP2 remap, Apply exact, SW auto, cushion in place.",
-  "sha256": "da7dd2f31f3a763aaf788f5f14d20a88d1cc5e6879433b8d3a1439113d1382e1",
-  "size": 13245856,
-  "versionCode": 192,
-  "versionName": "0.9.172"
-}
+{"apkUrl":"https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/dev-apk/EgyMayorStreamMuse-v0.9.173.apk","apkUrlAlt":"https://github.com/EgyMayor/EgyMayorStreamMuse/releases/download/distribution-v0.9.173/EgyMayorStreamMuse-v0.9.173.apk","notes":"Dev manual only. Updater signer read fixed for Android 9 (archive signingInfo null): both signature flags + legacy fallback. Same signer as v0.9.171/v0.9.172. Media3 removed, ExoPlayer2 default, one IJK.","sha256":"185b9d90268e90ae84ec6ee19395cb9a857f779725cb4b0ede4505e39910585c","size":13245856,"versionCode":193,"versionName":"0.9.173"}
