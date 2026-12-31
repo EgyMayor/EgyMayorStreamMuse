@@ -1,5 +1,6 @@
 {
-  "apkUrl": "https://github.com/EgyMayor/EgyMayorStreamMuse/releases/download/distribution-v0.9.171/EgyMayorStreamMuse-v0.9.171.apk",
+  "apkUrl": "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/dev-apk/EgyMayorStreamMuse-v0.9.171.apk",
+  "apkUrlAlt": "https://github.com/EgyMayor/EgyMayorStreamMuse/releases/download/distribution-v0.9.171/EgyMayorStreamMuse-v0.9.171.apk",
   "notes": "Dev manual only. Update download resume-retries, TLS, exact error.",
   "sha256": "1b9d17e46a88003c84bee24e62d7f94a874c70b0402f53d91ad5ee120afc811d",
   "size": 15859304,
