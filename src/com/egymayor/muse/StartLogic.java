@@ -2216,7 +2216,20 @@ final class StartLogic {
      *  seek discarded the bank and buffering again). Smooth
      *  first: keep playing the old scene until ahead
      *  recovers to half the cushion (cap 10s); drift past
-     *  60s returns anyway. aheadMs < 0 = unknown, act. */
+     *  60s returns anyway. aheadMs < 0 = unknown, act.
+     *  Cushion-deep is the mirror fault (Ahmed: scene
+     *  repeats, drift edge seek, ahead 21s, rebuffer,
+     *  repeat): with 20s+ banked the seek/restart throws
+     *  the bank away, rebuffers, drift grows again and
+     *  the cycle repeats the scene. Keep playing the
+     *  bank; only drift past 60s returns anyway. This
+     *  gate is shared by preview (Main) and fullscreen.
+     *  HLS seek must also be forward-safe: default
+     *  position is live edge minus the target offset
+     *  (cushion), so when behind-live barely exceeds the
+     *  cushion the seek lands at or BEHIND the playing
+     *  position and literally replays the scene. Seek
+     *  only for a real forward gain over 4s. */
     static int liveDriftAction(boolean live, boolean quran,
             long driftMs, long behindMs,
             boolean dynamicWindow, boolean cooldownOk,
@@ -2227,6 +2240,13 @@ final class StartLogic {
                 Math.max(4000, cushionMs / 2));
         if (aheadMs >= 0 && aheadMs < need
                 && driftMs < 60000) return EDGE_NONE;
+        if (aheadMs >= 20000 && driftMs < 60000)
+            return EDGE_NONE; // cushion-deep: no repeat cycle
+        if (dynamicWindow && behindMs > 0
+                && behindMs - clampManualBufferMs((int)
+                        Math.min(cushionMs,
+                                MANUAL_BUFFER_MAX_MS)) <= 4000)
+            return EDGE_NONE; // seek would not move forward
         return dynamicWindow ? EDGE_SEEK : EDGE_RESTART;
     }
 
@@ -4636,6 +4656,62 @@ final class StartLogic {
         return engineForType(kind, quran, storedAll, "", sdk);
     }
 
+    /** Player-menu rows, in order. Apply-section,
+     *  Apply-to-all and Use-default are ALWAYS present
+     *  outside Quran (both engines, old Android too):
+     *  hiding a row because it was already the stored
+     *  choice read as "Apply to all missing" (Ahmed).
+     *  Quran never gets Apply rows (unchanged by Apply)
+     *  but keeps External as a one-off. Media3 is never
+     *  offered on old Android. */
+    static String[] playerMenuOpts(boolean quran, int sdk) {
+        if (quran)
+            return media3Supported(sdk)
+                    ? new String[]{"Media3", "External"}
+                    : new String[]{"Built-in", "External"};
+        return media3Supported(sdk)
+                ? new String[]{"Media3", "Built-in",
+                        "External", "ApplySection",
+                        "ApplyAll", "UseDefaults"}
+                : new String[]{"Built-in", "External",
+                        "ApplySection", "ApplyAll",
+                        "UseDefaults"};
+    }
+
+    /** Raw stored Apply choice, valid on any Android:
+     *  the menu marker/clear must see a choice stored
+     *  (or imported) even where appliedAllEngine rightly
+     *  refuses to run Media3 (old Android). */
+    static String storedApplyEngine(String stored) {
+        return "Media3".equals(stored)
+                || "Built-in".equals(stored) ? stored : "";
+    }
+
+    /** Exact Player-menu row label. current marks the
+     *  Apply/default state already in effect; the row
+     *  stays present and tappable either way. */
+    static String playerMenuLabel(String opt, String engine,
+            String type, boolean modern, boolean current) {
+        String mark = current ? " (current)" : "";
+        if ("Media3".equals(opt))
+            return "Quran".equals(type)
+                    ? "Media3 (Quran player)" : "Media3";
+        if ("Built-in".equals(opt))
+            return modern ? "Built-in (platform player)"
+                    : "Built-in (old Android player)";
+        if ("External".equals(opt))
+            return "External (choose app)";
+        if ("ApplySection".equals(opt))
+            return "Apply " + engine + " to " + type
+                    + " only" + mark;
+        if ("ApplyAll".equals(opt))
+            return "Apply " + engine
+                    + " to Live, Movies, Series" + mark;
+        if ("UseDefaults".equals(opt))
+            return "Use default players" + mark;
+        return opt == null ? "" : opt;
+    }
+
     /** Section of a kind for Apply-current-section:
      *  episode (3) is Series (2). */
     static int sectionKind(int kind) {
@@ -6457,6 +6533,501 @@ final class StartLogic {
     static String repeatLabel(int mode) {
         return mode == REPEAT_ALL ? "Repeat: All"
                 : mode == REPEAT_ONE ? "Repeat: One" : "Repeat: Off";
+    }
+
+
+    // ---- Player test presets / custom overrides ----------
+    // Settings contract (Store.setting keys; Main preview
+    // and fullscreen read the SAME keys/helpers so both
+    // surfaces start on the same material):
+    //   player_test          preset (PLAYER_TEST_PRESETS)
+    //   player_test_engine   auto/media3/builtin
+    //   player_test_player   auto/full/plain
+    //   player_test_video    auto/hardware/software
+    //   player_test_audio    auto/platform/ffmpeg
+    //   player_test_format   auto/ts/hls
+    //   player_test_ladder   on/off   (default on)
+    //   player_test_learning off/on   (default off in test)
+    // A cfg is the normalised String[8] from
+    // playerTestCfg(preset, engine, player, video, audio,
+    // format, ladder, learning), in that order.
+    // current + all-auto + ladder on = normal Auto matrix,
+    // exact current behaviour, learning on. Any non-current
+    // preset, any custom engine/player/video/audio/format
+    // override, or ladder=off is test mode: no learning
+    // writes unless learning=on. learning=on/off alone
+    // never enters test mode (off is the stored default).
+    // Presets force the INITIAL material; the ladder may
+    // then rescue, except hardware_only / platform_only /
+    // freeze, and explicit custom player/video/audio/
+    // format picks, which are HELD through the ladder
+    // (playerTestHold*). Custom overrides preset per field.
+    static final String PT_PRESET = "player_test";
+    static final String PT_ENGINE = "player_test_engine";
+    static final String PT_PLAYER = "player_test_player";
+    static final String PT_VIDEO = "player_test_video";
+    static final String PT_AUDIO = "player_test_audio";
+    static final String PT_FORMAT = "player_test_format";
+    static final String PT_LADDER = "player_test_ladder";
+    static final String PT_LEARNING = "player_test_learning";
+    static final String[] PLAYER_TEST_PRESETS = {
+            "current", "default_v110", "default_v120",
+            "plain", "plain_ffmpeg", "software",
+            "software_ffmpeg", "hardware_only",
+            "platform_only", "ffmpeg_first", "media3_first",
+            "builtin_first", "ts_first", "hls_first",
+            "freeze"};
+
+    private static String ptNorm(String v, String dflt,
+            String... allowed) {
+        String x = v == null ? "" : v.trim()
+                .toLowerCase(java.util.Locale.US);
+        for (String a : allowed) if (a.equals(x)) return x;
+        return dflt;
+    }
+
+    /** Normalised cfg; junk/missing = current/Auto. */
+    static String[] playerTestCfg(String preset,
+            String engine, String player, String video,
+            String audio, String format, String ladder,
+            String learning) {
+        return new String[]{
+                ptNorm(preset, "current", PLAYER_TEST_PRESETS),
+                ptNorm(engine, "auto", "auto", "media3",
+                        "builtin"),
+                ptNorm(player, "auto", "auto", "full", "plain"),
+                ptNorm(video, "auto", "auto", "hardware",
+                        "software"),
+                ptNorm(audio, "auto", "auto", "platform",
+                        "ffmpeg"),
+                ptNorm(format, "auto", "auto", "ts", "hls"),
+                ptNorm(ladder, "on", "on", "off"),
+                ptNorm(learning, "off", "off", "on")};
+    }
+
+    private static String[] ptCfg(String[] cfg) {
+        if (cfg != null && cfg.length >= 8)
+            return playerTestCfg(cfg[0], cfg[1], cfg[2],
+                    cfg[3], cfg[4], cfg[5], cfg[6], cfg[7]);
+        return playerTestCfg(null, null, null, null, null,
+                null, null, null);
+    }
+
+    static String playerTestPreset(String[] cfg) {
+        return ptCfg(cfg)[0];
+    }
+
+    static boolean playerTestIsTest(String[] cfg) {
+        String[] c = ptCfg(cfg);
+        return !"current".equals(c[0])
+                || !"auto".equals(c[1]) || !"auto".equals(c[2])
+                || !"auto".equals(c[3]) || !"auto".equals(c[4])
+                || !"auto".equals(c[5]) || "off".equals(c[6]);
+    }
+
+    static boolean playerTestLearningAllowed(String[] cfg) {
+        String[] c = ptCfg(cfg);
+        return !playerTestIsTest(c) || "on".equals(c[7]);
+    }
+
+    static boolean playerTestFreeze(String[] cfg) {
+        return "freeze".equals(ptCfg(cfg)[0]);
+    }
+
+    /** Ladder steps allowed; freeze is same-material
+     *  reconnect only, so it reads ladder-off here. */
+    static boolean playerTestLadderOn(String[] cfg) {
+        String[] c = ptCfg(cfg);
+        return "on".equals(c[6]) && !"freeze".equals(c[0]);
+    }
+
+    /** 110 / 120 for the old-default presets, else 0. */
+    static int playerTestOldVersion(String[] cfg) {
+        String p = ptCfg(cfg)[0];
+        return "default_v110".equals(p) ? 110
+                : "default_v120".equals(p) ? 120 : 0;
+    }
+
+    static boolean playerTestOldDefault(String[] cfg) {
+        return playerTestOldVersion(cfg) > 0;
+    }
+
+    /** Old defaults start from clean material: learned
+     *  safe/video/audio/form/UA/cushion must not leak the
+     *  current matrix into the v110/v120 comparison. */
+    static boolean playerTestIgnoreLearnedMaterial(
+            String[] cfg) {
+        return playerTestOldDefault(cfg);
+    }
+
+    static String playerTestPresetLabel(String preset) {
+        String p = ptNorm(preset, "current",
+                PLAYER_TEST_PRESETS);
+        switch (p) {
+            case "default_v110": return "Default v0.9.110";
+            case "default_v120": return "Default v0.9.120";
+            case "plain": return "Plain";
+            case "plain_ffmpeg": return "Plain + FFmpeg";
+            case "software": return "Software video";
+            case "software_ffmpeg":
+                return "Software video + FFmpeg";
+            case "hardware_only": return "Hardware only";
+            case "platform_only": return "Platform audio only";
+            case "ffmpeg_first": return "FFmpeg first";
+            case "media3_first": return "Media3 first";
+            case "builtin_first": return "Built-in first";
+            case "ts_first": return "TS first";
+            case "hls_first": return "HLS first";
+            case "freeze": return "Freeze";
+            default: return "Current (Auto matrix)";
+        }
+    }
+
+    /** Test name for Info/badge: preset plus every custom
+     *  override actually in force. */
+    static String playerTestLabel(String[] cfg) {
+        String[] c = ptCfg(cfg);
+        if (!playerTestIsTest(c))
+            return playerTestPresetLabel(c[0]);
+        StringBuilder sb = new StringBuilder(
+                "current".equals(c[0]) ? "Custom"
+                        : playerTestPresetLabel(c[0]));
+        String[] names = {"engine", "player", "video",
+                "audio", "format"};
+        StringBuilder over = new StringBuilder();
+        for (int i = 0; i < names.length; i++)
+            if (!"auto".equals(c[i + 1])) {
+                if (over.length() > 0) over.append(", ");
+                over.append(names[i]).append('=')
+                        .append(c[i + 1]);
+            }
+        if ("off".equals(c[6])) {
+            if (over.length() > 0) over.append(", ");
+            over.append("ladder=off");
+        }
+        if ("on".equals(c[7])) {
+            if (over.length() > 0) over.append(", ");
+            over.append("learning=on");
+        }
+        if (over.length() > 0)
+            sb.append(" (").append(over).append(')');
+        return sb.toString();
+    }
+
+    // Effective initial value per field: explicit custom
+    // wins, else the preset table, else auto.
+    private static String ptEngineValue(String[] c) {
+        if (!"auto".equals(c[1])) return c[1];
+        switch (c[0]) {
+            case "plain": case "plain_ffmpeg":
+            case "software": case "software_ffmpeg":
+            case "hardware_only": case "platform_only":
+            case "ffmpeg_first": case "media3_first":
+                return "media3";
+            case "builtin_first": return "builtin";
+            case "default_v110": case "default_v120":
+                return "default"; // by type, Apply ignored
+            default: return "auto";
+        }
+    }
+
+    private static String ptPlayerValue(String[] c) {
+        if (!"auto".equals(c[2])) return c[2];
+        switch (c[0]) {
+            case "plain": case "plain_ffmpeg": return "plain";
+            case "software": case "software_ffmpeg":
+            case "hardware_only": case "platform_only":
+            case "ffmpeg_first":
+            case "default_v110": case "default_v120":
+                return "full";
+            default: return "auto";
+        }
+    }
+
+    private static String ptVideoValue(String[] c) {
+        if (!"auto".equals(c[3])) return c[3];
+        switch (c[0]) {
+            case "software": case "software_ffmpeg":
+                return "software";
+            case "hardware_only":
+            case "default_v110": case "default_v120":
+                return "hardware";
+            default: return "auto";
+        }
+    }
+
+    private static String ptAudioValue(String[] c) {
+        if (!"auto".equals(c[4])) return c[4];
+        switch (c[0]) {
+            case "plain_ffmpeg": case "software_ffmpeg":
+            case "ffmpeg_first": return "ffmpeg";
+            case "plain": case "software":
+            case "platform_only":
+            case "default_v110": case "default_v120":
+                return "platform";
+            default: return "auto";
+        }
+    }
+
+    private static String ptFormatValue(String[] c) {
+        if (!"auto".equals(c[5])) return c[5];
+        if ("ts_first".equals(c[0])) return "ts";
+        if ("hls_first".equals(c[0])) return "hls";
+        return "auto";
+    }
+
+    /** Initial engine: forced pick, old-default by type
+     *  (Live Built-in, Movies/Series/Quran Media3, Apply
+     *  ignored), else the caller's normal engine. Old
+     *  Android still forces Built-in at build time. */
+    static String playerTestEngine(String[] cfg, int kind,
+            boolean quran, String normalEngine) {
+        String v = ptEngineValue(ptCfg(cfg));
+        if ("media3".equals(v)) return "Media3";
+        if ("builtin".equals(v)) return "Built-in";
+        if ("default".equals(v))
+            return !quran && kind == 0 ? "Built-in" : "Media3";
+        return normalEngine;
+    }
+
+    /** Tri-state initial picks for surfaces that must
+     *  tell forced from auto (preview carry validation):
+     *  -1 auto, 0 off/full/hardware/platform, 1 on. */
+    static int playerTestInitialPlain(String[] cfg) {
+        String v = ptPlayerValue(ptCfg(cfg));
+        return "plain".equals(v) ? 1
+                : "full".equals(v) ? 0 : -1;
+    }
+
+    static int playerTestInitialVideoSw(String[] cfg) {
+        String v = ptVideoValue(ptCfg(cfg));
+        return "software".equals(v) ? 1
+                : "hardware".equals(v) ? 0 : -1;
+    }
+
+    static int playerTestInitialAudioFfmpeg(String[] cfg) {
+        String v = ptAudioValue(ptCfg(cfg));
+        return "ffmpeg".equals(v) ? 1
+                : "platform".equals(v) ? 0 : -1;
+    }
+
+    /** Initial plain/safe player (Media3 only; caller
+     *  gates Quran/Built-in as today). */
+    static boolean playerTestPlain(String[] cfg,
+            boolean normalPlain) {
+        String v = ptPlayerValue(ptCfg(cfg));
+        return "plain".equals(v) ? true
+                : "full".equals(v) ? false : normalPlain;
+    }
+
+    /** Initial software video decoder. */
+    static boolean playerTestVideoSw(String[] cfg,
+            boolean normalSw) {
+        String v = ptVideoValue(ptCfg(cfg));
+        return "software".equals(v) ? true
+                : "hardware".equals(v) ? false : normalSw;
+    }
+
+    /** Initial FFmpeg audio (swAudio). */
+    static boolean playerTestAudioFfmpeg(String[] cfg,
+            boolean normalFfmpeg) {
+        String v = ptAudioValue(ptCfg(cfg));
+        return "ffmpeg".equals(v) ? true
+                : "platform".equals(v) ? false : normalFfmpeg;
+    }
+
+    /** Initial forced form extension, "" = auto/normal. */
+    static String playerTestFormatExt(String[] cfg) {
+        String v = ptFormatValue(ptCfg(cfg));
+        return "ts".equals(v) ? ".ts"
+                : "hls".equals(v) ? ".m3u8" : "";
+    }
+
+    // Held through the ladder: explicit custom picks and
+    // the two "only" presets. -1 = not held, 0/1 = value.
+    static int playerTestHoldPlain(String[] cfg) {
+        String[] c = ptCfg(cfg);
+        return "plain".equals(c[2]) ? 1
+                : "full".equals(c[2]) ? 0 : -1;
+    }
+
+    static int playerTestHoldVideoSw(String[] cfg) {
+        String[] c = ptCfg(cfg);
+        if ("software".equals(c[3])) return 1;
+        if ("hardware".equals(c[3])) return 0;
+        return "hardware_only".equals(c[0]) ? 0 : -1;
+    }
+
+    static int playerTestHoldAudioFfmpeg(String[] cfg) {
+        String[] c = ptCfg(cfg);
+        if ("ffmpeg".equals(c[4])) return 1;
+        if ("platform".equals(c[4])) return 0;
+        return "platform_only".equals(c[0]) ? 0 : -1;
+    }
+
+    /** Held form extension (custom format only; the
+     *  ts_first/hls_first presets are first, not only). */
+    static String playerTestHoldFormatExt(String[] cfg) {
+        String[] c = ptCfg(cfg);
+        return "ts".equals(c[5]) ? ".ts"
+                : "hls".equals(c[5]) ? ".m3u8" : "";
+    }
+
+    /** Audio hold verdict: platform-held may still flip
+     *  to FFmpeg for encoded audio the platform may not
+     *  decode at all (AC3/EAC3/DTS); nothing else may. */
+    static boolean playerTestAudioHoldAllows(String[] cfg,
+            boolean ffmpeg, String mime,
+            String audioDecoder) {
+        int hold = playerTestHoldAudioFfmpeg(cfg);
+        if (hold < 0) return true;
+        if (hold == 1) return ffmpeg;
+        return !ffmpeg || encodedAudioMime(
+                effectiveAudioMime(mime, audioDecoder));
+    }
+
+    /** Extension renderer mode under a test audio pick:
+     *  explicit FFmpeg stays FFmpeg even in the plain
+     *  player on AAC (safeFfmpegAudio would silently
+     *  build platform); platform stays platform (MP1/MP2
+     *  FFmpeg must not win under ON), with FFmpeg fallback
+     *  ON only for encoded audio on the FULL player.
+     *  A ladder flip away from the initial pick reads
+     *  normal again (swAudio no longer matches the pick),
+     *  except held picks, which the caller reverts. */
+    static int playerTestExtensionMode(String[] cfg,
+            boolean safePlayer, boolean swAudio,
+            String mime, boolean liveFamily) {
+        String v = ptAudioValue(ptCfg(cfg));
+        if ("ffmpeg".equals(v) && swAudio) return EXT_PREFER;
+        if ("platform".equals(v) && !swAudio) {
+            if (!safePlayer && encodedAudioMime(
+                    effectiveAudioMime(mime, null)))
+                return EXT_ON;
+            return EXT_OFF;
+        }
+        return extensionRendererMode(safePlayer, swAudio,
+                mime, liveFamily);
+    }
+
+    /** Initial UA: old defaults ignore the learned UA
+     *  (rotation own -> ExoPlayer -> VLC -> Mozilla);
+     *  every other mode keeps learned-then-default. */
+    static int playerTestInitialUa(String[] cfg,
+            int learnedUa, int defaultUa) {
+        if (playerTestOldDefault(cfg)) return defaultUa;
+        return learnedUa >= 0 && learnedUa < UAS.length
+                ? learnedUa : defaultUa;
+    }
+
+    /** Old UA rotation: own(0) -> ExoPlayer(1) ->
+     *  VLC(2) -> Mozilla(3) -> own. Smarters/Dalvik
+     *  (appended later) rotate back to own. */
+    static int playerTestOldUaIndex(int cur) {
+        return cur >= 0 && cur < 3 ? cur + 1 : 0;
+    }
+
+    // Retry policy: old defaults 3 retries, no forever;
+    // everything else is the current policy unchanged.
+    static int playerTestMaxReconnects(String[] cfg) {
+        return playerTestOldDefault(cfg) ? 3
+                : MAX_RECONNECTS;
+    }
+
+    static long playerTestRetryDelayMs(String[] cfg,
+            int attempt, long normalDelayMs) {
+        int v = playerTestOldVersion(cfg);
+        if (v == 0) return normalDelayMs;
+        long[] steps = v == 110
+                ? new long[]{500, 1500, 3000}
+                : new long[]{250, 750, 1500};
+        int i = attempt < 1 ? 0
+                : Math.min(attempt - 1, steps.length - 1);
+        return steps[i];
+    }
+
+    static boolean playerTestRetryForever(String[] cfg,
+            boolean normalForever) {
+        return !playerTestOldDefault(cfg) && normalForever;
+    }
+
+    static boolean playerTestShouldReconnect(String[] cfg,
+            int reconnects, boolean userPaused,
+            boolean gaveUp, boolean normalForever) {
+        return !userPaused && !gaveUp
+                && (playerTestRetryForever(cfg, normalForever)
+                    || reconnects
+                        < playerTestMaxReconnects(cfg));
+    }
+
+    /** retryStatus with an explicit budget (old = 3). */
+    static String retryStatus(boolean readyOnce,
+            int tryNumber, boolean forever, int max) {
+        String base = readyOnce || tryNumber > 0
+                ? "Reconnecting\u2026" : "Loading\u2026";
+        if (tryNumber <= 0) return base;
+        return base + " try " + tryNumber
+                + (forever ? "" : " of " + max);
+    }
+
+    /** deadRetryText with an explicit budget. */
+    static String deadRetryText(boolean fatal,
+            int retriesUsed, int max) {
+        return fatal || retriesUsed < max
+                ? "could not start"
+                : "failed after " + max + " retries";
+    }
+
+    /** Cushion adaptation in-session: freeze and
+     *  ladder-off reconnect the SAME material, cushion
+     *  included; other modes adapt in place as today
+     *  (persistence is the Learn gate, not this). */
+    static boolean playerTestCushionAdaptAllowed(
+            String[] cfg) {
+        return playerTestLadderOn(cfg);
+    }
+
+    /** LoadControl durations under a test preset: old
+     *  defaults keep the cushion/min/max, with their live
+     *  startup (v110 600ms, v120 400ms) and live rebuffer
+     *  resume (v110 cushion/6 cap 2-4s, v120 cushion/8
+     *  cap 1.2-2.5s). VOD/Quran thresholds and every
+     *  non-old mode are exactly adaptiveDurationsMs. */
+    static int[] playerTestDurationsMs(String[] cfg,
+            int cushionMs, boolean live, boolean quran,
+            boolean manual) {
+        int[] d = adaptiveDurationsMs(cushionMs, live,
+                quran, manual);
+        int v = playerTestOldVersion(cfg);
+        if (v == 0 || !live || quran) return d;
+        int c = clampManualBufferMs(cushionMs);
+        d[2] = v == 110 ? 600 : 400;
+        d[3] = v == 110
+                ? Math.max(2000, Math.min(4000, c / 6))
+                : Math.max(1200, Math.min(2500, c / 8));
+        return d;
+    }
+
+    /** Repeat-rebuffer resume raise: old defaults keep
+     *  their flat rebuffer threshold, no repeat raise. */
+    static int playerTestRebufferResumeMs(String[] cfg,
+            int cushionMs, int rebuffers) {
+        if (playerTestOldDefault(cfg))
+            return playerTestDurationsMs(cfg, cushionMs,
+                    true, false, false)[3];
+        if (!playerTestLadderOn(cfg))
+            return rebufferMs(cushionMs); // same material
+        return rebufferResumeMs(cushionMs, rebuffers);
+    }
+
+    /** HLS live offset: old defaults sat 4s behind the
+     *  edge (min/max scaled as liveOffsetMs does);
+     *  current is cushion-deep. */
+    static int[] playerTestLiveOffsetMs(String[] cfg,
+            int cushionMs) {
+        if (!playerTestOldDefault(cfg))
+            return liveOffsetMs(cushionMs);
+        return new int[]{4000, 2000, 16000};
     }
 
     /** Restored tab must be a real section (0 Live 1 Movies 2 Series). */

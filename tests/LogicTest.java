@@ -2279,6 +2279,71 @@ public final class LogicTest {
                         "set_engine_apply_live", 165)
                 && !StartLogic.isBadSettingKey(
                         "set_engine_apply_series", 165));
+        // Player menu: Apply rows never hide (already-
+        // applied read as missing), Quran gets no Apply
+        // but keeps External, old Android no Media3.
+        check("player menu rows always visible",
+                Arrays.equals(StartLogic.playerMenuOpts(
+                        false, 34),
+                        new String[]{"Media3", "Built-in",
+                                "External", "ApplySection",
+                                "ApplyAll", "UseDefaults"})
+                && Arrays.equals(StartLogic.playerMenuOpts(
+                        false, 25),
+                        new String[]{"Built-in", "External",
+                                "ApplySection", "ApplyAll",
+                                "UseDefaults"})
+                && Arrays.equals(StartLogic.playerMenuOpts(
+                        true, 34),
+                        new String[]{"Media3", "External"})
+                && Arrays.equals(StartLogic.playerMenuOpts(
+                        true, 21),
+                        new String[]{"Built-in", "External"})
+                && StartLogic.playerMenuLabel("ApplyAll",
+                        "Built-in", "Live", true, false)
+                        .equals("Apply Built-in to Live,"
+                                + " Movies, Series")
+                && StartLogic.playerMenuLabel("ApplyAll",
+                        "Media3", "Movies", true, true)
+                        .equals("Apply Media3 to Live,"
+                                + " Movies, Series (current)")
+                && StartLogic.playerMenuLabel("ApplySection",
+                        "Built-in", "Series", true, false)
+                        .equals("Apply Built-in to Series only")
+                && StartLogic.playerMenuLabel("ApplySection",
+                        "Media3", "Live", true, true)
+                        .equals("Apply Media3 to Live only"
+                                + " (current)")
+                && StartLogic.playerMenuLabel("UseDefaults",
+                        "Media3", "Live", true, true)
+                        .equals("Use default players (current)")
+                && StartLogic.playerMenuLabel("Built-in",
+                        "Built-in", "Live", false, false)
+                        .equals("Built-in (old Android player)")
+                && StartLogic.playerMenuLabel("External",
+                        "Media3", "Quran", true, false)
+                        .equals("External (choose app)")
+                // Raw stored choice seen on old Android for
+                // marker/clear; junk never counts.
+                && StartLogic.storedApplyEngine("Media3")
+                        .equals("Media3")
+                && StartLogic.storedApplyEngine("External")
+                        .isEmpty()
+                && StartLogic.storedApplyEngine(null).isEmpty()
+                // Apply-to-all clears section overrides, so
+                // with sections cleared every section really
+                // starts on the applied player; defaults
+                // restore Live Built-in, Movies/Series Media3.
+                && StartLogic.engineForType(0, false,
+                        "Media3", "", 34).equals("Media3")
+                && StartLogic.engineForType(1, false,
+                        "Built-in", "", 34).equals("Built-in")
+                && StartLogic.engineForType(3, false,
+                        "Built-in", "", 34).equals("Built-in")
+                && StartLogic.engineForType(0, false,
+                        "", "", 34).equals("Built-in")
+                && StartLogic.engineForType(2, false,
+                        "", "", 34).equals("Media3"));
         check("update resets bad settings only, once",
                 StartLogic.shouldResetBadSettings(129, 130)
                 && StartLogic.shouldResetBadSettings(0, 130)
@@ -4696,6 +4761,49 @@ public final class LogicTest {
                 && StartLogic.liveDriftAction(true, false,
                         61000, 0, true, true, 1200, 30000)
                         == StartLogic.EDGE_SEEK);
+        // Scene repeats (Ahmed): drift edge seek with
+        // ahead 21s discarded the bank, rebuffered and
+        // repeated. Cushion-deep disables the drift
+        // return (preview restart and fullscreen seek
+        // share this gate) until drift passes 60s, and
+        // an HLS seek needs a real forward gain: behind
+        // barely over the cushion target would land at
+        // or behind the playing scene.
+        check("drift seek no scene repeat cushion-deep",
+                StartLogic.liveDriftAction(true, false,
+                        20000, 24000, true, true, 21000, 15000)
+                        == StartLogic.EDGE_NONE
+                && StartLogic.liveDriftAction(true, false,
+                        20000, 0, false, true, 21000, 15000)
+                        == StartLogic.EDGE_NONE
+                && StartLogic.liveDriftAction(true, false,
+                        59000, 70000, true, true, 21000, 15000)
+                        == StartLogic.EDGE_NONE
+                // Past 60s it still returns, forward only.
+                && StartLogic.liveDriftAction(true, false,
+                        61000, 70000, true, true, 21000, 15000)
+                        == StartLogic.EDGE_SEEK
+                && StartLogic.liveDriftAction(true, false,
+                        61000, 0, false, true, 21000, 15000)
+                        == StartLogic.EDGE_RESTART
+                // Forward-safe: gain 3s / negative = repeat.
+                && StartLogic.liveDriftAction(true, false,
+                        20000, 18000, true, true, 15000, 15000)
+                        == StartLogic.EDGE_NONE
+                && StartLogic.liveDriftAction(true, false,
+                        20000, 10000, true, true, 12000, 30000)
+                        == StartLogic.EDGE_NONE
+                && StartLogic.liveDriftAction(true, false,
+                        61000, 18000, true, true, 15000, 15000)
+                        == StartLogic.EDGE_NONE
+                // Real forward gain, bank not deep: seek.
+                && StartLogic.liveDriftAction(true, false,
+                        20000, 30000, true, true, 15000, 15000)
+                        == StartLogic.EDGE_SEEK
+                // Just under deep line still seeks forward.
+                && StartLogic.liveDriftAction(true, false,
+                        20000, 40000, true, true, 19999, 15000)
+                        == StartLogic.EDGE_SEEK);
         check("buffer manual exact, auto banks, snap down",
                 StartLogic.adaptiveDurationsMs(30000, false,
                         false, true)[1] == 30000
@@ -5064,6 +5172,282 @@ public final class LogicTest {
                 && UpdateLogic.safeExt(".mkv").equals("mkv")
                 && UpdateLogic.safeExt("ts?x=1").equals("ts")
                 && UpdateLogic.safeExt("../x").equals("ts"));
+
+        // ---- Player test presets / custom overrides ----
+        String[] ptCur = StartLogic.playerTestCfg(
+                "current", "auto", "auto", "auto", "auto",
+                "auto", "on", "off");
+        check("player test current is normal, learning on",
+                !StartLogic.playerTestIsTest(ptCur)
+                && StartLogic.playerTestLearningAllowed(ptCur)
+                && StartLogic.playerTestLadderOn(ptCur)
+                && "Current (Auto matrix)".equals(
+                        StartLogic.playerTestLabel(ptCur))
+                && StartLogic.playerTestMaxReconnects(ptCur)
+                        == StartLogic.MAX_RECONNECTS
+                && StartLogic.playerTestRetryDelayMs(ptCur, 1,
+                        2000) == 2000
+                && StartLogic.playerTestRetryForever(ptCur,
+                        true)
+                && "Built-in".equals(StartLogic
+                        .playerTestEngine(ptCur, 0, false,
+                                "Built-in"))
+                && StartLogic.playerTestPlain(ptCur, true)
+                && !StartLogic.playerTestVideoSw(ptCur, false)
+                && StartLogic.playerTestAudioFfmpeg(ptCur,
+                        true)
+                && StartLogic.playerTestFormatExt(ptCur)
+                        .isEmpty()
+                && Arrays.equals(StartLogic
+                        .playerTestDurationsMs(ptCur, 12000,
+                                true, false, false),
+                        StartLogic.adaptiveDurationsMs(12000,
+                                true, false, false))
+                && Arrays.equals(StartLogic
+                        .playerTestLiveOffsetMs(ptCur, 12000),
+                        StartLogic.liveOffsetMs(12000)));
+        check("player test junk values normalise to current",
+                !StartLogic.playerTestIsTest(StartLogic
+                        .playerTestCfg("junk", "x", null, "",
+                                "?", "mp4", "maybe", "yes"))
+                && !StartLogic.playerTestIsTest(null));
+        String[] ptPlain = StartLogic.playerTestCfg(
+                "plain", "auto", "auto", "auto", "auto",
+                "auto", "on", "off");
+        String[] ptPlainFf = StartLogic.playerTestCfg(
+                "plain_ffmpeg", "auto", "auto", "auto",
+                "auto", "auto", "on", "off");
+        check("player test plain presets force initial material",
+                StartLogic.playerTestIsTest(ptPlain)
+                && !StartLogic.playerTestLearningAllowed(
+                        ptPlain)
+                && "Media3".equals(StartLogic
+                        .playerTestEngine(ptPlain, 0, false,
+                                "Built-in"))
+                && StartLogic.playerTestPlain(ptPlain, false)
+                && !StartLogic.playerTestAudioFfmpeg(ptPlain,
+                        true)
+                && StartLogic.playerTestPlain(ptPlainFf,
+                        false)
+                && StartLogic.playerTestAudioFfmpeg(ptPlainFf,
+                        false)
+                && "Plain + FFmpeg".equals(StartLogic
+                        .playerTestLabel(ptPlainFf))
+                // Plain preset is initial only, not held.
+                && StartLogic.playerTestHoldPlain(ptPlain) < 0);
+        check("player test plain ffmpeg extension on AAC",
+                StartLogic.playerTestExtensionMode(ptPlainFf,
+                        true, true, "audio/mp4a-latm", true)
+                        == StartLogic.EXT_PREFER
+                && StartLogic.playerTestExtensionMode(ptPlain,
+                        true, false, "audio/mp4a-latm", true)
+                        == StartLogic.EXT_OFF
+                && StartLogic.playerTestExtensionMode(ptPlain,
+                        false, false, "audio/ac3", true)
+                        == StartLogic.EXT_ON
+                && StartLogic.playerTestExtensionMode(ptPlain,
+                        true, false, "audio/ac3", true)
+                        == StartLogic.EXT_OFF);
+        String[] ptSoft = StartLogic.playerTestCfg(
+                "software_ffmpeg", "auto", "auto", "auto",
+                "auto", "auto", "on", "on");
+        check("player test software+ffmpeg, learning opt-in",
+                StartLogic.playerTestVideoSw(ptSoft, false)
+                && StartLogic.playerTestAudioFfmpeg(ptSoft,
+                        false)
+                && !StartLogic.playerTestPlain(ptSoft, true)
+                && StartLogic.playerTestLearningAllowed(
+                        ptSoft)
+                && StartLogic.playerTestLabel(ptSoft)
+                        .contains("learning=on"));
+        String[] ptHw = StartLogic.playerTestCfg(
+                "hardware_only", "auto", "auto", "auto",
+                "auto", "auto", "on", "off");
+        String[] ptPlat = StartLogic.playerTestCfg(
+                "platform_only", "auto", "auto", "auto",
+                "auto", "auto", "on", "off");
+        check("player test hardware/platform only are held",
+                !StartLogic.playerTestVideoSw(ptHw, true)
+                && StartLogic.playerTestHoldVideoSw(ptHw) == 0
+                && !StartLogic.playerTestAudioFfmpeg(ptPlat,
+                        true)
+                && StartLogic.playerTestHoldAudioFfmpeg(
+                        ptPlat) == 0
+                && StartLogic.playerTestAudioHoldAllows(
+                        ptPlat, false, "audio/mp4a-latm", "")
+                && !StartLogic.playerTestAudioHoldAllows(
+                        ptPlat, true, "audio/mp4a-latm", "")
+                && StartLogic.playerTestAudioHoldAllows(
+                        ptPlat, true, "audio/ac3", "")
+                && StartLogic.playerTestAudioHoldAllows(
+                        ptPlat, true, "audio/vnd.dts", "")
+                && StartLogic.playerTestExtensionMode(ptPlat,
+                        false, false, "audio/mpeg-l2", false)
+                        == StartLogic.EXT_OFF);
+        check("player test engine/format first presets",
+                "Media3".equals(StartLogic.playerTestEngine(
+                        StartLogic.playerTestCfg("media3_first",
+                                "auto", "auto", "auto", "auto",
+                                "auto", "on", "off"),
+                        0, false, "Built-in"))
+                && "Built-in".equals(StartLogic
+                        .playerTestEngine(StartLogic
+                                .playerTestCfg("builtin_first",
+                                        "auto", "auto", "auto",
+                                        "auto", "auto", "on",
+                                        "off"),
+                                1, false, "Media3"))
+                && ".ts".equals(StartLogic.playerTestFormatExt(
+                        StartLogic.playerTestCfg("ts_first",
+                                "auto", "auto", "auto", "auto",
+                                "auto", "on", "off")))
+                && ".m3u8".equals(StartLogic
+                        .playerTestFormatExt(StartLogic
+                                .playerTestCfg("hls_first",
+                                        "auto", "auto", "auto",
+                                        "auto", "auto", "on",
+                                        "off")))
+                // First is not held; custom format is.
+                && StartLogic.playerTestHoldFormatExt(
+                        StartLogic.playerTestCfg("ts_first",
+                                "auto", "auto", "auto", "auto",
+                                "auto", "on", "off"))
+                        .isEmpty());
+        String[] ptCustom = StartLogic.playerTestCfg(
+                "plain_ffmpeg", "builtin", "full", "hardware",
+                "platform", "hls", "off", "off");
+        check("player test custom overrides preset and holds",
+                StartLogic.playerTestIsTest(ptCustom)
+                && "Built-in".equals(StartLogic
+                        .playerTestEngine(ptCustom, 0, false,
+                                "Media3"))
+                && !StartLogic.playerTestPlain(ptCustom, true)
+                && !StartLogic.playerTestVideoSw(ptCustom,
+                        true)
+                && !StartLogic.playerTestAudioFfmpeg(ptCustom,
+                        true)
+                && ".m3u8".equals(StartLogic
+                        .playerTestFormatExt(ptCustom))
+                && StartLogic.playerTestHoldPlain(ptCustom)
+                        == 0
+                && StartLogic.playerTestHoldVideoSw(ptCustom)
+                        == 0
+                && StartLogic.playerTestHoldAudioFfmpeg(
+                        ptCustom) == 0
+                && ".m3u8".equals(StartLogic
+                        .playerTestHoldFormatExt(ptCustom))
+                && !StartLogic.playerTestLadderOn(ptCustom)
+                && !StartLogic.playerTestCushionAdaptAllowed(
+                        ptCustom)
+                && StartLogic.playerTestLabel(ptCustom)
+                        .contains("engine=builtin")
+                && StartLogic.playerTestLabel(ptCustom)
+                        .contains("ladder=off"));
+        String[] ptFreeze = StartLogic.playerTestCfg(
+                "freeze", "auto", "auto", "auto", "auto",
+                "auto", "on", "off");
+        check("player test freeze is ladder-off same material",
+                StartLogic.playerTestIsTest(ptFreeze)
+                && StartLogic.playerTestFreeze(ptFreeze)
+                && !StartLogic.playerTestLadderOn(ptFreeze)
+                && !StartLogic.playerTestCushionAdaptAllowed(
+                        ptFreeze)
+                && StartLogic.playerTestMaxReconnects(ptFreeze)
+                        == StartLogic.MAX_RECONNECTS
+                && StartLogic.playerTestRetryForever(ptFreeze,
+                        true)
+                && StartLogic.playerTestRebufferResumeMs(
+                        ptFreeze, 12000, 4)
+                        == StartLogic.rebufferMs(12000));
+        String[] pt110 = StartLogic.playerTestCfg(
+                "default_v110", "auto", "auto", "auto",
+                "auto", "auto", "on", "off");
+        String[] pt120 = StartLogic.playerTestCfg(
+                "default_v120", "auto", "auto", "auto",
+                "auto", "auto", "on", "off");
+        check("player test old defaults engine/material",
+                "Built-in".equals(StartLogic.playerTestEngine(
+                        pt110, 0, false, "Media3"))
+                && "Media3".equals(StartLogic.playerTestEngine(
+                        pt110, 1, false, "Built-in"))
+                && "Media3".equals(StartLogic.playerTestEngine(
+                        pt120, 2, false, "Built-in"))
+                && "Media3".equals(StartLogic.playerTestEngine(
+                        pt120, 0, true, "Built-in"))
+                && !StartLogic.playerTestPlain(pt110, true)
+                && !StartLogic.playerTestVideoSw(pt110, true)
+                && !StartLogic.playerTestAudioFfmpeg(pt110,
+                        true)
+                && StartLogic
+                        .playerTestIgnoreLearnedMaterial(pt110)
+                && StartLogic.playerTestInitialUa(pt110, 4, 0)
+                        == 0
+                && StartLogic.playerTestInitialUa(ptCur, 4, 0)
+                        == 4);
+        check("player test old retry budget/waits/no forever",
+                StartLogic.playerTestMaxReconnects(pt110) == 3
+                && StartLogic.playerTestRetryDelayMs(pt110, 1,
+                        2000) == 500
+                && StartLogic.playerTestRetryDelayMs(pt110, 2,
+                        4000) == 1500
+                && StartLogic.playerTestRetryDelayMs(pt110, 3,
+                        8000) == 3000
+                && StartLogic.playerTestRetryDelayMs(pt120, 1,
+                        2000) == 250
+                && StartLogic.playerTestRetryDelayMs(pt120, 2,
+                        4000) == 750
+                && StartLogic.playerTestRetryDelayMs(pt120, 3,
+                        8000) == 1500
+                && !StartLogic.playerTestRetryForever(pt110,
+                        true)
+                && StartLogic.playerTestShouldReconnect(pt110,
+                        2, false, false, true)
+                && !StartLogic.playerTestShouldReconnect(
+                        pt110, 3, false, false, true)
+                && StartLogic.retryStatus(true, 2, false, 3)
+                        .contains("try 2 of 3")
+                && StartLogic.deadRetryText(false, 3, 3)
+                        .contains("3 retries"));
+        check("player test old UA rotation own exo vlc mozilla",
+                StartLogic.playerTestOldUaIndex(0) == 1
+                && StartLogic.playerTestOldUaIndex(1) == 2
+                && StartLogic.playerTestOldUaIndex(2) == 3
+                && StartLogic.playerTestOldUaIndex(3) == 0
+                && StartLogic.playerTestOldUaIndex(4) == 0);
+        check("player test old startup/rebuffer/offset",
+                StartLogic.playerTestDurationsMs(pt110, 12000,
+                        true, false, false)[2] == 600
+                && StartLogic.playerTestDurationsMs(pt110,
+                        12000, true, false, false)[3] == 2000
+                && StartLogic.playerTestDurationsMs(pt110,
+                        30000, true, false, false)[3] == 4000
+                && StartLogic.playerTestDurationsMs(pt120,
+                        12000, true, false, false)[2] == 400
+                && StartLogic.playerTestDurationsMs(pt120,
+                        12000, true, false, false)[3] == 1500
+                && StartLogic.playerTestDurationsMs(pt120,
+                        30000, true, false, false)[3] == 2500
+                && StartLogic.playerTestDurationsMs(pt120,
+                        6000, true, false, false)[3] == 1200
+                // VOD thresholds unchanged by old presets.
+                && Arrays.equals(StartLogic
+                        .playerTestDurationsMs(pt110, 12000,
+                                false, false, false),
+                        StartLogic.adaptiveDurationsMs(12000,
+                                false, false, false))
+                && StartLogic.playerTestLiveOffsetMs(pt110,
+                        28300)[0] == 4000
+                && StartLogic.playerTestRebufferResumeMs(
+                        pt110, 12000, 5) == 2000);
+        check("player test ladder off alone is test mode",
+                StartLogic.playerTestIsTest(StartLogic
+                        .playerTestCfg("current", "auto",
+                                "auto", "auto", "auto", "auto",
+                                "off", "off"))
+                && !StartLogic.playerTestIsTest(StartLogic
+                        .playerTestCfg("current", "auto",
+                                "auto", "auto", "auto", "auto",
+                                "on", "on")));
 
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");

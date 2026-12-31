@@ -239,6 +239,11 @@ public class MainActivity extends Activity {
     }
     private int settingsReturn = SCR_HOME;
     private int settingsSel; // screen Settings was opened from
+    // Merged-dialog row kept across toggle/reopen, so a
+    // D-pad user is not thrown back to the top each tap.
+    private int updatesSel, playersSel, playerTestSel,
+            languagesSel, homeSel, advancedSel, dataSel,
+            backgroundSel, gridColsSel;
     private int bugReturn = SCR_HOME;
     private boolean bugReportShowing;
     private int loginReturn = SCR_HOME;
@@ -1221,9 +1226,143 @@ public class MainActivity extends Activity {
     private int initialPreviewUa(Item it, String raw) {
         int learned = Learn.learnedUa(store,
                 it == null ? "" : it.key(), Learn.hostOf(raw));
-        return learned >= 0 && learned < StartLogic.UAS.length
-                ? learned : StartLogic.defaultUaIndex(
-                        store.setting("ua", "EgyMayorStreamMuse"));
+        // Old defaults ignore the learned UA (fullscreen
+        // twin): setting UA first, old rotation after.
+        return StartLogic.playerTestInitialUa(ptCfg(),
+                learned, StartLogic.defaultUaIndex(
+                        store.setting("ua", "EgyMayorStreamMuse")));
+    }
+
+    // ---- Player test (StartLogic contract) -------------
+    // Preview reads the SAME keys/helpers as fullscreen
+    // (Learn.playerTestCfg), so both surfaces start on
+    // the same test material; no separate preview
+    // defaults in Current (Auto matrix).
+    private String[] ptCfg() {
+        return store == null
+                ? StartLogic.playerTestCfg(null, null, null,
+                        null, null, null, null, null)
+                : Learn.playerTestCfg(store);
+    }
+    private boolean ptTest() {
+        return StartLogic.playerTestIsTest(ptCfg());
+    }
+    private boolean ptOld() {
+        return StartLogic.playerTestOldDefault(ptCfg());
+    }
+    /** Old-default preview is muted (v110/v120 preview
+     *  had no sound); the stored Mute pick is untouched
+     *  and applies again in Current. */
+    private boolean previewMutedEffective() {
+        return previewMuted || ptOld();
+    }
+    private int previewMaxReconnects() {
+        return StartLogic.playerTestMaxReconnects(ptCfg());
+    }
+    private boolean previewCushionAdaptAllowed() {
+        return StartLogic.playerTestCushionAdaptAllowed(
+                ptCfg());
+    }
+    /** Preview durations under a test preset: Current is
+     *  exactly previewBufferDurationsMs; old defaults
+     *  keep the cushion with preview startup v110 400ms /
+     *  v120 250ms and their rebuffer resume. */
+    private int[] previewDurationsMs(int cushionMs) {
+        int[] d = StartLogic.previewBufferDurationsMs(
+                cushionMs);
+        int v = StartLogic.playerTestOldVersion(ptCfg());
+        if (v > 0) {
+            d[2] = v == 110 ? 400 : 250;
+            d[3] = StartLogic.playerTestDurationsMs(
+                    ptCfg(), cushionMs, true, false,
+                    store != null
+                            && Learn.manualBufferMs(store)
+                                    > 0)[3];
+        }
+        return d;
+    }
+    /** Force the test initial material over the normal
+     *  learned/setting values already in the fields
+     *  (fullscreen applyTestInitialMaterial twin).
+     *  Current changes nothing at all. */
+    private void applyPreviewTestInitialMaterial() {
+        if (!ptTest()) return;
+        boolean plain = StartLogic.playerTestPlain(
+                ptCfg(), previewSafePlayer);
+        if (plain && !previewSafePlayer) {
+            previewTunnelingOff = true;
+            previewPassthroughOff = true;
+        }
+        previewSafePlayer = plain;
+        previewSafeDone = plain;
+        previewSafeSameAudioDone = plain;
+        previewVideoSw = StartLogic.playerTestVideoSw(
+                ptCfg(), previewVideoSw);
+        boolean settingSw = StartLogic.swAudioFor(false,
+                store.setting("decoder",
+                        StartLogic.DECODER_AUTO));
+        boolean targetSw = StartLogic
+                .playerTestAudioFfmpeg(ptCfg(),
+                        settingSw != previewAudioFlip);
+        previewAudioFlip = targetSw != settingSw;
+        previewSwAudio = targetSw;
+    }
+    /** Held test material (custom picks, hardware_only,
+     *  platform_only) reverted at the one funnel every
+     *  preview attempt passes (fullscreen
+     *  enforceTestHolds twin): a ladder flip of a held
+     *  field reconnects the held material instead.
+     *  Platform audio may flip only for encoded
+     *  AC3/EAC3/DTS. */
+    private void enforcePreviewTestHolds(String raw) {
+        if (!ptTest()) return;
+        int holdPlain = StartLogic.playerTestHoldPlain(
+                ptCfg());
+        if (holdPlain >= 0
+                && previewSafePlayer != (holdPlain == 1)) {
+            previewSafePlayer = holdPlain == 1;
+            previewSafeDone = previewSafePlayer;
+            if (previewSafePlayer) {
+                previewTunnelingOff = true;
+                previewPassthroughOff = true;
+            }
+        }
+        int holdVideo = StartLogic.playerTestHoldVideoSw(
+                ptCfg());
+        if (holdVideo >= 0)
+            previewVideoSw = holdVideo == 1;
+        int holdAudio = StartLogic
+                .playerTestHoldAudioFfmpeg(ptCfg());
+        if (holdAudio >= 0) {
+            boolean settingSw = StartLogic.swAudioFor(
+                    false, store.setting("decoder",
+                            StartLogic.DECODER_AUTO));
+            boolean curSw = settingSw != previewAudioFlip;
+            if (!StartLogic.playerTestAudioHoldAllows(
+                    ptCfg(), curSw, previewAudioMime,
+                    previewAudioDecoder))
+                previewAudioFlip =
+                        (holdAudio == 1) != settingSw;
+        }
+        String holdExt = StartLogic
+                .playerTestHoldFormatExt(ptCfg());
+        if (!holdExt.isEmpty() && raw != null) {
+            int k = StartLogic.fmtForExt(
+                    StartLogic.AUTO_FORMAT, holdExt, true,
+                    "");
+            if (k >= 0) previewFmt = k;
+        }
+    }
+    /** A test change in Settings must fresh-start the
+     *  next preview on the new material: retained
+     *  dead/retry identity and a runtime engine
+     *  override from the old material must not win. */
+    private void onPlayerTestChanged() {
+        retainedPreviews.clear();
+        retainedPreviewKey = "";
+        previewRestoreRetained = false;
+        previewEngineOverrideKey = "";
+        previewEngineOverride = "";
     }
     private boolean previewFormBad; // alt form malformed, never again
     private boolean previewReady; // current STATE_READY/prepared
@@ -1806,8 +1945,11 @@ public class MainActivity extends Activity {
                         - previewPlayer.getCurrentPosition());
             } catch (Exception ignored) { bufferMs = -1; }
         }
-        setTextIfChanged(previewChip, ScrollLogic.previewChip(
-                previewEngine, fmt, bufferMs));
+        String chip = ScrollLogic.previewChip(
+                previewEngine, fmt, bufferMs);
+        if (ptTest()) chip += " \u00b7 TEST: "
+                + StartLogic.playerTestLabel(ptCfg());
+        setTextIfChanged(previewChip, chip);
     }
 
     private final Runnable previewStart = () -> {
@@ -2118,7 +2260,7 @@ public class MainActivity extends Activity {
                             && !previewReadyOnce
                             && (previewRetryForever()
                                 || previewRetries
-                                    < StartLogic.MAX_RECONNECTS)));
+                                    < previewMaxReconnects())));
         } catch (Exception e) { return false; }
     }
 
@@ -2144,10 +2286,12 @@ public class MainActivity extends Activity {
         return previewItem != null
                 && !StartLogic.fatalStops(
                         previewFatalExhausted, true)
-                && StartLogic.retryForever(true, false,
-                        previewWorkedThisOpen
-                        || Learn.workedBefore(store,
-                                previewItem.key()));
+                && StartLogic.playerTestRetryForever(
+                        ptCfg(),
+                        StartLogic.retryForever(true, false,
+                                previewWorkedThisOpen
+                                || Learn.workedBefore(store,
+                                        previewItem.key())));
     }
 
     private boolean previewDeadExhausted() {
@@ -2155,7 +2299,7 @@ public class MainActivity extends Activity {
                 && (previewFatalExhausted
                     || (!previewRetryForever()
                         && previewRetries
-                                >= StartLogic.MAX_RECONNECTS));
+                                >= previewMaxReconnects()));
     }
 
     /** Stream-start yield is capped in Learn (prepare cap,
@@ -2510,7 +2654,8 @@ public class MainActivity extends Activity {
                     previewTitle.setText(it.name + "  \u00b7  "
                             + StartLogic.retryStatus(false,
                                     previewRetries,
-                                    previewRetryForever())
+                                    previewRetryForever(),
+                                    previewMaxReconnects())
                                     .toLowerCase(
                                             java.util.Locale.US));
                 rearmPreviewWatchdogs();
@@ -2571,7 +2716,8 @@ public class MainActivity extends Activity {
             previewTitle.setText(it.name + "  \u00b7  "
                     + StartLogic.retryStatus(false,
                             previewRetries,
-                            previewRetryForever())
+                            previewRetryForever(),
+                                    previewMaxReconnects())
                             .toLowerCase(
                                     java.util.Locale.US));
         if (!it.key().equals(previewScheduledKey)
@@ -2747,7 +2893,8 @@ public class MainActivity extends Activity {
         // Audible preview claims audio focus like
         // fullscreen; muted preview claims nothing
         // and ducks nothing.
-        if (!previewMuted) Ui.requestAudioFocus(this);
+        if (!previewMutedEffective())
+            Ui.requestAudioFocus(this);
         // Direct start of B (no schedule) stashes leaving
         // A the same way, and restores B's own retained
         // identity (explicit press cleared it beforehand,
@@ -2842,6 +2989,8 @@ public class MainActivity extends Activity {
             // fresh start; only B's own (not restored here)
             // is superseded by this fresh attempt.
             clearRetainedPreview(it.key());
+            // Player test initial material over learned.
+            applyPreviewTestInitialMaterial();
         }
         previewItem = it;
         previewKey = it.key();
@@ -2851,15 +3000,32 @@ public class MainActivity extends Activity {
         // Same learned form fullscreen would start with (0/1/2);
         // the list-type setting itself is applied in playPreviewUrl.
         String lf = StartLogic.AUTO_FORMAT;
-        String allowed = allowed0;
+        // Forced test form: server-format filtering would
+        // map the slot onto the declared form and run the
+        // wrong form (fullscreen allowedFormats twin).
+        String testExt = StartLogic.playerTestFormatExt(
+                ptCfg());
+        String allowed = testExt.isEmpty() ? allowed0 : "";
         String[] srcOut = new String[1];
-        if (!restoreRetained)
+        if (!restoreRetained) {
             previewFmt = Learn.initialFmtAndSource(store,
                     it.key(), it.acctId, raw0, lf, true,
                     allowed, srcOut);
+            // Test initial form over learned; old defaults
+            // start on the first form, learned ignored.
+            if (!testExt.isEmpty()) {
+                int k = StartLogic.fmtForExt(lf, testExt,
+                        true, "");
+                if (k >= 0) previewFmt = k;
+            } else if (StartLogic
+                    .playerTestIgnoreLearnedMaterial(
+                            ptCfg()))
+                previewFmt = 0;
+        }
         previewDetectedExt = StartLogic.actualFormExt(raw0,
                 lf, previewFmt, true, allowed);
         previewDetectedSource = restoreRetained ? "address"
+                : !testExt.isEmpty() ? "test"
                 : StartLogic.directUnrewritten(
                         raw0, lf, previewFmt, true, allowed)
                         ? "address" : srcOut[0];
@@ -2878,11 +3044,13 @@ public class MainActivity extends Activity {
                     ? it.name + "  \u00b7  "
                             + StartLogic.retryStatus(false,
                                     previewRetries,
-                                    previewRetryForever())
+                                    previewRetryForever(),
+                                    previewMaxReconnects())
                                     .toLowerCase(
                                             java.util.Locale.US)
                     : it.name + "  \u00b7  preview"
-                    + (previewMuted ? " (muted)" : "")
+                    + (previewMutedEffective()
+                            ? " (muted)" : "")
                     + "  ·  OK / click again for fullscreen");
         playPreviewUrl(it, raw0, allowed0);
     }
@@ -3156,11 +3324,12 @@ public class MainActivity extends Activity {
                         previewSafePlayer,
                         Learn.manualBufferMs(store));
                 if (tier > previewCushionMs
+                        && previewCushionAdaptAllowed()
                         && Learn.manualBufferMs(store) == 0)
                     previewCushionMs = tier;
                 if (previewLoadControl != null)
                     previewLoadControl.update(
-                            StartLogic.previewBufferDurationsMs(
+                            previewDurationsMs(
                                     previewCushionMs),
                             StartLogic.targetBufferBytesFor(
                                     previewCushionMs, 0, true));
@@ -3279,6 +3448,7 @@ public class MainActivity extends Activity {
                     // not empty buffer: no cushion grow/learn.
                     if (!StartLogic.absurdAheadMs(flapAhead)
                             && !previewSafePlayer
+                            && previewCushionAdaptAllowed()
                             && Learn.manualBufferMs(store) == 0)
                         previewCushionMs = StartLogic
                                 .growCushionOnRebufferEntry(
@@ -3287,7 +3457,7 @@ public class MainActivity extends Activity {
                                                 : StartLogic.PREVIEW_CUSHION_MS);
                     if (previewLoadControl != null)
                         previewLoadControl.update(
-                                StartLogic.previewBufferDurationsMs(
+                                previewDurationsMs(
                                         previewCushionMs),
                                 StartLogic.targetBufferBytesFor(
                                         previewCushionMs, 0, true));
@@ -3374,7 +3544,8 @@ public class MainActivity extends Activity {
         if (previewTitle != null) previewTitle.setText(
                 it.name + "  \u00b7  "
                 + StartLogic.retryStatus(false,
-                        previewRetries, previewRetryForever())
+                        previewRetries, previewRetryForever(),
+                                    previewMaxReconnects())
                         .toLowerCase(java.util.Locale.US));
         refreshAppliedRows();
         if (remainingMs <= 0) {
@@ -3490,6 +3661,10 @@ public class MainActivity extends Activity {
         previewUnsupportedFlipDone = false;
         previewPinnedFmt = -1;
         previewBuiltSafe = false;
+        // Player test initial material over learned
+        // (built-mode labels stay actual, so a forced
+        // change rebuilds in playPreviewUrl).
+        applyPreviewTestInitialMaterial();
     }
 
     private boolean adoptReturnedPlayer() {
@@ -3588,7 +3763,7 @@ public class MainActivity extends Activity {
                         Learn.carryBuiltinFrozenStep();
                 previewPinnedFmt = carriedPinnedFmt;
                 previewRetries = carriedDead && !carriedFatal
-                        ? StartLogic.MAX_RECONNECTS
+                        ? previewMaxReconnects()
                         : Math.max(0, carriedRetries);
                 previewWorkedThisOpen = carriedWorked
                         || Learn.workedBefore(store, key);
@@ -3741,7 +3916,7 @@ public class MainActivity extends Activity {
             updatePreviewColumn();
             if (previewTitle != null) previewTitle.setText(
                     it.name + "  \u00b7  preview"
-                    + (previewMuted ? " (muted)" : "")
+                    + (previewMutedEffective() ? " (muted)" : "")
                     + "  \u00b7  press again for fullscreen");
             if (previewSurface != null) try {
                 android.view.Surface sf =
@@ -3751,7 +3926,7 @@ public class MainActivity extends Activity {
                 // Invalid yet: surfaceCreated reattaches.
             } catch (Exception ignored) { }
             applyPreviewAspect();
-            float v = previewMuted ? 0f : 1f;
+            float v = previewMutedEffective() ? 0f : 1f;
             if (carriedPrepared) {
                 try { backMp.setVolume(v, v); }
                 catch (Exception ignored) { }
@@ -3874,7 +4049,7 @@ public class MainActivity extends Activity {
             previewFramePosAnchorMs = -1;
             previewBuiltSafe = backSafe;
             previewBuiltExtMode = StartLogic
-                    .extensionRendererMode(backSafe,
+                    .playerTestExtensionMode(ptCfg(), backSafe,
                             previewSwAudio,
                             previewAudioMime, true);
             resetPreviewIncidentFlags();
@@ -3889,7 +4064,7 @@ public class MainActivity extends Activity {
             previewComboStartFmt = backComboStart;
             previewComboAltFmt = backComboAlt;
             previewRetries = backDead && !backFatal
-                    ? StartLogic.MAX_RECONNECTS
+                    ? previewMaxReconnects()
                     : Math.max(0, backRetries);
             previewWorkedThisOpen = backWorked
                     || Learn.workedBefore(store, key);
@@ -3940,7 +4115,7 @@ public class MainActivity extends Activity {
         Posters.setPlaybackPaused(true);
         Learn.setPreviewActive(true);
         if (load != null) load.update(
-                StartLogic.previewBufferDurationsMs(pc),
+                previewDurationsMs(pc),
                 StartLogic.targetBufferBytesFor(pc, 0, true));
         stampPreviewAnchor(back.getCurrentPosition());
         // No drift subtraction: continuous watch.
@@ -3988,7 +4163,7 @@ public class MainActivity extends Activity {
         previewFramePosAnchorMs = -1;
         previewBuiltSafe = backSafe;
             previewBuiltExtMode = StartLogic
-                    .extensionRendererMode(backSafe,
+                    .playerTestExtensionMode(ptCfg(), backSafe,
                             previewSwAudio,
                             previewAudioMime, true);
         resetPreviewIncidentFlags();
@@ -4054,13 +4229,13 @@ public class MainActivity extends Activity {
         updatePreviewColumn();
         if (previewTitle != null) previewTitle.setText(
                 it.name + "  \u00b7  preview"
-                + (previewMuted ? " (muted)" : "")
+                + (previewMutedEffective() ? " (muted)" : "")
                 + "  \u00b7  press again for fullscreen");
         if (previewSurface != null)
             back.setVideoSurfaceView(previewSurface);
         applyPreviewAspect();
         applyPreviewTrackPrefs(it);
-        back.setVolume(previewMuted ? 0f : 1f);
+        back.setVolume(previewMutedEffective() ? 0f : 1f);
         try { back.setPlaybackSpeed(StartLogic.initialSpeed()); }
         catch (Exception ignored) { }
         back.play();
@@ -4212,12 +4387,13 @@ public class MainActivity extends Activity {
                 previewSafePlayer,
                 Learn.manualBufferMs(store));
         if (tier > previewCushionMs
+                && previewCushionAdaptAllowed()
                 && Learn.manualBufferMs(store) == 0)
             previewCushionMs = tier;
         if (previewLoadControl == null || previewCushionMs <= 0)
             return;
         previewLoadControl.update(
-                StartLogic.previewBufferDurationsMs(previewCushionMs),
+                previewDurationsMs(previewCushionMs),
                 StartLogic.targetBufferBytesFor(previewCushionMs,
                         0, true));
     }
@@ -4367,7 +4543,7 @@ public class MainActivity extends Activity {
             previewVideoW = p.getVideoWidth();
             previewVideoH = p.getVideoHeight();
             applyPreviewAspect();
-            float v = previewMuted ? 0f : 1f;
+            float v = previewMutedEffective() ? 0f : 1f;
             try { p.setVolume(v, v); } catch (Exception ignored) { }
             applyPreviewMpSpeed(p);
             selectPreviewBuiltInTracks(p, true);
@@ -4427,6 +4603,7 @@ public class MainActivity extends Activity {
                     .MEDIA_INFO_BUFFERING_START) {
                 if (!previewMpBuffering && previewRendered
                         && previewItem != null
+                        && previewCushionAdaptAllowed()
                         && Learn.manualBufferMs(store) == 0) {
                     previewCushionMs = StartLogic
                             .growCushionOnRebufferEntry(
@@ -4669,12 +4846,18 @@ public class MainActivity extends Activity {
         pendingQualityKey = "";
         try {
             String raw = rawIn;
+            // Held test material reverted before the
+            // address/engine are computed from it.
+            enforcePreviewTestHolds(raw);
             String engine = it.key().equals(
                     previewEngineOverrideKey)
                     ? previewEngineOverride
-                    : engineForKind(0, false);
+                    : StartLogic.playerTestEngine(ptCfg(),
+                            0, false, engineForKind(0, false));
             previewEngine = engine;
-            String allowed = allowedIn;
+            String allowed = StartLogic
+                    .playerTestFormatExt(ptCfg()).isEmpty()
+                    ? allowedIn : "";
             String url = StartLogic.liveVariant(raw,
                     StartLogic.AUTO_FORMAT, previewFmt,
                     allowed);
@@ -4693,19 +4876,29 @@ public class MainActivity extends Activity {
             // Learned cushion for this channel/account, tier
             // as floor: preview used a bare tier/default and
             // re-learned buffering trouble fullscreen knew.
-            previewCushionMs = Learn.learnedCushionMs(store,
-                    it.key(), it.acctId);
-            int nameTier = StartLogic.cushionForName(it.name);
-            if (nameTier > previewCushionMs
-                    && Learn.manualBufferMs(store) == 0)
-                previewCushionMs = nameTier;
-            // Safe cushion cap at build: recomputing
-            // learned+tier here undid the ladder cap.
-            previewCushionMs =
-                    StartLogic.safePreviewCushionMs(
-                            previewCushionMs,
-                            previewSafePlayer,
-                            Learn.manualBufferMs(store));
+            // Freeze / ladder-off reconnects the SAME
+            // cushion: recomputing learned+tier on the
+            // retry would change the material under test.
+            boolean keepCushion =
+                    !previewCushionAdaptAllowed()
+                    && previewRetries > 0
+                    && previewCushionMs > 0;
+            if (!keepCushion) {
+                previewCushionMs = Learn.learnedCushionMs(
+                        store, it.key(), it.acctId);
+                int nameTier = StartLogic.cushionForName(
+                        it.name);
+                if (nameTier > previewCushionMs
+                        && Learn.manualBufferMs(store) == 0)
+                    previewCushionMs = nameTier;
+                // Safe cushion cap at build: recomputing
+                // learned+tier here undid the ladder cap.
+                previewCushionMs =
+                        StartLogic.safePreviewCushionMs(
+                                previewCushionMs,
+                                previewSafePlayer,
+                                Learn.manualBufferMs(store));
+            }
             Posters.setPlaybackPaused(true); // stream first
             Learn.setPreviewActive(true);
             previewRendered = false;
@@ -4746,7 +4939,12 @@ public class MainActivity extends Activity {
                 int bf = StartLogic.builtInLiveFmt(raw,
                         StartLogic.AUTO_FORMAT,
                         previewFmt, allowed);
-                if (bf != previewFmt) {
+                // A forced test form is the point of the
+                // test: the MPEG-label TS rule must not
+                // silently run a different form.
+                if (bf != previewFmt && StartLogic
+                        .playerTestFormatExt(ptCfg())
+                        .isEmpty()) {
                     previewFmt = bf;
                     url = StartLogic.liveVariant(raw,
                             StartLogic.AUTO_FORMAT,
@@ -4825,7 +5023,7 @@ public class MainActivity extends Activity {
                 if (!ref.isEmpty()) h.put("Referer", ref);
                 previewMp.setDataSource(this,
                         android.net.Uri.parse(openUrl), h);
-                float v = previewMuted ? 0f : 1f;
+                float v = previewMutedEffective() ? 0f : 1f;
                 previewMp.setVolume(v, v);
                 stampPreviewZapPrepare();
                 previewMp.prepareAsync();
@@ -4859,7 +5057,7 @@ public class MainActivity extends Activity {
                         && store.settingBool("passthrough", false)
                         && !previewPassthroughOff;
                 int extMode = StartLogic
-                        .extensionRendererMode(
+                        .playerTestExtensionMode(ptCfg(),
                                 previewSafePlayer, swAudio,
                                 previewAudioMime, true);
                 if (previewPlayer != null && (swAudio != previewSwAudio
@@ -4884,9 +5082,8 @@ public class MainActivity extends Activity {
                             previewSafePlayer
                             ? Ui.safeMedia3Renderers(this,
                                     previewVideoSw,
-                                    StartLogic.safeFfmpegAudio(
-                                            swAudio,
-                                            previewAudioMime))
+                                    extMode == StartLogic
+                                            .EXT_PREFER)
                             : Ui.media3Renderers(this, swAudio,
                                     previewVideoSw, passthrough,
                                     Ui.PROBE.sink(),
@@ -4895,7 +5092,7 @@ public class MainActivity extends Activity {
                             : StartLogic.PREVIEW_CUSHION_MS;
                     previewLoadControl = previewSafePlayer ? null
                             : new AdaptiveLoadControl(
-                            StartLogic.previewBufferDurationsMs(pc),
+                            previewDurationsMs(pc),
                             StartLogic.targetBufferBytesFor(pc,
                                     0, true), true);
                     // Same ABR cap fullscreen would use: preview
@@ -4984,9 +5181,12 @@ public class MainActivity extends Activity {
                 androidx.media3.common.MediaItem.Builder itemB =
                         new androidx.media3.common.MediaItem.Builder()
                                 .setUri(android.net.Uri.parse(url))
-                                .setLiveTargetOffsetMs(StartLogic.liveOffsetMs(previewCushionMs)[0])
-                                .setLiveMinOffsetMs(StartLogic.liveOffsetMs(previewCushionMs)[1])
-                                .setLiveMaxOffsetMs(StartLogic.liveOffsetMs(previewCushionMs)[2])
+                                .setLiveTargetOffsetMs(StartLogic.playerTestLiveOffsetMs(ptCfg(),
+                                        previewCushionMs)[0])
+                                .setLiveMinOffsetMs(StartLogic.playerTestLiveOffsetMs(ptCfg(),
+                                        previewCushionMs)[1])
+                                .setLiveMaxOffsetMs(StartLogic.playerTestLiveOffsetMs(ptCfg(),
+                                        previewCushionMs)[2])
                                 .setLiveMinPlaybackSpeed(StartLogic.liveMinSpeed())
                                 .setLiveMaxPlaybackSpeed(StartLogic.liveMaxSpeed());
                 String mime = "bytes".equals(
@@ -5008,7 +5208,7 @@ public class MainActivity extends Activity {
                                 .createMediaSource(itemB.build());
                 if (previewLoadControl != null)
                     previewLoadControl.update(
-                            StartLogic.previewBufferDurationsMs(
+                            previewDurationsMs(
                                     previewCushionMs),
                             StartLogic.targetBufferBytesFor(
                                     previewCushionMs, 0, true));
@@ -5026,7 +5226,8 @@ public class MainActivity extends Activity {
                         previewPlayer.clearMediaItems();
                     } catch (Exception ignored) { }
                 }
-                previewPlayer.setVolume(previewMuted ? 0f : 1f);
+                previewPlayer.setVolume(
+                        previewMutedEffective() ? 0f : 1f);
                 try { previewPlayer.setPlaybackSpeed(
                         StartLogic.initialSpeed()); }
                 catch (Exception ignored) { }
@@ -5210,7 +5411,8 @@ public class MainActivity extends Activity {
                 previewRetryForever()))
             BugReport.error(previewDeadExhausted()
                 ? "Preview " + StartLogic.deadRetryText(
-                        previewFatalExhausted, previewRetries)
+                        previewFatalExhausted, previewRetries,
+                                    previewMaxReconnects())
                 : "Preview error",
                 previewItem.name
                 + "\nLive preview · player " + previewEngine
@@ -5237,7 +5439,7 @@ public class MainActivity extends Activity {
                 + " · retries used " + previewRetries
                 + (previewRetryForever()
                         ? " (worked before: no cap)"
-                        : "/" + StartLogic.MAX_RECONNECTS)
+                        : "/" + previewMaxReconnects())
                 + " · picture " + previewRendered
                 + (previewHttpCode > 0
                         ? "\nHTTP " + previewHttpCode : "")
@@ -5247,14 +5449,19 @@ public class MainActivity extends Activity {
                         || previewAudioMime.length() > 0
                         ? "\nA decoder " + previewAudioDecoder
                                 + " · " + previewAudioMime : "")
+                + (ptTest() ? "\nPlayer test: "
+                        + StartLogic.playerTestLabel(ptCfg())
+                        : "")
                 + "\n" + previewLastError);
         String lf = StartLogic.AUTO_FORMAT;
-        String allowed = allowedFormats(previewItem.acctId);
+        String allowed = StartLogic.playerTestFormatExt(
+                ptCfg()).isEmpty()
+                ? allowedFormats(previewItem.acctId) : "";
         String raw = url0(previewItem);
         if (previewFatalExhausted
                 || (!previewRetryForever()
                     && previewRetries
-                            >= StartLogic.MAX_RECONNECTS)) {
+                            >= previewMaxReconnects())) {
             // SW dropping at dead: unlearn, next open HW.
             if (previewSwDropSuspect)
                 Learn.forgetVideoSw(store, previewItem.key());
@@ -5284,7 +5491,8 @@ public class MainActivity extends Activity {
                     + (!deadLine.isEmpty() ? deadLine
                     : "preview " + StartLogic.deadRetryText(
                             previewFatalExhausted,
-                            previewRetries)
+                            previewRetries,
+                                    previewMaxReconnects())
                     + (previewHttpCode > 0
                         ? " (HTTP " + previewHttpCode + ")" : "")
                     + "  \u00b7  OK for fullscreen"));
@@ -5322,6 +5530,20 @@ public class MainActivity extends Activity {
             previewManifestMalformed = false;
             previewContainerBad = false;
             previewHttpCode = 0;
+        }
+        // Player test ladder gates, before any material
+        // mutation below (fullscreen twin): freeze /
+        // ladder=off reconnects the SAME material inside
+        // the normal budget; old defaults run the old
+        // approximation, never the current matrix.
+        if (ptTest() && !StartLogic.playerTestLadderOn(
+                ptCfg())) {
+            schedulePreviewRetry();
+            return;
+        }
+        if (ptOld()) {
+            previewOldLadder(raw, lf, allowed, hang);
+            return;
         }
         // Built-in frozen/old-scene (fullscreen twin):
         // fresh instance once (previewMpFreshNext above),
@@ -5993,36 +6215,39 @@ public class MainActivity extends Activity {
             previewUaIdx = StartLogic.nextUaIndex(
                     previewUaIdx);
         }
+        schedulePreviewRetry();
+    }
+
+    /** One counted preview retry: neutral status, old
+     *  connection released during backoff, generation-
+     *  guarded restart. Delay is the test policy (old
+     *  defaults 500/1500/3000 or 250/750/1500ms). */
+    private void schedulePreviewRetry() {
         previewRetries++;
         Item it = previewItem;
-        // Neutral status while the automatic preview retry
-        // runs: retry count/cause read as a final error on
-        // channels that then played. Cause stays in the
-        // error log; dead line shows only after 3 retries.
         if (previewTitle != null) previewTitle.setText(
                 it.name + "  \u00b7  "
                 + StartLogic.retryStatus(
                         StartLogic.startProven(
                                 previewReadyOnce,
                                 previewRendered),
-                        previewRetries, previewRetryForever())
+                        previewRetries, previewRetryForever(),
+                        previewMaxReconnects())
                         .toLowerCase(java.util.Locale.US));
-        // Release the old connection during backoff, like
-        // fullscreen: retrying beside a slot the server still
-        // holds (1-connection account) is refused again.
         stopPreviewMp(false);
         stopPreviewExo(false);
-        // Backoff like fullscreen, longer on HTTP auth/limit.
-        // Generation-guarded: a stale runnable (channel changed
-        // / preview stopped meanwhile) must not clear a newer
-        // retry's guard or restart the old channel.
         previewRetryPending = true;
         final int gen = ++previewRetryGen;
-        final long retryDelay = StartLogic.retryDelayMs(
-                previewHttpCode, previewRetries,
-                System.nanoTime(),
-                Learn.ENGINE_BUILTIN.equals(previewEngine)
-                        && !previewReadyOnce);
+        final long retryDelay = StartLogic
+                .playerTestRetryDelayMs(ptCfg(),
+                        previewRetries,
+                        StartLogic.retryDelayMs(
+                                previewHttpCode,
+                                previewRetries,
+                                System.nanoTime(),
+                                Learn.ENGINE_BUILTIN.equals(
+                                        previewEngine)
+                                && !previewReadyOnce));
         previewRetryDeadlineMs =
                 System.currentTimeMillis() + retryDelay;
         ui.postDelayed(() -> {
@@ -6033,6 +6258,114 @@ public class MainActivity extends Activity {
                     && screen == SCR_HOME && tab == 0)
                 playPreviewUrl(it);
         }, retryDelay);
+    }
+
+    /** One old-default UA rotation retry (preview). */
+    private boolean previewOldUaStep() {
+        if (previewUaRotations >= 3) return false;
+        previewUaRotations++;
+        previewUaIdx = StartLogic.playerTestOldUaIndex(
+                Math.max(0, previewUaIdx));
+        schedulePreviewRetry();
+        return true;
+    }
+
+    /** Old-default preview ladder (fullscreen
+     *  oldDefaultLadder twin): stall grows cushion,
+     *  audio flip, UA on auth, form flip first retry,
+     *  UA, plain+software+platform, UA, reconnect.
+     *  Exactly 3 retries, no forever. */
+    private void previewOldLadder(String raw, String lf,
+            String allowed, boolean hang) {
+        boolean media3 = Learn.ENGINE_MEDIA3.equals(
+                previewEngine);
+        if (previewLastError.contains("preview stall")
+                || previewLastError.contains(
+                        "playback stalled")
+                || previewLastError.contains(
+                        "audio stalled")) {
+            if (Learn.manualBufferMs(store) <= 0)
+                previewCushionMs = StartLogic
+                        .growCushionOnStall(
+                                previewCushionMs > 0
+                                        ? previewCushionMs
+                                        : StartLogic
+                                                .PREVIEW_CUSHION_MS);
+            schedulePreviewRetry();
+            return;
+        }
+        if (media3 && previewAudioSuspect) {
+            boolean settingSw = StartLogic.swAudioFor(
+                    false, store.setting("decoder",
+                            StartLogic.DECODER_AUTO));
+            boolean curSw = settingSw != previewAudioFlip;
+            boolean targetSw;
+            if (previewSafePlayer) {
+                // Plain is platform-only in the old
+                // defaults: silent there exits to full
+                // FFmpeg, the one audio step left.
+                previewSafePlayer = false;
+                previewSafeDone = false;
+                targetSw = true;
+            } else targetSw = !curSw;
+            previewAudioFlip = targetSw != settingSw;
+            previewSwAudio = targetSw;
+            schedulePreviewRetry();
+            return;
+        }
+        boolean rescue = previewContainerBad
+                || (previewHttpCode == 404
+                    && StartLogic.forcedFormDiffers(raw, lf,
+                            previewFmt, true, allowed));
+        previewContainerBad = false;
+        if (StartLogic.httpAuthOrLimit(previewHttpCode)
+                && previewUaRotations == 0
+                && previewOldUaStep()) return;
+        if (!hang && (previewRetries == 0 || rescue)
+                && StartLogic.materialFormFlipAllowed(
+                        previewPinnedFmt, previewFmt,
+                        rescue)) {
+            int nf = Learn.ENGINE_BUILTIN.equals(
+                    previewEngine)
+                    ? StartLogic.nextBuiltInLiveFmt(raw,
+                            lf, previewFmt,
+                            previewFmtTried, allowed)
+                    : rescue
+                    ? StartLogic.nextRescueFmt(raw, lf,
+                            previewFmt, previewFmtTried,
+                            true, allowed)
+                    : StartLogic.nextLiveFmt(raw, lf,
+                            previewFmt, previewFmtTried,
+                            allowed);
+            if (nf >= 0 && nf != previewFmt) {
+                previewFmtTried[previewFmt] = true;
+                previewFmt = nf;
+                schedulePreviewRetry();
+                return;
+            }
+        }
+        if (previewUaRotations == 0
+                && previewOldUaStep()) return;
+        if (media3 && !previewSafePlayer) {
+            previewSafePlayer = true;
+            previewSafeDone = true;
+            previewSafeSameAudioDone = true;
+            previewTunnelingOff = true;
+            previewPassthroughOff = true;
+            boolean settingSw = StartLogic.swAudioFor(
+                    false, store.setting("decoder",
+                            StartLogic.DECODER_AUTO));
+            previewAudioFlip = settingSw; // platform
+            previewSwAudio = false;
+            if (!previewVideoSw && StartLogic
+                    .videoSwFlipAllowed(store.setting(
+                            "video_decoder", "Auto")))
+                previewVideoSw = true;
+            schedulePreviewRetry();
+            return;
+        }
+        if (previewOldUaStep()) return;
+        schedulePreviewRetry();
     }
 
     /**
@@ -6311,7 +6644,7 @@ public class MainActivity extends Activity {
         // Audio focus only for an audible preview that is
         // alive or starting; a dead/muted/absent preview
         // claims nothing and ducks nothing.
-        if (!previewMuted && previewItem != null
+        if (!previewMutedEffective() && previewItem != null
                 && screen == SCR_HOME && tab == 0
                 && (previewAlive()
                     || !previewScheduledKey.isEmpty()))
@@ -7330,7 +7663,7 @@ public class MainActivity extends Activity {
         // Version clearly visible on the main screen (Ahmed:
         // "I can't see version"): bold label at the right end of
         // the search row, never buried in Settings only.
-        TextView verLabel = Ui.text(this, "v" + versionName(), 14,
+        TextView verLabel = Ui.text(this, versionLabel(), 14,
                 Ui.TXT, true);
         verLabel.setSingleLine(true);
         verLabel.setGravity(Gravity.CENTER);
@@ -7555,11 +7888,23 @@ public class MainActivity extends Activity {
         previewBox.addView(previewTitle, new android.widget.FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
-        previewMute = headerBtn(previewMuted ? "Unmute" : "Mute");
+        previewMute = headerBtn(previewMutedEffective()
+                ? "Unmute" : "Mute");
         previewMute.setTextSize(11);
         previewMute.setMinHeight(Ui.dp(this, 28));
         previewMute.setMinimumHeight(Ui.dp(this, 28));
         previewMute.setOnClickListener(v -> {
+            if (ptOld()) {
+                // Old-default preview is muted by the
+                // test; the stored Mute pick stays as
+                // Ahmed set it for Current.
+                Toast.makeText(this,
+                        "Preview muted in Default v"
+                        + StartLogic.playerTestOldVersion(
+                                ptCfg()) + " test",
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
             previewMuted = !previewMuted;
             store.setSettingBool("preview_muted",
                     previewMuted);
@@ -7712,6 +8057,7 @@ public class MainActivity extends Activity {
                             previewAudioFlipBackDone);
             }
             hidePreviewAudioLine();
+            applyPreviewTestInitialMaterial();
             playPreviewUrl(previewItem);
         });
         LinearLayout.LayoutParams pswLp = new LinearLayout.LayoutParams(
@@ -8524,7 +8870,7 @@ public class MainActivity extends Activity {
         top.addView(clock);
         root.addView(top);
         TextView sub = Ui.text(this, acctLabel()
-                + "   ·   v" + versionName()
+                + "   ·   " + versionLabel()
                 + "   ·   Long-press items for favourite / catch-up / external player",
                 15, Ui.FAINT, false);
         LinearLayout.LayoutParams sublp = new LinearLayout.LayoutParams(
@@ -12563,7 +12909,7 @@ public class MainActivity extends Activity {
                     rearmPreviewWatchdogs();
                     if (previewTitle != null) previewTitle.setText(
                         it.name + "  \u00b7  preview"
-                        + (previewMuted ? " (muted)" : "")
+                        + (previewMutedEffective() ? " (muted)" : "")
                         + "  \u00b7  press again for fullscreen");
                 }
             }
@@ -13810,7 +14156,7 @@ public class MainActivity extends Activity {
                 previewFramePosAnchorMs = -1;
                 previewBuiltSafe = backSafe2;
             previewBuiltExtMode = StartLogic
-                    .extensionRendererMode(backSafe2,
+                    .playerTestExtensionMode(ptCfg(), backSafe2,
                             previewSwAudio,
                             previewAudioMime, true);
                 resetPreviewIncidentFlags();
@@ -13859,7 +14205,7 @@ public class MainActivity extends Activity {
                     previewPlayer.setVideoSurfaceView(previewSurface);
                 applyPreviewAspect();
                 applyPreviewTrackPrefs(it);
-                back.setVolume(previewMuted ? 0f : 1f);
+                back.setVolume(previewMutedEffective() ? 0f : 1f);
                 try { back.setPlaybackSpeed(
                         StartLogic.initialSpeed()); }
                 catch (Exception ignored) { }
@@ -13936,7 +14282,7 @@ public class MainActivity extends Activity {
                             previewSurface.getHolder().getSurface());
                 } catch (Exception ignored) { }
                 if (backMpPrepared) {
-                    float v = previewMuted ? 0f : 1f;
+                    float v = previewMutedEffective() ? 0f : 1f;
                     try { backMp.setVolume(v, v); }
                     catch (Exception ignored) { }
                     applyPreviewMpSpeed(backMp);
@@ -14635,6 +14981,48 @@ public class MainActivity extends Activity {
     }
 
     // ---------- Settings ----------
+    // 11 cards, one screen, no scroll (Ahmed Fix all):
+    // Updates, Players, Player test, Buffer, Languages,
+    // Default aspect, Sort, Home & layout, Error log,
+    // Advanced, Data. Removed as cards: automatic update
+    // (in Updates), stream format / playback speed (auto
+    // / player-owned, no setting), About, Reset dead
+    // (dead detection disabled). Every other old setting
+    // lives in exactly one merged dialog below.
+    private void showDialogAt(
+            android.app.AlertDialog.Builder b, int sel) {
+        android.app.AlertDialog d = Ui.showCyclic(b);
+        android.widget.ListView lv = d.getListView();
+        if (lv != null && lv.getAdapter() != null
+                && sel > 0
+                && sel < lv.getAdapter().getCount())
+            lv.setSelection(sel);
+    }
+
+    /** Short Player test card value (full label is the
+     *  dialog title): preset, plus Custom when custom
+     *  switches override it. */
+    private String playerTestCardValue() {
+        String[] cfg = ptCfg();
+        boolean custom = !"auto".equals(cfg[1])
+                || !"auto".equals(cfg[2])
+                || !"auto".equals(cfg[3])
+                || !"auto".equals(cfg[4])
+                || !"auto".equals(cfg[5])
+                || "off".equals(cfg[6])
+                || "on".equals(cfg[7]);
+        if ("current".equals(cfg[0]))
+            return custom ? "Custom"
+                    : "Current / Auto matrix";
+        return playerTestPresetDisplay(cfg[0])
+                + (custom ? " + custom" : "");
+    }
+
+    private String versionLabel() {
+        return "v" + versionName()
+                + (Updater.isDevBuild(this) ? " DEV" : "");
+    }
+
     private void settingsDialog() {
         if (screen != SCR_SETTINGS) {
             settingsReturn = screen;
@@ -14643,54 +15031,30 @@ public class MainActivity extends Activity {
         }
         screen = SCR_SETTINGS;
         String[] labels = {
-            "Check for updates: " + Updater.lastCheckSummary(this),
-            "Automatic update check: Always on",
+            "Updates: " + Updater.channelLabel(this)
+                    + (Updater.isDevBuild(this) ? " DEV" : ""),
+            "Players: L " + engineForKind(0, false)
+                    + " · M " + engineForKind(1, false)
+                    + " · S " + engineForKind(2, false),
+            "Player test: " + playerTestCardValue(),
             "Buffer: " + StartLogic.bufferLabel(
                     store.setting("buffer_cushion_ms", ""),
                     Learn.learnedCushionMs(store, "", "")),
-            "Stream format (Live/Movies/Series): Auto",
-            "Preferred audio language: " + store.setting("audio_lang", "ar"),
-            "Preferred subtitle language: " + store.setting("text_lang", "ar"),
-            "Playback speed: starts 1.00x",
-            "Default aspect: " + AspectLogic.normalize(store.setting("aspect", AspectLogic.DEFAULT)),
-            "Player name (User-Agent): " + store.setting("ua", "EgyMayorStreamMuse"),
-            "Sort channels/movies: " + store.setting("sort", "Provider order"),
-            "Decoder (audio): " + StartLogic.decoderSettingLabel(
-                    store.setting("decoder", StartLogic.DECODER_AUTO)),
-            "Players per type: Live " + playerChoiceFor(0)
-                    + " · Movies " + playerChoiceFor(1)
-                    + " · Series " + playerChoiceFor(2),
-            "Resume prompt (Quran): " + (store.settingBool("resume_prompt", true) ? "On" : "Off"),
-            "Home & layout: " + (store.settingBool("dashboard", false) ? "Dashboard" : "Lists")
+            "Languages: " + store.setting("audio_lang", "ar")
+                    + " / " + store.setting("text_lang", "ar"),
+            "Default aspect: " + AspectLogic.normalize(
+                    store.setting("aspect",
+                            AspectLogic.DEFAULT)),
+            "Sort: " + store.setting("sort",
+                    "Provider order"),
+            "Home & layout: "
+                    + (store.settingBool("dashboard", false)
+                            ? "Dashboard" : "Lists")
                     + " · " + store.setting("layout", "Grid"),
-            "Background: daily update " + (store.settingBool("daily_update", false) ? "On" : "Off")
-                    + " · boot autostart " + (store.settingBool("boot_autostart", false) ? "On" : "Off"),
-            "Speed test server",
-            "Unhide all categories",
-            "Audio passthrough (AC3/DTS to TV/AVR): " + (store.settingBool("passthrough", false) ? "On" : "Off"),
-            "Match screen refresh rate (AFR): " + (store.settingBool("afr", true) ? "On" : "Off"),
-            "Tunneling (smoother live/4K): " + (!store.settingBool("tunneling", StartLogic.TUNNELING_DEFAULT) ? "Off"
-                    : Learn.tunnelingBroken(store)
-                        ? "Off on this box (tap to retry)" : "On"),
-            "Clear watch history",
-            "Clear favourites",
-            "About EgyMayorStreamMuse",
-            "Default players: " + enginesSummary(),
-            "UI size: " + uiSize(),
-            "Hide duplicate titles: "
-                    + (store.settingBool("dedupe_titles", false) ? "On" : "Off"),
-            "Poster mode: " + store.setting("poster_mode", "Idle"),
-            "Error log",
-            "Reset dead channels (" + Learn.deadCount(store) + ")",
-            "Grid columns: " + gridColsSummary(),
-            "Quran quality: " + ("64k".equals(store.setting("quran_quality", "Original")) ? "64k (less data)" : "Original"),
-            "Theme colour: " + Ui.themeName,
-            "Volume normalize: "
-                    + (store.settingBool("normalize", false)
-                            ? "On" : "Off"),
+            "Error log: Open",
+            "Advanced: UA · decoders · more",
+            "Data: History · favourites",
         };
-        // Full-screen scrollable settings (dialog lists don't scroll
-        // reliably with a TV remote).
         LinearLayout root = col();
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
@@ -14702,29 +15066,38 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         hlp.leftMargin = Ui.dp(this, 16); hlp.gravity = Gravity.CENTER_VERTICAL;
         bar.addView(head, hlp);
-        TextView sver = Ui.text(this, "v" + versionName(), 12, Ui.FAINT, true);
+        TextView sver = Ui.text(this, versionLabel(), 12,
+                Ui.FAINT, true);
         LinearLayout.LayoutParams svlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         svlp.leftMargin = Ui.dp(this, 10); svlp.gravity = Gravity.CENTER_VERTICAL;
         bar.addView(sver, svlp);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        blp.bottomMargin = Ui.dp(this, 16);
+        blp.bottomMargin = Ui.dp(this, 12);
         root.addView(bar, blp);
-        // Adaptive grid: 3-6 columns by width, card height and font
-        // shrink so every setting fits one screen, no scroll.
+        // Adaptive grid, one screen, no scroll: TV /
+        // landscape 4x3, portrait phone 2-3 cols with
+        // more rows. Card height fills the space left
+        // (no 52dp floor forcing a scroll on short
+        // screens); title/value wrap, never ellipsised.
         float density = getResources().getDisplayMetrics().density;
         int widthDp = (int) (getResources().getDisplayMetrics().widthPixels
                 / density);
         int heightDp = (int) (getResources().getDisplayMetrics().heightPixels
                 / density);
-        final int cols = Math.max(3, Math.min(6, widthDp / 240));
+        boolean portrait = heightDp > widthDp;
+        final int cols = portrait
+                ? (widthDp < 500 ? 2 : widthDp < 800 ? 3 : 4)
+                : (widthDp >= 720 ? 4 : 3);
         final int rows = (labels.length + cols - 1) / cols;
-        // Root padding 48 + bar ~64 + spacing; keep a safety margin.
-        final int cardHdp = Math.max(52,
-                (heightDp - 48 - 72 - (rows - 1) * 10) / rows);
-        final float titleSp = cardHdp >= 64 ? 15f : cardHdp >= 52 ? 14f
-                : cardHdp >= 44 ? 13f : cardHdp >= 36 ? 12f : 11f;
+        // Root padding 48 + bar ~56 + spacing.
+        final int cardHdp = Math.max(1,
+                (heightDp - 48 - 56 - (rows - 1) * 10) / rows);
+        int colWdp = widthDp / cols;
+        final float titleSp = colWdp >= 220 ? 16f
+                : colWdp >= 170 ? 15f
+                : colWdp >= 140 ? 14f : 12.5f;
         android.widget.GridView list = new android.widget.GridView(this);
         Ui.smoothList(list);
         list.setNumColumns(cols);
@@ -14749,19 +15122,13 @@ public class MainActivity extends Activity {
                     card.setBackground(Ui.focusBg(getContext()));
                     card.setPadding(Ui.dp(getContext(), 14), Ui.dp(getContext(), 4),
                             Ui.dp(getContext(), 14), Ui.dp(getContext(), 4));
-                    card.setLayoutParams(new android.widget.AbsListView
-                            .LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                                    Ui.dp(getContext(), cardHdp)));
                     title = new TextView(getContext());
-                    title.setTextColor(Ui.TXT); title.setTextSize(titleSp);
+                    title.setTextColor(Ui.TXT);
                     title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-                    title.setSingleLine(true);
-                    title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    title.setMaxLines(2);
                     value = new TextView(getContext());
-                    value.setTextColor(Ui.DIM); // accent reserved for highlight
-                    value.setTextSize(titleSp - 1);
-                    value.setSingleLine(true);
-                    value.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    value.setTextColor(Ui.DIM);
+                    value.setMaxLines(2);
                     card.addView(title); card.addView(value);
                 }
                 card.setLayoutParams(new android.widget.AbsListView
@@ -14789,9 +15156,10 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         Ui.contextClick(root, this::handleBack);
         setContentView(root);
-        // Cyclic D-pad in the settings menu grid: Down past the last
-        // row wraps to the first row (same column), Up past the
-        // first wraps to the last; Left/Right wrap item to item.
+        // Cyclic D-pad in the settings grid, every
+        // direction wraps; Back key/button leaves to the
+        // parent screen. Mouse/touch click selects,
+        // hover never does (GridView item click only).
         list.setOnKeyListener((v, key, ev) -> {
             if (ev.getAction() != android.view.KeyEvent.ACTION_DOWN)
                 return false;
@@ -14799,25 +15167,20 @@ public class MainActivity extends Activity {
             int sel = list.getSelectedItemPosition();
             if (count <= 1 || sel < 0) return false;
             int row = sel / cols, col = sel % cols;
-            if (key == android.view.KeyEvent.KEYCODE_DPAD_DOWN
-                    && row == rows - 1) {
-                Ui.selectInPlace(list, Math.min(col, count - 1));
-                return true;
-            }
-            if (key == android.view.KeyEvent.KEYCODE_DPAD_UP && row == 0) {
-                back.requestFocus();
-                return true;
-            }
-            if (key == android.view.KeyEvent.KEYCODE_DPAD_LEFT && sel == 0) {
-                Ui.selectInPlace(list, count - 1);
-                return true;
-            }
-            if (key == android.view.KeyEvent.KEYCODE_DPAD_RIGHT
-                    && sel == count - 1) {
-                Ui.selectInPlace(list, 0);
-                return true;
-            }
-            return false;
+            int next = -1;
+            if (key == android.view.KeyEvent.KEYCODE_DPAD_RIGHT)
+                next = (sel + 1) % count;
+            else if (key == android.view.KeyEvent.KEYCODE_DPAD_LEFT)
+                next = (sel - 1 + count) % count;
+            else if (key == android.view.KeyEvent.KEYCODE_DPAD_DOWN)
+                next = sel + cols < count ? sel + cols : col;
+            else if (key == android.view.KeyEvent.KEYCODE_DPAD_UP)
+                next = sel - cols >= 0 ? sel - cols
+                        : Math.min((rows - 1) * cols + col,
+                                count - 1);
+            if (next < 0) return false;
+            Ui.selectInPlace(list, next);
+            return true;
         });
         Ui.selectInPlace(list,
                 Math.min(settingsSel, labels.length - 1));
@@ -14833,133 +15196,306 @@ public class MainActivity extends Activity {
         list.setOnItemClickListener((p, v, w, id) -> {
                     settingsSel = w;
                     switch (w) {
-                        case 0: new Updater(this).check(true); break;
-                        case 1:
-                            // Forced updates: no opt-out that can strand
-                            // the box on an old version. Tapping checks now.
-                            Toast.makeText(this,
-                                    "Updates are forced and always checked",
-                                    Toast.LENGTH_SHORT).show();
-                            new Updater(this).check(true); break;
-                        case 2: pickBufferSetting(); break;
-                        case 3:
-                            Toast.makeText(this,
-                                    "Automatic: app chooses TS, HLS, DASH and every other format",
-                                    Toast.LENGTH_SHORT).show();
+                        case 0: updatesDialog(); break;
+                        case 1: playersDialog(); break;
+                        case 2: playerTestDialog(); break;
+                        case 3: pickBufferSetting(
+                                this::settingsDialog); break;
+                        case 4: languagesDialog(); break;
+                        case 5: pickSetting("Default aspect",
+                                "aspect",
+                                new String[]{"Fill", "Fit"},
+                                this::settingsDialog); break;
+                        case 6: sortDialogFromSettings(); break;
+                        case 7: homeLayoutDialog(); break;
+                        case 8: showBugReport(); break;
+                        case 9: advancedDialog(); break;
+                        case 10: dataDialog(); break;
+                    }
+        });
+    }
+
+    /** Confirm with Cancel focused; Cancel/Back returns
+     *  to the parent dialog, not bare Settings. */
+    private void confirmBack(String title, String msg,
+            String action, Runnable onYes, Runnable onBack) {
+        android.app.AlertDialog d = Ui.dialog(this)
+                .setTitle(title).setMessage(msg)
+                .setPositiveButton(action,
+                        (x, w) -> onYes.run())
+                .setNegativeButton("Cancel",
+                        (x, w) -> onBack.run())
+                .create();
+        d.setOnCancelListener(x -> onBack.run());
+        d.show();
+        android.widget.Button cancel = d.getButton(
+                android.app.AlertDialog.BUTTON_NEGATIVE);
+        if (cancel != null) cancel.requestFocus();
+    }
+
+    /** Updates: stable is automatic (forced), dev is a
+     *  manual check only. */
+    private void updatesDialog() {
+        String[] opts = {
+            "Version: " + versionLabel(),
+            "Channel: " + Updater.channelLabel(this),
+            "Stable updates: Automatic",
+            "Last stable check: "
+                    + Updater.lastCheckSummary(this),
+            "Check stable update",
+            "Check dev update",
+        };
+        showDialogAt(Ui.dialog(this).setTitle("Updates")
+                .setItems(opts, (d, w) -> {
+                    updatesSel = w;
+                    if (w == 4) new Updater(this).check(true);
+                    else if (w == 5)
+                        new Updater(this).checkDev();
+                    else updatesDialog();
+                })
+                .setNegativeButton("Back",
+                        (d, w) -> settingsDialog()), updatesSel);
+    }
+
+    private void languagesDialog() {
+        String[] opts = {
+            "Preferred audio language: "
+                    + store.setting("audio_lang", "ar"),
+            "Preferred subtitle language: "
+                    + store.setting("text_lang", "ar"),
+        };
+        showDialogAt(Ui.dialog(this).setTitle("Languages")
+                .setItems(opts, (d, w) -> {
+                    languagesSel = w;
+                    if (w == 0) pickSetting(
+                            "Preferred audio language",
+                            "audio_lang",
+                            new String[]{"ar", "en", "fr",
+                                    "tr", "hi", "ur"},
+                            this::languagesDialog);
+                    else pickSetting(
+                            "Preferred subtitle language",
+                            "text_lang",
+                            new String[]{"ar", "en", "fr",
+                                    "tr", "hi", "ur", "off"},
+                            this::languagesDialog);
+                })
+                .setNegativeButton("Back",
+                        (d, w) -> settingsDialog()), languagesSel);
+    }
+
+    /** Player test: Reset first, then the presets
+     *  (exact StartLogic keys), then custom switches.
+     *  Selecting a preset resets custom to Auto, ladder
+     *  On, learning Off. */
+    private void playerTestDialog() {
+        String[] cfg = ptCfg();
+        java.util.List<String> opts =
+                new java.util.ArrayList<>();
+        opts.add("Reset player test");
+        for (String preset : StartLogic.PLAYER_TEST_PRESETS)
+            opts.add((preset.equals(cfg[0]) ? "● " : "")
+                    + playerTestPresetDisplay(preset));
+        opts.add("— Custom —");
+        opts.add("Engine: " + ptValueLabel(cfg[1]));
+        opts.add("Player: " + ptValueLabel(cfg[2]));
+        opts.add("Video: " + ptValueLabel(cfg[3]));
+        opts.add("Audio: " + ptValueLabel(cfg[4]));
+        opts.add("Format: " + ptValueLabel(cfg[5]));
+        opts.add("Ladder: " + ptValueLabel(cfg[6]));
+        opts.add("Learning in test: "
+                + ptValueLabel(cfg[7]));
+        int customAt = 1
+                + StartLogic.PLAYER_TEST_PRESETS.length;
+        showDialogAt(Ui.dialog(this)
+                .setTitle("Player test: "
+                        + StartLogic.playerTestLabel(cfg))
+                .setItems(opts.toArray(new String[0]),
+                        (d, w) -> {
+                    playerTestSel = w;
+                    if (w == 0) {
+                        store.setSetting(StartLogic.PT_PRESET,
+                                "current");
+                        resetPlayerTestCustom();
+                        onPlayerTestChanged();
+                        playerTestDialog();
+                    } else if (w < customAt) {
+                        store.setSetting(StartLogic.PT_PRESET,
+                                StartLogic.PLAYER_TEST_PRESETS[
+                                        w - 1]);
+                        resetPlayerTestCustom();
+                        onPlayerTestChanged();
+                        playerTestDialog();
+                    } else if (w == customAt) {
+                        playerTestDialog();
+                    } else {
+                        playerTestCustomDialog(
+                                w - customAt - 1);
+                    }
+                })
+                .setNegativeButton("Back",
+                        (d, w) -> settingsDialog()), playerTestSel);
+    }
+
+    private String playerTestPresetDisplay(String preset) {
+        if ("current".equals(preset))
+            return "Current default / Auto matrix";
+        if ("default_v110".equals(preset))
+            return "Default v110";
+        if ("default_v120".equals(preset))
+            return "Default v120";
+        return StartLogic.playerTestPresetLabel(preset);
+    }
+
+    private void resetPlayerTestCustom() {
+        store.setSetting(StartLogic.PT_ENGINE, "auto");
+        store.setSetting(StartLogic.PT_PLAYER, "auto");
+        store.setSetting(StartLogic.PT_VIDEO, "auto");
+        store.setSetting(StartLogic.PT_AUDIO, "auto");
+        store.setSetting(StartLogic.PT_FORMAT, "auto");
+        store.setSetting(StartLogic.PT_LADDER, "on");
+        store.setSetting(StartLogic.PT_LEARNING, "off");
+    }
+
+    private String ptValueLabel(String v) {
+        if (v == null || v.isEmpty()) return "Auto";
+        return Character.toUpperCase(v.charAt(0))
+                + v.substring(1);
+    }
+
+    /** One custom switch: 0 engine 1 player 2 video
+     *  3 audio 4 format 5 ladder 6 learning. */
+    private void playerTestCustomDialog(int field) {
+        String[] titles = {"Engine", "Player", "Video",
+                "Audio", "Format", "Ladder",
+                "Learning in test"};
+        String[] keys = {StartLogic.PT_ENGINE,
+                StartLogic.PT_PLAYER, StartLogic.PT_VIDEO,
+                StartLogic.PT_AUDIO, StartLogic.PT_FORMAT,
+                StartLogic.PT_LADDER,
+                StartLogic.PT_LEARNING};
+        String[][] values = {
+            {"auto", "media3", "builtin"},
+            {"auto", "full", "plain"},
+            {"auto", "hardware", "software"},
+            {"auto", "platform", "ffmpeg"},
+            {"auto", "ts", "hls"},
+            {"on", "off"},
+            {"off", "on"},
+        };
+        String[] vals = values[field];
+        String[] labels = new String[vals.length];
+        int checked = 0;
+        String cur = ptCfg()[field + 1];
+        for (int i = 0; i < vals.length; i++) {
+            labels[i] = ptValueLabel(vals[i]);
+            if (vals[i].equals(cur)) checked = i;
+        }
+        Ui.showCyclic(Ui.dialog(this)
+                .setTitle(titles[field])
+                .setSingleChoiceItems(labels, checked,
+                        (d, w) -> {
+                            store.setSetting(keys[field],
+                                    vals[w]);
+                            onPlayerTestChanged();
+                            playerTestDialog();
+                        })
+                .setNegativeButton("Back",
+                        (d, w) -> playerTestDialog()));
+    }
+
+    /** Advanced, grouped: playback / display / network
+     *  & background / Quran. */
+    private void advancedDialog() {
+        String[] opts = {
+            "— Playback —",
+            "Player name (User-Agent): "
+                    + store.setting("ua",
+                            "EgyMayorStreamMuse"),
+            "Decoder (audio): "
+                    + StartLogic.decoderSettingLabel(
+                            store.setting("decoder",
+                                    StartLogic.DECODER_AUTO)),
+            "Video decoder: " + StartLogic.videoDecoderLabel(
+                    store.setting("video_decoder", "Auto")),
+            "Audio passthrough (AC3/DTS to TV/AVR): "
+                    + (store.settingBool("passthrough", false)
+                            ? "On" : "Off"),
+            "Volume normalize: "
+                    + (store.settingBool("normalize", false)
+                            ? "On" : "Off"),
+            "Match screen refresh rate (AFR): "
+                    + (store.settingBool("afr", true)
+                            ? "On" : "Off"),
+            "Tunneling (smoother live/4K): "
+                    + (!store.settingBool("tunneling",
+                            StartLogic.TUNNELING_DEFAULT)
+                            ? "Off"
+                            : Learn.tunnelingBroken(store)
+                            ? "Off on this box (tap to retry)"
+                            : "On"),
+            "— Display —",
+            "Poster mode: " + posterMode,
+            "Hide duplicate titles: "
+                    + (store.settingBool("dedupe_titles",
+                            false) ? "On" : "Off"),
+            "— Network & background —",
+            "Speed test server",
+            "Background: daily update "
+                    + (store.settingBool("daily_update",
+                            false) ? "On" : "Off")
+                    + " · boot autostart "
+                    + (store.settingBool("boot_autostart",
+                            false) ? "On" : "Off"),
+            "— Quran —",
+            "Resume prompt (Quran): "
+                    + (store.settingBool("resume_prompt",
+                            true) ? "On" : "Off"),
+            "Quran quality: "
+                    + ("64k".equals(store.setting(
+                            "quran_quality", "Original"))
+                            ? "64k (less data)"
+                            : "Original"),
+        };
+        showDialogAt(Ui.dialog(this).setTitle("Advanced")
+                .setItems(opts, (d, w) -> {
+                    advancedSel = w;
+                    switch (w) {
+                        case 1: pickSetting(
+                                "Player name (User-Agent)",
+                                "ua",
+                                new String[]{
+                                        "EgyMayorStreamMuse",
+                                        "Smarters", "ExoPlayer",
+                                        "Browser", "VLC",
+                                        "Dalvik"},
+                                this::advancedDialog);
                             break;
-                        case 4: pickSetting("Preferred audio language", "audio_lang",
-                                new String[]{"ar", "en", "fr", "tr", "hi", "ur"}); break;
-                        case 5: pickSetting("Preferred subtitle language", "text_lang",
-                                new String[]{"ar", "en", "fr", "tr", "hi", "ur", "off"}); break;
-                        case 6:
-                            Toast.makeText(this,
-                                    "Player starts at 1.00x; change speed in the player",
-                                    Toast.LENGTH_SHORT).show();
+                        case 2: pickSetting("Decoder (audio)",
+                                "decoder",
+                                new String[]{
+                                        StartLogic.DECODER_AUTO,
+                                        StartLogic
+                                                .DECODER_FFMPEG_FIRST},
+                                this::advancedDialog);
                             break;
-                        case 7: pickSetting("Default aspect", "aspect",
-                                new String[]{"Fill", "Fit"}); break;
-                        case 8: pickSetting("Player name (User-Agent)", "ua",
-                                new String[]{"EgyMayorStreamMuse", "Smarters", "ExoPlayer", "Browser", "VLC", "Dalvik"}); break;
-                        case 9: sortDialogFromSettings(); break;
-                        case 10: pickSetting("Decoder (audio)", "decoder",
-                                new String[]{StartLogic.DECODER_AUTO,
-                                    StartLogic.DECODER_FFMPEG_FIRST}); break;
-                        case 11: playersDialog(); break;
-                        case 12:
-                            store.setSettingBool("resume_prompt",
-                                    !store.settingBool("resume_prompt", true));
-                            settingsDialog(); break;
-                        case 13: homeLayoutDialog(); break;
-                        case 14: backgroundDialog(); break;
-                        case 15: speedTestDialog(); break;
-                        case 16:
-                            for (String hid : store.hiddenCats()) store.setCatHidden(hid, false);
-                            catsCache.clear();
-                            invalidateCatLabels();
-                            Toast.makeText(this, "All categories visible", Toast.LENGTH_SHORT).show();
-                            settingsDialog(); break;
-                        case 17:
-                            store.setSettingBool("passthrough", !store.settingBool("passthrough", false));
-                            settingsDialog(); break;
-                        case 18:
-                            store.setSettingBool("afr", !store.settingBool("afr", true));
-                            settingsDialog(); break;
-                        case 19:
-                            // Learned broken on this box: tap
-                            // retries tunneling (clears learned).
-                            if (Learn.tunnelingBroken(store)
-                                    && store.settingBool(
-                                            "tunneling",
-                                            StartLogic
-                                                    .TUNNELING_DEFAULT))
-                                Learn.clearTunnelingBroken(store);
-                            else store.setSettingBool("tunneling",
+                        case 3: pickSetting("Video decoder",
+                                "video_decoder",
+                                StartLogic.VIDEO_DECODER_VALUES,
+                                this::advancedDialog);
+                            break;
+                        case 4:
+                            store.setSettingBool("passthrough",
                                     !store.settingBool(
-                                            "tunneling",
-                                            StartLogic
-                                                    .TUNNELING_DEFAULT));
-                            settingsDialog(); break;
-                        case 20:
-                            Ui.confirm(this, "Clear watch history?",
-                                    "Continue positions and watched marks "
-                                    + "will be removed. This cannot be undone.",
-                                    "Clear", () -> {
-                                        store.clearHistory();
-                                        seriesProgressCache.clear();
-                                        Toast.makeText(this,
-                                                "Watch history cleared",
-                                                Toast.LENGTH_SHORT).show();
-                                        settingsDialog();
-                                    });
-                            break;
-                        case 21:
-                            Ui.confirm(this, "Clear favourites?",
-                                    "All favourite channels, movies, series "
-                                    + "and reciters will be removed. "
-                                    + "This cannot be undone.",
-                                    "Clear", () -> {
-                                        store.clearFavs();
-                                        Toast.makeText(this,
-                                                "Favourites cleared",
-                                                Toast.LENGTH_SHORT).show();
-                                        settingsDialog();
-                                    });
-                            break;
-                        case 23: enginesDialog(); break;
-                        case 24: pickSetting("UI size", "ui_size",
-                                new String[]{"S", "M", "L"}); break;
-                        case 25:
-                            store.setSettingBool("dedupe_titles",
-                                    !store.settingBool("dedupe_titles", false));
-                            settingsDialog(); break;
-                        case 26:
-                            String[] posterVals = {"Off", "Idle",
-                                    "Always"};
-                            int posterChecked = 1;
-                            for (int i = 0; i < posterVals.length; i++)
-                                if (posterVals[i].equals(posterMode))
-                                    posterChecked = i;
-                            Ui.showCyclic(Ui.dialog(this)
-                                    .setTitle("Poster mode")
-                                    .setSingleChoiceItems(posterVals,
-                                            posterChecked, (d2, w2) -> {
-                                        String[] vals = {"Off", "Idle",
-                                                "Always"};
-                                        posterMode = vals[w2];
-                                        store.setPosterMode(vals[w2]);
-                                        settingsDialog();
-                                    }));
-                            break;
-                        case 27: showBugReport(); break;
-                        case 29: gridColsDialog(); break;
-                        case 30: pickSetting("Quran quality", "quran_quality",
-                                new String[]{"Original", "64k"}); break;
-                        case 31: pickThemeColour(); break;
-                        case 32:
+                                            "passthrough",
+                                            false));
+                            advancedDialog(); break;
+                        case 5:
                             store.setSettingBool("normalize",
                                     !store.settingBool(
                                             "normalize", false));
-                            if (store.settingBool("normalize", false)
+                            if (store.settingBool("normalize",
+                                            false)
                                     && !StartLogic
                                             .normalizeSupported(
                                             android.os.Build.VERSION
@@ -14968,22 +15504,135 @@ public class MainActivity extends Activity {
                                         "Volume normalize needs "
                                         + "Android 9+",
                                         Toast.LENGTH_SHORT).show();
-                            settingsDialog(); break;
-                        case 28:
-                            Learn.resetDead(store);
-                            Toast.makeText(this, "Dead channel marks cleared",
-                                    Toast.LENGTH_SHORT).show();
-                            settingsDialog(); break;
-                        default:
-                            Ui.dialog(this).setTitle("EgyMayorStreamMuse")
-                                    .setMessage("Performance-first IPTV player.\n"
-                                            + "Bring your own Xtream Codes or M3U playlist.\n"
-                                            + "Accounts: " + store.accounts().size()
-                                            + "\nCatalogue is stored in SQLite and paged (never fully in RAM)."
-                                            + "\nMP3Quran tab: recitations & radios from mp3quran.net.")
-                                    .setPositiveButton("OK", null).show();
+                            advancedDialog(); break;
+                        case 6:
+                            store.setSettingBool("afr",
+                                    !store.settingBool("afr",
+                                            true));
+                            advancedDialog(); break;
+                        case 7:
+                            if (Learn.tunnelingBroken(store)
+                                    && store.settingBool(
+                                            "tunneling",
+                                            StartLogic
+                                                    .TUNNELING_DEFAULT))
+                                Learn.clearTunnelingBroken(
+                                        store);
+                            else store.setSettingBool(
+                                    "tunneling",
+                                    !store.settingBool(
+                                            "tunneling",
+                                            StartLogic
+                                                    .TUNNELING_DEFAULT));
+                            advancedDialog(); break;
+                        case 9: posterModeDialog(); break;
+                        case 10:
+                            store.setSettingBool(
+                                    "dedupe_titles",
+                                    !store.settingBool(
+                                            "dedupe_titles",
+                                            false));
+                            advancedDialog(); break;
+                        case 12: speedTestDialog(
+                                this::advancedDialog);
+                            break;
+                        case 13: backgroundDialog(
+                                this::advancedDialog);
+                            break;
+                        case 15:
+                            store.setSettingBool(
+                                    "resume_prompt",
+                                    !store.settingBool(
+                                            "resume_prompt",
+                                            true));
+                            advancedDialog(); break;
+                        case 16: pickSetting("Quran quality",
+                                "quran_quality",
+                                new String[]{"Original",
+                                        "64k"},
+                                this::advancedDialog);
+                            break;
+                        default: advancedDialog(); break;
                     }
-        });
+                })
+                .setNegativeButton("Back",
+                        (d, w) -> settingsDialog()), advancedSel);
+    }
+
+    private void posterModeDialog() {
+        String[] vals = {"Off", "Idle", "Always"};
+        int checked = 1;
+        for (int i = 0; i < vals.length; i++)
+            if (vals[i].equals(posterMode)) checked = i;
+        Ui.showCyclic(Ui.dialog(this)
+                .setTitle("Poster mode")
+                .setSingleChoiceItems(vals, checked,
+                        (d, w) -> {
+                            posterMode = vals[w];
+                            store.setPosterMode(vals[w]);
+                            advancedDialog();
+                        })
+                .setNegativeButton("Back",
+                        (d, w) -> advancedDialog()));
+    }
+
+    /** Data: destructive actions, each confirmed. */
+    private void dataDialog() {
+        String[] opts = {
+            "Clear watch history",
+            "Clear favourites",
+            "Unhide all categories",
+        };
+        showDialogAt(Ui.dialog(this).setTitle("Data")
+                .setItems(opts, (d, w) -> {
+                    dataSel = w;
+                    if (w == 0) confirmBack(
+                            "Clear watch history?",
+                            "Continue positions and watched "
+                            + "marks will be removed. This "
+                            + "cannot be undone.",
+                            "Clear", () -> {
+                                store.clearHistory();
+                                seriesProgressCache.clear();
+                                Toast.makeText(this,
+                                        "Watch history cleared",
+                                        Toast.LENGTH_SHORT)
+                                        .show();
+                                dataDialog();
+                            }, this::dataDialog);
+                    else if (w == 1) confirmBack(
+                            "Clear favourites?",
+                            "All favourite channels, movies, "
+                            + "series and reciters will be "
+                            + "removed. This cannot be undone.",
+                            "Clear", () -> {
+                                store.clearFavs();
+                                Toast.makeText(this,
+                                        "Favourites cleared",
+                                        Toast.LENGTH_SHORT)
+                                        .show();
+                                dataDialog();
+                            }, this::dataDialog);
+                    else confirmBack(
+                            "Unhide all categories?",
+                            "Every hidden category will be "
+                            + "shown again.",
+                            "Unhide", () -> {
+                                for (String hid
+                                        : store.hiddenCats())
+                                    store.setCatHidden(hid,
+                                            false);
+                                catsCache.clear();
+                                invalidateCatLabels();
+                                Toast.makeText(this,
+                                        "All categories visible",
+                                        Toast.LENGTH_SHORT)
+                                        .show();
+                                dataDialog();
+                            }, this::dataDialog);
+                })
+                .setNegativeButton("Back",
+                        (d, w) -> settingsDialog()), dataSel);
     }
 
     private void copyText(String label, String text) {
@@ -15079,6 +15728,8 @@ public class MainActivity extends Activity {
                     + " \u00b7 posters "
                     + StorageLogic.formatBytes(Posters.diskCacheBytes())
                     + "\nDefault players: " + enginesSummary()
+                    + "\nPlayer test: "
+                    + StartLogic.playerTestLabel(ptCfg())
                     + " \u00b7 UI size: " + uiSize()
                     + " \u00b7 Dead channels: " + Learn.deadCount(store);
             String report = BugReport.fullReport(this, store, extra);
@@ -15122,6 +15773,8 @@ public class MainActivity extends Activity {
                             getResources().getDisplayMetrics().density)
                     + "\n" + Ui.displayModeLabel(this)
                     + "\nDefault players: " + enginesSummary()
+                    + "\nPlayer test: "
+                    + StartLogic.playerTestLabel(ptCfg())
                     + " · UI size: " + uiSize()
                     + " · Dedupe titles: "
                     + (store.settingBool("dedupe_titles", false)
@@ -15192,15 +15845,17 @@ public class MainActivity extends Activity {
                 .setSingleChoiceItems(SORTS, checked, (d, w) -> {
                     store.setSetting("sort", SORTS[w]);
                     settingsDialog();
-                }));
+                })
+                .setNegativeButton("Back",
+                        (d, w) -> settingsDialog()));
     }
 
-    /** Settings copy of fresh-start players. Apply rows
-     *  are set from the Player menu; here each section is
-     *  shown exactly (section apply / apply to all /
-     *  default) and all can be cleared back to defaults.
-     *  Quran is not changed by Apply. */
-    private void enginesDialog() {
+    /** Players, one combined dialog: per-type choice
+     *  (Internal/External/Custom) + fresh-start default
+     *  players (Apply rows are set from the Player menu;
+     *  here each section is shown exactly and all can be
+     *  cleared back to defaults; Quran unchanged). */
+    private void playersDialog() {
         int sdk = android.os.Build.VERSION.SDK_INT;
         String all = StartLogic.appliedAllEngine(
                 store.setting("engine_all", ""), sdk);
@@ -15208,13 +15863,20 @@ public class MainActivity extends Activity {
         boolean anyApplied = !all.isEmpty();
         java.util.List<String> opts =
                 new java.util.ArrayList<>();
+        for (int k = 0; k < 3; k++)
+            opts.add(names[k] + " player: "
+                    + playerChoiceFor(k));
+        opts.add("Custom external player: "
+                + store.setting("ext_player_label",
+                        "not chosen"));
+        opts.add("— Default players —");
         for (int k = 0; k < 3; k++) {
             String section = StartLogic.appliedAllEngine(
                     store.setting(
                             StartLogic.sectionEngineKey(k), ""),
                     sdk);
             if (!section.isEmpty()) anyApplied = true;
-            opts.add(names[k] + " player: "
+            opts.add("Default " + names[k] + ": "
                     + engineForKind(k, false)
                     + (!section.isEmpty()
                             ? " (apply to " + names[k] + " only)"
@@ -15222,16 +15884,48 @@ public class MainActivity extends Activity {
                                     ? " (apply to all)"
                                     : " (default)"));
         }
-        opts.add("Quran player: " + engineForKind(0, true)
+        opts.add("Default Quran: " + engineForKind(0, true)
                 + " (default)");
         opts.add("Change while playing: Player menu"
                 + " (this item only)");
         if (anyApplied)
             opts.add("Use default players");
         final boolean clearable = anyApplied;
-        Ui.showCyclic(Ui.dialog(this).setTitle("Default players")
-                .setItems(opts.toArray(new String[0]), (d, w) -> {
-                    if (clearable
+        String[] keys = {"player_live", "player_movie",
+                "player_series"};
+        showDialogAt(Ui.dialog(this).setTitle("Players")
+                .setItems(opts.toArray(new String[0]),
+                        (d, w) -> {
+                    playersSel = w;
+                    if (w < 3) {
+                        String[] vals0 = {"Internal",
+                                "External", "Custom"};
+                        int checked = 0;
+                        for (int i = 0; i < vals0.length; i++)
+                            if (vals0[i].equals(
+                                    playerChoiceFor(w)))
+                                checked = i;
+                        Ui.showCyclic(Ui.dialog(this)
+                                .setTitle(opts.get(w))
+                                .setSingleChoiceItems(vals0,
+                                        checked, (d2, w2) -> {
+                                    store.setSetting(keys[w],
+                                            vals0[w2]);
+                                    if ("Custom".equals(
+                                                    vals0[w2])
+                                            && store.setting(
+                                                    "ext_player_pkg",
+                                                    "").isEmpty())
+                                        pickCustomPlayer(
+                                                this::playersDialog);
+                                    else playersDialog();
+                                })
+                                .setNegativeButton("Back",
+                                        (d2, w2) ->
+                                                playersDialog()));
+                    } else if (w == 3) {
+                        pickCustomPlayer(this::playersDialog);
+                    } else if (clearable
                             && w == opts.size() - 1) {
                         String rawAll = store.setting(
                                 "engine_all", "");
@@ -15259,67 +15953,55 @@ public class MainActivity extends Activity {
                         Toast.makeText(this,
                                 "Default players restored",
                                 Toast.LENGTH_SHORT).show();
-                        enginesDialog();
-                    } else settingsDialog();
+                        playersDialog();
+                    } else playersDialog();
                 })
                 .setNegativeButton("Back",
-                        (d, w) -> settingsDialog()));
+                        (d, w) -> settingsDialog()), playersSel);
     }
 
-    private void playersDialog() {
-        String[] opts = {
-            "Live player: " + playerChoiceFor(0),
-            "Movies player: " + playerChoiceFor(1),
-            "Series player: " + playerChoiceFor(2),
-            "Custom external player: " + store.setting("ext_player_label", "not chosen"),
-        };
-        String[] keys = {"player_live", "player_movie", "player_series"};
-        Ui.showCyclic(Ui.dialog(this).setTitle("Players per content type")
-                .setItems(opts, (d, w) -> {
-                    if (w == 3) { pickCustomPlayer(this::settingsDialog); return; }
-                    String[] vals0 = {"Internal", "External", "Custom"};
-                    int checked = 0;
-                    for (int i = 0; i < vals0.length; i++)
-                        if (vals0[i].equals(playerChoiceFor(w)))
-                            checked = i;
-                    Ui.showCyclic(Ui.dialog(this).setTitle(opts[w])
-                            .setSingleChoiceItems(vals0, checked,
-                                    (d2, w2) -> {
-                                        String[] vals = {"Internal", "External", "Custom"};
-                                        store.setSetting(keys[w], vals[w2]);
-                                        if ("Custom".equals(vals[w2])
-                                                && store.setting("ext_player_pkg", "").isEmpty())
-                                            pickCustomPlayer(this::settingsDialog);
-                                        else settingsDialog();
-                                    }));
-                }));
-    }
-
+    /** Home & layout, absorbing UI size / grid columns /
+     *  theme colour. */
     private void homeLayoutDialog() {
         String[] opts = {
             "Dashboard home: " + (store.settingBool("dashboard", false) ? "On" : "Off"),
             "Movies/Series layout: " + store.setting("layout", "Grid"),
             "Live channel preview: " + (store.settingBool("live_preview", true) ? "On" : "Off"),
+            "UI size: " + uiSize(),
+            "Grid columns: " + gridColsSummary(),
+            "Theme colour: " + Ui.themeName,
         };
-        Ui.showCyclic(Ui.dialog(this).setTitle("Home & layout")
+        showDialogAt(Ui.dialog(this).setTitle("Home & layout")
                 .setItems(opts, (d, w) -> {
+                    homeSel = w;
                     if (w == 0) {
                         store.setSettingBool("dashboard",
                                 !store.settingBool("dashboard", false));
-                        settingsDialog();
+                        homeLayoutDialog();
                     } else if (w == 1) {
                         String next = "Grid".equals(store.setting("layout", "Grid"))
                                 ? "List" : "Grid";
                         store.setSetting("layout", next);
                         store.setSetting("view_1", next);
                         store.setSetting("view_2", next);
-                        settingsDialog();
-                    } else {
+                        homeLayoutDialog();
+                    } else if (w == 2) {
                         store.setSettingBool("live_preview",
                                 !store.settingBool("live_preview", true));
-                        settingsDialog();
+                        homeLayoutDialog();
+                    } else if (w == 3) {
+                        pickSetting("UI size", "ui_size",
+                                new String[]{"S", "M", "L"},
+                                this::homeLayoutDialog);
+                    } else if (w == 4) {
+                        gridColsDialog();
+                    } else {
+                        pickThemeColour(
+                                this::homeLayoutDialog);
                     }
-                }));
+                })
+                .setNegativeButton("Back",
+                        (d, w) -> settingsDialog()), homeSel);
     }
 
     /** Settings: grid columns per section, listed 1 to 10 and
@@ -15331,8 +16013,9 @@ public class MainActivity extends Activity {
         String[] opts = new String[3];
         for (int t = 0; t < 3; t++)
             opts[t] = names[t] + " grid columns: " + gridColsFor(t);
-        Ui.showCyclic(Ui.dialog(this).setTitle("Grid columns")
+        showDialogAt(Ui.dialog(this).setTitle("Grid columns")
                 .setItems(opts, (d, w) -> {
+                    gridColsSel = w;
                     String[] vals = new String[10];
                     for (int c = 1; c <= 10; c++)
                         vals[c - 1] = "Columns: " + c;
@@ -15352,18 +16035,19 @@ public class MainActivity extends Activity {
                                     (d2, w2) -> gridColsDialog())
                             .show();
                 })
-                .setNegativeButton("Back", (d, w) -> settingsDialog()));
+                .setNegativeButton("Back", (d, w) -> homeLayoutDialog()), gridColsSel);
     }
 
-    private void backgroundDialog() {
+    private void backgroundDialog(Runnable back) {
         String[] opts = {
             "Daily background list update: "
                     + (store.settingBool("daily_update", false) ? "On" : "Off"),
             "Start app on boot: "
                     + (store.settingBool("boot_autostart", false) ? "On" : "Off"),
         };
-        Ui.showCyclic(Ui.dialog(this).setTitle("Background")
+        showDialogAt(Ui.dialog(this).setTitle("Background")
                 .setItems(opts, (d, w) -> {
+                    backgroundSel = w;
                     if (w == 0) {
                         boolean on = !store.settingBool("daily_update", false);
                         store.setSettingBool("daily_update", on);
@@ -15375,17 +16059,20 @@ public class MainActivity extends Activity {
                         store.setSettingBool("boot_autostart",
                                 !store.settingBool("boot_autostart", false));
                     }
-                    settingsDialog();
-                }));
+                    backgroundDialog(back);
+                })
+                .setNegativeButton("Back",
+                        (d, w) -> back.run()), backgroundSel);
     }
 
-    private void speedTestDialog() {
+    private void speedTestDialog(Runnable back) {
         Account chosen = acct;
         if (chosen == null && !store.accounts().isEmpty())
             chosen = store.accounts().get(0);
         if (chosen == null) {
             Toast.makeText(this, "Add an account first",
                     Toast.LENGTH_SHORT).show();
+            back.run();
             return;
         }
         Toast.makeText(this, "Testing " + chosen.name + " speed…",
@@ -15405,7 +16092,7 @@ public class MainActivity extends Activity {
             ui.post(() -> Ui.dialog(this)
                     .setTitle("Speed test — " + a.name)
                     .setMessage(shownResult)
-                    .setPositiveButton("OK", (d, w) -> settingsDialog()).show());
+                    .setPositiveButton("OK", (d, w) -> back.run()).show());
         }, "speed-test").start();
     }
 
@@ -15413,7 +16100,7 @@ public class MainActivity extends Activity {
      *  immediately — Settings rebuilds in the new colour and every
      *  screen built after (home/Quran/player/dialogs) follows.
      *  The launcher icon stays EgyMayor red (brand mark). */
-    private void pickThemeColour() {
+    private void pickThemeColour(Runnable back) {
         String[] opts = new String[ThemeLogic.count()];
         int checked = 0;
         for (int i = 0; i < opts.length; i++) {
@@ -15427,13 +16114,15 @@ public class MainActivity extends Activity {
                     Ui.applyTheme(ThemeLogic.name(w));
                     Toast.makeText(this, "Theme colour: "
                             + ThemeLogic.name(w), Toast.LENGTH_SHORT).show();
-                    settingsDialog();
-                }));
+                    back.run();
+                })
+                .setNegativeButton("Back",
+                        (d, w) -> back.run()));
     }
 
     /** Same buffer size as the player top bar (duplicate
      *  surface, same setting): Auto learned or fixed ahead. */
-    private void pickBufferSetting() {
+    private void pickBufferSetting(Runnable back) {
         String cur = store.setting("buffer_cushion_ms", "");
         int sel = StartLogic.bufferIndex(cur);
         String[] labels = new String[
@@ -15447,11 +16136,14 @@ public class MainActivity extends Activity {
                     int ms = StartLogic.BUFFER_VALUES_MS[w];
                     store.setSetting("buffer_cushion_ms",
                             ms > 0 ? Integer.toString(ms) : "");
-                    settingsDialog();
-                }));
+                    back.run();
+                })
+                .setNegativeButton("Back",
+                        (d, w) -> back.run()));
     }
 
-    private void pickSetting(String title, String key, String[] options) {
+    private void pickSetting(String title, String key,
+            String[] options, Runnable back) {
         String cur = store.setting(key, "");
         // Unset = the labelled default (first option, except
         // UI size M), never no highlight.
@@ -15465,8 +16157,10 @@ public class MainActivity extends Activity {
                         cachedUiSize = null;
                         invalidateColsCache();
                     }
-                    settingsDialog();
-                }));
+                    back.run();
+                })
+                .setNegativeButton("Back",
+                        (d, w) -> back.run()));
     }
 
 
@@ -15990,7 +16684,7 @@ public class MainActivity extends Activity {
                 idItemList, quranCount);
         searchRow.addView(searchBox, new LinearLayout.LayoutParams(0,
                 Ui.dp(this, 38), 1f));
-        TextView verLabel = Ui.text(this, "v" + versionName(), 14,
+        TextView verLabel = Ui.text(this, versionLabel(), 14,
                 Ui.TXT, true);
         verLabel.setSingleLine(true);
         verLabel.setGravity(Gravity.CENTER);

@@ -60,6 +60,14 @@ import java.util.Locale;
  * State is static + persisted (known update in prefs, APK in cache), so
  * backgrounding, rotation, installer/permission detours and process
  * death all return to the same blocking box.
+ *
+ * Dev channel: checkDev() is manual-only, reads version-dev.json
+ * (never Releases Latest), and is fully optional — a cancellable
+ * confirmation, cancellable download/error boxes, no persisted
+ * known-update, so it can never block the old version. Validation,
+ * download, SHA-256 and signer checks are the same code as stable.
+ * Confirming persists upd_channel=dev + upd_dev_code; a newer (or
+ * caught-up) stable clears that marker back to Stable.
  */
 final class Updater {
     static final String UPDATE_URL =
@@ -69,6 +77,11 @@ final class Updater {
     // copy can never hide a published update.
     static final String UPDATE_URL_ALT =
             "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/refs/heads/main/version.json";
+    // Dev channel: manual checkDev() only, never automatic.
+    static final String DEV_URL =
+            "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/version-dev.json";
+    static final String DEV_URL_ALT =
+            "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/refs/heads/main/version-dev.json";
     private static final long MAX_APK = 60L * 1024 * 1024;
 
     private enum Phase {
@@ -84,6 +97,11 @@ final class Updater {
     // Volatile: a manual tap during the silent check upgrades
     // it from the UI thread; the fetch thread must see it.
     private static volatile boolean manualCheck = false;
+    // Current flow is the optional dev channel (checkDev only).
+    // devDismissed: user cancelled/closed the dev box; background
+    // dev work must then abort/stay hidden, never pop back up.
+    private static volatile boolean devMode = false;
+    private static volatile boolean devDismissed = false;
     private static boolean errorFromCheck = false;
     private static long lastCheckMs = 0;
     private static boolean installerLaunched = false;
@@ -98,7 +116,7 @@ final class Updater {
             "12f44e6b121ab47a87e182372daead916f30452ab949cccb991382907deaae3d";
     private static Activity act;
     private static AlertDialog dialog;
-    private static TextView statusTv, detailTv;
+    private static TextView titleTv, statusTv, detailTv;
     private static ProgressBar bar;
     private static Button primaryBtn, closeBtn;
 
@@ -123,6 +141,11 @@ final class Updater {
      *  published, and the old code only checked on cold launch, so
      *  no notification ever appeared. */
     void resumeCheck() {
+        // Never reload stable metadata over a live dev flow:
+        // loadKnown() would overwrite its version/SHA/URL.
+        synchronized (Updater.class) {
+            if (devMode && phase != Phase.IDLE) return;
+        }
         loadKnown();
         if (newCode > currentCode()) { check(false); return; }
         long last = Math.max(lastCheckMs, sp.getLong("upd_last_check", 0));
@@ -147,6 +170,47 @@ final class Updater {
         } catch (Exception e) { return ""; }
     }
 
+    /** True when the installed build is the confirmed dev
+     *  build (upd_channel=dev and upd_dev_code == installed). */
+    static boolean isDevBuild(Activity a) {
+        try {
+            SharedPreferences sp = a.getSharedPreferences(
+                    "muse", Activity.MODE_PRIVATE);
+            PackageInfo pi = a.getPackageManager()
+                    .getPackageInfo(a.getPackageName(), 0);
+            int cur = (int) (Build.VERSION.SDK_INT >= 28
+                    ? pi.getLongVersionCode() : pi.versionCode);
+            return UpdateLogic.isDevBuild(
+                    sp.getString("upd_channel", "stable"),
+                    sp.getInt("upd_dev_code", 0), cur);
+        } catch (Exception e) { return false; }
+    }
+
+    /** "Dev" / "Stable" for Settings. */
+    static String channelLabel(Activity a) {
+        try {
+            SharedPreferences sp = a.getSharedPreferences(
+                    "muse", Activity.MODE_PRIVATE);
+            PackageInfo pi = a.getPackageManager()
+                    .getPackageInfo(a.getPackageName(), 0);
+            int cur = (int) (Build.VERSION.SDK_INT >= 28
+                    ? pi.getLongVersionCode() : pi.versionCode);
+            return UpdateLogic.channelLabel(
+                    sp.getString("upd_channel", "stable"),
+                    sp.getInt("upd_dev_code", 0), cur);
+        } catch (Exception e) { return "Stable"; }
+    }
+
+    private void saveDevMarker(int code) {
+        sp.edit().putString("upd_channel", UpdateLogic.CHANNEL_DEV)
+                .putInt("upd_dev_code", code).apply();
+    }
+
+    private void clearDevMarker() {
+        sp.edit().putString("upd_channel", UpdateLogic.CHANNEL_STABLE)
+                .remove("upd_dev_code").apply();
+    }
+
     private void recordCheck(String result) {
         lastCheckMs = System.currentTimeMillis();
         sp.edit().putLong("upd_last_check", lastCheckMs)
@@ -155,6 +219,16 @@ final class Updater {
 
     void check(boolean manual) {
         synchronized (Updater.class) {
+            if (devMode && phase != Phase.IDLE) {
+                // Optional dev flow in progress: do not corrupt
+                // its metadata. Stable re-checks on the next
+                // launch/resume/manual tap after it ends.
+                if (phase == Phase.CHECKING)
+                    Toast.makeText(act, "Checking for dev updates…",
+                            Toast.LENGTH_SHORT).show();
+                else { devDismissed = false; showDialog(); }
+                return;
+            }
             if (phase == Phase.CHECKING) {
                 // A manual request during the silent check upgrades
                 // it: its result/error must be reported, not silent.
@@ -180,13 +254,15 @@ final class Updater {
             }
         }
         manualCheck = manual;
+        devMode = false;
+        devDismissed = false;
         // A previously-known newer version blocks immediately, even offline.
         loadKnown();
         if (newCode > currentCode()) {
             setPhase(Phase.AVAILABLE, null);
             showDialog();
             // Still refresh metadata in the background (newer still / fixed URL).
-            fetchInBackground(true);
+            fetchInBackground(true, false);
             return;
         }
         setPhase(Phase.CHECKING, null);
@@ -194,7 +270,79 @@ final class Updater {
         // only when an update is actually found (or already known).
         if (manual) Toast.makeText(act, "Checking for updates…",
                 Toast.LENGTH_SHORT).show();
-        fetchInBackground(false);
+        fetchInBackground(false, false);
+    }
+
+    /** Manual-only dev check: version-dev.json, cancellable
+     *  confirmation, no forced block, nothing persisted as a
+     *  known update. Never called automatically. */
+    void checkDev() {
+        synchronized (Updater.class) {
+            if (phase == Phase.CHECKING) {
+                Toast.makeText(act, devMode
+                        ? "Checking for dev updates…"
+                        : "Checking for updates…",
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (phase != Phase.IDLE) {
+                if (!devMode) Toast.makeText(act,
+                        "Stable update required first",
+                        Toast.LENGTH_LONG).show();
+                devDismissed = false;
+                // Permission granted while the dev box was
+                // closed: continue to install, no Settings loop.
+                if (devMode && phase == Phase.PERMISSION
+                        && canInstall()) {
+                    phase = Phase.READY;
+                    error = "";
+                    showDialog();
+                    installCached();
+                    return;
+                }
+                showDialog();
+                return;
+            }
+        }
+        devMode = true;
+        devDismissed = false;
+        manualCheck = true;
+        errorFromCheck = false;
+        setPhase(Phase.CHECKING, null);
+        Toast.makeText(act, "Checking for dev updates…",
+                Toast.LENGTH_SHORT).show();
+        fetchInBackground(false, true);
+    }
+
+    /** Cancel/close the optional dev box (Cancel button or
+     *  Back/touch-outside). Download/verify abort in their
+     *  threads; an already-launched installer is left alone
+     *  but its box never reappears. */
+    private static void cancelDev() {
+        synchronized (Updater.class) {
+            if (!devMode) return;
+            devDismissed = true;
+            if (phase != Phase.DOWNLOADING
+                    && phase != Phase.VERIFYING
+                    && phase != Phase.INSTALLING) {
+                phase = Phase.IDLE;
+                devMode = false;
+                error = "";
+            }
+        }
+        dismissDialog();
+    }
+
+    private static boolean devAborted() {
+        return devMode && devDismissed;
+    }
+
+    private static void resetDevFlow() {
+        synchronized (Updater.class) {
+            phase = Phase.IDLE;
+            devMode = false;
+            error = "";
+        }
     }
 
     /** MainActivity.onResume: restore the box after installer / settings
@@ -203,6 +351,8 @@ final class Updater {
         act = a;
         synchronized (Updater.class) {
             if (phase == Phase.IDLE || phase == Phase.CHECKING) return;
+            // Cancelled dev box stays gone (no forced block).
+            if (devMode && devDismissed) return;
             if (phase == Phase.INSTALLING && installerLaunched) {
                 // Back in the old version: install was cancelled or failed.
                 installerLaunched = false;
@@ -234,7 +384,8 @@ final class Updater {
         synchronized (Updater.class) {
             if (act == a) {
                 if (dialog != null) { try { dialog.dismiss(); } catch (Exception ignored) { } }
-                dialog = null; statusTv = null; detailTv = null;
+                dialog = null; titleTv = null;
+                statusTv = null; detailTv = null;
                 bar = null; primaryBtn = null; closeBtn = null;
                 act = null; // state itself persists for the next activity
             }
@@ -243,7 +394,8 @@ final class Updater {
 
     // ---------------------------------------------------------------- check
 
-    private void fetchInBackground(boolean knownAlready) {
+    private void fetchInBackground(boolean knownAlready,
+                                   boolean dev) {
         new Thread(() -> {
             // Silent check yields to a starting/fullscreen
             // stream (bandwidth is the picture's), capped
@@ -251,21 +403,21 @@ final class Updater {
             // behind a whole movie; a manual tap during the
             // wait ends it at once. Known-update metadata
             // refresh is silent too and yields the same.
-            if (!manualCheck) {
+            if (!manualCheck && !dev) {
                 try {
                     Learn.awaitStreamYield(20_000,
                             () -> manualCheck);
                 } catch (InterruptedException ignored) { }
             }
             Exception failure = null;
-            int attempts = UpdateLogic.maxAttempts(manualCheck);
+            int attempts = UpdateLogic.maxAttempts(manualCheck || dev);
             for (int attempt = 1; attempt <= attempts; attempt++) {
                 try {
-                    JSONObject info = fetchInfo(attempt, manualCheck);
+                    JSONObject info = fetchInfo(attempt, manualCheck, dev);
                     // Read manualCheck NOW, not at thread start:
                     // a manual tap during the silent check
                     // upgrades it, and its result must report.
-                    handleInfo(info, knownAlready, manualCheck);
+                    handleInfo(info, knownAlready, manualCheck, dev);
                     return;
                 } catch (Exception e) {
                     failure = e;
@@ -279,7 +431,19 @@ final class Updater {
                     }
                 }
             }
-            // All attempts failed.
+            // All attempts failed. Dev failure is optional and
+            // cancellable, and must not touch the stable
+            // last-check record (resume timing depends on it).
+            if (dev) {
+                errorFromCheck = true;
+                setPhase(Phase.ERROR,
+                        "Could not check for dev updates: "
+                        + friendly(failure)
+                        + "\nCheck your internet connection, "
+                        + "then Retry or Cancel.");
+                postShow();
+                return;
+            }
             recordCheck("check failed");
             if (knownAlready) {
                 // Known update still blocks; metadata refresh just failed.
@@ -305,7 +469,7 @@ final class Updater {
     }
 
     private void handleInfo(JSONObject info, boolean knownAlready,
-                            boolean manual) throws Exception {
+                            boolean manual, boolean dev) throws Exception {
         int code = info.optInt("versionCode", 0);
         String name = info.optString("versionName", "");
         String url = info.optString("apkUrl", "");
@@ -328,7 +492,12 @@ final class Updater {
                 throw new Exception("Update address is not allowed");
             }
             if (code <= 0) code = currentCode() + 1; // name-only file
-            recordCheck("update " + name + " found");
+            if (!dev) {
+                recordCheck("update " + name + " found");
+                // Stable newer clears the dev marker: forced
+                // stable supersedes a dev/pending-dev build.
+                clearDevMarker();
+            }
             synchronized (Updater.class) {
                 if (phase == Phase.DOWNLOADING
                         || phase == Phase.VERIFYING
@@ -351,13 +520,26 @@ final class Updater {
                 newCode = code; newName = name; apkUrl = url; sha = s;
                 expectedSize = size;
             }
-            saveKnown();
+            // Dev is never persisted as a known update: that
+            // record is what blocks the old version offline.
+            if (!dev) saveKnown();
             errorFromCheck = false;
             if (!knownAlready || phase == Phase.CHECKING
                     || phase == Phase.AVAILABLE) {
                 setPhase(Phase.AVAILABLE, null);
                 postShow();
             } else refreshUi(true);
+        } else if (dev) {
+            // No dev update: keep stable known-update, cached
+            // APK and dev marker exactly as they are.
+            resetDevFlow();
+            post(() -> {
+                dismissDialog();
+                if (act != null) Toast.makeText(act,
+                        "No dev update. You're on v" + currentName()
+                                + " (" + channelLabel(act) + ")",
+                        Toast.LENGTH_LONG).show();
+            });
         } else {
             // Not newer. Only clear a known update when this file is
             // at least as new as the known one — an older file is a
@@ -376,6 +558,12 @@ final class Updater {
             deleteCached();
             deleteStaleParts(null);
             recordCheck("up to date");
+            // Stable caught up to the installed dev build:
+            // back to Stable. Older stable keeps the marker.
+            if (UpdateLogic.stableClearsDev(false, code, name,
+                    sp.getInt("upd_dev_code", 0),
+                    currentCode(), currentName()))
+                clearDevMarker();
             clearKnown();
             synchronized (Updater.class) { phase = Phase.IDLE; }
             post(() -> {
@@ -392,17 +580,28 @@ final class Updater {
      * alternate path and takes the newer of the two, defeating a
      * stale CDN edge on either path.
      */
-    private JSONObject fetchInfo(int attempt, boolean manual) throws Exception {
+    private JSONObject fetchInfo(int attempt, boolean manual,
+                                 boolean dev) throws Exception {
+        // Dev: version-dev.json only, never Releases Latest.
+        if (dev) return fetchDual(DEV_URL, DEV_URL_ALT, attempt);
         // Primary: GitHub Releases latest (Ahmed: update from
         // releases, not main). Fallback: version.json on main.
         try { return fetchRelease(attempt); }
         catch (Exception e) { /* fall through to version.json */ }
-        JSONObject info = fetchOne(UPDATE_URL, attempt);
-        if (manual && !UpdateLogic.isNewer(info.optInt("versionCode", 0),
+        return manual ? fetchDual(UPDATE_URL, UPDATE_URL_ALT, attempt)
+                : fetchOne(UPDATE_URL, attempt);
+    }
+
+    /** Primary + alternate path of the same file, newer wins,
+     *  so one stale CDN edge can never hide a published update. */
+    private JSONObject fetchDual(String primary, String altUrl,
+                                 int attempt) throws Exception {
+        JSONObject info = fetchOne(primary, attempt);
+        if (!UpdateLogic.isNewer(info.optInt("versionCode", 0),
                 info.optString("versionName", ""),
                 currentCode(), currentName())) {
             try {
-                JSONObject alt = fetchOne(UPDATE_URL_ALT, attempt);
+                JSONObject alt = fetchOne(altUrl, attempt);
                 if (UpdateLogic.newerCode(alt.optInt("versionCode", 0),
                         info.optInt("versionCode", 0))
                         == alt.optInt("versionCode", 0)
@@ -486,6 +685,12 @@ final class Updater {
 
     // ------------------------------------------------------------- download
 
+    private static String blockedSuffix() {
+        return devMode
+                ? "\nYou can Cancel and keep using this version."
+                : "\nThe old version stays blocked. Retry to continue.";
+    }
+
     private void startDownloadOrInstall() {
         // Cached, already-verified APK? Skip straight to install.
         setPhase(Phase.VERIFYING, null);
@@ -495,6 +700,7 @@ final class Updater {
             if (apk.exists() && apk.length() > 0) {
                 try {
                     verify(apk, sha);
+                    if (devAborted()) { resetDevFlow(); return; }
                     downloaded = totalBytes = apk.length();
                     setPhase(Phase.READY, null);
                     postAutoInstall();
@@ -506,10 +712,10 @@ final class Updater {
                     // box), not a bad file: re-downloading
                     // would hit the same wall. ERROR + Retry,
                     // never a thread dying in VERIFYING.
+                    if (devAborted()) { resetDevFlow(); return; }
                     errorFromCheck = false;
                     setPhase(Phase.ERROR, "Verify failed: "
-                            + friendly(bad)
-                            + "\nThe old version stays blocked. Retry to continue.");
+                            + friendly(bad) + blockedSuffix());
                     postShow();
                     return;
                 }
@@ -568,6 +774,8 @@ final class Updater {
                         byte[] buf = new byte[65536];
                         int n;
                         while ((n = in.read(buf)) > 0) {
+                            if (devAborted())
+                                throw new Exception("dev-cancelled");
                             fos.write(buf, 0, n);
                             downloaded += n;
                             if (downloaded > MAX_APK)
@@ -579,6 +787,7 @@ final class Updater {
                     break;
                 }
 
+                if (devAborted()) { resetDevFlow(); return; }
                 if (expectedSize > 0 && downloaded > expectedSize) {
                     // Longer than the real file: the .part is corrupt
                     // (e.g. resumed across versions); start clean.
@@ -601,10 +810,12 @@ final class Updater {
                     deleteCached(); // never offer a bad file again
                     throw bad;
                 }
+                if (devAborted()) { resetDevFlow(); return; }
                 downloaded = totalBytes = apk.length();
                 setPhase(Phase.READY, null);
                 postAutoInstall();
             } catch (Throwable e) {
+                if (devAborted()) { resetDevFlow(); return; }
                 // Throwable, not Exception: an Error (missing
                 // API class on an old box) must land in ERROR
                 // with Retry, not kill the thread in
@@ -612,7 +823,7 @@ final class Updater {
                 // Partial .part is kept so Retry resumes where it stopped.
                 errorFromCheck = false;
                 setPhase(Phase.ERROR, "Download failed: " + friendly(e)
-                        + "\nThe old version stays blocked. Retry to continue.");
+                        + blockedSuffix());
                 postShow();
             }
         }, "update-download").start();
@@ -837,6 +1048,8 @@ final class Updater {
         }
         if (status == PackageInstaller.STATUS_SUCCESS) {
             phase = Phase.IDLE;
+            devMode = false;
+            devDismissed = false;
             installerLaunched = false;
             post(() -> dismissDialog());
             return;
@@ -858,6 +1071,13 @@ final class Updater {
                 : "Install failed" + (msg == null || msg.isEmpty() ? ""
                         : ": " + UpdateLogic.sanitizeError(msg))
                         + ". Tap Install to try again.";
+        if (devMode && devDismissed) {
+            // User closed the dev box: report, never pop it back.
+            // checkDev() re-shows READY for a retry.
+            try { Toast.makeText(ctx, error, Toast.LENGTH_LONG).show(); }
+            catch (Exception ignored) { }
+            return;
+        }
         post(() -> { showDialog(); refreshUi(true); });
     }
 
@@ -880,7 +1100,13 @@ final class Updater {
         if (act == null || act.isFinishing()) return;
         act.runOnUiThread(() -> {
             if (act == null || act.isFinishing()) return;
-            if (dialog != null && dialog.isShowing()) { refreshUi(true); return; }
+            if (dialog != null && dialog.isShowing()) {
+                // Mode can differ from creation (dev vs stable).
+                dialog.setCancelable(devMode);
+                dialog.setCanceledOnTouchOutside(devMode);
+                refreshUi(true);
+                return;
+            }
 
             LinearLayout root = new LinearLayout(act);
             root.setOrientation(LinearLayout.VERTICAL);
@@ -888,8 +1114,9 @@ final class Updater {
             int p = Ui.dp(act, 28);
             root.setPadding(p, p, p, p);
 
-            TextView title = Ui.text(act, "Update required", 26, Ui.TXT, true);
-            root.addView(title);
+            titleTv = Ui.text(act, devMode ? "Dev update"
+                    : "Update required", 26, Ui.TXT, true);
+            root.addView(titleTv);
             TextView ver = Ui.text(act, "", 16, Ui.DIM, false);
             ver.setTag("ver");
             root.addView(ver, lp(0, 6, 0, 14));
@@ -906,8 +1133,11 @@ final class Updater {
             LinearLayout row = new LinearLayout(act);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.END);
-            closeBtn = Ui.button(act, "Exit");
-            closeBtn.setOnClickListener(v -> { if (act != null) act.finishAffinity(); });
+            closeBtn = Ui.button(act, devMode ? "Cancel" : "Exit");
+            closeBtn.setOnClickListener(v -> {
+                if (devMode) cancelDev();
+                else if (act != null) act.finishAffinity();
+            });
             primaryBtn = Ui.primaryButton(act, "Update now");
             primaryBtn.setOnClickListener(v -> onPrimary());
             LinearLayout.LayoutParams cb = new LinearLayout.LayoutParams(
@@ -921,8 +1151,11 @@ final class Updater {
             root.addView(row);
 
             dialog = Ui.dialog(act).setView(root).create();
-            dialog.setCancelable(false);            // Back does nothing
-            dialog.setCanceledOnTouchOutside(false); // touch outside does nothing
+            // Stable forced: Back/touch-outside do nothing.
+            // Dev optional: both cancel (cancelDev).
+            dialog.setCancelable(devMode);
+            dialog.setCanceledOnTouchOutside(devMode);
+            dialog.setOnCancelListener(d -> { if (devMode) cancelDev(); });
             dialog.getWindow().setBackgroundDrawable(
                     new android.graphics.drawable.ColorDrawable(0));
             try {
@@ -952,9 +1185,14 @@ final class Updater {
         Phase ph;
         synchronized (Updater.class) { ph = phase; }
         switch (ph) {
-            case AVAILABLE:
-                new Updater(act).startDownloadOrInstall();
+            case AVAILABLE: {
+                Updater u = new Updater(act);
+                // Confirming dev persists the channel marker;
+                // cancelling the confirmation persists nothing.
+                if (devMode) u.saveDevMarker(newCode);
+                u.startDownloadOrInstall();
                 break;
+            }
             case READY:
                 installCached();
                 break;
@@ -965,9 +1203,15 @@ final class Updater {
                 // Retry whatever failed: known update -> resume download,
                 // unknown state -> re-check.
                 Updater u = new Updater(act);
-                if (newCode > u.currentCode() && !apkUrl.isEmpty())
+                if (devMode && errorFromCheck) {
+                    synchronized (Updater.class) { phase = Phase.IDLE; }
+                    u.checkDev();
+                } else if (newCode > u.currentCode() && !apkUrl.isEmpty())
                     u.startDownloadOrInstall();
-                else {
+                else if (devMode) {
+                    synchronized (Updater.class) { phase = Phase.IDLE; }
+                    u.checkDev();
+                } else {
                     synchronized (Updater.class) { phase = Phase.IDLE; }
                     errorFromCheck = false;
                     u.check(true); // dialog Retry always reports back
@@ -986,16 +1230,20 @@ final class Updater {
         lastUiMs = now; lastPct = pct;
         act.runOnUiThread(() -> {
             if (dialog == null || !dialog.isShowing() || statusTv == null) return;
-            Phase ph; String err, nm;
+            Phase ph; String err, nm; boolean dev;
             long dl, tot;
             synchronized (Updater.class) {
                 ph = phase; err = error; nm = newName; dl = downloaded; tot = totalBytes;
+                dev = devMode;
             }
+            if (titleTv != null) titleTv.setText(dev ? "Dev update"
+                    : "Update required");
             Object rootTag = dialog.getWindow().getDecorView().getTag();
             if (rootTag instanceof View && ((View) rootTag).getTag() instanceof TextView) {
                 ((TextView) ((View) rootTag).getTag()).setText(
                         (nm.isEmpty() ? "You have v" + currentNameStatic()
-                                : UpdateLogic.versionLine(currentNameStatic(), nm))
+                                : UpdateLogic.versionLine(
+                                        currentNameStatic(), nm, dev))
                                 + "\nYour accounts and history stay.");
             }
             String status, detail, primary;
@@ -1003,13 +1251,20 @@ final class Updater {
             int progress = 0;
             switch (ph) {
                 case CHECKING:
-                    status = "Checking for updates…";
+                    status = dev ? "Checking for dev updates…"
+                            : "Checking for updates…";
                     detail = "Please wait."; primary = "Checking…";
                     busy = true; determinate = false; break;
                 case AVAILABLE:
-                    status = "A new version is ready to download.";
-                    detail = expectedSize > 0 ? "Size: " + mb(expectedSize) : "";
-                    primary = "Update now"; break;
+                    status = dev ? "A dev version is available. Install it?"
+                            : "A new version is ready to download.";
+                    detail = (expectedSize > 0
+                            ? "Size: " + mb(expectedSize) : "")
+                            + (dev ? (expectedSize > 0 ? "  ·  " : "")
+                                    + "Optional. Stable updates still apply."
+                                    : "");
+                    primary = dev ? "Install dev update" : "Update now";
+                    break;
                 case DOWNLOADING:
                     status = "Downloading update…";
                     if (tot > 0) {
@@ -1049,6 +1304,10 @@ final class Updater {
             detailTv.setTextColor(ph == Phase.ERROR ? Ui.ERR : Ui.DIM);
             bar.setIndeterminate(!determinate);
             if (determinate) bar.setProgress(progress);
+            closeBtn.setText(!dev ? "Exit"
+                    : (ph == Phase.READY || ph == Phase.PERMISSION
+                            || ph == Phase.INSTALLING)
+                            ? "Close" : "Cancel");
             primaryBtn.setText(primary);
             primaryBtn.setEnabled(!busy);
             primaryBtn.setAlpha(busy ? 0.5f : 1f);
@@ -1076,6 +1335,7 @@ final class Updater {
 
     /** Verified: go straight to the system Install prompt. */
     private void postAutoInstall() {
+        if (devAborted()) { resetDevFlow(); return; }
         if (!UpdateLogic.autoInstallAfterVerify(true, false)) { postShow(); return; }
         post(() -> { showDialog(); refreshUi(true); installCached(); });
     }

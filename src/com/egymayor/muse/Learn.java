@@ -99,6 +99,41 @@ final class Learn {
         return ENGINE_MEDIA3.equals(e) || ENGINE_BUILTIN.equals(e);
     }
 
+    /** Player-test cfg from settings (StartLogic contract):
+     *  one reader for fullscreen, preview and this gate,
+     *  so every surface tests the same material. */
+    static String[] playerTestCfg(Store st) {
+        if (st == null)
+            return StartLogic.playerTestCfg(null, null, null,
+                    null, null, null, null, null);
+        return StartLogic.playerTestCfg(
+                st.setting(StartLogic.PT_PRESET, "current"),
+                st.setting(StartLogic.PT_ENGINE, "auto"),
+                st.setting(StartLogic.PT_PLAYER, "auto"),
+                st.setting(StartLogic.PT_VIDEO, "auto"),
+                st.setting(StartLogic.PT_AUDIO, "auto"),
+                st.setting(StartLogic.PT_FORMAT, "auto"),
+                st.setting(StartLogic.PT_LADDER, "on"),
+                st.setting(StartLogic.PT_LEARNING, "off"));
+    }
+
+    /** Learning writes allowed: always in Current (Auto
+     *  matrix); in any Player test mode only when
+     *  player_test_learning=on. Every remember/forget writer
+     *  below gates on this, so a test run cannot poison
+     *  form/UA/material/cushion/worked/quality/needs/
+     *  tracks/aspect/no-Range/tunneling learning for the
+     *  next normal open. Reads are unchanged (initial
+     *  material still starts from proof, except the
+     *  old-default presets, which ignore it at the call
+     *  site). User-initiated resets (resetDead,
+     *  clearTunnelingBroken from Settings) stay ungated:
+     *  they are his explicit action, not learning. */
+    static boolean learningAllowed(Store st) {
+        return st != null && StartLogic
+                .playerTestLearningAllowed(playerTestCfg(st));
+    }
+
     // ---- proven engine need per item (row mark only) -------
     // "Media3"/"Built-in" = confirmed (see StartLogic);
     // "try:X" = other engine died engine-specifically, X not
@@ -139,6 +174,7 @@ final class Learn {
 
     static void rememberNeedsEngine(Store st, String key,
             String engine) {
+        if (!learningAllowed(st)) return;
         if (key != null && !key.isEmpty() && isEngine(engine)) {
             st.setSetting("learn_needs_" + san(key), engine);
             cacheNeeds(key, engine);
@@ -150,6 +186,7 @@ final class Learn {
      *  confirmed mark is never downgraded to a candidate. */
     static void rememberNeedsCandidate(Store st, String key,
             String engine) {
+        if (!learningAllowed(st)) return;
         if (key == null || key.isEmpty() || !isEngine(engine))
             return;
         if (isEngine(st.setting("learn_needs_" + san(key), "")))
@@ -159,6 +196,7 @@ final class Learn {
 
     static void confirmNeedsOnHealthy(Store st, String key,
             String engine) {
+        if (!learningAllowed(st)) return;
         if (key == null || key.isEmpty() || !isEngine(engine))
             return;
         String cur = st.setting("learn_needs_" + san(key), "");
@@ -199,6 +237,7 @@ final class Learn {
      *  the surface that carries the pill. */
     static boolean rememberMeasuredQuality(Store st,
             String key, int w, int h) {
+        if (!learningAllowed(st)) return false;
         String tag = ScrollLogic.realQualityTag(w, h);
         if (key == null || key.isEmpty() || tag.isEmpty())
             return false;
@@ -258,6 +297,7 @@ final class Learn {
 
     static void rememberFmt(Store st, String key, String format,
             int fmtIdx, boolean live, String allowed) {
+        if (!learningAllowed(st)) return;
         st.setSetting("learn_fmt_" + san(key),
                 "ext:" + StartLogic.formExt(format, fmtIdx, live,
                         allowed));
@@ -296,6 +336,7 @@ final class Learn {
 
     private static void writeServerExt(Store st, String prefix,
             String acctId, String url, String ext) {
+        if (!learningAllowed(st)) return;
         String key = StartLogic.serverHostKey(acctId, url);
         if (key.isEmpty() || ext == null) return;
         st.setSetting(prefix + san(key), "ext:" + ext);
@@ -361,6 +402,7 @@ final class Learn {
             String acctId, String url, String format,
             int fmtIdx, boolean live, String allowed,
             String engine) {
+        if (!learningAllowed(st)) return;
         // Direct link as given: learn ITS format, never
         // the form slot (direct .mpd learned as TS, then
         // Info/next start reported the wrong format).
@@ -469,6 +511,7 @@ final class Learn {
     }
 
     static void rememberUa(Store st, String host, int uaIdx) {
+        if (!learningAllowed(st)) return;
         if (host != null && host.length() > 0)
             st.setSetting("learn_ua_host_" + san(host), Integer.toString(uaIdx));
     }
@@ -480,6 +523,7 @@ final class Learn {
      *  channel. */
     static void rememberUa(Store st, String itemKey,
             String host, int uaIdx) {
+        if (!learningAllowed(st)) return;
         if (itemKey != null && itemKey.length() > 0)
             st.setSetting("learn_ua_item_" + enc(itemKey),
                     Integer.toString(uaIdx));
@@ -512,6 +556,7 @@ final class Learn {
     }
 
     static void rememberWorked(Store st, String key) {
+        if (!learningAllowed(st)) return;
         if (key != null && !key.isEmpty()
                 && !"1".equals(st.setting(
                         "learn_worked_" + enc(key), "")))
@@ -525,6 +570,7 @@ final class Learn {
      *  never a pre-pick, never an auto-switch. */
     static void rememberWorkedEngine(Store st, String key,
             String engine) {
+        if (!learningAllowed(st)) return;
         if (key == null || key.isEmpty()
                 || !isEngine(engine)) return;
         String k = "learn_worked_" + enc(key) + "_"
@@ -562,6 +608,7 @@ final class Learn {
     }
 
     static void rememberAmode(Store st, String mime, boolean software) {
+        if (!learningAllowed(st)) return;
         if (mime == null || mime.length() == 0) return;
         st.setSetting("learn_amode_" + san(mime), software ? "SW" : "HW");
     }
@@ -578,6 +625,7 @@ final class Learn {
     }
 
     static void rememberVideoSw(Store st, String key) {
+        if (!learningAllowed(st)) return;
         if (key != null && key.length() > 0)
             st.setSetting("learn_videosw_" + san(key), "1");
     }
@@ -614,6 +662,7 @@ final class Learn {
     static void rememberMaterial(Store st, String key,
             boolean safe, boolean ffmpeg,
             boolean audioKnown) {
+        if (!learningAllowed(st)) return;
         if (key == null || key.length() == 0) return;
         String old = st.setting("learn_mat_" + enc(key), "");
         boolean ff = audioKnown ? ffmpeg
@@ -624,11 +673,13 @@ final class Learn {
     }
 
     static void forgetMaterial(Store st, String key) {
+        if (!learningAllowed(st)) return;
         if (key != null && key.length() > 0)
             st.setSetting("learn_mat_" + enc(key), "");
     }
 
     static void forgetVideoSw(Store st, String key) {
+        if (!learningAllowed(st)) return;
         if (key != null && key.length() > 0)
             st.setSetting("learn_videosw_" + san(key), "");
     }
@@ -658,6 +709,7 @@ final class Learn {
     }
 
     static void rememberTunnelingBroken(Store st) {
+        if (!learningAllowed(st)) return;
         st.setSetting("learn_tunneling_broken", "1");
     }
 
@@ -678,6 +730,7 @@ final class Learn {
     }
 
     static void rememberNoRange(Store st, String host) {
+        if (!learningAllowed(st)) return;
         if (host != null && host.length() > 0)
             st.setSetting("learn_norange_" + san(host), "1");
     }
@@ -686,6 +739,7 @@ final class Learn {
      *  stale no-Range mark from the old broad error match
      *  must not keep every VOD on that host unseekable. */
     static void clearNoRange(Store st, String host) {
+        if (!learningAllowed(st)) return;
         if (host == null || host.length() == 0) return;
         st.setSetting("learn_norange_" + san(host), "");
         // Clear the migration-fallback key too, or the
@@ -733,6 +787,7 @@ final class Learn {
     /** Remember cushion for the exact channel; account value is an EMA
      *  so other channels inherit a smoothed version. */
     static void rememberCushionMs(Store st, String key, String acct, int ms) {
+        if (!learningAllowed(st)) return;
         int v = StartLogic.clampCushionMs(ms);
         if (key != null && key.length() > 0)
             st.setSetting("learn_cushion_" + san(key), Integer.toString(v));
@@ -757,6 +812,7 @@ final class Learn {
     }
 
     static void rememberTracks(Store st, String key, String audioLang, String textLang) {
+        if (!learningAllowed(st)) return;
         st.setSetting("learn_track_" + san(key),
                 (audioLang == null ? "" : audioLang) + "|"
                         + (textLang == null ? "" : textLang));
@@ -769,6 +825,7 @@ final class Learn {
     }
 
     static void rememberAspect(Store st, String key, boolean fill) {
+        if (!learningAllowed(st)) return;
         st.setSetting("learn_aspect_" + san(key), fill ? "Fill" : "Fit");
     }
 
@@ -823,6 +880,7 @@ final class Learn {
     static int deadCount(Store st) { return deadKeys(st).size(); }
 
     static void markDead(Store st, String key) {
+        if (!learningAllowed(st)) return;
         if (true) return; // dead detection disabled
         String k = deadKey(key);
         if (k.length() == 0) return;
@@ -838,6 +896,7 @@ final class Learn {
     }
 
     static void clearDead(Store st, String key) {
+        if (!learningAllowed(st)) return;
         if (!isDead(st, key)) return;
         List<String> list = new ArrayList<>();
         String raw = st.setting("learn_dead", "");

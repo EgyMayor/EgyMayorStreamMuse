@@ -127,6 +127,8 @@ public class PlayerActivity extends Activity {
     private long pendingSurfaceSinceMs; // Built-in surface deadline
     private int surfaceReanchorGen = -1; // once per attempt
     private TextView title, msg, timeCur, timeDur;
+    private TextView testBadge; // red TEST pill, test mode only
+    private String[] testCfg; // Player test cfg, refreshed per item
     private LinearLayout bar, seekRow, topBar, volWrap, brightWrap, chevCol;
     private LinearLayout audioLine; // one-tap player-switch line
     private TextView audioLineText;
@@ -480,6 +482,7 @@ public class PlayerActivity extends Activity {
         BugReport.install(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         store = new Store(this);
+        testCfg = Learn.playerTestCfg(store);
         Ui.applyTheme(store.setting("theme_colour", "Red"));
         speed = StartLogic.initialSpeed(); // never restore stored
         String uaName = store.setting("ua", "EgyMayorStreamMuse");
@@ -594,6 +597,51 @@ public class PlayerActivity extends Activity {
             android.media.MediaPlayer carriedMp = carried == null
                     && carryKey != null && carryKey.equals(keys.get(idx))
                     ? Learn.adoptMp(carryKey) : null;
+            String forcedEngine = StartLogic.playerTestEngine(
+                    pt(), contentKind, quran, "");
+            // Material mismatch with no retry spent: the
+            // preview was built without the test material
+            // (stale/unwired), adopting it would run the
+            // wrong test. With retries spent the ladder
+            // may have flipped material legitimately: that
+            // incident continues on the same connection.
+            int wantPlain = StartLogic
+                    .playerTestInitialPlain(pt());
+            int wantVideo = StartLogic
+                    .playerTestInitialVideoSw(pt());
+            int wantAudio = StartLogic
+                    .playerTestInitialAudioFfmpeg(pt());
+            String wantExt = StartLogic
+                    .playerTestFormatExt(pt());
+            boolean materialMismatch = carriedRetries == 0
+                    && !quran
+                    && ((carried != null && wantPlain >= 0
+                            && carriedSafe != (wantPlain == 1))
+                        || (carried != null && wantVideo >= 0
+                            && carriedVideoSw
+                                != (wantVideo == 1))
+                        || (carried != null && wantAudio >= 0
+                            && carriedSwAudio
+                                != (wantAudio == 1))
+                        || ((carried != null
+                                || carriedMp != null)
+                            && !wantExt.isEmpty()
+                            && carriedUrl != null
+                            && carriedUrl.length() > 0
+                            && !wantExt.equals(StartLogic
+                                    .addressExt(carriedUrl))));
+            if (materialMismatch
+                    || (!forcedEngine.isEmpty()
+                    && ((carried != null && !Learn.ENGINE_MEDIA3
+                            .equals(forcedEngine))
+                        || (carriedMp != null
+                            && !Learn.ENGINE_BUILTIN
+                                .equals(forcedEngine))))) {
+                Learn.releaseCarry();
+                carried = null;
+                carriedMp = null;
+                loadControl = null;
+            }
             if (carried != null) loadControl = carriedLoad;
             if (carried == null && carriedMp == null)
                 Learn.releaseCarry();
@@ -910,8 +958,8 @@ public class PlayerActivity extends Activity {
         // channel's learned choice must win in fullscreen).
         applyTrackPrefs();
         builtUa = uaIdx; builtSw = swAudio;
-        builtExtMode = StartLogic.extensionRendererMode(
-                carriedSafe, swAudio, audioMime,
+        builtExtMode = StartLogic.playerTestExtensionMode(
+                pt(), carriedSafe, swAudio, audioMime,
                 formLive() && !quran);
         builtNoRange = Learn.noRange(store, host);
         builtLive = live; builtQuran = quran;
@@ -1282,6 +1330,26 @@ public class PlayerActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
         msgLp.topMargin = Ui.dp(this, 70);
         root.addView(msg, msgLp);
+        // Red TEST badge: a test run must never be mistaken
+        // for normal playback in a photo. Always visible in
+        // test mode (controls hidden or not), gone in
+        // Current. Non-focusable, never takes a press.
+        testBadge = Ui.text(this, "", 12, 0xFFFFFFFF, true);
+        testBadge.setBackground(Ui.round(this, 0xFFC62828,
+                0xFFFFFFFF, 8));
+        testBadge.setPadding(Ui.dp(this, 8), Ui.dp(this, 2),
+                Ui.dp(this, 8), Ui.dp(this, 2));
+        testBadge.setClickable(false);
+        testBadge.setFocusable(false);
+        FrameLayout.LayoutParams badgeLp =
+                new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.TOP | Gravity.LEFT);
+        badgeLp.leftMargin = Ui.dp(this, 24);
+        badgeLp.topMargin = Ui.dp(this, 10);
+        root.addView(testBadge, badgeLp);
+        updateTestBadge();
         root.setOnClickListener(v -> {
             // Tap in the deferred-build gap toggles the
             // wanted state (replayed at build) and queues
@@ -1791,7 +1859,87 @@ public class PlayerActivity extends Activity {
     // ------------------------------------------------------------------
     // Opening an item
     // ------------------------------------------------------------------
+    // ---- Player test (StartLogic contract) -------------
+    private String[] pt() {
+        if (testCfg == null && store != null)
+            testCfg = Learn.playerTestCfg(store);
+        return testCfg;
+    }
+
+    private boolean ptTest() {
+        return StartLogic.playerTestIsTest(pt());
+    }
+
+    private void updateTestBadge() {
+        if (testBadge == null) return;
+        boolean test = ptTest();
+        testBadge.setVisibility(test ? View.VISIBLE
+                : View.GONE);
+        if (test) testBadge.setText("TEST: "
+                + StartLogic.playerTestLabel(pt()));
+    }
+
+    /** Re-read the test cfg (zap/manual restart: a preset
+     *  changed in Settings while this activity lived must
+     *  apply to the next item, badge included). */
+    private void refreshTestCfg() {
+        if (store != null)
+            testCfg = Learn.playerTestCfg(store);
+        updateTestBadge();
+    }
+
+    /** Force the test initial material over the normal
+     *  learned/setting values already in the fields.
+     *  Current (not test) changes nothing at all. Plain is
+     *  Media3-only and never Quran, as learned-safe today;
+     *  video SW likewise. Audio FFmpeg/platform applies
+     *  to Quran too (that is the point of the test). */
+    private void applyTestInitialMaterial() {
+        if (!ptTest()) return;
+        boolean plain = !quran && StartLogic
+                .playerTestPlain(pt(), safePlayer);
+        if (plain && !safePlayer) {
+            silentFlipDone = true;
+            runtimeFlipDone = true;
+            tunnelingOff = true;
+            passthroughOff = true;
+        }
+        safePlayer = plain;
+        safePlayerDone = plain;
+        videoSwFallback = !quran && StartLogic
+                .playerTestVideoSw(pt(), videoSwFallback);
+        swAudio = StartLogic.playerTestAudioFfmpeg(pt(),
+                swAudio);
+    }
+
+    /** Force the test initial form/UA over the normal
+     *  learned values. Old defaults: start form (live TS
+     *  first / VOD original, fmt 0) and the setting UA,
+     *  learned form/UA ignored. */
+    private void applyTestFormatUa() {
+        if (!ptTest()) return;
+        uaIdx = StartLogic.playerTestInitialUa(pt(),
+                uaIdx, defaultUaIdx);
+        if (quran) return;
+        String ext = StartLogic.playerTestFormatExt(pt());
+        if (!ext.isEmpty()) {
+            int k = StartLogic.fmtForExt(
+                    StartLogic.AUTO_FORMAT, ext, formLive(),
+                    allowedFormats());
+            if (k >= 0) {
+                fmtIdx = k;
+                refreshDetectedFromFmt();
+                detectedSource = "test";
+            }
+        } else if (StartLogic
+                .playerTestIgnoreLearnedMaterial(pt())) {
+            fmtIdx = 0;
+            refreshDetectedFromFmt();
+        }
+    }
+
     private void resetOpenState(int i) {
+        refreshTestCfg();
         idx = i;
         updateFavBtn(); // zap/next/auto-next: star follows item
         attemptsThisItem = 0;
@@ -1974,6 +2122,27 @@ public class PlayerActivity extends Activity {
                         store.resume(keys.get(idx)),
                         store.duration(keys.get(idx)));
         resumeGuardMs = pendingSeekMs;
+        if (ptTest()) {
+            // Test initial material wins over learned/
+            // setting values computed above. Old defaults
+            // also drop the learned cushion/worked proof:
+            // clean v110/v120 start (manual buffer exact,
+            // quality tier seed still applies).
+            applyTestInitialMaterial();
+            applyTestFormatUa();
+            if (StartLogic.playerTestIgnoreLearnedMaterial(
+                    pt())) {
+                workedThisOpen = false;
+                int manual = Learn.manualBufferMs(store);
+                cushionMs = manual > 0 ? manual
+                        : StartLogic.CUSHION_DEFAULT_MS;
+                if (cushionTierMs > 0 && manual == 0)
+                    cushionMs = StartLogic
+                            .applyQualityCushion(cushionMs,
+                                    cushionTierMs, false);
+                traceLastCushionMs = cushionMs;
+            }
+        }
         updateInfoLine(); // clear last item's start time at once
     }
 
@@ -2069,6 +2238,9 @@ public class PlayerActivity extends Activity {
                 store.setting("decoder", StartLogic.DECODER_AUTO))
                 || (!quran && Learn.learnedFfmpeg(store,
                         keys.get(idx)));
+        // Manual restart re-enters the test material, not
+        // wherever the ladder ended (Current: no-op).
+        applyTestInitialMaterial();
     }
 
     /** Manual restart also starts from the proven form and
@@ -2104,6 +2276,7 @@ public class PlayerActivity extends Activity {
         int learnedUa = Learn.learnedUa(store, keys.get(idx), host);
         uaIdx = learnedUa >= 0 && learnedUa < UAS.length
                 ? learnedUa : defaultUaIdx;
+        applyTestFormatUa(); // test form/UA wins (Current: no-op)
     }
 
     /** Detected format follows fmtIdx after every remap
@@ -2128,12 +2301,17 @@ public class PlayerActivity extends Activity {
         // Movies/Series, otherwise settled defaults. Quran
         // always Media3 modern / Built-in old Android.
         // Normal runtime change is current item only.
-        return StartLogic.engineForType(contentKind, quran,
+        // Player test overrides: forced engine, or the
+        // old-default by-type engine ignoring Apply.
+        return StartLogic.playerTestEngine(pt(), contentKind,
+                quran, StartLogic.engineForType(contentKind,
+                        quran,
                 store.setting("engine_all", ""),
-                quran ? "" : store.setting(
-                        StartLogic.sectionEngineKey(contentKind),
-                        ""),
-                android.os.Build.VERSION.SDK_INT);
+                        quran ? "" : store.setting(
+                                StartLogic.sectionEngineKey(
+                                        contentKind),
+                                ""),
+                        android.os.Build.VERSION.SDK_INT));
     }
 
     private void startFresh(int i) {
@@ -2249,6 +2427,8 @@ public class PlayerActivity extends Activity {
         // position bypassed that guard. Every entry now:
         // open, retry, player switch, both engines.
         if (!live && !quran && pendingSeekMs > 0
+                && StartLogic.playerTestHoldFormatExt(pt())
+                        .isEmpty()
                 && StartLogic.seekNeedsOriginalContainer(
                         formLive(), quran, urls.get(idx),
                         StartLogic.AUTO_FORMAT,
@@ -2327,8 +2507,10 @@ public class PlayerActivity extends Activity {
                 fmtIdx = StartLogic.builtInLiveFmt(urls.get(idx),
                         StartLogic.AUTO_FORMAT,
                         fmtIdx, allowedFormats());
-            if (!formLive() && !quran && !StartLogic
-                    .builtInVodStartAllowed(
+            if (!formLive() && !quran
+                    && StartLogic.playerTestFormatExt(pt())
+                            .isEmpty()
+                    && !StartLogic.builtInVodStartAllowed(
                             StartLogic.AUTO_FORMAT,
                             fmtIdx, allowedFormats(), fmtTried))
                 fmtIdx = 0;
@@ -2459,7 +2641,8 @@ public class PlayerActivity extends Activity {
         if (mime.isEmpty()) mime = StartLogic.mimeTypeForUrl(url);
         if (!mime.isEmpty()) b.setMimeType(mime);
         if (live && !quran) {
-            int[] o = StartLogic.liveOffsetMs(cushionMs);
+            int[] o = StartLogic.playerTestLiveOffsetMs(pt(),
+                    cushionMs);
             b.setLiveTargetOffsetMs(o[0])
                     .setLiveMinOffsetMs(o[1])
                     .setLiveMaxOffsetMs(o[2])
@@ -2502,13 +2685,15 @@ public class PlayerActivity extends Activity {
             traceLastCushionMs = cushionMs;
         }
         if (loadControl != null) {
-            int[] durations = StartLogic.adaptiveDurationsMs(
-                    cushionMs, live, quran, manual > 0);
+            int[] durations = StartLogic
+                    .playerTestDurationsMs(pt(), cushionMs,
+                            live, quran, manual > 0);
             // Smooth over fast resume: repeat rebuffers
             // raise the resume threshold in place.
             if (!quran)
                 durations[3] = Math.max(durations[3],
-                        StartLogic.rebufferResumeMs(cushionMs,
+                        StartLogic.playerTestRebufferResumeMs(
+                                pt(), cushionMs,
                                 rebufferCount));
             loadControl.update(durations,
                     StartLogic.targetBufferBytesFor(cushionMs,
@@ -2534,7 +2719,9 @@ public class PlayerActivity extends Activity {
                 names.get(idx));
         if (tier <= 0) return;
         cushionTierMs = tier;
-        if (Learn.manualBufferMs(store) == 0) {
+        if (Learn.manualBufferMs(store) == 0
+                && StartLogic.playerTestCushionAdaptAllowed(
+                        pt())) {
             int nc = StartLogic.applyQualityCushion(cushionMs,
                     tier, cushionGrown);
             if (nc != cushionMs) cushionMs = nc;
@@ -2643,6 +2830,27 @@ public class PlayerActivity extends Activity {
         liveDriftMs = 0;
         if (act == StartLogic.EDGE_SEEK && player != null) {
             try {
+                // Never seek BACKWARD into a scene already
+                // seen: default position is edge minus the
+                // target offset, so cushion-deep (ahead 21s,
+                // cushion/manual target deeper) it can sit
+                // behind the playing position. Restart at
+                // the fresh edge instead (forward only).
+                long behind = player.isCurrentMediaItemLive()
+                        && player.isCurrentMediaItemDynamic()
+                        ? player.getCurrentLiveOffset() : 0;
+                int target = StartLogic
+                        .playerTestLiveOffsetMs(pt(),
+                                cushionMs)[0];
+                if (behind > 0 && behind <= target) {
+                    trace("edge seek not forward behind "
+                            + StartLogic.formatSeconds(behind)
+                            + " target "
+                            + StartLogic.formatSeconds(target)
+                            + " -> restart edge");
+                    throw new IllegalStateException(
+                            "edge seek not forward");
+                }
                 player.seekToDefaultPosition(); // live edge
                 // Seek buffering is not a rebuffer: without
                 // seekPending the BUFFERING entry counted a
@@ -2899,8 +3107,12 @@ public class PlayerActivity extends Activity {
             // Attempt-relative (zapAt), as before: the anchor
             // total includes preview wait / retry backoff, which
             // must not grow the cushion (playback untouched).
-            int adapted = StartLogic.cushionAfterStart(cushionMs,
-                    (System.nanoTime() - zapAt) / 1_000_000);
+            int adapted = StartLogic
+                    .playerTestCushionAdaptAllowed(pt())
+                    ? StartLogic.cushionAfterStart(cushionMs,
+                            (System.nanoTime() - zapAt)
+                                    / 1_000_000)
+                    : cushionMs;
             if (adapted != cushionMs) {
                 cushionMs = adapted;
                 cushionGrown = true;
@@ -3032,7 +3244,10 @@ public class PlayerActivity extends Activity {
                 // the whole episode, resuming with the cushion
                 // that just failed (buffering loop). Exit adds
                 // a second grow only if it lasted >3s.
-                if (Learn.manualBufferMs(store) <= 0) {
+                if (Learn.manualBufferMs(store) <= 0
+                        && StartLogic
+                                .playerTestCushionAdaptAllowed(
+                                        pt())) {
                     cushionMs = StartLogic
                             .growCushionOnRebufferEntry(cushionMs);
                     cushionGrown = true;
@@ -3043,7 +3258,10 @@ public class PlayerActivity extends Activity {
                 boolean counted = rebufferCounted;
                 traceRebufferEnd();
                 if (counted && dur > 3000
-                        && Learn.manualBufferMs(store) <= 0) {
+                        && Learn.manualBufferMs(store) <= 0
+                        && StartLogic
+                                .playerTestCushionAdaptAllowed(
+                                        pt())) {
                     cushionMs = StartLogic
                             .growCushionOnRebuffer(cushionMs, dur);
                     cushionGrown = true;
@@ -3554,8 +3772,8 @@ public class PlayerActivity extends Activity {
         // catch-up family changes, never per item.
         String referer = currentReferer();
         boolean catchup = isCatchup();
-        int extMode = StartLogic.extensionRendererMode(
-                safePlayer, swAudio, audioMime,
+        int extMode = StartLogic.playerTestExtensionMode(
+                pt(), safePlayer, swAudio, audioMime,
                 formLive() && !quran);
         if (player != null && builtUa == uaIdx && builtSw == swAudio
                 && builtExtMode == extMode
@@ -3683,11 +3901,16 @@ public class PlayerActivity extends Activity {
         // StartLogic.safeAudioSw at safe entry: FFmpeg
         // only when that mode is on. Re-forcing FFmpeg
         // from the mime undid the MPEG flip-back.
+        int safeExtMode = StartLogic
+                .playerTestExtensionMode(pt(), true, swAudio,
+                        audioMime, formLive() && !quran);
         renderers.setExtensionRendererMode(
-                        StartLogic.safeFfmpegAudio(
-                                swAudio, audioMime)
+                        safeExtMode == StartLogic.EXT_PREFER
                         ? DefaultRenderersFactory
                                 .EXTENSION_RENDERER_MODE_PREFER
+                        : safeExtMode == StartLogic.EXT_ON
+                        ? DefaultRenderersFactory
+                                .EXTENSION_RENDERER_MODE_ON
                         : DefaultRenderersFactory
                                 .EXTENSION_RENDERER_MODE_OFF)
                 .setEnableDecoderFallback(true)
@@ -3701,8 +3924,8 @@ public class PlayerActivity extends Activity {
         else cushionMs = StartLogic.dropSafeCushionMs(
                 cushionMs, false); // cap baked durations,
                 // not only the field applyCushion retunes
-        int[] safeD = StartLogic.adaptiveDurationsMs(cushionMs,
-                live, quran, safeManual > 0);
+        int[] safeD = StartLogic.playerTestDurationsMs(pt(),
+                cushionMs, live, quran, safeManual > 0);
         DefaultExtractorsFactory safeExtractors = Ui.media3Extractors(
                 StartLogic.disableMatroskaCues(live, noRange,
                         pendingSeekMs));
@@ -3796,6 +4019,20 @@ public class PlayerActivity extends Activity {
                 swAudio, videoSwFallback,
                 passthroughSetting(), probeSink, audioMime,
                 formLive() && !quran);
+        if (ptTest()) {
+            int extMode = StartLogic.playerTestExtensionMode(
+                    pt(), false, swAudio, audioMime,
+                    formLive() && !quran);
+            renderers.setExtensionRendererMode(
+                    extMode == StartLogic.EXT_PREFER
+                    ? DefaultRenderersFactory
+                            .EXTENSION_RENDERER_MODE_PREFER
+                    : extMode == StartLogic.EXT_ON
+                    ? DefaultRenderersFactory
+                            .EXTENSION_RENDERER_MODE_ON
+                    : DefaultRenderersFactory
+                            .EXTENSION_RENDERER_MODE_OFF);
+        }
         DefaultTrackSelector tracks = new DefaultTrackSelector(this);
         tracks.setParameters(tracks.buildUponParameters()
                 .setPreferredAudioLanguage(curAudioLang)
@@ -3822,8 +4059,9 @@ public class PlayerActivity extends Activity {
         int buildManual = Learn.manualBufferMs(store);
         if (buildManual > 0) cushionMs = buildManual;
         loadControl = new AdaptiveLoadControl(
-                StartLogic.adaptiveDurationsMs(cushionMs, live,
-                        quran, buildManual > 0),
+                StartLogic.playerTestDurationsMs(pt(),
+                        cushionMs, live, quran,
+                        buildManual > 0),
                 StartLogic.targetBufferBytesFor(cushionMs, 0, live,
                         quran, buildManual > 0), live);
         // TS: AUD / non-IDR keyframes for direct .ts from IPTV panels.
@@ -4682,12 +4920,15 @@ public class PlayerActivity extends Activity {
                   .append(StartLogic.formatSeconds(
                           rebufferTotalNowMs()))
                   .append(")");
+            if (ptTest())
+                sb.append("\nTest: ").append(StartLogic
+                        .playerTestLabel(pt()));
             sb.append("\n").append(zapLabelNow());
             sb.append("\n").append(traceText());
             sb.append("\nattempt ").append(attemptsThisItem)
               .append(" · retries used ").append(reconnects)
               .append(retryForever() ? " (worked before: no cap)"
-                      : "/" + StartLogic.MAX_RECONNECTS)
+                      : "/" + StartLogic.playerTestMaxReconnects(pt()))
               .append(" · ready ").append(readyOnce)
               .append(" · picture ").append(renderedFrame)
               .append(" · position ").append(fmtTime(curPosMs()));
@@ -4723,8 +4964,9 @@ public class PlayerActivity extends Activity {
         // true, live false) gets five, like Movies/Series/
         // Quran. Worked proof only, never ready/rendered.
         return !StartLogic.fatalStops(fatalExhausted, true)
-                && StartLogic.retryForever(live, quran,
-                        workedThisOpen);
+                && StartLogic.playerTestRetryForever(pt(),
+                        StartLogic.retryForever(live, quran,
+                                workedThisOpen));
     }
 
     private String retryStatusText() {
@@ -4732,15 +4974,17 @@ public class PlayerActivity extends Activity {
                 StartLogic.startProven(readyOnce,
                         renderedFrame || firstFrameMs >= 0),
                 reconnects,
-                retryForever());
+                retryForever(),
+                StartLogic.playerTestMaxReconnects(pt()));
     }
 
     /** Claim one retry for a ladder restart. False = five
      *  spent on a never-played item (error shown) or paused. */
     private boolean claimRetry(String why) {
         if (userPaused) { rollbackLadderForm(); return false; }
-        if (!StartLogic.shouldReconnect(reconnects, userPaused,
-                gaveUp, retryForever())) {
+        if (!StartLogic.playerTestShouldReconnect(pt(),
+                reconnects, userPaused, gaveUp,
+                retryForever())) {
             rollbackLadderForm();
             exhausted(why);
             return false;
@@ -4783,8 +5027,53 @@ public class PlayerActivity extends Activity {
      *  auth/limit slot-release delay from an earlier error
      *  in the incident. Form/UA/reconnect/stall/ended keep
      *  it: they re-hit the same server slot. */
+    /** Held test material (custom picks, hardware_only,
+     *  platform_only) is reverted here, the one funnel
+     *  every ladder restart passes: a ladder step that
+     *  flipped a held field spends its retry reconnecting
+     *  the held material, never the flipped one. Platform
+     *  audio may flip only for encoded AC3/EAC3/DTS. */
+    private void enforceTestHolds() {
+        if (!ptTest()) return;
+        boolean changed = false;
+        int holdPlain = StartLogic.playerTestHoldPlain(pt());
+        if (holdPlain >= 0 && !quran
+                && safePlayer != (holdPlain == 1)) {
+            safePlayer = holdPlain == 1;
+            changed = true;
+        }
+        int holdVideo = StartLogic.playerTestHoldVideoSw(pt());
+        if (holdVideo >= 0 && !quran
+                && videoSwFallback != (holdVideo == 1)) {
+            videoSwFallback = holdVideo == 1;
+            changed = true;
+        }
+        int holdAudio = StartLogic
+                .playerTestHoldAudioFfmpeg(pt());
+        if (holdAudio >= 0 && !StartLogic
+                .playerTestAudioHoldAllows(pt(), swAudio,
+                        audioMime, audioDecoder)) {
+            swAudio = holdAudio == 1;
+            changed = true;
+        }
+        String holdExt = StartLogic
+                .playerTestHoldFormatExt(pt());
+        if (!holdExt.isEmpty() && !quran) {
+            int k = StartLogic.fmtForExt(
+                    StartLogic.AUTO_FORMAT, holdExt,
+                    formLive(), allowedFormats());
+            if (k >= 0 && k != fmtIdx) {
+                fmtIdx = k;
+                refreshDetectedFromFmt();
+                changed = true;
+            }
+        }
+        if (changed) trace("test hold: ladder flip reverted");
+    }
+
     private void scheduleRetryStart(boolean releaseConnection,
             boolean networkRetry) {
+        enforceTestHolds();
         if (StartLogic.freshBuiltInOnRetry(
                 Learn.ENGINE_BUILTIN.equals(engine), true))
             builtinFreshNext = true;
@@ -4796,12 +5085,15 @@ public class PlayerActivity extends Activity {
             }
             stopBuiltIn();
         }
-        long delay = StartLogic.retryDelayMs(
-                networkRetry ? lastHttpCode : 0,
-                reconnects, System.nanoTime(),
-                networkRetry
-                        && Learn.ENGINE_BUILTIN.equals(engine)
-                        && formLive() && !quran && !readyOnce);
+        long delay = StartLogic.playerTestRetryDelayMs(pt(),
+                reconnects, StartLogic.retryDelayMs(
+                        networkRetry ? lastHttpCode : 0,
+                        reconnects, System.nanoTime(),
+                        networkRetry
+                                && Learn.ENGINE_BUILTIN
+                                        .equals(engine)
+                                && formLive() && !quran
+                                && !readyOnce));
         reconnectPending = true;
         pausedRetryRemainingMs = -1;
         reconnectDeadlineMs =
@@ -4853,6 +5145,119 @@ public class PlayerActivity extends Activity {
             reconnectDeadlineMs = 0;
             startEngine();
         } else postRetryRunnable(remain);
+    }
+
+    /** Old-default (v0.9.110/v0.9.120) ladder
+     *  approximation: retry / form / UA / decoder / safe
+     *  only, inside 3 retries with the old waits (see
+     *  StartLogic). Sequence: silent-audio decoder flip,
+     *  stall cushion-grow reconnect, proven-playing
+     *  reconnect, form escape, UA rotation
+     *  own>ExoPlayer>VLC>Mozilla, then plain+software
+     *  decoder with platform audio. No learning (Learn
+     *  gate), no forever, Apply ignored at start. */
+    private void oldDefaultLadder(String why, int kind) {
+        if (kind == KIND_SILENT
+                && Learn.ENGINE_MEDIA3.equals(engine)) {
+            String eff = StartLogic.effectiveAudioMime(
+                    audioMime, audioDecoder);
+            if (swAudio && !safePlayer
+                    && StartLogic.encodedAudioMime(eff)) {
+                reconnect(why); // FFmpeg is the only decoder
+                return;
+            }
+            if (!claimRetry(why)) return;
+            if (safePlayer) {
+                // Plain is platform-only in the old
+                // defaults: silent there exits to full
+                // FFmpeg, the one audio step left.
+                safePlayer = false;
+                swAudio = true;
+            } else swAudio = !swAudio;
+            silentFlipDone = true;
+            runtimeFlipDone = true;
+            msg.setText(retryStatusText());
+            scheduleRetryStart(false);
+            return;
+        }
+        if (kind == KIND_STALL) {
+            stallCount++;
+            if (Learn.manualBufferMs(store) <= 0) {
+                cushionMs = StartLogic
+                        .growCushionOnStall(cushionMs);
+                cushionGrown = true;
+            }
+            applyCushion(true); // persist gated in test
+            reconnect(why);
+            return;
+        }
+        if (StartLogic.startProven(readyOnce, renderedFrame)
+                && reconnects == 0 && lastHttpCode == 0
+                && (kind == KIND_ENDED
+                    || kind == KIND_ERROR)) {
+            reconnect(shortWhy(why));
+            return;
+        }
+        boolean rescue = containerBad
+                || (lastHttpCode == 404 && !quran
+                    && StartLogic.formEscapeWorth(urls.get(idx),
+                            StartLogic.AUTO_FORMAT,
+                            fmtIdx, formLive(),
+                            allowedFormats()));
+        containerBad = false;
+        boolean skipForm = consumeManifestMalformed();
+        // HTTP auth/limit: UA first, form flip is wasted.
+        if (StartLogic.httpAuthOrLimit(lastHttpCode)
+                && uaRotations == 0
+                && oldUaStep(why)) return;
+        if (!quran && !skipForm
+                && (reconnects == 0 || rescue)
+                && StartLogic.materialFormFlipAllowed(
+                        pinnedFmt, fmtIdx, rescue)
+                && nextFmt(rescue)) {
+            if (!claimRetry(why)) return;
+            if (!live && pendingSeekMs == 0)
+                pendingSeekMs = curPosMs();
+            msg.setText(retryStatusText());
+            scheduleRetryStart(true);
+            return;
+        }
+        if (uaRotations == 0 && oldUaStep(why)) return;
+        // Decoder/safe: plain player, software video
+        // where the setting allows, platform audio.
+        if (Learn.ENGINE_MEDIA3.equals(engine) && !quran
+                && !safePlayer) {
+            if (!claimRetry(why)) return;
+            safePlayer = true;
+            safePlayerDone = true;
+            silentFlipDone = true;
+            runtimeFlipDone = true;
+            tunnelingOff = true;
+            passthroughOff = true;
+            swAudio = false; // plain platform
+            if (!videoSwFallback && StartLogic
+                    .videoSwFlipAllowed(store.setting(
+                            "video_decoder", "Auto")))
+                videoSwFallback = true;
+            msg.setText(retryStatusText());
+            scheduleRetryStart(false);
+            return;
+        }
+        if (oldUaStep(why)) return;
+        reconnect(shortWhy(why));
+    }
+
+    /** One old-default UA rotation retry. */
+    private boolean oldUaStep(String why) {
+        if (uaRotations >= 3) return false;
+        if (!claimRetry(why)) return true; // dead shown
+        uaRotations++;
+        uaIdx = StartLogic.playerTestOldUaIndex(uaIdx);
+        if (!live && pendingSeekMs == 0)
+            pendingSeekMs = curPosMs();
+        msg.setText(retryStatusText());
+        scheduleRetryStart(true);
+        return true;
     }
 
     private void ladder(String why, int kind) {
@@ -4930,6 +5335,22 @@ public class PlayerActivity extends Activity {
                     : kind == KIND_RUNTIME
                             ? "Player internal error"
                     : "Playback error", cleanWhy);
+        }
+        // Player test ladder gates, before any material
+        // mutation below: freeze / ladder=off reconnects
+        // the SAME material (form/UA/decoder/plain/audio/
+        // cushion unchanged) inside the normal budget;
+        // old-default presets run the old approximation
+        // (form/UA/decoder/safe only, 3 retries), never
+        // the current material matrix/green/frozen/
+        // dropped/sound-only extra steps.
+        if (ptTest() && !StartLogic.playerTestLadderOn(pt())) {
+            reconnect(cleanWhy);
+            return;
+        }
+        if (StartLogic.playerTestOldDefault(pt())) {
+            oldDefaultLadder(cleanWhy, kind);
+            return;
         }
         // No-picture: never cut before the full five
         // (shouldExhaustNoPicture requires the count
@@ -5889,7 +6310,9 @@ public class PlayerActivity extends Activity {
         if (uaRotations >= 3) return false;
         if (!claimRetry(cleanWhy)) return true; // dead shown
         uaRotations++;
-        uaIdx = StartLogic.nextUaIndex(uaIdx);
+        uaIdx = StartLogic.playerTestOldDefault(pt())
+                ? StartLogic.playerTestOldUaIndex(uaIdx)
+                : StartLogic.nextUaIndex(uaIdx);
         // Form state is KEPT: UA rotation used to reset it,
         // so a proven-malformed HLS form came back after the
         // UA retry and burned the last retry on the same
@@ -5956,8 +6379,9 @@ public class PlayerActivity extends Activity {
     }
 
     private void reconnect(String why) {
-        if (!StartLogic.shouldReconnect(reconnects, userPaused,
-                gaveUp, retryForever())) {
+        if (!StartLogic.playerTestShouldReconnect(pt(),
+                reconnects, userPaused, gaveUp,
+                retryForever())) {
             rollbackLadderForm();
             if (!userPaused) exhausted(why);
             return;
@@ -5993,7 +6417,9 @@ public class PlayerActivity extends Activity {
         // this failure (double final log flooded it).
         if (StartLogic.finalLogDue(failureLogged, gaveUp))
             logError(StartLogic.deadRetryText(
-                    fatalExhausted, reconnects), why);
+                    fatalExhausted, reconnects,
+                    StartLogic.playerTestMaxReconnects(pt())),
+                    why);
         failureLogged = false;
         reconnectPending = false;
         reconnectDeadlineMs = 0;
@@ -6012,7 +6438,9 @@ public class PlayerActivity extends Activity {
             dead = " Marked dead (label only: Previous/Next still lands on it; press it or reset in Settings to clear/retry).";
         }
         msg.setText(StartLogic.deadRetryText(fatalExhausted,
-                        reconnects)
+                        reconnects,
+                        StartLogic.playerTestMaxReconnects(
+                                pt()))
                 + " on " + engine + " (" + shortWhy(why) + ")."
                 + dead + (quran
                     ? " Press MENU → Retry, try another reciter, or Back."
@@ -6420,6 +6848,8 @@ public class PlayerActivity extends Activity {
                 && !StartLogic.absurdAheadMs(tickAheadMs)
                 && Learn.ENGINE_MEDIA3.equals(engine)
                 && Learn.manualBufferMs(store) == 0
+                && StartLogic.playerTestCushionAdaptAllowed(
+                        pt())
                 && now - lastAdaptAt > 15000) {
             lastAdaptAt = now;
             int adapted = StartLogic.shrinkCushionOnClean(cushionMs,
@@ -6921,7 +7351,9 @@ public class PlayerActivity extends Activity {
         // original container at the target. Manual seek,
         // retry budget untouched, same engine.
         boolean toOriginal = StartLogic
-                .seekNeedsOriginalContainer(formLive(), quran,
+                .playerTestHoldFormatExt(pt()).isEmpty()
+                && StartLogic.seekNeedsOriginalContainer(
+                        formLive(), quran,
                         urls.get(idx),
                         StartLogic.AUTO_FORMAT,
                         fmtIdx, allowedFormats());
@@ -7686,6 +8118,10 @@ public class PlayerActivity extends Activity {
                         bundledAudioFlip,
                         audioFlipBackDone);
         }
+        // Player test initial material wins over the
+        // switch carry restore (Current: no-op). Engine
+        // itself is the user's manual pick, kept.
+        applyTestInitialMaterial();
         // Live position resets in the new engine: old
         // anchor read drift 55.5s in Info. Re-anchor on
         // ready; cooldown from the switch.
@@ -7703,7 +8139,9 @@ public class PlayerActivity extends Activity {
         // the other player on the ORIGINAL container, not
         // a learned/invented stream form: Built-in dead on
         // an .mkv, one tap must land Media3 on that .mkv.
-        if (fromDead && !live && !quran && !formLive())
+        if (fromDead && !live && !quran && !formLive()
+                && StartLogic.playerTestFormatExt(pt())
+                        .isEmpty())
             fmtIdx = 0;
         reconnects = stallCount = 0;
         attemptsThisItem = 0;
@@ -7736,76 +8174,61 @@ public class PlayerActivity extends Activity {
         // player now playing to Live/Movies/Series fresh
         // starts, or clear that back to defaults. Quran is
         // unchanged. External stays a one-off launch.
+        // Apply/Use-default rows are ALWAYS shown outside
+        // Quran (StartLogic.playerMenuOpts), marked
+        // "(current)" when already in effect: hiding the
+        // already-applied row read as "Apply to all
+        // missing". Current section first (2026-12-29).
         String type = quran ? "Quran" : contentKind == 0 ? "Live"
                 : contentKind == 1 ? "Movies" : "Series";
         int sdk = android.os.Build.VERSION.SDK_INT;
         boolean modern = StartLogic.media3Supported(sdk);
-        java.util.List<String> opts = new java.util.ArrayList<>();
-        java.util.List<String> labels =
-                new java.util.ArrayList<>();
-        if (!modern) {
-            opts.add(Learn.ENGINE_BUILTIN);
-            labels.add("Built-in (old Android player)");
-            opts.add("External");
-            labels.add("External (choose app)");
-        } else if (quran) {
-            opts.add(Learn.ENGINE_MEDIA3);
-            labels.add("Media3 (Quran player)");
-        } else {
-            opts.add(Learn.ENGINE_MEDIA3);
-            labels.add("Media3");
-            opts.add(Learn.ENGINE_BUILTIN);
-            labels.add("Built-in (platform player)");
-            opts.add("External");
-            labels.add("External (choose app)");
-        }
-        String all = StartLogic.appliedAllEngine(
-                store.setting("engine_all", ""), sdk);
+        String[] opts = StartLogic.playerMenuOpts(quran, sdk);
+        // Raw stored choices (not appliedAllEngine): the
+        // marker and the clear must also work on old
+        // Android, where Media3 never runs but a stored
+        // choice may exist.
+        String all = StartLogic.storedApplyEngine(
+                store.setting("engine_all", ""));
         String section = quran ? "" : StartLogic
-                .appliedAllEngine(store.setting(
+                .storedApplyEngine(store.setting(
                         StartLogic.sectionEngineKey(contentKind),
-                        ""), sdk);
-        // Quran never gets Apply/UseDefaults rows: Apply is
-        // Live/Movies/Series only and Quran is always
-        // Media3, so the rows only confused (and overwrote
-        // the dead text below). Current section first
-        // (Ahmed 2026-12-29), then all sections.
-        if (modern && !quran && !engine.equals(section)) {
-            opts.add("ApplySection");
-            labels.add("Apply " + engine
-                    + " to " + type + " only");
-        }
-        if (modern && !quran && !engine.equals(all)) {
-            opts.add("ApplyAll");
-            labels.add("Apply " + engine
-                    + " to Live, Movies, Series");
-        }
-        boolean anySection = !section.isEmpty();
-        for (int k = 0; k < 3 && !anySection; k++)
-            anySection = !StartLogic.appliedAllEngine(
+                        ""));
+        boolean anySection = false;
+        for (int k = 0; k < 3; k++)
+            anySection |= !StartLogic.storedApplyEngine(
                     store.setting(
-                            StartLogic.sectionEngineKey(k), ""),
-                    sdk).isEmpty();
-        if (modern && !quran
-                && (!all.isEmpty() || anySection)) {
-            opts.add("UseDefaults");
-            labels.add("Use default players");
-        }
+                            StartLogic.sectionEngineKey(k), ""))
+                    .isEmpty();
+        String[] labels = new String[opts.length];
         int sel = 0;
-        for (int i = 0; i < opts.size(); i++)
-            if (opts.get(i).equals(engine)) sel = i;
+        for (int i = 0; i < opts.length; i++) {
+            // Apply-to-all is only fully current with no
+            // section override left beating it; tapping it
+            // clears those overrides (below).
+            boolean current =
+                    "ApplySection".equals(opts[i])
+                            ? engine.equals(section)
+                    : "ApplyAll".equals(opts[i])
+                            ? engine.equals(all) && !anySection
+                    : "UseDefaults".equals(opts[i])
+                            && all.isEmpty() && !anySection;
+            labels[i] = StartLogic.playerMenuLabel(opts[i],
+                    engine, type, modern, current);
+            if (opts[i].equals(engine)) sel = i;
+        }
         Ui.showCyclic(Ui.dialog(this)
                 .setTitle("Player \u2014 " + type)
-                .setSingleChoiceItems(
-                        labels.toArray(new String[0]), sel,
-                        (d, w) -> {
+                .setSingleChoiceItems(labels, sel, (d, w) -> {
                     d.dismiss();
-                    if (w < 0 || w >= opts.size()) return;
-                    String picked = opts.get(w);
+                    if (w < 0 || w >= opts.length) return;
+                    String picked = opts[w];
                     if ("External".equals(picked)) {
                         external(); return;
                     }
                     if ("ApplySection".equals(picked)) {
+                        // This section only: engine_all and
+                        // the other sections stay as they are.
                         store.setSetting(
                                 StartLogic.sectionEngineKey(
                                         contentKind), engine);
@@ -7816,6 +8239,14 @@ public class PlayerActivity extends Activity {
                     }
                     if ("ApplyAll".equals(picked)) {
                         store.setSetting("engine_all", engine);
+                        // A leftover section override beats
+                        // engine_all, so "to Live, Movies,
+                        // Series" was false for that section.
+                        // Applying to all clears them.
+                        for (int k = 0; k < 3; k++)
+                            store.setSetting(
+                                    StartLogic.sectionEngineKey(k),
+                                    "");
                         // Dead text stays: it carries Retry/
                         // switch instructions this note hid.
                         if (!gaveUp) msg.setText("Player: "
@@ -7923,6 +8354,12 @@ public class PlayerActivity extends Activity {
     private String allowedFormats() {
         if (quran || keys == null || idx < 0 || idx >= keys.size())
             return "";
+        // Forced test form (ts_first/hls_first/custom):
+        // server-format filtering would map the forced
+        // slot onto the declared form and the test would
+        // silently run the wrong form. Unfiltered order.
+        if (!StartLogic.playerTestFormatExt(pt()).isEmpty())
+            return "";
         String key = keys.get(idx);
         int bar = key == null ? -1 : key.indexOf(':');
         if (bar <= 0) return "";
@@ -8021,6 +8458,8 @@ public class PlayerActivity extends Activity {
         Ui.showCyclic(Ui.dialog(this).setTitle(label)
                 .setSingleChoiceItems(labels.toArray(new String[0]),
                         checked, (d, w) -> {
+                    if (player == null || w < 0
+                            || w >= overrides.size()) return;
                     if (!(player.getTrackSelector() instanceof DefaultTrackSelector)) return;
                     DefaultTrackSelector ts = (DefaultTrackSelector) player.getTrackSelector();
                     DefaultTrackSelector.Parameters.Builder b = ts.buildUponParameters();
@@ -8041,6 +8480,14 @@ public class PlayerActivity extends Activity {
         List<String> labels = new ArrayList<>();
         List<Integer> trackIdx = new ArrayList<>();
         List<String> langs = new ArrayList<>();
+        // Subtitles Off, like Media3: deselectTrack is
+        // API 26+, so old Android keeps track rows only.
+        boolean offRow = type == C.TRACK_TYPE_TEXT
+                && android.os.Build.VERSION.SDK_INT >= 26;
+        if (offRow) {
+            labels.add("Off"); trackIdx.add(-1);
+            langs.add("off");
+        }
         try {
             MediaPlayer.TrackInfo[] infos = mp.getTrackInfo();
             for (int i = 0; i < infos.length; i++) {
@@ -8060,19 +8507,21 @@ public class PlayerActivity extends Activity {
                 } catch (Exception ignored) { }
                 labels.add(((lang == null ? "" : lang) + " "
                         + (mime == null ? "" : mime)).trim().isEmpty()
-                        ? "Track " + (labels.size() + 1)
+                        ? "Track " + (trackIdx.size()
+                                + (offRow ? 0 : 1))
                         : ((lang == null ? "" : lang) + " "
                                 + (mime == null ? "" : mime)).trim());
                 trackIdx.add(i);
                 langs.add(lang == null ? "" : lang);
             }
         } catch (Exception ignored) { }
-        if (labels.isEmpty()) {
+        if (labels.size() <= (offRow ? 1 : 0)) {
             Toast.makeText(this, "No " + label.toLowerCase(Locale.US)
                     + " tracks in this stream", Toast.LENGTH_SHORT).show();
             return;
         }
         int checked = -1;
+        boolean selKnown = false;
         try {
             // getSelectedTrack is API 26+; unguarded it threw
             // NoSuchMethodError (not Exception) and crashed
@@ -8086,12 +8535,28 @@ public class PlayerActivity extends Activity {
                 sel = mp.getSelectedTrack(
                         MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT);
             checked = trackIdx.indexOf(sel);
+            selKnown = true;
         } catch (Throwable ignored) { }
+        if (offRow && selKnown && checked < 0) checked = 0;
         Ui.showCyclic(Ui.dialog(this).setTitle(label)
                 .setSingleChoiceItems(labels.toArray(new String[0]),
                         checked, (d, w) -> {
-                    try { mp.selectTrack(trackIdx.get(w)); }
-                    catch (Exception ignored) { }
+                    if (w < 0 || w >= trackIdx.size()) return;
+                    try {
+                        if (trackIdx.get(w) >= 0)
+                            mp.selectTrack(trackIdx.get(w));
+                        else if (android.os.Build.VERSION
+                                .SDK_INT >= 26) {
+                            int sel = mp.getSelectedTrack(
+                                    MediaPlayer.TrackInfo
+                                    .MEDIA_TRACK_TYPE_SUBTITLE);
+                            if (sel < 0) sel = mp
+                                    .getSelectedTrack(
+                                    MediaPlayer.TrackInfo
+                                    .MEDIA_TRACK_TYPE_TIMEDTEXT);
+                            if (sel >= 0) mp.deselectTrack(sel);
+                        }
+                    } catch (Throwable ignored) { }
                     rememberTrackChoice(type, langs.get(w));
                     checkBuiltInAudio(); // line follows the track
                 }));
@@ -9638,6 +10103,9 @@ public class PlayerActivity extends Activity {
                         : " \u00b7 " + StartLogic.detectedLabel(
                                 detectedExt, detectedSource))
                 .append("\n");
+        if (ptTest())
+            sb.append("Test: ").append(StartLogic
+                    .playerTestLabel(pt())).append("\n");
         sb.append("State: ").append(userPaused ? "Paused"
                         : isPlayingNow() ? "Playing"
                         : readyOnce ? "Buffering" : "Loading")
@@ -9667,7 +10135,8 @@ public class PlayerActivity extends Activity {
                                         builtExtMode >= 0
                                                 ? builtExtMode
                                                 : StartLogic
-                                                        .extensionRendererMode(
+                                                        .playerTestExtensionMode(
+                                                                pt(),
                                                                 safePlayer,
                                                                 swAudio,
                                                                 audioMime,
@@ -9700,8 +10169,8 @@ public class PlayerActivity extends Activity {
         // 2x, Auto Quran at least 30s; manual is exact.
         // Built-in buffer is platform-owned: say so instead
         // of showing Media3 numbers as if they applied.
-        int[] durations = StartLogic.adaptiveDurationsMs(
-                cushionMs, live, quran,
+        int[] durations = StartLogic.playerTestDurationsMs(
+                pt(), cushionMs, live, quran,
                 Learn.manualBufferMs(store) > 0);
         int effMax = durations[1];
         boolean media3 = Learn.ENGINE_MEDIA3.equals(engine);
@@ -10033,6 +10502,13 @@ public class PlayerActivity extends Activity {
                 StartLogic.AUTO_FORMAT, formLive(),
                 allowedFormats());
         if (!live && !quran && !formLive()) extFmt = 0;
+        String testExt = StartLogic.playerTestFormatExt(pt());
+        if (!testExt.isEmpty() && !quran) {
+            int k = StartLogic.fmtForExt(
+                    StartLogic.AUTO_FORMAT, testExt,
+                    formLive(), allowedFormats());
+            if (k >= 0) extFmt = k;
+        }
         Intent i = new Intent(Intent.ACTION_VIEW);
         String extUrl = variant(urls.get(idx), extFmt);
         i.setDataAndType(Uri.parse(extUrl),

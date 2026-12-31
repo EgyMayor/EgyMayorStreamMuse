@@ -106,6 +106,60 @@ final class UpdateLogic {
         return "You have v" + have + "  ·  Required v" + required;
     }
 
+    // ---- dev / stable channels ----
+    // Stable is forced and automatic. Dev is manual-only and
+    // optional: it never blocks, and installing it only marks
+    // the channel; the next stable build at or past it (or any
+    // newer stable, which is forced) returns the box to Stable.
+
+    static final String CHANNEL_STABLE = "stable";
+    static final String CHANNEL_DEV = "dev";
+
+    static String normalizeChannel(String channel) {
+        return channel != null
+                && CHANNEL_DEV.equalsIgnoreCase(channel.trim())
+                ? CHANNEL_DEV : CHANNEL_STABLE;
+    }
+
+    /** A build is Dev only when the persisted dev code is
+     *  exactly the installed code: a confirmed-but-cancelled
+     *  dev install (code still ahead) and a later stable
+     *  install (code moved past it) both read Stable. */
+    static boolean isDevBuild(String channel, int devCode,
+                              int currentCode) {
+        return CHANNEL_DEV.equals(normalizeChannel(channel))
+                && devCode > 0 && devCode == currentCode;
+    }
+
+    static String channelLabel(String channel, int devCode,
+                               int currentCode) {
+        return isDevBuild(channel, devCode, currentCode)
+                ? "Dev" : "Stable";
+    }
+
+    /** Stable clears the dev marker when it is newer than the
+     *  installed build (forced stable supersedes dev/pending
+     *  dev), or when stable has caught up to the installed
+     *  dev build (fetched >= current and dev == current).
+     *  An older stable file never clears a dev build. */
+    static boolean stableClearsDev(boolean stableNewerThanCurrent,
+                                   int fetchedCode, String fetchedName,
+                                   int devCode, int currentCode,
+                                   String currentName) {
+        if (devCode <= 0) return false;
+        if (stableNewerThanCurrent) return true;
+        boolean fetchedAtLeastCurrent = fetchedCode > 0
+                ? fetchedCode >= currentCode
+                : compareNames(fetchedName, currentName) >= 0;
+        return fetchedAtLeastCurrent && devCode == currentCode;
+    }
+
+    static String versionLine(String have, String offered,
+                              boolean dev) {
+        return dev ? "You have v" + have + "  ·  Dev v" + offered
+                : versionLine(have, offered);
+    }
+
     /**
      * Fallback installer choice: pin ACTION_VIEW to ONE package so
      * Android never shows the "Open with / Just once / Always"
