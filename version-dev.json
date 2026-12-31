@@ -1,8 +1,8 @@
 {
-  "apkUrl": "https://github.com/EgyMayor/EgyMayorStreamMuse/releases/download/distribution-v0.9.170/EgyMayorStreamMuse-v0.9.170.apk",
-  "notes": "Dev manual only. IJK slow image, live edge switch, black screen, Apply all players.",
-  "sha256": "d7f62c1b4726604a879937c09fb7ec8ea0e6aed1f7b926603cb70617e6c8030d",
+  "apkUrl": "https://github.com/EgyMayor/EgyMayorStreamMuse/releases/download/distribution-v0.9.171/EgyMayorStreamMuse-v0.9.171.apk",
+  "notes": "Dev manual only. Update download resume-retries, TLS, exact error.",
+  "sha256": "1b9d17e46a88003c84bee24e62d7f94a874c70b0402f53d91ad5ee120afc811d",
   "size": 15859304,
-  "versionCode": 190,
-  "versionName": "0.9.170"
+  "versionCode": 191,
+  "versionName": "0.9.171"
 }

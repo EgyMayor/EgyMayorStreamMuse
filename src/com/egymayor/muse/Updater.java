@@ -36,9 +36,15 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.InetAddress;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Locale;
+
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
 
 /**
  * Forced updates with a blocking progress box.
@@ -90,7 +96,8 @@ final class Updater {
 
     // ---- static state: survives activity recreation within the process
     private static Phase phase = Phase.IDLE;
-    private static String newName = "", apkUrl = "", sha = "", error = "";
+    private static String newName = "", apkUrl = "", apkUrlAlt = "",
+            sha = "", error = "", downloadNote = "";
     private static int newCode = 0;
     private static long expectedSize = 0, downloaded = 0, totalBytes = 0;
     // Volatile: a manual tap during the silent check upgrades
@@ -472,6 +479,7 @@ final class Updater {
         int code = info.optInt("versionCode", 0);
         String name = info.optString("versionName", "");
         String url = info.optString("apkUrl", "");
+        String urlAlt = info.optString("apkUrlAlt", "");
         String s = info.optString("sha256", "");
         long size = info.optLong("size", 0);
         if (UpdateLogic.isNewer(code, name, currentCode(), currentName())) {
@@ -490,6 +498,19 @@ final class Updater {
             } catch (java.net.MalformedURLException e) {
                 throw new Exception("Update address is not allowed");
             }
+            // Optional alternate address (same file, other
+            // allow-listed host): used when the primary
+            // host's TLS path fails on this network. A bad
+            // alternate is ignored, never offered; the
+            // SHA-256/signer gates verify the file either
+            // way, so the source host cannot substitute it.
+            try {
+                URL ua = new URL(urlAlt);
+                if (!"https".equalsIgnoreCase(ua.getProtocol())
+                        || !UpdateLogic.allowedUpdateHost(
+                                ua.getHost(), false))
+                    urlAlt = "";
+            } catch (Exception e) { urlAlt = ""; }
             // Size gate up front: the download loop rejects
             // >MAX_APK only after fetching it, and a missing
             // size breaks resume/storage checks.
@@ -521,7 +542,8 @@ final class Updater {
                     deleteCached();
                     deleteStaleParts(s);
                 }
-                newCode = code; newName = name; apkUrl = url; sha = s;
+                newCode = code; newName = name; apkUrl = url;
+                apkUrlAlt = urlAlt; sha = s;
                 expectedSize = size;
             }
             // Dev is never persisted as a known update: that
@@ -754,6 +776,7 @@ final class Updater {
 
     private void download() {
         setPhase(Phase.DOWNLOADING, null);
+        downloadNote = "";
         refreshUi(true);
         new Thread(() -> {
             // .part is keyed by SHA (partFile): a partial from
@@ -762,74 +785,51 @@ final class Updater {
             deleteStaleParts(sha);
             File part = partFile();
             try {
-                long have = part.exists() ? part.length() : 0;
-                if (expectedSize > 0 && have >= expectedSize) { part.delete(); have = 0; }
-                checkStorage(expectedSize > 0 ? expectedSize - have : 8L * 1024 * 1024);
-
-                // One clean restart if a 206 range does not
-                // match the resume offset (below).
-                for (int restart = 0; ; restart++) {
-                    HttpURLConnection conn = openAllowed(apkUrl, false,
-                            have > 0 ? "bytes=" + have + "-" : null);
-                    boolean append = have > 0
-                            && conn.getResponseCode() == 206;
-                    if (append && !rangeMatches(
-                            conn.getHeaderField("Content-Range"),
-                            have, expectedSize)) {
-                        // Server resumed at the wrong offset:
-                        // appending would corrupt the file.
-                        // Delete the partial, fetch from 0.
-                        conn.disconnect();
-                        try { part.delete(); }
-                        catch (Exception ignored) { }
-                        if (restart >= 1)
-                            throw new Exception("Server sent a "
-                                    + "wrong resume range. Retry.");
-                        have = 0;
-                        continue;
-                    }
-                    if (!append) have = 0;
-                    // getContentLengthLong is API 24+.
-                    long len = Build.VERSION.SDK_INT >= 24
-                            ? conn.getContentLengthLong()
-                            : conn.getContentLength();
-                    totalBytes = len > 0 ? have + len : expectedSize;
-                    downloaded = have;
-                    refreshUi(true);
-
-                    try (InputStream in = conn.getInputStream();
-                         FileOutputStream fos = new FileOutputStream(part, append)) {
-                        byte[] buf = new byte[65536];
-                        int n;
-                        while ((n = in.read(buf)) > 0) {
-                            if (devAborted())
-                                throw new Exception("dev-cancelled");
-                            fos.write(buf, 0, n);
-                            downloaded += n;
-                            if (downloaded > MAX_APK)
-                                throw new Exception("Update file is too big, rejected");
-                            refreshUi(false); // throttled
+                // Automatic resume-retries: a TLS reset or
+                // dropped connection (GitHub redirect chain)
+                // resumes the .part instead of failing the
+                // update; attempts alternate primary and
+                // alternate address when one is published.
+                // Certificate-validation and other permanent
+                // failures surface at once (UpdateLogic).
+                int attempts = UpdateLogic.downloadAttempts();
+                for (int attempt = 1; ; attempt++) {
+                    String url = UpdateLogic.downloadUrlForAttempt(
+                            apkUrl, apkUrlAlt, attempt);
+                    try {
+                        downloadOnce(url, part);
+                        break;
+                    } catch (Throwable e) {
+                        if (devAborted()) throw e;
+                        if (attempt >= attempts
+                                || !UpdateLogic.downloadRetryable(
+                                        e.getClass().getName(),
+                                        e.getMessage()))
+                            throw e;
+                        downloadNote = "retry " + (attempt + 1)
+                                + "/" + attempts;
+                        refreshUi(true);
+                        try {
+                            // Chunked so dev Cancel during
+                            // backoff aborts promptly.
+                            long wait = UpdateLogic
+                                    .retryDelayMs(attempt);
+                            while (wait > 0 && !devAborted()) {
+                                long step = Math.min(wait, 250);
+                                Thread.sleep(step);
+                                wait -= step;
+                            }
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            throw e;
                         }
-                        fos.flush();
-                        // Durable before the rename to
-                        // update.apk: a power cut must not
-                        // publish a torn file as complete.
-                        fos.getFD().sync();
-                    } finally { conn.disconnect(); }
-                    break;
+                        if (devAborted())
+                            throw new Exception("dev-cancelled");
+                    }
                 }
+                downloadNote = "";
 
                 if (devAborted()) { resetDevFlow(); return; }
-                if (expectedSize > 0 && downloaded > expectedSize) {
-                    // Longer than the real file: the .part is corrupt
-                    // (e.g. resumed across versions); start clean.
-                    try { part.delete(); } catch (Exception ignored) { }
-                    throw new Exception("Download was corrupt and has "
-                            + "been cleared. Retry to fetch it again.");
-                }
-                if (expectedSize > 0 && downloaded != expectedSize)
-                    throw new Exception("Download incomplete (" + mb(downloaded)
-                            + " of " + mb(expectedSize) + "). Retry to resume.");
                 File apk = cachedApk();
                 deleteCached();
                 if (!part.renameTo(apk)) throw new Exception("Could not save the update file");
@@ -847,6 +847,7 @@ final class Updater {
                 setPhase(Phase.READY, null);
                 postAutoInstall();
             } catch (Throwable e) {
+                downloadNote = "";
                 if (devAborted()) { resetDevFlow(); return; }
                 // Throwable, not Exception: an Error (missing
                 // API class on an old box) must land in ERROR
@@ -859,6 +860,80 @@ final class Updater {
                 postShow();
             }
         }, "update-download").start();
+    }
+
+    /** One download attempt from url, resuming the .part.
+     *  Returns only with a complete file of expectedSize;
+     *  anything else throws (retryable or not, per
+     *  UpdateLogic.downloadRetryable). */
+    private void downloadOnce(String url, File part) throws Exception {
+        long have = part.exists() ? part.length() : 0;
+        if (expectedSize > 0 && have >= expectedSize) { part.delete(); have = 0; }
+        checkStorage(expectedSize > 0 ? expectedSize - have : 8L * 1024 * 1024);
+
+        // One clean restart if a 206 range does not
+        // match the resume offset (below).
+        for (int restart = 0; ; restart++) {
+            HttpURLConnection conn = openAllowed(url, false,
+                    have > 0 ? "bytes=" + have + "-" : null);
+            boolean append = have > 0
+                    && conn.getResponseCode() == 206;
+            if (append && !rangeMatches(
+                    conn.getHeaderField("Content-Range"),
+                    have, expectedSize)) {
+                // Server resumed at the wrong offset:
+                // appending would corrupt the file.
+                // Delete the partial, fetch from 0.
+                conn.disconnect();
+                try { part.delete(); }
+                catch (Exception ignored) { }
+                if (restart >= 1)
+                    throw new Exception("Server sent a "
+                            + "wrong resume range. Retry.");
+                have = 0;
+                continue;
+            }
+            if (!append) have = 0;
+            // getContentLengthLong is API 24+.
+            long len = Build.VERSION.SDK_INT >= 24
+                    ? conn.getContentLengthLong()
+                    : conn.getContentLength();
+            totalBytes = len > 0 ? have + len : expectedSize;
+            downloaded = have;
+            refreshUi(true);
+
+            try (InputStream in = conn.getInputStream();
+                 FileOutputStream fos = new FileOutputStream(part, append)) {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    if (devAborted())
+                        throw new Exception("dev-cancelled");
+                    fos.write(buf, 0, n);
+                    downloaded += n;
+                    if (downloaded > MAX_APK)
+                        throw new Exception("Update file is too big, rejected");
+                    refreshUi(false); // throttled
+                }
+                fos.flush();
+                // Durable before the rename to
+                // update.apk: a power cut must not
+                // publish a torn file as complete.
+                fos.getFD().sync();
+            } finally { conn.disconnect(); }
+            break;
+        }
+
+        if (expectedSize > 0 && downloaded > expectedSize) {
+            // Longer than the real file: the .part is corrupt
+            // (e.g. resumed across versions); start clean.
+            try { part.delete(); } catch (Exception ignored) { }
+            throw new Exception("Download was corrupt and has "
+                    + "been cleared. Retry to fetch it again.");
+        }
+        if (expectedSize > 0 && downloaded != expectedSize)
+            throw new Exception("Download incomplete (" + mb(downloaded)
+                    + " of " + mb(expectedSize) + "). Retry to resume.");
     }
 
     /** 206 Content-Range gate; pure logic in
@@ -1318,6 +1393,8 @@ final class Updater {
                         determinate = false;
                         detail = mb(dl) + " downloaded";
                     }
+                    if (!downloadNote.isEmpty())
+                        detail += "  ·  " + downloadNote;
                     primary = "Downloading…"; busy = true; break;
                 case VERIFYING:
                     status = "Verifying download…";
@@ -1427,6 +1504,7 @@ final class Updater {
             newCode = sp.getInt("upd_code", 0);
             newName = sp.getString("upd_name", "");
             apkUrl = sp.getString("upd_url", "");
+            apkUrlAlt = sp.getString("upd_url_alt", "");
             sha = sp.getString("upd_sha", "");
             expectedSize = sp.getLong("upd_size", 0);
         }
@@ -1435,13 +1513,16 @@ final class Updater {
     private void saveKnown() {
         synchronized (Updater.class) {
             sp.edit().putInt("upd_code", newCode).putString("upd_name", newName)
-                    .putString("upd_url", apkUrl).putString("upd_sha", sha)
+                    .putString("upd_url", apkUrl)
+                    .putString("upd_url_alt", apkUrlAlt)
+                    .putString("upd_sha", sha)
                     .putLong("upd_size", expectedSize).apply();
         }
     }
 
     private void clearKnown() {
         sp.edit().remove("upd_code").remove("upd_name").remove("upd_url")
+                .remove("upd_url_alt")
                 .remove("upd_sha").remove("upd_size").apply();
         synchronized (Updater.class) { newCode = 0; }
     }
@@ -1501,6 +1582,16 @@ final class Updater {
                 // No host in the message: it reaches the UI.
                 throw new Exception("Update address is not allowed");
             HttpURLConnection conn = (HttpURLConnection) u.openConnection();
+            if (conn instanceof HttpsURLConnection) {
+                // TLS 1.2/1.3 explicitly: GitHub requires
+                // 1.2+, old Android may not enable it by
+                // default. Default trust manager and
+                // hostname verification are untouched.
+                try {
+                    ((HttpsURLConnection) conn)
+                            .setSSLSocketFactory(tlsFactory());
+                } catch (Throwable ignored) { }
+            }
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(shortTimeout ? 10000 : 15000);
             conn.setReadTimeout(shortTimeout ? 15000 : 60000);
@@ -1528,6 +1619,63 @@ final class Updater {
             return conn;
         }
         throw new Exception("Too many redirects");
+    }
+
+
+    private static SSLSocketFactory tlsFactoryCache;
+
+    private static synchronized SSLSocketFactory tlsFactory() {
+        if (tlsFactoryCache == null)
+            tlsFactoryCache = new TlsSocketFactory(
+                    (SSLSocketFactory) SSLSocketFactory.getDefault());
+        return tlsFactoryCache;
+    }
+
+    /** Delegating factory that enables TLS 1.2/1.3 on
+     *  every socket it creates. Everything else (trust,
+     *  ciphers, hostname checks by the connection) is
+     *  the platform default. */
+    private static final class TlsSocketFactory
+            extends SSLSocketFactory {
+        private final SSLSocketFactory base;
+        TlsSocketFactory(SSLSocketFactory base) { this.base = base; }
+
+        private Socket enable(Socket s) {
+            if (s instanceof SSLSocket) {
+                SSLSocket ssl = (SSLSocket) s;
+                String[] protos = UpdateLogic.tlsProtocols(
+                        ssl.getSupportedProtocols());
+                if (protos.length > 0)
+                    ssl.setEnabledProtocols(protos);
+            }
+            return s;
+        }
+        @Override public String[] getDefaultCipherSuites() {
+            return base.getDefaultCipherSuites();
+        }
+        @Override public String[] getSupportedCipherSuites() {
+            return base.getSupportedCipherSuites();
+        }
+        @Override public Socket createSocket(Socket s, String host,
+                int port, boolean autoClose) throws IOException {
+            return enable(base.createSocket(s, host, port, autoClose));
+        }
+        @Override public Socket createSocket(String host, int port)
+                throws IOException {
+            return enable(base.createSocket(host, port));
+        }
+        @Override public Socket createSocket(String host, int port,
+                InetAddress local, int localPort) throws IOException {
+            return enable(base.createSocket(host, port, local, localPort));
+        }
+        @Override public Socket createSocket(InetAddress host, int port)
+                throws IOException {
+            return enable(base.createSocket(host, port));
+        }
+        @Override public Socket createSocket(InetAddress addr, int port,
+                InetAddress local, int localPort) throws IOException {
+            return enable(base.createSocket(addr, port, local, localPort));
+        }
     }
 
     /** Host allow-list; pure logic in

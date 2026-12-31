@@ -86,6 +86,79 @@ final class UpdateLogic {
         return manual ? 3 : 3;
     }
 
+    /** Total APK download attempts. A TLS reset / dropped
+     *  connection mid-download (GitHub -> release-assets
+     *  redirect chain) resumes the .part on the next
+     *  attempt instead of failing the whole update on
+     *  the first reset (Ahmed v0.9.169 -> v0.9.170:
+     *  "Secure connection failed", Retry same). */
+    static int downloadAttempts() { return 5; }
+
+    /** Which address attempt n (1-based) uses: primary,
+     *  alternate, primary... so a host whose TLS path is
+     *  reset/blocked on this network is left for the
+     *  alternate on the very next attempt, and vice
+     *  versa. No alternate = always primary. */
+    static String downloadUrlForAttempt(String primary,
+                                        String alt, int attempt) {
+        if (alt == null || alt.isEmpty() || alt.equals(primary))
+            return primary;
+        return attempt % 2 == 0 ? alt : primary;
+    }
+
+    /** Is this download failure worth an automatic
+     *  resume-retry? Transient network/TLS resets yes;
+     *  certificate validation (wrong date, untrusted
+     *  anchor), HTTP 4xx, oversize and storage no --
+     *  those cannot heal in seconds and must surface. */
+    static boolean downloadRetryable(String className,
+                                     String message) {
+        String cls = className == null ? "" : className;
+        String m = message == null ? "" : message;
+        String lm = m.toLowerCase(java.util.Locale.US);
+        if (lm.contains("certpath") || lm.contains("trust anchor")
+                || lm.contains("certificate expired")
+                || lm.contains("certificate not yet valid")
+                || lm.contains("not yet valid")
+                || lm.contains("unable to find valid certification"))
+            return false;
+        if (m.startsWith("Server answered HTTP ")) {
+            try {
+                int code = Integer.parseInt(
+                        m.substring("Server answered HTTP ".length())
+                                .trim());
+                return code >= 500;
+            } catch (Exception e) { return false; }
+        }
+        if (lm.startsWith("download incomplete")
+                || lm.startsWith("download was corrupt")
+                || lm.contains("wrong resume range"))
+            return true;
+        // Network/TLS transport failures, by class.
+        return cls.contains("SSL") || cls.contains("Socket")
+                || cls.contains("UnknownHost")
+                || cls.contains("ConnectException")
+                || cls.contains("EOFException")
+                || cls.contains("InterruptedIOException")
+                || cls.contains("ProtocolException")
+                || lm.contains("connection reset")
+                || lm.contains("broken pipe")
+                || lm.contains("timed out");
+    }
+
+    /** TLS protocols to enable from a socket's supported
+     *  list: 1.2 and 1.3 only. GitHub requires TLS 1.2+;
+     *  old Android (API 21-25) may not enable 1.2 by
+     *  default, which fails the handshake before any
+     *  byte. Verification itself is untouched. */
+    static String[] tlsProtocols(String[] supported) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (supported != null) for (String p : supported)
+            if ("TLSv1.3".equals(p) || "TLSv1.2".equals(p))
+                out.add(p);
+        return out.toArray(new String[0]);
+    }
+
     /**
      * A fetched version file may clear the persisted "known update"
      * only when it is at least as new as the known one. An older
@@ -507,11 +580,28 @@ final class UpdateLogic {
     static String friendlyError(String className, String message) {
         String m = message == null ? "" : message;
         String cls = className == null ? "" : className;
+        // Our own signing-certificate rejection is not a
+        // TLS failure: never mask it as one.
+        if (m.startsWith("Signing certificate"))
+            return sanitizeError(m);
         if (cls.contains("SSL") || cls.contains("Certificate")
                 || m.contains("certificate") || m.contains("Certificate")
-                || m.contains("Trust anchor"))
-            return "Secure connection failed. If this box lost power, "
+                || m.contains("Trust anchor")) {
+            // Keep the sanitized cause (handshake vs reset
+            // vs cert path) so a photo of the box says
+            // which it was; addresses are stripped.
+            String detail = sanitizeError(m)
+                    .replaceAll("ssl=0x[0-9a-fA-F]+:?", "")
+                    .trim();
+            if (detail.length() > 90)
+                detail = detail.substring(0, 90).trim() + "…";
+            return "Secure connection failed"
+                    + (detail.isEmpty()
+                            || detail.equals("Unknown error.")
+                            ? "" : " (" + detail + ")")
+                    + ". If this box lost power, "
                     + "check its date & time are correct, then Retry.";
+        }
         if (m.contains("Unable to resolve host")
                 || m.contains("No address associated")
                 || cls.contains("UnknownHost"))

@@ -5737,6 +5737,66 @@ public final class LogicTest {
                         .equals("No internet connection.")
                 && UpdateLogic.sanitizeError("Server returned an error.")
                         .equals("Server returned an error."));
+        check("download TLS reset retries, cert validation does not",
+                UpdateLogic.downloadAttempts() == 5
+                && UpdateLogic.downloadRetryable(
+                        "javax.net.ssl.SSLException",
+                        "Read error: ssl=0x1234 I/O error during "
+                                + "system call, Connection reset by peer")
+                && UpdateLogic.downloadRetryable(
+                        "javax.net.ssl.SSLHandshakeException",
+                        "Handshake failed")
+                && !UpdateLogic.downloadRetryable(
+                        "javax.net.ssl.SSLHandshakeException",
+                        "java.security.cert.CertPathValidatorException: "
+                                + "Trust anchor for certification path not found")
+                && !UpdateLogic.downloadRetryable(
+                        "java.lang.Exception",
+                        "Server answered HTTP 404")
+                && UpdateLogic.downloadRetryable(
+                        "java.lang.Exception",
+                        "Server answered HTTP 503")
+                && UpdateLogic.downloadRetryable(
+                        "java.lang.Exception",
+                        "Download incomplete (1.0 MB of 15.1 MB). "
+                                + "Retry to resume.")
+                && !UpdateLogic.downloadRetryable(
+                        "java.lang.Exception",
+                        "Update file is too big, rejected"));
+        check("download attempts alternate primary and alternate",
+                "https://a.example/x.apk".equals(
+                        UpdateLogic.downloadUrlForAttempt(
+                                "https://a.example/x.apk",
+                                "https://b.example/x.apk", 1))
+                && "https://b.example/x.apk".equals(
+                        UpdateLogic.downloadUrlForAttempt(
+                                "https://a.example/x.apk",
+                                "https://b.example/x.apk", 2))
+                && "https://a.example/x.apk".equals(
+                        UpdateLogic.downloadUrlForAttempt(
+                                "https://a.example/x.apk", "", 2))
+                && "https://a.example/x.apk".equals(
+                        UpdateLogic.downloadUrlForAttempt(
+                                "https://a.example/x.apk",
+                                "https://a.example/x.apk", 2)));
+        check("tls protocols 1.2 and 1.3 only",
+                Arrays.equals(UpdateLogic.tlsProtocols(
+                        new String[]{"TLSv1", "TLSv1.2", "TLSv1.3",
+                                "SSLv3"}),
+                        new String[]{"TLSv1.2", "TLSv1.3"})
+                && UpdateLogic.tlsProtocols(null).length == 0);
+        check("signing certificate error not masked as TLS",
+                UpdateLogic.friendlyError("java.lang.Exception",
+                        "Signing certificate does not match, rejected")
+                        .equals("Signing certificate does not match, rejected")
+                && UpdateLogic.friendlyError(
+                        "javax.net.ssl.SSLException",
+                        "Read error: ssl=0x1234 Connection reset by peer")
+                        .contains("Connection reset by peer")
+                && !UpdateLogic.friendlyError(
+                        "javax.net.ssl.SSLException",
+                        "Read error: ssl=0x1234 Connection reset by peer")
+                        .contains("0x1234"));
         check("m3u kind from path only, query cannot reclassify",
                 UpdateLogic.m3uKind("http://h/live/1.ts?f=.mp4") == 0
                 && UpdateLogic.m3uKind("http://h/live/1?next=/movie/2") == 0
