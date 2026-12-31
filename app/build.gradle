@@ -87,12 +87,16 @@ dependencies {
     implementation "androidx.media3:media3-extractor:$media3"
     // FileProvider (updater APK install) only; framework UI otherwise.
     implementation 'androidx.core:core:1.13.1'
-    // Alt old-version engines (dev): shaded Media3 1.8.1 +
-    // ExoPlayer2 2.19.1 AARs fetched by ../fetch-alt-players.sh
-    // into ../libs (gitignored). Run it before assembleDebug.
+    // Alt engines, one version each: ExoPlayer2 2.19.1,
+    // IJK GSY FFmpeg 6.1.7, mpv 1.5.1 AARs fetched by
+    // ../fetch-alt-players.sh into ../libs (gitignored).
     def altAars = fileTree(dir: '../libs', include: [
-            'media3v181.aar', 'exoplayer-*-2.19.1.aar',
-            'fijkplayer-full-0.7.16.aar'])
+            'exoplayer-*-2.19.1.aar', 'gsyijkjava-1.0.0.aar',
+            'gsyvideoplayer-arm64-16.0.0.aar',
+            'gsyvideoplayer-armv7a-16.0.0.aar',
+            'libmpv-1.5.1.aar', 'kotlin-stdlib-2.2.10.jar',
+            'kotlinx-coroutines-core-jvm-1.11.0.jar',
+            'kotlin-annotations-jvm-2.2.10.jar'])
     if (!altAars.isEmpty()) implementation altAars
 }
 

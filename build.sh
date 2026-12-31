@@ -120,9 +120,9 @@ for c in "Landroidx/media3/decoder/ffmpeg/FfmpegLibrary;" \
          "Landroidx/media3/exoplayer/dash/DashMediaSource\$Factory;" \
          "Landroidx/media3/exoplayer/rtsp/RtspMediaSource\$Factory;" \
          "Landroidx/media3/exoplayer/smoothstreaming/SsMediaSource\$Factory;" \
-         "Lcom/egymayor/muse/media3v181/exoplayer/ExoPlayer;" \
          "Lcom/google/android/exoplayer2/ExoPlayer;" \
-         "Ltv/danmaku/ijk/media/player/IjkMediaPlayer;"; do
+         "Ltv/danmaku/ijk/media/player/IjkMediaPlayer;" \
+         "Ldev/jdtech/mpv/MPVLib;"; do
   grep -aqF "$c" build/dex/classes.dex || { echo "R8 stripped $c"; exit 1; }
 done
 cd build && zip -q unsigned.apk -j dex/classes*.dex && cd ..
@@ -130,9 +130,11 @@ cd build && zip -q unsigned.apk -j dex/classes*.dex && cd ..
 mkdir -p build/lib/arm64-v8a build/lib/armeabi-v7a
 cp audio-engine/jniLibs/arm64-v8a/libffmpegJNI.so build/lib/arm64-v8a/
 cp audio-engine/jniLibs/armeabi-v7a/libffmpegJNI.so build/lib/armeabi-v7a/
-# IJK native (dev alt engine): arm64 + armv7 from AARs.
-cp libs/extracted/fijkplayer-full-0.7.16/jni/arm64-v8a/*.so build/lib/arm64-v8a/
-cp libs/extracted/fijkplayer-full-0.7.16/jni/armeabi-v7a/*.so build/lib/armeabi-v7a/
+# IJK GSY + mpv native: arm64 + armv7 from AARs.
+cp libs/extracted/gsyvideoplayer-arm64-16.0.0/jni/arm64-v8a/*.so build/lib/arm64-v8a/
+cp libs/extracted/gsyvideoplayer-armv7a-16.0.0/jni/armeabi-v7a/*.so build/lib/armeabi-v7a/
+cp libs/extracted/libmpv-1.5.1/jni/arm64-v8a/*.so build/lib/arm64-v8a/
+cp libs/extracted/libmpv-1.5.1/jni/armeabi-v7a/*.so build/lib/armeabi-v7a/
 # Compressed .so + extractNativeLibs: half APK size,
 # same extracted runtime files (IJK native is large).
 cd build && zip -q -r unsigned.apk lib && cd ..
@@ -150,8 +152,8 @@ if [ ! -f muse-debug.keystore ]; then
     -storepass android -keypass android -dname "CN=EgyMayorStreamMuse"
 fi
 "$BT/apksigner" sign --ks muse-debug.keystore --ks-pass pass:android \
-  --out EgyMayorStreamMuse-v0.9.166.apk build/aligned.apk
-"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.166.apk | head -n 2
-ls -lh EgyMayorStreamMuse-v0.9.166.apk
-sha256sum EgyMayorStreamMuse-v0.9.166.apk
+  --out EgyMayorStreamMuse-v0.9.167.apk build/aligned.apk
+"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.167.apk | head -n 2
+ls -lh EgyMayorStreamMuse-v0.9.167.apk
+sha256sum EgyMayorStreamMuse-v0.9.167.apk
 stage "done"

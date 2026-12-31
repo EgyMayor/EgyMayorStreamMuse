@@ -1,1 +1,8 @@
-{"apkUrl": "https://github.com/EgyMayor/EgyMayorStreamMuse/releases/download/distribution-v0.9.166/EgyMayorStreamMuse-v0.9.166.apk", "notes": "Dev manual only. All player options: Media3 1.11.2, shaded Media3 1.8.1, ExoPlayer2 2.19.1, IJK FFmpeg HW/SW, Built-in, external MX/VLC manual check. Auto test all, 5 tries each. Formats TS/HLS/MP4/MKV/MPEG/DASH/Smooth. LibVLC not bundled (42MB+), external VLC row instead.", "sha256": "8f09ff1197966e218aa791bfe678c23454dae0850d0b183efa752661fa95fc77", "size": 10475559, "versionCode": 186, "versionName": "0.9.166"}
+{
+  "apkUrl": "https://github.com/EgyMayor/EgyMayorStreamMuse/releases/download/distribution-v0.9.167/EgyMayorStreamMuse-v0.9.167.apk",
+  "notes": "Dev manual only. One version each: Media3 1.11.2, ExoPlayer2 2.19.1, IJK GSY FFmpeg 6.1.7, Built-in, mpv 1.5.1. Auto 5 options 5 tries stop first plays, Auto button manual switch. Codec fixes.",
+  "sha256": "af94dc89560c076ea3a0f191c057678725c927a916afc79bd951800d72359dee",
+  "size": 41295829,
+  "versionCode": 187,
+  "versionName": "0.9.167"
+}

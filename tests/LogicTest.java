@@ -2137,8 +2137,9 @@ public final class LogicTest {
         System.out.println("Player Info (top bar + info box)");
         check("info button label is Info",
                 StartLogic.INFO_LABEL.equals("Info"));
-        check("Test beside Player, clear labels",
+        check("Test beside Player, Auto beside Test, clear labels",
                 StartLogic.TEST_LABEL.equals("Test")
+                && StartLogic.AUTO_LABEL.equals("Auto")
                 && StartLogic.PLAYER_LABEL.equals("Player \u25be"));
         check("top bar shrinks narrow, settled wide",
                 StartLogic.topBarButtonTextSp(962) == 13
@@ -2443,27 +2444,26 @@ public final class LogicTest {
                 Arrays.equals(StartLogic.playerMenuOpts(
                         false, 34),
                         new String[]{"Media3", "Built-in",
-                                "Media3 1.8.1",
                                 "ExoPlayer2 2.19.1", "IJK",
-                                "External", "MX Player",
-                                "VLC", "ApplySection",
-                                "ApplyAll", "UseDefaults"})
-                && Arrays.equals(StartLogic.playerMenuOpts(
-                        false, 25),
-                        new String[]{"Built-in", "External",
-                                "MX Player", "VLC",
+                                "IJK SW", "IJK AudioTrack",
+                                "mpv 1.5.1", "External",
                                 "ApplySection", "ApplyAll",
                                 "UseDefaults"})
                 && Arrays.equals(StartLogic.playerMenuOpts(
+                        false, 25),
+                        new String[]{"Built-in", "IJK",
+                                "IJK SW", "IJK AudioTrack",
+                                "External", "ApplySection",
+                                "ApplyAll", "UseDefaults"})
+                && Arrays.equals(StartLogic.playerMenuOpts(
                         true, 34),
-                        new String[]{"Media3", "Media3 1.8.1",
+                        new String[]{"Media3",
                                 "ExoPlayer2 2.19.1", "IJK",
-                                "External", "MX Player",
-                                "VLC"})
+                                "IJK SW", "IJK AudioTrack",
+                                "mpv 1.5.1", "External"})
                 && Arrays.equals(StartLogic.playerMenuOpts(
                         true, 21),
-                        new String[]{"Built-in", "External",
-                                "MX Player", "VLC"})
+                        new String[]{"Built-in", "External"})
                 && StartLogic.playerMenuLabel("ApplyAll",
                         "Built-in", "Live", true, false)
                         .equals("Apply Built-in to Live,"
@@ -2495,6 +2495,84 @@ public final class LogicTest {
                 && StartLogic.storedApplyEngine("External")
                         .isEmpty()
                 && StartLogic.storedApplyEngine(null).isEmpty()
+                // One version per player: removed alt
+                // versions are not alt engines, never
+                // stored by Apply.
+                && !StartLogic.altEngine("Media3 1.8.1")
+                && !StartLogic.altEngine(
+                        "ExoPlayer2 2.18.6")
+                && !StartLogic.altEngine(
+                        "ExoPlayer2 2.17.1")
+                && StartLogic.altEngine("mpv 1.5.1")
+                && StartLogic.ALT_ENGINES.length == 5
+                && StartLogic.playerMenuLabel(
+                        "mpv 1.5.1", "Media3",
+                        "Live", true, false).equals(
+                        "mpv 1.5.1 (this item only)")
+                && StartLogic.appliedAllEngine(
+                        "mpv 1.5.1", 34).isEmpty()
+                // IJK options + silent/broken fixes: HW+
+                // OpenSL default, SW FFmpeg video, HW+
+                // AudioTrack; audio track select, SAR size.
+                && StartLogic.ijkEngine("IJK")
+                && StartLogic.ijkEngine("IJK SW")
+                && StartLogic.ijkEngine("IJK AudioTrack")
+                && StartLogic.altEngine("IJK SW")
+                && StartLogic.ijkVideoSw("IJK SW", false)
+                && !StartLogic.ijkVideoSw("IJK", false)
+                && StartLogic.ijkOpenSl("IJK")
+                && StartLogic.ijkOpenSl("IJK SW")
+                && !StartLogic.ijkOpenSl("IJK AudioTrack")
+                && StartLogic.ijkAudioTrackIndex(
+                        new int[]{1, 2, 2},
+                        new String[]{null, "eng", "ara"},
+                        -1, "ara") == 2
+                && StartLogic.ijkAudioTrackIndex(
+                        new int[]{1, 2, 2},
+                        new String[]{null, "eng", "ara"},
+                        1, "ara") == 1
+                && StartLogic.ijkAudioTrackIndex(
+                        new int[]{1, 3},
+                        new String[]{null, "eng"},
+                        -1, "ara") == -1
+                && StartLogic.ijkAudioMime("aac")
+                        .equals("audio/mp4a-latm")
+                && StartLogic.ijkAudioMime("mp2")
+                        .equals("audio/mpeg")
+                && StartLogic.ijkAudioMime("eac3")
+                        .equals("audio/eac3")
+                && Arrays.equals(StartLogic
+                        .ijkEffectiveSize(1440, 1080, 4, 3),
+                        new int[]{1920, 1080})
+                && Arrays.equals(StartLogic
+                        .ijkEffectiveSize(1920, 1080, 0, 0),
+                        new int[]{1920, 1080})
+                // Alt decoder-init: flip HW<->SW once,
+                // explicit/held/IJK-SW never overridden.
+                && StartLogic.decodingFailedLabel(
+                        "decoder init failed: x")
+                && StartLogic.altDecoderFlip(
+                        "ExoPlayer2 2.19.1",
+                        "decoder init failed: x",
+                        false, "Auto", -1)
+                && !StartLogic.altDecoderFlip(
+                        "ExoPlayer2 2.19.1",
+                        "decoder init failed: x",
+                        true, "Auto", -1)
+                && !StartLogic.altDecoderFlip(
+                        "ExoPlayer2 2.19.1",
+                        "decoder init failed: x",
+                        false, "Hardware", -1)
+                && !StartLogic.altDecoderFlip(
+                        "ExoPlayer2 2.19.1",
+                        "decoder init failed: x",
+                        false, "Auto", 0)
+                && !StartLogic.altDecoderFlip("IJK SW",
+                        "decoder init failed: x",
+                        false, "Auto", -1)
+                && !StartLogic.altDecoderFlip("Media3",
+                        "decoder init failed: x",
+                        false, "Auto", -1)
                 // Apply-to-all clears section overrides, so
                 // with sections cleared every section really
                 // starts on the applied player; defaults
@@ -5838,34 +5916,51 @@ public final class LogicTest {
                         StartLogic.playerTestCfg("current",
                                 "auto", "auto", "auto", "auto",
                                 "auto", "on", "on")));
-        // Auto test: Media3 all presets + all material
-        // combos per format, then Built-in per format;
-        // 5 tries each; worked = sustained advancing.
+        // Auto test: only five options, in Ahmed's
+        // order, five tries each, format Auto + ladder
+        // on inside every option (addresses rotate
+        // there, never a separate format option), named
+        // video/audio held through the ladder.
         java.util.ArrayList<String[]> autoOpts =
-                StartLogic.autoTestOptions(
-                        new String[]{"auto", "ts", "hls"},
-                        true, false);
-        check("auto test all options media3 then builtin",
-                autoOpts.size() == StartLogic
-                        .PLAYER_TEST_PRESETS.length
-                        + 3 * 8 + 3 * 3 * 2 + 3 + 2 * 3
-                && autoOpts.stream().anyMatch(o ->
-                        "Media3 1.8.1".equals(o[0]))
-                && autoOpts.stream().anyMatch(o ->
-                        "ExoPlayer2 2.19.1".equals(o[0]))
-                && autoOpts.stream().anyMatch(o ->
-                        "IJK".equals(o[0])
-                        && o[1].contains("FFmpeg"))
-                && StartLogic.altEngine("IJK")
-                && StartLogic.altEngine("Media3 1.8.1")
-                && !StartLogic.altEngine("Media3")
-                && "Media3".equals(autoOpts.get(0)[0])
-                && StartLogic.externalEngine(autoOpts.get(
-                        autoOpts.size() - 1)[0])
-                && autoOpts.get(autoOpts.size() - 1)[1]
-                        .contains("manual check")
-                && autoOpts.stream().anyMatch(o ->
-                        "Built-in".equals(o[0]))
+                StartLogic.autoTestOptions(true, false);
+        String[] autoLabels = {
+                "Media3, hardware video, platform audio",
+                "Media3, hardware video, FFmpeg audio",
+                "Media3, software video, platform audio",
+                "Media3, software video, FFmpeg audio",
+                "Built-in"};
+        boolean autoOrder = autoOpts.size() == 5;
+        for (int i = 0; i < autoLabels.length
+                && i < autoOpts.size(); i++)
+            autoOrder &= autoLabels[i].equals(
+                    autoOpts.get(i)[1]);
+        check("auto test only five options in order",
+                autoOrder
+                && autoOpts.stream().allMatch(o ->
+                        "auto".equals(o[6])
+                        && "on".equals(o[7])
+                        && "current".equals(o[2]))
+                && "hardware".equals(autoOpts.get(0)[4])
+                && "platform".equals(autoOpts.get(0)[5])
+                && "hardware".equals(autoOpts.get(1)[4])
+                && "ffmpeg".equals(autoOpts.get(1)[5])
+                && "software".equals(autoOpts.get(2)[4])
+                && "platform".equals(autoOpts.get(2)[5])
+                && "software".equals(autoOpts.get(3)[4])
+                && "ffmpeg".equals(autoOpts.get(3)[5])
+                && "Built-in".equals(autoOpts.get(4)[0])
+                && autoOpts.stream().noneMatch(o ->
+                        StartLogic.altEngine(o[0]))
+                && StartLogic.playerTestHoldVideoSw(
+                        StartLogic.playerTestCfg("current",
+                                "auto", "auto", "hardware",
+                                "platform", "auto", "on",
+                                "off")) == 0
+                && StartLogic.playerTestHoldAudioFfmpeg(
+                        StartLogic.playerTestCfg("current",
+                                "auto", "auto", "software",
+                                "ffmpeg", "auto", "on",
+                                "off")) == 1
                 && StartLogic.AUTO_TEST_TRIES == 5
                 && StartLogic.autoTestWorked(
                         true, true, 5000, false)
@@ -5874,18 +5969,24 @@ public final class LogicTest {
                 && !StartLogic.autoTestWorked(
                         true, false, 9000, false)
                 && StartLogic.autoTestResultLine(
-                        "Media3 Plain", true, 2, 800, 0, "")
+                        autoLabels[1], true, 3, 800, 0, "")
                         .contains("worked fine")
-                && StartLogic.autoTestOptions(
-                        new String[]{"auto"}, true, true)
+                && StartLogic.autoTestResultLine(
+                        autoLabels[1], true, 3, 800, 0, "")
+                        .contains("tries 3/5")
+                // Platform limits: Quran modern = four
+                // Media3 options, no Built-in; old
+                // Android = Built-in only.
+                && StartLogic.autoTestOptions(true, true)
+                        .size() == 4
+                && StartLogic.autoTestOptions(true, true)
                         .stream().noneMatch(
                                 o -> "Built-in".equals(o[0]))
-                && StartLogic.autoTestOptions(
-                        new String[]{"auto", "ts"}, false,
-                        false).stream().allMatch(o ->
-                                "Built-in".equals(o[0])
-                                || StartLogic
-                                        .externalEngine(o[0]))
+                && StartLogic.autoTestOptions(false, false)
+                        .size() == 1
+                && "Built-in".equals(StartLogic
+                        .autoTestOptions(false, false)
+                        .get(0)[0])
                 && StartLogic.fmtForExt("auto", ".mp4",
                         false) >= 0
                 && StartLogic.fmtForExt("auto", ".mkv",
@@ -5896,6 +5997,32 @@ public final class LogicTest {
                         false) > 0
                 && "MKV".equals(StartLogic
                         .playerTestValueLabel("mkv")));
+        // Auto button menu: Run auto first, then the
+        // five manual switches numbered, current marked.
+        String[] autoMenu = StartLogic.autoMenuLabels(
+                autoOpts,
+                StartLogic.playerTestCfg("current", "auto",
+                        "auto", "software", "ffmpeg",
+                        "auto", "on", "off"),
+                "Media3");
+        check("auto menu run auto plus five manual",
+                autoMenu.length == 6
+                && autoMenu[0].equals(
+                        StartLogic.AUTO_RUN_LABEL)
+                && autoMenu[1].equals(
+                        "1. " + autoLabels[0])
+                && autoMenu[4].equals(
+                        "\u25cf 4. " + autoLabels[3])
+                && autoMenu[5].equals(
+                        "5. " + autoLabels[4])
+                // Same cfg but Built-in playing: no
+                // Media3 option is current.
+                && !StartLogic.autoMenuLabels(autoOpts,
+                        StartLogic.playerTestCfg("current",
+                                "auto", "auto", "software",
+                                "ffmpeg", "auto", "on",
+                                "off"),
+                        "Built-in")[4].startsWith("\u25cf"));
         // Real Built-in buffer: measured ahead from
         // platform percent, resume hold after repeats.
         check("builtin real ahead and auto hold",

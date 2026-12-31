@@ -4187,6 +4187,7 @@ final class StartLogic {
     static boolean decodingFailedLabel(String why) {
         return why != null
                 && (why.contains("decoding failed")
+                    || why.contains("decoder init failed")
                     || why.contains("decoder could not start")
                     || why.contains(
                             "ERROR_CODE_DECODING_FAILED")
@@ -4937,60 +4938,162 @@ final class StartLogic {
      *  Quran never gets Apply rows (unchanged by Apply)
      *  but keeps External as a one-off. Media3 is never
      *  offered on old Android. */
-    // Fast old-version engines (dev prototype): shaded
-    // Media3 1.8.1 + ExoPlayer2 2.19.1 beside current
-    // Media3 1.11.2. Runtime / Auto test only: never
-    // stored by Apply, never a fresh-start default,
-    // preview stays current Media3/Built-in.
-    static final String ENGINE_MEDIA3_181 = "Media3 1.8.1";
+    // Embedded players, one version each (Ahmed):
+    // Media3 1.11.2, ExoPlayer2 2.19.1, IJK GSY
+    // FFmpeg 6.1.7, Built-in, mpv 1.5.1. Free
+    // software only. Alt engines are runtime manual
+    // Player-menu picks: never in Auto test (only
+    // its five options), never stored by Apply,
+    // never a fresh-start default, preview stays
+    // current Media3/Built-in.
     static final String ENGINE_EXOPLAYER2 =
             "ExoPlayer2 2.19.1";
     static final String ENGINE_IJK = "IJK";
+    static final String ENGINE_IJK_SW = "IJK SW";
+    static final String ENGINE_IJK_AT = "IJK AudioTrack";
+    static final String ENGINE_MPV = "mpv 1.5.1";
     static final String[] ALT_ENGINES = {
-            ENGINE_MEDIA3_181, ENGINE_EXOPLAYER2,
-            ENGINE_IJK};
+            ENGINE_EXOPLAYER2, ENGINE_IJK,
+            ENGINE_IJK_SW, ENGINE_IJK_AT, ENGINE_MPV};
 
-    static final String ENGINE_MX = "MX Player";
-    static final String ENGINE_VLC_EXT = "VLC";
-    static final String[] EXTERNAL_ENGINES = {
-            ENGINE_MX, ENGINE_VLC_EXT};
-    static boolean externalEngine(String e) {
-        return ENGINE_MX.equals(e)
-                || ENGINE_VLC_EXT.equals(e);
+    static boolean ijkEngine(String e) {
+        return ENGINE_IJK.equals(e)
+                || ENGINE_IJK_SW.equals(e)
+                || ENGINE_IJK_AT.equals(e);
     }
-    /** Package for a named external player, "" none. */
-    static String externalPackage(String e) {
-        if (ENGINE_MX.equals(e))
-            return "com.mxtech.videoplayer.ad";
-        if (ENGINE_VLC_EXT.equals(e))
-            return "org.videolan.vlc";
-        return "";
+
+    /** IJK manual material: default HW video + OpenSL ES
+     *  audio (AudioTrack route was silent on Ahmed's box
+     *  while picture played); SW = FFmpeg video (photo
+     *  breaks on MediaCodec HW); AudioTrack = HW video
+     *  with the old SDL/AudioTrack output, for boxes
+     *  where OpenSL ES is the silent one. One bundled
+     *  IJK build only (GSY 16, FFmpeg 6.1.7): a
+     *  second IJK/FFmpeg native stack
+     *  shares libijk*.so names and cannot coexist. */
+    static boolean ijkVideoSw(String e, boolean fallback) {
+        return ENGINE_IJK_SW.equals(e) ? true : fallback;
+    }
+    static boolean ijkOpenSl(String e) {
+        return !ENGINE_IJK_AT.equals(e);
+    }
+
+    /** IJK audio track to select on prepared: keep a
+     *  valid selected audio track, else preferred
+     *  language, else first audio. -1 = no audio track
+     *  (genuine silent/no-audio stream, Info must say
+     *  so instead of claiming FFmpeg audio). Track
+     *  types are IJK ITrackInfo values (audio=2). */
+    static int ijkAudioTrackIndex(int[] types,
+            String[] langs, int selected, String prefLang) {
+        if (types == null) return -1;
+        if (selected >= 0 && selected < types.length
+                && types[selected] == 2)
+            return selected;
+        int first = -1;
+        for (int i = 0; i < types.length; i++) {
+            if (types[i] != 2) continue;
+            if (first < 0) first = i;
+            String l = langs != null && i < langs.length
+                    ? langs[i] : null;
+            if (prefLang != null && !prefLang.isEmpty()
+                    && l != null && (l.equalsIgnoreCase(
+                            prefLang)
+                        || l.toLowerCase(java.util.Locale.US)
+                            .startsWith(prefLang
+                                .toLowerCase(
+                                    java.util.Locale.US))))
+                return i;
+        }
+        return first;
+    }
+
+    /** IJK codec name -> mime the rest of the app
+     *  (Info, silent-audio gates) already understands. */
+    static String ijkAudioMime(String codec) {
+        if (codec == null) return "";
+        String c = codec.toLowerCase(java.util.Locale.US);
+        if (c.equals("aac")) return "audio/mp4a-latm";
+        if (c.equals("mp2") || c.equals("mp3")
+                || c.equals("mp1")) return "audio/mpeg";
+        if (c.equals("ac3")) return "audio/ac3";
+        if (c.equals("eac3")) return "audio/eac3";
+        if (c.startsWith("dts")) return "audio/vnd.dts";
+        if (c.equals("opus")) return "audio/opus";
+        if (c.equals("vorbis")) return "audio/vorbis";
+        if (c.equals("flac")) return "audio/flac";
+        if (c.equals("truehd")) return "audio/true-hd";
+        return c.isEmpty() || c.equals("audio")
+                ? "" : "audio/" + c;
+    }
+
+    /** Display size with sample aspect applied: IJK
+     *  reports coded size + SAR separately; ignoring
+     *  SAR stretches anamorphic channels (photo
+     *  breaks). Invalid SAR = coded size. */
+    static int[] ijkEffectiveSize(int w, int h,
+            int sarNum, int sarDen) {
+        if (w <= 0 || h <= 0) return new int[]{w, h};
+        if (sarNum <= 0 || sarDen <= 0
+                || sarNum == sarDen)
+            return new int[]{w, h};
+        long ew = Math.round((double) w * sarNum / sarDen);
+        if (ew < 1 || ew > 16384) return new int[]{w, h};
+        return new int[]{(int) ew, h};
+    }
+
+    /** Alt-engine decoder-init failure: flip video
+     *  HW<->SW once inside the retry budget, never
+     *  form/UA rotation on identical material (Exo2
+     *  decoder init failed on HLS and TS,
+     *  UA rotated, same OMX). Explicit decoder pick
+     *  and held Player-test video are never overridden;
+     *  IJK SW is already the software material. */
+    static boolean altDecoderFlip(String engine, String why,
+            boolean flipDone, String videoDecoderSetting,
+            int holdVideoSw) {
+        return altEngine(engine) && !flipDone
+                && decodingFailedLabel(why)
+                && videoSwFlipAllowed(videoDecoderSetting)
+                && holdVideoSw < 0
+                && !ENGINE_IJK_SW.equals(engine);
     }
 
     static boolean altEngine(String e) {
-        return ENGINE_MEDIA3_181.equals(e)
-                || ENGINE_EXOPLAYER2.equals(e)
-                || ENGINE_IJK.equals(e);
+        return ENGINE_EXOPLAYER2.equals(e)
+                || ENGINE_MPV.equals(e)
+                || ijkEngine(e);
     }
 
     static String[] playerMenuOpts(boolean quran, int sdk) {
+        // mpv needs API 26+, GSY IJK API 23+, Exo2 and
+        // Media3 rows follow the Media3 gate (26+).
         if (quran)
             return media3Supported(sdk)
                     ? new String[]{"Media3",
-                            ENGINE_MEDIA3_181,
-                            ENGINE_EXOPLAYER2, ENGINE_IJK,
-                            "External",
-                            ENGINE_MX, ENGINE_VLC_EXT}
-                    : new String[]{"Built-in", "External",
-                            ENGINE_MX, ENGINE_VLC_EXT};
+                            ENGINE_EXOPLAYER2,
+                            ENGINE_IJK, ENGINE_IJK_SW,
+                            ENGINE_IJK_AT, ENGINE_MPV,
+                            "External"}
+                    : sdk >= 23
+                    ? new String[]{"Built-in",
+                            ENGINE_IJK, ENGINE_IJK_SW,
+                            ENGINE_IJK_AT, "External"}
+                    : new String[]{"Built-in", "External"};
         return media3Supported(sdk)
                 ? new String[]{"Media3", "Built-in",
-                        ENGINE_MEDIA3_181, ENGINE_EXOPLAYER2,
-                        ENGINE_IJK, "External", ENGINE_MX,
-                        ENGINE_VLC_EXT, "ApplySection",
+                        ENGINE_EXOPLAYER2,
+                        ENGINE_IJK, ENGINE_IJK_SW,
+                        ENGINE_IJK_AT, ENGINE_MPV,
+                        "External", "ApplySection",
                         "ApplyAll", "UseDefaults"}
+                : sdk >= 23
+                ? new String[]{"Built-in",
+                        ENGINE_IJK, ENGINE_IJK_SW,
+                        ENGINE_IJK_AT, "External",
+                        "ApplySection", "ApplyAll",
+                        "UseDefaults"}
                 : new String[]{"Built-in", "External",
-                        ENGINE_MX, ENGINE_VLC_EXT,
                         "ApplySection", "ApplyAll",
                         "UseDefaults"};
     }
@@ -5017,13 +5120,17 @@ final class StartLogic {
             return modern ? "Built-in (platform player)"
                     : "Built-in (old Android player)";
         if (ENGINE_IJK.equals(opt))
-            return "IJK (FFmpeg, this item only)";
+            return "IJK GSY HW + OpenSL (this item only)";
+        if (ENGINE_IJK_SW.equals(opt))
+            return "IJK GSY SW FFmpeg video"
+                    + " (this item only)";
+        if (ENGINE_IJK_AT.equals(opt))
+            return "IJK GSY HW + AudioTrack"
+                    + " (this item only)";
         if (altEngine(opt))
-            return opt + " (old version, this item only)";
+            return opt + " (this item only)";
         if ("External".equals(opt))
             return "External (choose app)";
-        if (externalEngine(opt))
-            return opt + " (external app, this item only)";
         if ("ApplySection".equals(opt))
             return "Apply " + engine + " to " + type
                     + " only" + mark;
@@ -6360,10 +6467,13 @@ final class StartLogic {
 
     // ---- player Info (top bar button + info box) ---------------------
     static final String INFO_LABEL = "Info";
-    // Top-bar Player + Test (Ahmed): clear text labels,
-    // Test beside Player, opens the Player test picker.
+    // Top-bar Player + Test + Auto (Ahmed): clear text
+    // labels. Test opens the Player test picker; the
+    // separate Auto button beside it starts the
+    // 5-option Auto test directly.
     static final String PLAYER_LABEL = "Player \u25be";
     static final String TEST_LABEL = "Test";
+    static final String AUTO_LABEL = "Auto";
 
     /** Top-bar button sizing by screen width (dp): the
      *  title column takes the leftover weight, so the
@@ -7446,8 +7556,8 @@ final class StartLogic {
         String[] out = new String[PT_MENU_CUSTOM_AT + 1
                 + PT_CUSTOM_TITLES.length];
         out[0] = "Reset player test";
-        out[PT_MENU_AUTO_AT] = "Auto test \u2014 all options"
-                + " (Media3, then Built-in, 5 tries each)";
+        out[PT_MENU_AUTO_AT] = "Auto test \u2014 5 options,"
+                + " 5 tries each, stop at first that plays";
         for (int i = 0; i < PLAYER_TEST_PRESETS.length; i++)
             out[PT_MENU_PRESET_AT + i] =
                     (PLAYER_TEST_PRESETS[i].equals(c[0])
@@ -7487,96 +7597,86 @@ final class StartLogic {
         return !playerTestSig(a).equals(playerTestSig(b));
     }
 
-    // ---- Auto test (Ahmed: starts Media3, tries all
-    // possible options, then Built-in, 5 tries per
-    // option, show which worked fine) ----------------
+    // ---- Auto test (Ahmed: only these five options,
+    // in this order, five tries each; stop at the
+    // first one that plays and show which option and
+    // which try. The channel's own addresses/forms
+    // are tried inside each option, so format is not
+    // a separate step) ------------------------------
     // One option = String[]{engine, label, preset,
-    // player, video, audio, format, ladder}. Media3
-    // first: every preset, then every custom material
-    // combination (full/plain x hardware/software x
-    // platform/FFmpeg) for every applicable format,
-    // held exact (ladder off) so the verdict names
-    // that material, not a ladder rescue. Then the
-    // fast old versions (shaded Media3 1.8.1,
-    // ExoPlayer2 2.19.1): plain stock player, platform
-    // audio only (no second FFmpeg native stack),
-    // hardware/software video, every format. Then
-    // Built-in for every applicable format. Learning
-    // off throughout (caller). Quran: no Built-in on
-    // modern Android (Media3 only by rule); old
-    // Android: Built-in only. Formats come from
-    // playerTestFormatValues (server-filtered).
+    // player, video, audio, format, ladder}. Format
+    // stays Auto and the ladder stays on in every
+    // option: the normal form/UA ladder rotates the
+    // channel's addresses inside the option's five
+    // tries. The named video/audio picks are explicit
+    // custom values, held through that ladder
+    // (playerTestHold*), so a form rescue never turns
+    // option 1 into option 3. Player stays Auto, so
+    // the plain-player rescue remains available
+    // inside a Media3 option. Learning off throughout
+    // (caller). Platform limits only: Quran is
+    // Media3-only on modern Android (no Built-in
+    // option), and old Android has no Media3 (Built-in
+    // only). No presets, alt engines or external apps
+    // are Auto test options any more; they stay
+    // manual Player-menu / Player test picks.
     static final int AUTO_TEST_TRIES = 5;
     static final long AUTO_TEST_OPTION_CAP_MS = 180_000;
     static final long AUTO_TEST_WORKED_MS = 5000;
 
     static java.util.ArrayList<String[]> autoTestOptions(
-            String[] formats, boolean media3Supported,
-            boolean quran) {
+            boolean media3Supported, boolean quran) {
         java.util.ArrayList<String[]> out =
                 new java.util.ArrayList<>();
-        String[] fmts = formats == null
-                || formats.length == 0
-                ? new String[]{"auto"} : formats;
         if (media3Supported) {
-            for (String preset : PLAYER_TEST_PRESETS)
-                out.add(new String[]{"Media3",
-                        "Media3 " + playerTestPresetLabel(
-                                preset),
-                        preset, "auto", "auto", "auto",
-                        "auto", "on"});
-            String[] players = {"full", "plain"};
-            String[] videos = {"hardware", "software"};
-            String[] audios = {"platform", "ffmpeg"};
-            for (String f : fmts)
-                for (String p : players)
-                    for (String v : videos)
-                        for (String a : audios)
-                            out.add(new String[]{"Media3",
-                                    "Media3 " + p + " + "
-                                    + v + " video + " + a
-                                    + " audio + format "
-                                    + playerTestValueLabel(f),
-                                    "current", p, v, a, f,
-                                    "off"});
-            for (String alt : ALT_ENGINES)
-                for (String f : fmts)
-                    for (String v : videos)
-                        out.add(new String[]{alt,
-                                alt + " plain + " + v
-                                + (ENGINE_IJK.equals(alt)
-                                        && "software".equals(v)
-                                        ? " (FFmpeg) video"
-                                        : " video")
-                                + (ENGINE_IJK.equals(alt)
-                                        ? " + FFmpeg audio"
-                                        : " + platform audio")
-                                + " + format "
-                                + playerTestValueLabel(f),
-                                "current", "plain", v,
-                                ENGINE_IJK.equals(alt)
-                                        ? "ffmpeg" : "platform",
-                                f, "off"});
+            out.add(new String[]{"Media3",
+                    "Media3, hardware video, platform audio",
+                    "current", "auto", "hardware",
+                    "platform", "auto", "on"});
+            out.add(new String[]{"Media3",
+                    "Media3, hardware video, FFmpeg audio",
+                    "current", "auto", "hardware",
+                    "ffmpeg", "auto", "on"});
+            out.add(new String[]{"Media3",
+                    "Media3, software video, platform audio",
+                    "current", "auto", "software",
+                    "platform", "auto", "on"});
+            out.add(new String[]{"Media3",
+                    "Media3, software video, FFmpeg audio",
+                    "current", "auto", "software",
+                    "ffmpeg", "auto", "on"});
         }
         if (!quran || !media3Supported)
-            for (String f : fmts)
-                out.add(new String[]{"Built-in",
-                        "Built-in format "
-                                + playerTestValueLabel(f),
-                        "current", "auto", "auto", "auto",
-                        f, "off"});
-        // Named external apps last: another app cannot
-        // report played/failed back, so these are
-        // manual-check rows (tap in results to launch),
-        // never a fake worked verdict.
-        for (String ext : EXTERNAL_ENGINES)
-            for (String f : fmts)
-                out.add(new String[]{ext,
-                        ext + " external + format "
-                                + playerTestValueLabel(f)
-                                + " (manual check)",
-                        "current", "auto", "auto", "auto",
-                        f, "off"});
+            out.add(new String[]{"Built-in", "Built-in",
+                    "current", "auto", "auto", "auto",
+                    "auto", "on"});
+        return out;
+    }
+
+    static final String AUTO_RUN_LABEL =
+            "Run auto \u2014 5 options, 5 tries each, "
+            + "stop at first that plays";
+
+    /** Top-bar Auto button menu (Ahmed): Run auto
+     *  first, then the same five options as manual
+     *  switches. The option matching the stored test
+     *  cfg AND the engine now playing is marked \u25cf,
+     *  so he can see where he is before switching. */
+    static String[] autoMenuLabels(
+            java.util.List<String[]> options,
+            String[] cfg, String engine) {
+        String[] c = ptCfg(cfg);
+        String[] out = new String[options.size() + 1];
+        out[0] = AUTO_RUN_LABEL;
+        for (int i = 0; i < options.size(); i++) {
+            String[] o = options.get(i);
+            boolean current = o[0].equals(engine)
+                    && o[2].equals(c[0]) && o[3].equals(c[2])
+                    && o[4].equals(c[3]) && o[5].equals(c[4])
+                    && o[6].equals(c[5]) && o[7].equals(c[6]);
+            out[i + 1] = (current ? "\u25cf " : "")
+                    + (i + 1) + ". " + o[1];
+        }
         return out;
     }
 

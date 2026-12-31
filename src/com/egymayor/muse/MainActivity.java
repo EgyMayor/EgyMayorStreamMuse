@@ -15504,10 +15504,10 @@ public class MainActivity extends Activity {
                     } else if (w == StartLogic
                             .PT_MENU_AUTO_AT) {
                         // Auto test needs a playing item:
-                        // fullscreen Test button runs it.
+                        // fullscreen Auto button runs it.
                         android.widget.Toast.makeText(this,
-                                "Open a channel, press Test, "
-                                + "Auto test",
+                                "Open a channel, press Auto, "
+                                + "Run auto",
                                 android.widget.Toast
                                         .LENGTH_LONG).show();
                         playerTestDialog();

@@ -9,13 +9,12 @@ import java.util.Collections;
 import java.util.List;
 
 /** Fast old-version engines beside Media3 1.11.2:
- *  shaded Media3 1.8.1 (com.egymayor.muse.media3v181.*,
- *  build-time relocation, zero runtime overhead) and
- *  ExoPlayer2 2.19.1 (own package). Plain stock player,
+ *  ExoPlayer2 2.19.1, IJK GSY FFmpeg 6.1.7 and
+ *  mpv 1.5.1, one version each. Plain stock player,
  *  platform audio only (no second FFmpeg native stack),
  *  same UA/Referer/form/buffer durations as the current
  *  engine, explicit source factories (no reflective
- *  DefaultMediaSourceFactory). Fullscreen + Auto test
+ *  DefaultMediaSourceFactory). Fullscreen manual Player menu
  *  only in this prototype: preview/hand-back stay
  *  current Media3/Built-in, Apply never stores these. */
 final class AltPlayer {
@@ -32,9 +31,10 @@ final class AltPlayer {
 
     private final String engine;
     private final Callback cb;
-    private com.egymayor.muse.media3v181.exoplayer.ExoPlayer p181;
     private com.google.android.exoplayer2.ExoPlayer p2;
     private tv.danmaku.ijk.media.player.IjkMediaPlayer ijk;
+    private dev.jdtech.mpv.MPVLib mpv;
+    private boolean mpvReady;
     private int ijkBufferPct;
     private boolean released;
 
@@ -50,13 +50,14 @@ final class AltPlayer {
             boolean live, String audioLang, String textLang,
             int capH, long startPosMs, Callback cb) {
         AltPlayer a = new AltPlayer(engine, cb);
-        if (StartLogic.ENGINE_IJK.equals(engine))
+        if (StartLogic.ijkEngine(engine))
             a.startIjk(ctx, surface, url, ua, referer,
-                    videoSw, startPosMs);
-        else if (StartLogic.ENGINE_MEDIA3_181.equals(engine))
-            a.start181(ctx, surface, url, mime, ua, referer,
-                    videoSw, durationsMs, targetBytes, live,
-                    audioLang, textLang, capH, startPosMs);
+                    StartLogic.ijkVideoSw(engine, videoSw),
+                    audioLang, startPosMs);
+        else if (StartLogic.ENGINE_MPV.equals(engine))
+            a.startMpv(ctx, surface, url, ua, referer,
+                    videoSw, durationsMs, targetBytes,
+                    audioLang, textLang, startPosMs);
         else
             a.start2(ctx, surface, url, mime, ua, referer,
                     videoSw, durationsMs, targetBytes, live,
@@ -78,198 +79,6 @@ final class AltPlayer {
                 || u.contains(".ism"))
             return 3;
         return 0;
-    }
-
-    // ---- shaded Media3 1.8.1 --------------------------
-    private void start181(Context ctx, SurfaceView surface,
-            String url, String mime, String ua,
-            String referer, boolean videoSw,
-            int[] d, int targetBytes, boolean live,
-            String audioLang, String textLang, int capH,
-            long startPosMs) {
-        com.egymayor.muse.media3v181.datasource
-                .DefaultHttpDataSource.Factory http =
-                new com.egymayor.muse.media3v181.datasource
-                        .DefaultHttpDataSource.Factory()
-                        .setUserAgent(ua)
-                        .setAllowCrossProtocolRedirects(true)
-                        .setConnectTimeoutMs(5000)
-                        .setReadTimeoutMs(12000);
-        if (referer != null && !referer.isEmpty())
-            http.setDefaultRequestProperties(
-                    Collections.singletonMap(
-                            "Referer", referer));
-        com.egymayor.muse.media3v181.exoplayer
-                .DefaultRenderersFactory renderers =
-                new com.egymayor.muse.media3v181.exoplayer
-                        .DefaultRenderersFactory(ctx);
-        renderers.setExtensionRendererMode(
-                com.egymayor.muse.media3v181.exoplayer
-                        .DefaultRenderersFactory
-                        .EXTENSION_RENDERER_MODE_OFF)
-                .setEnableDecoderFallback(true)
-                .setMediaCodecSelector(selector181(videoSw));
-        com.egymayor.muse.media3v181.exoplayer.trackselection
-                .DefaultTrackSelector tracks =
-                new com.egymayor.muse.media3v181.exoplayer
-                        .trackselection.DefaultTrackSelector(ctx);
-        com.egymayor.muse.media3v181.exoplayer.trackselection
-                .DefaultTrackSelector.Parameters.Builder tb =
-                tracks.buildUponParameters()
-                        .setPreferredAudioLanguage(audioLang)
-                        .setPreferredTextLanguage(
-                                "off".equals(textLang)
-                                        ? null : textLang)
-                        .setTrackTypeDisabled(
-                                com.egymayor.muse.media3v181
-                                        .common.C.TRACK_TYPE_TEXT,
-                                "off".equals(textLang))
-                        .setTunnelingEnabled(false);
-        if (capH > 0) tb.setMaxVideoSize(capH * 16 / 9, capH);
-        tracks.setParameters(tb);
-        com.egymayor.muse.media3v181.exoplayer
-                .DefaultLoadControl load =
-                new com.egymayor.muse.media3v181.exoplayer
-                        .DefaultLoadControl.Builder()
-                        .setBufferDurationsMs(d[0], d[1],
-                                d[2], d[3])
-                        .setTargetBufferBytes(
-                                Math.max(1, targetBytes))
-                        .setPrioritizeTimeOverSizeThresholds(
-                                true)
-                        .build();
-        p181 = new com.egymayor.muse.media3v181.exoplayer
-                .ExoPlayer.Builder(ctx, renderers)
-                .setTrackSelector(tracks)
-                .setLoadControl(load)
-                .setWakeMode(com.egymayor.muse.media3v181
-                        .common.C.WAKE_MODE_NETWORK)
-                .build();
-        p181.addListener(new com.egymayor.muse.media3v181
-                .common.Player.Listener() {
-            @Override public void onPlaybackStateChanged(
-                    int state) {
-                if (released) return;
-                if (state == com.egymayor.muse.media3v181
-                        .common.Player.STATE_BUFFERING)
-                    cb.onBuffering(true);
-                else if (state == com.egymayor.muse
-                        .media3v181.common.Player.STATE_READY) {
-                    cb.onBuffering(false);
-                    cb.onReady();
-                } else if (state == com.egymayor.muse
-                        .media3v181.common.Player.STATE_ENDED)
-                    cb.onEnded();
-            }
-            @Override public void onPlayerError(
-                    com.egymayor.muse.media3v181.common
-                            .PlaybackException e) {
-                if (!released) cb.onError(errorText(
-                        e.errorCode, e));
-            }
-            @Override public void onRenderedFirstFrame() {
-                if (!released) cb.onFirstFrame();
-            }
-            @Override public void onVideoSizeChanged(
-                    com.egymayor.muse.media3v181.common
-                            .VideoSize s) {
-                if (!released && s.width > 0)
-                    cb.onVideoSize(s.width, s.height);
-            }
-        });
-        p181.addAnalyticsListener(
-                new com.egymayor.muse.media3v181.exoplayer
-                        .analytics.AnalyticsListener() {
-            @Override public void onVideoDecoderInitialized(
-                    EventTime t, String name, long a,
-                    long b) {
-                if (!released) cb.onDecoder(true, name, "");
-            }
-            @Override public void onAudioDecoderInitialized(
-                    EventTime t, String name, long a,
-                    long b) {
-                if (!released) cb.onDecoder(false, name, "");
-            }
-            @Override public void onAudioInputFormatChanged(
-                    EventTime t,
-                    com.egymayor.muse.media3v181.common
-                            .Format f,
-                    com.egymayor.muse.media3v181.exoplayer
-                            .DecoderReuseEvaluation r) {
-                if (!released && f.sampleMimeType != null)
-                    cb.onDecoder(false, "",
-                            f.sampleMimeType);
-            }
-        });
-        com.egymayor.muse.media3v181.common.MediaItem.Builder
-                ib = new com.egymayor.muse.media3v181.common
-                        .MediaItem.Builder()
-                        .setUri(Uri.parse(url));
-        if (mime != null && !mime.isEmpty())
-            ib.setMimeType(mime);
-        com.egymayor.muse.media3v181.common.MediaItem item =
-                ib.build();
-        com.egymayor.muse.media3v181.exoplayer.source
-                .MediaSource source;
-        switch (sourceKind(url, mime)) {
-            case 1:
-                source = new com.egymayor.muse.media3v181
-                        .exoplayer.hls.HlsMediaSource
-                        .Factory(http)
-                        .setAllowChunklessPreparation(false)
-                        .createMediaSource(item);
-                break;
-            case 2:
-                source = new com.egymayor.muse.media3v181
-                        .exoplayer.dash.DashMediaSource
-                        .Factory(http).createMediaSource(item);
-                break;
-            case 3:
-                source = new com.egymayor.muse.media3v181
-                        .exoplayer.smoothstreaming
-                        .SsMediaSource.Factory(http)
-                        .createMediaSource(item);
-                break;
-            case 4:
-                source = new com.egymayor.muse.media3v181
-                        .exoplayer.rtsp.RtspMediaSource
-                        .Factory().setUserAgent(ua)
-                        .setForceUseRtpTcp(true)
-                        .createMediaSource(item);
-                break;
-            default:
-                source = new com.egymayor.muse.media3v181
-                        .exoplayer.source
-                        .ProgressiveMediaSource.Factory(http,
-                        new com.egymayor.muse.media3v181
-                                .extractor
-                                .DefaultExtractorsFactory())
-                        .createMediaSource(item);
-        }
-        if (surface != null) p181.setVideoSurfaceView(surface);
-        p181.setMediaSource(source, startPosMs);
-        p181.prepare();
-        p181.play();
-    }
-
-    private static com.egymayor.muse.media3v181.exoplayer
-            .mediacodec.MediaCodecSelector selector181(
-                    boolean videoSw) {
-        return (mimeType, secure, tunneling) -> {
-            List<com.egymayor.muse.media3v181.exoplayer
-                    .mediacodec.MediaCodecInfo> infos =
-                    new ArrayList<>(com.egymayor.muse
-                            .media3v181.exoplayer.mediacodec
-                            .MediaCodecSelector.DEFAULT
-                            .getDecoderInfos(mimeType, secure,
-                                    tunneling));
-            sortDecoders(infos, mimeType, videoSw,
-                    i -> i.name,
-                    i -> i.softwareOnly,
-                    i -> i.hardwareAccelerated,
-                    i -> i.vendor);
-            return infos;
-        };
     }
 
     // ---- ExoPlayer2 2.19.1 ----------------------------
@@ -516,7 +325,8 @@ final class AltPlayer {
     // optional; software = FFmpeg video + audio) -----
     private void startIjk(Context ctx, SurfaceView surface,
             String url, String ua, String referer,
-            boolean videoSw, long startPosMs) {
+            boolean videoSw, String audioLang,
+            long startPosMs) {
         ijk = new tv.danmaku.ijk.media.player
                 .IjkMediaPlayer();
         int player = tv.danmaku.ijk.media.player
@@ -528,11 +338,28 @@ final class AltPlayer {
         ijk.setOption(player, "mediacodec-auto-rotate", 1);
         ijk.setOption(player,
                 "mediacodec-handle-resolution-change", 1);
+        // HW frame pacing through the msg queue: direct
+        // MediaCodec output broke up on Allwinner while
+        // IJK was the only engine that opened the channel.
+        if (!videoSw)
+            ijk.setOption(player, "mediacodec-sync", 1);
+        // OpenSL ES audio output by default: the SDL/
+        // AudioTrack route played picture with no sound
+        // on Ahmed's box. IJK AudioTrack row keeps the
+        // old route for boxes where OpenSL is silent.
+        ijk.setOption(player, "opensles",
+                StartLogic.ijkOpenSl(engine) ? 1 : 0);
+        ijk.setOption(player, "overlay-format",
+                tv.danmaku.ijk.media.player.IjkMediaPlayer
+                        .SDL_FCC_RV32);
         ijk.setOption(player, "packet-buffering", 1);
         ijk.setOption(player, "max-buffer-size",
                 15 * 1024 * 1024);
         ijk.setOption(player, "min-frames", 25);
-        ijk.setOption(player, "framedrop", 1);
+        // Framedrop only for FFmpeg SW video (it cannot
+        // keep up at 1080p); on MediaCodec HW it tore
+        // the picture on late frames.
+        ijk.setOption(player, "framedrop", videoSw ? 1 : 0);
         ijk.setOption(player, "start-on-prepared", 1);
         ijk.setOption(format, "reconnect", 1);
         ijk.setOption(format, "user_agent", ua);
@@ -541,11 +368,24 @@ final class AltPlayer {
                         ? "" : "Referer: " + referer
                                 + "\r\n");
         ijk.setOption(format, "headers", headers);
+        try {
+            ijk.setAudioStreamType(
+                    android.media.AudioManager.STREAM_MUSIC);
+            ijk.setVolume(1f, 1f);
+        } catch (Throwable ignored) { }
         ijk.setOnPreparedListener(mp -> {
             if (released) return;
+            // Select the audio track explicitly: prepared
+            // with none selected played silent while Info
+            // claimed FFmpeg audio. Report the real codec.
+            String audioCodec = selectIjkAudio(audioLang);
             cb.onDecoder(true, videoSw
                     ? "FFmpeg" : "MediaCodec", "");
-            cb.onDecoder(false, "FFmpeg", "");
+            cb.onDecoder(false,
+                    audioCodec == null ? "none" : "FFmpeg",
+                    audioCodec == null ? "" : audioCodec);
+            try { ijk.setVolume(1f, 1f); }
+            catch (Throwable ignored) { }
             if (startPosMs > 0) mp.seekTo(startPosMs);
             cb.onBuffering(false);
             cb.onReady();
@@ -565,15 +405,19 @@ final class AltPlayer {
             else if (what == tv.danmaku.ijk.media.player
                     .IMediaPlayer
                     .MEDIA_INFO_VIDEO_TRACK_LAGGING)
-                cb.onBuffering(true);
+                // Lagging is not buffering: reporting it as
+                // rebuffer hid the broken-picture cause.
+                cb.onBuffering(false);
             return true;
         });
         ijk.setOnBufferingUpdateListener(
                 (mp, pct) -> ijkBufferPct = pct);
         ijk.setOnVideoSizeChangedListener(
                 (mp, w, h, sarNum, sarDen) -> {
-                    if (!released && w > 0)
-                        cb.onVideoSize(w, h);
+                    if (released || w <= 0) return;
+                    int[] s = StartLogic.ijkEffectiveSize(
+                            w, h, sarNum, sarDen);
+                    cb.onVideoSize(s[0], s[1]);
                 });
         ijk.setOnErrorListener((mp, what, extra) -> {
             if (!released) cb.onError("IJK error "
@@ -599,49 +443,226 @@ final class AltPlayer {
         }
     }
 
+    /** Select IJK audio track (preferred language, else
+     *  first) when none/wrong is selected. Returns the
+     *  selected codec name, or null when the stream has
+     *  no audio track at all. */
+    private String selectIjkAudio(String audioLang) {
+        try {
+            tv.danmaku.ijk.media.player.misc.IjkTrackInfo[]
+                    tracks = ijk.getTrackInfo();
+            if (tracks == null || tracks.length == 0)
+                return null;
+            int[] types = new int[tracks.length];
+            String[] langs = new String[tracks.length];
+            for (int i = 0; i < tracks.length; i++) {
+                types[i] = tracks[i].getTrackType();
+                langs[i] = tracks[i].getLanguage();
+            }
+            int selected = ijk.getSelectedTrack(
+                    tv.danmaku.ijk.media.player.misc
+                            .ITrackInfo.MEDIA_TRACK_TYPE_AUDIO);
+            int pick = StartLogic.ijkAudioTrackIndex(
+                    types, langs, selected, audioLang);
+            if (pick < 0) return null;
+            if (pick != selected) ijk.selectTrack(pick);
+            String codec = null;
+            try {
+                codec = tracks[pick].getFormat().getString(
+                        tv.danmaku.ijk.media.player
+                                .IjkMediaMeta
+                                .IJKM_KEY_CODEC_NAME);
+            } catch (Throwable ignored) { }
+            return codec == null || codec.isEmpty()
+                    ? "audio"
+                    : StartLogic.ijkAudioMime(codec);
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+
+    // ---- mpv 1.5.1 (libmpv, FFmpeg codecs; HW via
+    // MediaCodec copy, SW via FFmpeg; audio FFmpeg
+    // decoded to AudioTrack, stereo downmix so AC3/
+    // DTS/EAC3 are audible on TV speakers) ---------
+    private void startMpv(Context ctx, SurfaceView surface,
+            String url, String ua, String referer,
+            boolean videoSw, int[] d, int targetBytes,
+            String audioLang, String textLang,
+            long startPosMs) {
+        try {
+            mpv = dev.jdtech.mpv.MPVLib.create(ctx);
+            if (mpv == null) {
+                cb.onError("mpv create failed");
+                return;
+            }
+            mpv.setOptionString("vo", "gpu");
+            mpv.setOptionString("gpu-context", "android");
+            mpv.setOptionString("hwdec", videoSw
+                    ? "no" : "mediacodec-copy");
+            mpv.setOptionString("ao", "audiotrack");
+            mpv.setOptionString("audio-channels", "stereo");
+            mpv.setOptionString("volume", "100");
+            mpv.setOptionString("mute", "no");
+            mpv.setOptionString("cache", "yes");
+            mpv.setOptionString("cache-secs",
+                    String.valueOf(Math.max(5, d[1] / 1000)));
+            mpv.setOptionString("demuxer-max-bytes",
+                    String.valueOf(Math.max(8 * 1024 * 1024,
+                            targetBytes)));
+            mpv.setOptionString("demuxer-readahead-secs",
+                    String.valueOf(Math.max(5, d[1] / 1000)));
+            mpv.setOptionString("user-agent", ua);
+            if (referer != null && !referer.isEmpty())
+                mpv.setOptionString("http-header-fields",
+                        "Referer: " + referer);
+            if (audioLang != null && !audioLang.isEmpty())
+                mpv.setOptionString("alang", audioLang);
+            if ("off".equals(textLang))
+                mpv.setOptionString("sid", "no");
+            else if (textLang != null && !textLang.isEmpty())
+                mpv.setOptionString("slang", textLang);
+            if (startPosMs > 0)
+                mpv.setOptionString("start",
+                        String.valueOf(startPosMs / 1000.0));
+            mpv.addObserver(
+                    new dev.jdtech.mpv.MPVLib.EventObserver() {
+                @Override public void event(int e) {
+                    if (released) return;
+                    if (e == dev.jdtech.mpv.MPVLib.MpvEvent
+                            .MPV_EVENT_FILE_LOADED) {
+                        mpvReady = true;
+                        reportMpvCodecs(videoSw);
+                        cb.onBuffering(false);
+                        cb.onReady();
+                    } else if (e == dev.jdtech.mpv.MPVLib
+                            .MpvEvent
+                            .MPV_EVENT_PLAYBACK_RESTART) {
+                        cb.onBuffering(false);
+                        cb.onFirstFrame();
+                    } else if (e == dev.jdtech.mpv.MPVLib
+                            .MpvEvent
+                            .MPV_EVENT_VIDEO_RECONFIG) {
+                        reportMpvSize();
+                    }
+                }
+                @Override public void eventEndFile(
+                        int reason, int error) {
+                    if (released) return;
+                    // mpv end-file: 0 EOF, 4 error.
+                    if (reason == 4)
+                        cb.onError("mpv error " + error);
+                    else if (reason == 0) cb.onEnded();
+                }
+                @Override public void eventProperty(
+                        String name, boolean value) {
+                    if (released) return;
+                    if ("paused-for-cache".equals(name))
+                        cb.onBuffering(value);
+                }
+            });
+            mpv.init();
+            mpv.observeProperty("paused-for-cache", 3);
+            if (surface != null)
+                mpv.attachSurface(surface.getHolder()
+                        .getSurface());
+            mpv.command(new String[]{"loadfile", url});
+        } catch (Throwable e) {
+            cb.onError("mpv start: " + e.getMessage());
+        }
+    }
+
+    private void reportMpvSize() {
+        if (mpv == null) return;
+        Long w = mpv.getPropertyLong("dwidth");
+        Long h = mpv.getPropertyLong("dheight");
+        if (w == null || w <= 0)
+            w = mpv.getPropertyLong("width");
+        if (h == null || h <= 0)
+            h = mpv.getPropertyLong("height");
+        if (w != null && h != null && w > 0 && h > 0)
+            cb.onVideoSize(w.intValue(), h.intValue());
+    }
+
+    private void reportMpvCodecs(boolean videoSw) {
+        if (mpv == null) return;
+        String hw = mpv.getPropertyString("hwdec-current");
+        String vc = mpv.getPropertyString("video-codec");
+        cb.onDecoder(true, videoSw || hw == null
+                || hw.isEmpty() || "no".equals(hw)
+                ? "FFmpeg" : "MediaCodec",
+                vc == null ? "" : "video/" + vc);
+        String ac = mpv.getPropertyString("audio-codec");
+        Long aid = mpv.getPropertyLong("aid");
+        boolean hasAudio = aid != null && aid > 0;
+        cb.onDecoder(false, hasAudio ? "FFmpeg" : "none",
+                hasAudio && ac != null
+                        ? StartLogic.ijkAudioMime(ac) : "");
+        reportMpvSize();
+    }
+
     // ---- unified transport ----------------------------
     void release() {
         released = true;
-        try { if (p181 != null) p181.release(); }
-        catch (Throwable ignored) { }
         try { if (p2 != null) p2.release(); }
         catch (Throwable ignored) { }
         try { if (ijk != null) ijk.release(); }
         catch (Throwable ignored) { }
-        p181 = null;
+        try {
+            if (mpv != null) {
+                mpv.detachSurface();
+                mpv.destroy();
+            }
+        } catch (Throwable ignored) { }
         p2 = null;
         ijk = null;
+        mpv = null;
+        mpvReady = false;
     }
 
     void play() {
-        if (p181 != null) p181.play();
         if (p2 != null) p2.play();
         if (ijk != null) ijk.start();
+        if (mpv != null) mpv.setPropertyBoolean("pause", false);
     }
 
     void pause() {
-        if (p181 != null) p181.pause();
         if (p2 != null) p2.pause();
         if (ijk != null) ijk.pause();
+        if (mpv != null) mpv.setPropertyBoolean("pause", true);
     }
 
     boolean isPlaying() {
         if (ijk != null) return ijk.isPlaying();
-        return p181 != null ? p181.isPlaying()
-                : p2 != null && p2.isPlaying();
+        if (mpv != null) {
+            Boolean paused = mpv.getPropertyBoolean("pause");
+            Boolean idle = mpv.getPropertyBoolean("core-idle");
+            return mpvReady && !Boolean.TRUE.equals(paused)
+                    && !Boolean.TRUE.equals(idle);
+        }
+        return p2 != null && p2.isPlaying();
     }
 
     long positionMs() {
         if (ijk != null) return ijk.getCurrentPosition();
-        return p181 != null ? p181.getCurrentPosition()
-                : p2 != null ? p2.getCurrentPosition() : 0;
+        if (mpv != null) {
+            Double t = mpv.getPropertyDouble("time-pos");
+            return t == null || t < 0 ? 0
+                    : (long) (t * 1000);
+        }
+        return p2 != null ? p2.getCurrentPosition() : 0;
     }
 
     long durationMs() {
         if (ijk != null)
             return Math.max(0, ijk.getDuration());
-        long d = p181 != null ? p181.getDuration()
-                : p2 != null ? p2.getDuration() : 0;
+        if (mpv != null) {
+            Double t = mpv.getPropertyDouble("duration");
+            return t == null || t < 0 ? 0
+                    : (long) (t * 1000);
+        }
+        long d = p2 != null ? p2.getDuration() : 0;
         return d < 0 ? 0 : d;
     }
 
@@ -651,34 +672,39 @@ final class AltPlayer {
             return d <= 0 ? 0 : Math.max(0,
                     d * ijkBufferPct / 100 - positionMs());
         }
-        long b = p181 != null ? p181.getBufferedPosition()
-                : p2 != null ? p2.getBufferedPosition() : 0;
+        if (mpv != null) {
+            Double t = mpv.getPropertyDouble(
+                    "demuxer-cache-time");
+            return t == null ? 0 : Math.max(0,
+                    (long) (t * 1000) - positionMs());
+        }
+        long b = p2 != null ? p2.getBufferedPosition() : 0;
         return Math.max(0, b - positionMs());
     }
 
     void seekTo(long ms) {
-        if (p181 != null) p181.seekTo(ms);
         if (p2 != null) p2.seekTo(ms);
         if (ijk != null) ijk.seekTo(ms);
+        if (mpv != null) mpv.command(new String[]{
+                "seek", String.valueOf(ms / 1000.0),
+                "absolute"});
     }
 
     void setSpeed(float speed) {
-        if (p181 != null) p181.setPlaybackSpeed(speed);
         if (p2 != null) p2.setPlaybackSpeed(speed);
         if (ijk != null) ijk.setSpeed(speed);
+        if (mpv != null)
+            mpv.setPropertyDouble("speed", speed);
     }
 
     boolean hasVideoTrack() {
         if (ijk != null)
             return ijk.getVideoWidth() > 0;
-        if (p181 != null) {
-            for (com.egymayor.muse.media3v181.common.Tracks
-                    .Group g : p181.getCurrentTracks()
-                            .getGroups())
-                if (g.getType() == com.egymayor.muse
-                        .media3v181.common.C.TRACK_TYPE_VIDEO)
-                    return true;
-            return false;
+        if (mpv != null) {
+            Long vid = mpv.getPropertyLong("vid");
+            Long w = mpv.getPropertyLong("width");
+            return (vid != null && vid > 0)
+                    || (w != null && w > 0);
         }
         if (p2 != null) {
             for (com.google.android.exoplayer2.Tracks.Group g

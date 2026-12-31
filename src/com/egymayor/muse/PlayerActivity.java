@@ -128,12 +128,10 @@ public class PlayerActivity extends Activity {
     private TextView title, msg, timeCur, timeDur;
     private TextView testBadge; // red TEST pill, test mode only
     private String[] testCfg; // Player test cfg, refreshed per item
-    // Auto test: all options Media3 then Built-in,
-    // 5 tries each, results list (StartLogic options).
+    // Auto test: only the five StartLogic options in
+    // order, 5 tries each, stop at first that plays.
     private boolean autoTestActive;
     private java.util.ArrayList<String[]> autoOptions;
-    private final java.util.ArrayList<String[]> autoManual =
-            new java.util.ArrayList<>();
     private final java.util.ArrayList<String> autoResults =
             new java.util.ArrayList<>();
     private final java.util.ArrayList<String[]> autoWorked =
@@ -158,7 +156,7 @@ public class PlayerActivity extends Activity {
     private View dimView, volFade, brightFade, edgeL, edgeR;
     private EdgeSlider volumeBar, brightnessBar;
     private Button engineBtn, boostBtn, speedBtn, playBtn, aspectBtn;
-    private Button bufferBtn, favBtn, testBtn;
+    private Button bufferBtn, favBtn, testBtn, autoBtn;
     private long seekAccumMs;
     // User seek in flight (any input, both engines): watchdog
     // stall patience + no rebuffer-grow + fast resume apply
@@ -258,6 +256,7 @@ public class PlayerActivity extends Activity {
     private boolean silentFlipDone, noRangeDone;
     private boolean cuesForced; // seek: cues on despite no-Range mark
     private boolean runtimeFlipDone, safePlayer, safePlayerDone, altUrlDone;
+    private boolean altDecoderFlipDone; // alt HW<->SW once
     private boolean videoSwFallback; // this file: software video decoder
     private boolean videoDecoderSuspect; // HW decoder failed/black/hung
     private boolean audioDecoderSuspect; // audio decoder rejected stream
@@ -1629,6 +1628,24 @@ public class PlayerActivity extends Activity {
         testLp.leftMargin = Ui.dp(this,
                 StartLogic.topBarButtonGapDp(topBarWidthDp()));
         topBar.addView(testBtn, testLp);
+        // Auto beside Test (Ahmed): separate button,
+        // opens the 5 options to switch manually, plus
+        // Run auto. Same Ui.button + compact sizing as
+        // Test, so mouse click, touch tap and remote
+        // D-pad/OK all work, hover never selects, label
+        // never ellipsises; the title column takes the
+        // leftover width.
+        autoBtn = Ui.button(this, StartLogic.AUTO_LABEL);
+        autoBtn.setContentDescription("Auto options");
+        autoBtn.setOnClickListener(v -> autoMenu());
+        compactTopButton(autoBtn);
+        LinearLayout.LayoutParams autoLp =
+                new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Ui.dp(this, 32));
+        autoLp.leftMargin = Ui.dp(this,
+                StartLogic.topBarButtonGapDp(topBarWidthDp()));
+        topBar.addView(autoBtn, autoLp);
         root.addView(topBar, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
@@ -2061,6 +2078,7 @@ public class PlayerActivity extends Activity {
         switchCarryKey = ""; switchCarryHwBad = false;
         switchCarryDropEvidence = switchCarryDropTotal = 0;
         runtimeFlipDone = safePlayerDone = altUrlDone = false;
+        altDecoderFlipDone = false;
         runtimeSpeedReset = false;
         tunnelingOff = false;
         passthroughOff = false;
@@ -2302,6 +2320,7 @@ public class PlayerActivity extends Activity {
     private void resetRecovery() {
         fatalExhausted = false; // manual restart/switch/zap
         runtimeFlipDone = safePlayerDone = altUrlDone = false;
+        altDecoderFlipDone = false;
         runtimeSpeedReset = false;
         tunnelingOff = false;
         passthroughOff = false;
@@ -4974,12 +4993,12 @@ public class PlayerActivity extends Activity {
         altPlayer = null;
     }
 
-    /** Old-version engine start (shaded 1.8.1 /
-     *  ExoPlayer2): same URL form/UA/Referer/buffer
+    /** Alt engine start (ExoPlayer2 / IJK GSY / mpv):
+     *  same URL form/UA/Referer/buffer
      *  durations, plain platform audio, callbacks feed
      *  the same ready/frame/rebuffer state as Media3.
      *  Errors ladder/reconnect same engine inside the
-     *  same budget (Auto test: 5 tries, ladder off). */
+     *  same budget. */
     private void startAlt() {
         releaseAlt();
         videoDecoder = ""; audioDecoder = ""; audioMime = "";
@@ -5842,6 +5861,34 @@ public class PlayerActivity extends Activity {
         boolean materialLabel = !droppedLabel
                 && StartLogic.videoMaterialLabel(cleanWhy)
                 && StartLogic.rendererHangLabel(cleanWhy);
+        // Alt engines (Exo2/IJK/mpv): decoder init
+        // failed on HLS and TS with UA rotation between,
+        // same OMX every time. Flip HW<->SW once inside
+        // the budget, same engine/form/UA; never form/UA
+        // on identical material. Explicit pick / held
+        // test video untouched (StartLogic gate).
+        if (!quran && StartLogic.altDecoderFlip(engine,
+                cleanWhy, altDecoderFlipDone,
+                store.setting("video_decoder", "Auto"),
+                StartLogic.playerTestHoldVideoSw(pt()))) {
+            if (!claimRetry(cleanWhy)) return;
+            altDecoderFlipDone = true;
+            videoSwFallback = !videoSwFallback;
+            if (videoSwFallback)
+                videoDecoderSuspect = true;
+            if (!live && pendingSeekMs == 0)
+                pendingSeekMs = curPosMs();
+            msg.setText(retryStatusText());
+            scheduleRetryStart(true, false);
+            return;
+        }
+        if (!quran && StartLogic.altEngine(engine)
+                && StartLogic.decodingFailedLabel(cleanWhy)) {
+            // Flip spent / explicit pick: reconnect same
+            // material under the retry policy, no UA/form.
+            reconnect(cleanWhy);
+            return;
+        }
         // Decoding failure: monotonic material matrix from
         // ACTUAL decoder state, before suspect-keyed
         // branches. Suspect cleared by an earlier rescue
@@ -7247,7 +7294,11 @@ public class PlayerActivity extends Activity {
                                 keys.get(idx), engine);
                     }
                 }
-                attemptsThisItem = 1; // Attempts = this incident only
+                // Auto test: keep the option's try count
+                // for the winner report; the healthy reset
+                // would rewrite every winner as try 1.
+                if (!autoTestActive)
+                    attemptsThisItem = 1; // this incident only
                 if (audioMime.length() > 0
                         && Learn.ENGINE_MEDIA3.equals(engine) && probeBytes > 0
                         && probePeak >= 32)
@@ -8703,14 +8754,11 @@ public class PlayerActivity extends Activity {
                     if ("External".equals(picked)) {
                         external(); return;
                     }
-                    if (StartLogic.externalEngine(picked)) {
-                        external(picked); return;
-                    }
                     if (("ApplySection".equals(picked)
                             || "ApplyAll".equals(picked))
                             && StartLogic.altEngine(engine)) {
                         msg.setText(engine + " is this item"
-                                + " only (old version test)");
+                                + " only");
                         showBar(); return;
                     }
                     if ("ApplySection".equals(picked)) {
@@ -10240,20 +10288,101 @@ public class PlayerActivity extends Activity {
     }
 
     // ---- Auto test runner -----------------------------
+    // Only the five StartLogic options, in order, five
+    // tries each. Formats/addresses rotate inside an
+    // option (format Auto, ladder on); they are not
+    // separate options. First option that plays stops
+    // the run, keeps playing, and is shown with the
+    // try it worked on. All five failing restores the
+    // saved Player test pick on a fresh open.
+    /** Auto button menu (Ahmed): switch manually
+     *  between the five options, or Run auto. While a
+     *  run is going, the first row shows results /
+     *  Stop and a manual pick stops the run first. */
+    private void autoMenu() {
+        java.util.ArrayList<String[]> options =
+                StartLogic.autoTestOptions(
+                        StartLogic.media3Supported(
+                                android.os.Build.VERSION
+                                        .SDK_INT),
+                        quran);
+        String[] labels = StartLogic.autoMenuLabels(
+                options, pt(), engine);
+        if (autoTestActive)
+            labels[0] = "Auto test running "
+                    + (autoIndex + 1) + "/"
+                    + autoOptions.size()
+                    + " \u2014 results / stop";
+        Ui.showCyclic(Ui.dialog(this)
+                .setTitle("Auto \u2014 switch manually "
+                        + "or run auto")
+                .setItems(labels, (d, w) -> {
+                    if (w == 0) {
+                        if (autoTestActive)
+                            showAutoResults(true);
+                        else startAutoTest();
+                    } else if (w >= 1
+                            && w <= options.size())
+                        applyAutoOptionManual(
+                                options.get(w - 1));
+                })
+                .setNegativeButton("Back",
+                        (d, w) -> showBar())
+                .setOnCancelListener(d -> showBar()));
+    }
+
+    /** Manual switch to one of the five options:
+     *  same material the Auto run would use, stored
+     *  as the Player test pick (learning off), applied
+     *  to the current item at once. Media3 options
+     *  fresh-open on Media3 (test cfg forces it);
+     *  Built-in is a runtime engine switch for this
+     *  item, exactly like the Player menu. Picking
+     *  the option already playing does not restart. */
+    private void applyAutoOptionManual(String[] o) {
+        stopAutoTest(false);
+        String[] before = pt();
+        store.setSetting(StartLogic.PT_PRESET, o[2]);
+        store.setSetting(StartLogic.PT_ENGINE, "auto");
+        store.setSetting(StartLogic.PT_PLAYER, o[3]);
+        store.setSetting(StartLogic.PT_VIDEO, o[4]);
+        store.setSetting(StartLogic.PT_AUDIO, o[5]);
+        store.setSetting(StartLogic.PT_FORMAT, o[6]);
+        store.setSetting(StartLogic.PT_LADDER, o[7]);
+        store.setSetting(StartLogic.PT_LEARNING, "off");
+        testCfg = StartLogic.playerTestCfg(o[2], "auto",
+                o[3], o[4], o[5], o[6], o[7], "off");
+        updateTestBadge();
+        if (Learn.ENGINE_BUILTIN.equals(o[0])) {
+            manualSwitchEngine(o[0]);
+            msg.setText("Auto option: " + o[1]
+                    + " (manual, this item)");
+            showBar();
+            return;
+        }
+        if (!StartLogic.playerTestChanged(before, pt())
+                && o[0].equals(engine) && !gaveUp) {
+            msg.setText("Auto option: " + o[1]
+                    + " (already playing)");
+            showBar();
+            return;
+        }
+        savePos();
+        msg.setText("Auto option: " + o[1]
+                + " \u2014 restarting\u2026");
+        startFresh(idx);
+        showBar();
+    }
+
     private void startAutoTest() {
         if (autoTestActive) { showAutoResults(true); return; }
         autoSavedCfg = pt();
-        String[] formats = StartLogic.playerTestFormatValues(
-                allowedFormats(), formLive(), quran,
-                urls == null || idx < 0 || idx >= urls.size()
-                        ? "" : urls.get(idx));
-        autoOptions = StartLogic.autoTestOptions(formats,
+        autoOptions = StartLogic.autoTestOptions(
                 StartLogic.media3Supported(
                         android.os.Build.VERSION.SDK_INT),
                 quran);
         autoResults.clear();
         autoWorked.clear();
-        autoManual.clear();
         autoIndex = 0;
         autoItemIdx = idx;
         autoTestActive = true;
@@ -10268,25 +10397,13 @@ public class PlayerActivity extends Activity {
             return;
         }
         String[] o = autoOptions.get(autoIndex);
-        if (StartLogic.externalEngine(o[0])) {
-            // Manual check: launching another app ends
-            // the run and it cannot report a verdict.
-            autoResults.add("\u25d0 " + o[1]
-                    + " \u2014 tap to launch");
-            autoManual.add(o);
-            autoIndex++;
-            ui.post(this::autoRunOption);
-            return;
-        }
         autoEngine = o[0];
         testCfg = StartLogic.playerTestCfg(o[2], "auto",
                 o[3], o[4], o[5], o[6], o[7], "off");
         autoOptionSinceMs = System.currentTimeMillis();
         updateTestBadge();
         msg.setText("Auto test " + (autoIndex + 1) + "/"
-                + autoOptions.size() + ": " + o[1]
-                + " \u2014 worked " + autoWorked.size()
-                + " so far");
+                + autoOptions.size() + ": " + o[1]);
         trace("auto test " + (autoIndex + 1) + "/"
                 + autoOptions.size() + " " + o[1]);
         startFresh(idx);
@@ -10304,8 +10421,33 @@ public class PlayerActivity extends Activity {
                 o[1], worked, tries, firstFrameMs,
                 rebufferCount,
                 why == null ? "" : shortWhy(why)));
-        if (worked) autoWorked.add(o);
         trace(autoResults.get(autoResults.size() - 1));
+        if (worked) {
+            // Stop at the first one that plays: keep it
+            // playing (no restart), keep its material as
+            // the Player test pick, show option + try.
+            autoWorked.add(o);
+            autoTestActive = false;
+            autoEngine = "";
+            store.setSetting(StartLogic.PT_PRESET, o[2]);
+            store.setSetting(StartLogic.PT_ENGINE, "auto");
+            store.setSetting(StartLogic.PT_PLAYER, o[3]);
+            store.setSetting(StartLogic.PT_VIDEO, o[4]);
+            store.setSetting(StartLogic.PT_AUDIO, o[5]);
+            store.setSetting(StartLogic.PT_FORMAT, o[6]);
+            store.setSetting(StartLogic.PT_LADDER, o[7]);
+            store.setSetting(StartLogic.PT_LEARNING, "off");
+            testCfg = StartLogic.playerTestCfg(o[2],
+                    "auto", o[3], o[4], o[5], o[6], o[7],
+                    "off");
+            updateTestBadge();
+            msg.setText("Auto test: " + o[1]
+                    + " worked on try " + tries + "/"
+                    + StartLogic.AUTO_TEST_TRIES);
+            showAutoResults(false);
+            showBar();
+            return;
+        }
         autoIndex++;
         // Next option on a fresh open; posting avoids
         // re-entering start from inside ladder/tick.
@@ -10347,44 +10489,30 @@ public class PlayerActivity extends Activity {
     }
 
     private void finishAutoTest() {
+        // Every option failed: back on the saved pick,
+        // fresh open, results shown.
         stopAutoTest(false);
         showAutoResults(false);
-        // Back on the saved pick, fresh open.
         startFresh(idx);
         showBar();
     }
 
-    /** Results list: worked first in the title count,
-     *  every option with tries/picture/rebuffers.
-     *  Tapping a worked row applies that option. */
+    /** Results list: only the options actually tried
+     *  (the run stops at the first that plays), each
+     *  with tries/picture/rebuffers. The winner is
+     *  already playing and applied; tapping a row
+     *  never restarts it. */
     private void showAutoResults(boolean running) {
         String[] rows = autoResults.toArray(new String[0]);
         if (rows.length == 0)
             rows = new String[]{"No results yet"};
-        final String[] shown = rows;
         Ui.showCyclic(Ui.dialog(this)
                 .setTitle("Auto test results \u2014 worked "
                         + autoWorked.size() + "/"
                         + autoResults.size()
-                        + (running ? " (running, tap Stop"
-                                + " in Test to end)" : ""))
-                .setItems(shown, (d, w) -> {
-                    if (w < autoResults.size()
-                            && (shown[w].startsWith("\u2713")
-                            || shown[w].startsWith(
-                                    "\u25d0"))) {
-                        for (String[] o : autoWorked)
-                            if (shown[w].contains(o[1])) {
-                                applyAutoWorked(o);
-                                break;
-                            }
-                        for (String[] o : autoManual)
-                            if (shown[w].contains(o[1])) {
-                                applyAutoWorked(o);
-                                break;
-                            }
-                    }
-                })
+                        + (running ? " (running, tap Auto"
+                                + " to end)" : ""))
+                .setItems(rows, (d, w) -> showBar())
                 .setPositiveButton(running
                         ? "Stop auto test" : "OK",
                         (d, w) -> {
@@ -10397,44 +10525,6 @@ public class PlayerActivity extends Activity {
                 .setNegativeButton("Back",
                         (d, w) -> showBar())
                 .setOnCancelListener(d -> showBar()));
-    }
-
-    private void applyAutoWorked(String[] o) {
-        stopAutoTest(false);
-        if (StartLogic.externalEngine(o[0])) {
-            testCfg = StartLogic.playerTestCfg(o[2],
-                    "auto", o[3], o[4], o[5], o[6],
-                    o[7], "off");
-            external(o[0]);
-            return;
-        }
-        if (StartLogic.altEngine(o[0])) {
-            // Runtime only: never stored, preview/default
-            // unchanged. Material from the worked option.
-            testCfg = StartLogic.playerTestCfg(o[2], "auto",
-                    o[3], o[4], o[5], o[6], o[7], "off");
-            engine = o[0];
-            applyTestInitialMaterial();
-            startFresh(idx, true);
-            msg.setText("Auto test pick: " + o[1]);
-            showBar();
-            return;
-        }
-        store.setSetting(StartLogic.PT_PRESET, o[2]);
-        store.setSetting(StartLogic.PT_ENGINE, "auto");
-        store.setSetting(StartLogic.PT_PLAYER, o[3]);
-        store.setSetting(StartLogic.PT_VIDEO, o[4]);
-        store.setSetting(StartLogic.PT_AUDIO, o[5]);
-        store.setSetting(StartLogic.PT_FORMAT, o[6]);
-        store.setSetting(StartLogic.PT_LADDER, o[7]);
-        store.setSetting(StartLogic.PT_LEARNING, "off");
-        refreshTestCfg();
-        if (Learn.ENGINE_BUILTIN.equals(o[0])) {
-            engine = Learn.ENGINE_BUILTIN;
-            startFresh(idx, true);
-        } else startFresh(idx);
-        msg.setText("Auto test pick: " + o[1]);
-        showBar();
     }
 
     /** Player test from the top-bar Test button: same presets /
@@ -11308,14 +11398,10 @@ public class PlayerActivity extends Activity {
         return s == null || s.length() == 0 ? "—" : s;
     }
 
-    private void external() { external(""); }
-
-    /** Named external app (MX/VLC) or "" chooser. */
-    private void external(String named) {
+    /** External chooser (free external player app). */
+    private void external() {
         savePos();
         armRestartPos();
-        // Original/learned form, never the rescue form the
-        // ladder was trying when the user gave up on us.
         int extFmt = Learn.initialFmt(store, keys.get(idx),
                 acctIdOf(), urls.get(idx),
                 StartLogic.AUTO_FORMAT, formLive(),
@@ -11329,29 +11415,6 @@ public class PlayerActivity extends Activity {
             if (k >= 0) extFmt = k;
         }
         Intent i = new Intent(Intent.ACTION_VIEW);
-        String pkg = StartLogic.externalPackage(named);
-        if (StartLogic.ENGINE_MX.equals(named)) {
-            // MX free, else Pro (explicit class so a
-            // result can return; headers best-effort).
-            try {
-                getPackageManager().getPackageInfo(pkg, 0);
-                i.setClassName(pkg,
-                        "com.mxtech.videoplayer.ad"
-                                + ".ActivityScreen");
-            } catch (Exception e) {
-                pkg = "com.mxtech.videoplayer.pro";
-                i.setClassName(pkg,
-                        "com.mxtech.videoplayer"
-                                + ".ActivityScreen");
-            }
-            i.putExtra("return_result", true);
-        } else if (!pkg.isEmpty()) i.setPackage(pkg);
-        if (StartLogic.externalEngine(named)) {
-            String[] hdrs = {"User-Agent", UAS[uaIdx],
-                    "Referer", currentReferer()};
-            i.putExtra("headers", hdrs);
-            i.putExtra("http-headers", hdrs);
-        }
         String extUrl = variant(urls.get(idx), extFmt);
         i.setDataAndType(Uri.parse(extUrl),
                 StartLogic.externalMimeForUrl(extUrl, quran,
@@ -11360,26 +11423,15 @@ public class PlayerActivity extends Activity {
         if (!live && pendingSeekMs > 0)
             i.putExtra("position", (int) pendingSeekMs);
         try {
-            if (pkg.isEmpty())
-                startActivity(Intent.createChooser(
-                        i, "Play with"));
-            else startActivity(i);
-            // One connection: a paused internal player still
-            // holds the stream, so the external app can fail on
-            // a 1-connection account. Stop internal now; on
-            // return it reconnects fresh (see onResume).
+            startActivity(Intent.createChooser(
+                    i, "Play with"));
             externalReturn = true;
-            // Release, not just stop: the external app opens
-            // its own hardware decoder next; a stopped-but-held
-            // decoder beside it is the green/black frame.
-            // Return rebuilds fresh (startEngine in onResume).
             releaseExo();
             releaseBuiltIn();
             releaseAlt();
         } catch (Exception e) {
-            Toast.makeText(this, pkg.isEmpty()
-                    ? "No external player found."
-                    : named + " not installed.",
+            Toast.makeText(this,
+                    "No external player found.",
                     Toast.LENGTH_LONG).show();
         }
     }
