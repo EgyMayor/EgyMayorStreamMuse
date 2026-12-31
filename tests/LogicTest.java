@@ -673,9 +673,9 @@ public final class LogicTest {
                 && liveLarge[0] == liveLarge[1] && liveLarge[0] == 30000
                 && preview[0] == preview[1]);
         check("rebuffer resume breaks loop, capped, grows with cushion",
-                liveSmall[3] == 1200 && liveAuto[3] == 1500
-                && liveLarge[3] == 2500
-                && StartLogic.rebufferMs(45000) == 2500
+                liveSmall[3] == 1333 && liveAuto[3] == 2000
+                && liveLarge[3] == 5000
+                && StartLogic.rebufferMs(45000) == 5000
                 && StartLogic.rebufferMs(6000) == 1200
                 && preview[3] == 1000);
         check("byte ceiling guard grows with cushion/bitrate, capped",
@@ -740,7 +740,7 @@ public final class LogicTest {
                 && StartLogic.adaptiveDurationsMs(100000, false, true)[1]
                         == 100000
                 && StartLogic.previewBufferDurationsMs(100000)[0] == 100000
-                && StartLogic.rebufferMs(100000) == 2500
+                && StartLogic.rebufferMs(100000) == 5000
                 // Byte guard: low bitrate sizes for 100s, high
                 // bitrate still stops at the heap cap.
                 && StartLogic.targetBufferBytesFor(100000, 1000000, true)
@@ -849,7 +849,7 @@ public final class LogicTest {
                 StartLogic.adaptiveDurationsMs(8000, true, false)[0] == 8000
                 && StartLogic.adaptiveDurationsMs(20000, true, false)[0] == 20000
                 && StartLogic.adaptiveDurationsMs(20000, true, false)[2] == 400
-                && StartLogic.adaptiveDurationsMs(20000, true, false)[3] == 2500
+                && StartLogic.adaptiveDurationsMs(20000, true, false)[3] == 3333
                 && StartLogic.adaptiveDurationsMs(8000, false, false)[0] == 8000
                 && StartLogic.adaptiveDurationsMs(8000, false, false)[1] == 16000
                 && StartLogic.adaptiveDurationsMs(20000, false, false)[1] == 40000
@@ -882,11 +882,24 @@ public final class LogicTest {
                         false) == StartLogic.EDGE_NONE
                 && StartLogic.liveEdgeAction(true, false, 2001, 0, true,
                         false) == StartLogic.EDGE_SEEK);
-        check("live edge close, no speed stretch (frame pacing)",
-                StartLogic.liveOffsetMs()[0] == 4000
-                && StartLogic.liveOffsetMs()[2] == 12000
-                && StartLogic.liveOffsetMs()[1] < StartLogic.liveOffsetMs()[0]
-                && StartLogic.liveOffsetMs()[2] > StartLogic.liveOffsetMs()[0]
+        check("HLS offset = cushion bank, no speed stretch",
+                StartLogic.liveOffsetMs(28300)[0] == 28300
+                && StartLogic.liveOffsetMs(12000)[0] == 12000
+                && StartLogic.liveOffsetMs(12000)[1] == 6000
+                && StartLogic.liveOffsetMs(12000)[2] == 24000
+                && StartLogic.liveOffsetMs(100000)[0] == 100000
+                && StartLogic.liveOffsetMs(0)[0] == 6000
+                && StartLogic.staleBehindThresholdMs(28300) == 34300
+                && StartLogic.staleBehindThresholdMs(0) == 12000
+                && StartLogic.adoptedLiveEdgeAction(true, false,
+                        28300, true, 28300) == StartLogic.EDGE_NONE
+                && StartLogic.adoptedLiveEdgeAction(true, false,
+                        40000, true, 28300) == StartLogic.EDGE_SEEK
+                && StartLogic.liveEdgeAction(true, false, 0,
+                        28300, true, false, 28300)
+                        == StartLogic.EDGE_NONE
+                && StartLogic.rebufferMs(30000) == 5000
+                && StartLogic.rebufferMs(12000) == 2000
                 && StartLogic.liveMinSpeed() == 1f
                 && StartLogic.liveMaxSpeed() == 1f);
         check("ABR cap by smaller display side, 4K TV uncapped",
@@ -942,7 +955,7 @@ public final class LogicTest {
                 && StartLogic.stallMaterialAheadMs(8000, 0)
                         == 2000
                 && StartLogic.stallMaterialAheadMs(30000, 2)
-                        == 3500
+                        == 6000
                 && StartLogic.stallMaterialAheadMs(30000, 10)
                         == 6000);
         check("hang label suppresses form/UA, safe final step",
@@ -1150,10 +1163,10 @@ public final class LogicTest {
                 && !StartLogic.builtInRebufferSwitchLine(
                         10, 49000, true, true, false, true));
         check("repeat rebuffer waits longer, smooth resume",
-                StartLogic.rebufferResumeMs(30000, 0) == 2500
-                && StartLogic.rebufferResumeMs(30000, 1) == 2500
-                && StartLogic.rebufferResumeMs(30000, 2) == 3500
-                && StartLogic.rebufferResumeMs(30000, 3) == 4500
+                StartLogic.rebufferResumeMs(30000, 0) == 5000
+                && StartLogic.rebufferResumeMs(30000, 1) == 5000
+                && StartLogic.rebufferResumeMs(30000, 2) == 6000
+                && StartLogic.rebufferResumeMs(30000, 3) == 6000
                 && StartLogic.rebufferResumeMs(30000, 10) == 6000
                 && StartLogic.rebufferResumeMs(8000, 10) == 4000);
         check("live http patience, segment-only retry",
@@ -4672,7 +4685,16 @@ public final class LogicTest {
                         false, true, 100000)
                         == StartLogic.EDGE_RESTART
                 && StartLogic.liveEdgeAction(true, false, 1000,
-                        13000, true, false, 100000)
+                        120000, true, false, 100000)
+                        == StartLogic.EDGE_SEEK
+                && StartLogic.liveDriftAction(true, false,
+                        32600, 0, true, true, 1200, 30000)
+                        == StartLogic.EDGE_NONE
+                && StartLogic.liveDriftAction(true, false,
+                        32600, 0, true, true, 15000, 30000)
+                        == StartLogic.EDGE_SEEK
+                && StartLogic.liveDriftAction(true, false,
+                        61000, 0, true, true, 1200, 30000)
                         == StartLogic.EDGE_SEEK);
         check("buffer manual exact, auto banks, snap down",
                 StartLogic.adaptiveDurationsMs(30000, false,

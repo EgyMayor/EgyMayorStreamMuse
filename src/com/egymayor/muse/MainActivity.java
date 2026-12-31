@@ -1663,8 +1663,10 @@ public class MainActivity extends Activity {
             // owns a frozen stream.
             if (previewRendered && previewPlaying()
                     && !previewInRebuffer && !previewMpBuffering
-                    && previewDriftMs()
-                            > StartLogic.LIVE_STALE_BEHIND_MS
+                    && StartLogic.liveDriftAction(true, false,
+                            previewDriftMs(), 0, false, true,
+                            previewAheadMs(), previewCushionMs)
+                            != StartLogic.EDGE_NONE
                     && (previewLastLiveEdgeAtMs == 0
                             || now - previewLastLiveEdgeAtMs
                                     > 30000)) {
@@ -2518,8 +2520,7 @@ public class MainActivity extends Activity {
                 boolean returnEcho = it.key()
                         .equals(returnedPreviewKey)
                         && userInputAt <= returnedPreviewAt;
-                if (!returnEcho && previewBehindMs()
-                        > StartLogic.LIVE_STALE_BEHIND_MS)
+                if (!returnEcho && previewStaleBehind())
                     startPreview(it);
                 return;
             }
@@ -4093,6 +4094,33 @@ public class MainActivity extends Activity {
     /** Ms the preview is behind live: HLS live offset, TS
      *  buffered-ahead, or wall-vs-position drift (Built-in has
      *  no live offset; drift catches pause/rebuffer lag). */
+    private long previewAheadMs() {
+        try {
+            if (previewPlayer != null)
+                return Math.max(0,
+                        previewPlayer.getBufferedPosition()
+                                - previewPlayer
+                                        .getCurrentPosition());
+        } catch (Exception ignored) { }
+        return -1;
+    }
+
+    /** Preview behind-live verdict: designed HLS offset
+     *  (cushion-deep) is not stale; drift past 12s is. */
+    private boolean previewStaleBehind() {
+        long offset = 0;
+        try {
+            if (previewPlayer != null
+                    && previewPlayer.isCurrentMediaItemLive()
+                    && previewPlayer.isCurrentMediaItemDynamic())
+                offset = previewPlayer.getCurrentLiveOffset();
+        } catch (Exception ignored) { }
+        return offset > StartLogic.staleBehindThresholdMs(
+                        previewCushionMs)
+                || previewDriftMs()
+                        > StartLogic.LIVE_STALE_BEHIND_MS;
+    }
+
     private long previewBehindMs() {
         long behind = 0;
         try {
@@ -4956,9 +4984,9 @@ public class MainActivity extends Activity {
                 androidx.media3.common.MediaItem.Builder itemB =
                         new androidx.media3.common.MediaItem.Builder()
                                 .setUri(android.net.Uri.parse(url))
-                                .setLiveTargetOffsetMs(StartLogic.liveOffsetMs()[0])
-                                .setLiveMinOffsetMs(StartLogic.liveOffsetMs()[1])
-                                .setLiveMaxOffsetMs(StartLogic.liveOffsetMs()[2])
+                                .setLiveTargetOffsetMs(StartLogic.liveOffsetMs(previewCushionMs)[0])
+                                .setLiveMinOffsetMs(StartLogic.liveOffsetMs(previewCushionMs)[1])
+                                .setLiveMaxOffsetMs(StartLogic.liveOffsetMs(previewCushionMs)[2])
                                 .setLiveMinPlaybackSpeed(StartLogic.liveMinSpeed())
                                 .setLiveMaxPlaybackSpeed(StartLogic.liveMaxSpeed());
                 String mime = "bytes".equals(
@@ -12525,8 +12553,7 @@ public class MainActivity extends Activity {
                 boolean previewAlive = previewAlive();
                 boolean already = it.key().equals(previewKey)
                         && previewAlive
-                        && previewBehindMs()
-                                <= StartLogic.LIVE_STALE_BEHIND_MS;
+                        && !previewStaleBehind();
                 if (!already) startPreview(it);
                 else {
                     // Browse-away left previewItem/scheduled on

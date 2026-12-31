@@ -1725,8 +1725,13 @@ final class StartLogic {
         // Resume on 1.0-2.5s and one slow segment drains it
         // straight back into buffering (loop). 2.0-4.0s: one
         // longer wait, then it stays playing.
-        int v = clampManualBufferMs(cushionMs) / 8;
-        return v < 1200 ? 1200 : v > 2500 ? 2500 : v;
+        // /6 cap 5s (was /8 cap 2.5s): HLS now sits
+        // cushion-deep, so the resume bank loads fast from
+        // the window instead of waiting on publication;
+        // resuming on 3.6s after a 4.8s rebuffer (photo)
+        // drained straight back. Startup unchanged.
+        int v = clampManualBufferMs(cushionMs) / 6;
+        return v < 1200 ? 1200 : v > 5000 ? 5000 : v;
     }
 
     /** Smooth over fast resume (Ahmed: smooth play
@@ -2065,17 +2070,37 @@ final class StartLogic {
     /** HLS live edge: stay close (fast zap, low latency) but let
      *  Media3 widen within min/max for long-segment panels.
      *  {target,min,max} ms. */
-    // Target 4s: at 2.5s one slow 6-10s HLS segment emptied the
-    // buffer. Max 12s lets a struggling channel fall back behind
-    // the edge instead of rebuffering / behind-live-window.
-    // NO live speed adjustment (was 0.95-1.05x): holding the
-    // offset by constantly time-stretching audio through Sonic
-    // makes the audio clock (which paces every video frame)
-    // wander, so FHD live juddered on Media3 while Built-in,
-    // which never stretches, was smooth on the same decoder.
-    // Drift is handled by the min/max window, behind-live-window
-    // recovery and jump-to-edge on return, not by stretching.
-    static int[] liveOffsetMs() { return new int[]{4000, 1500, 12000}; }
+    // Target = cushion (photo 2026-12-31: HLS cushion 28.3s,
+    // target offset 4s, ahead ready 7.0s then 1.8/1.2/0.2s,
+    // rebuffer 4.8s, net 28-35 Mb/s, held 2.7/96MB). Load
+    // control and byte cap were never the limit: position sat
+    // ~4-10s behind the edge, buffered almost to the edge,
+    // and chunky segment publication drained the small bank
+    // at 1.00x. A 30s cushion that can only bank 7s is a
+    // label, not a cushion. Starting cushion-deep in the
+    // window banks cushion ahead from segments already
+    // published; startup threshold unchanged, first frame
+    // still fast, scene cushion-old like TS cushion ahead.
+    // Window shorter than target clamps in Media3 (bank =
+    // window). NO live speed adjustment (was 0.95-1.05x):
+    // holding the offset by time-stretching audio through
+    // Sonic makes the audio clock wander and FHD judder.
+    static int[] liveOffsetMs(int cushionMs) {
+        int target = clampManualBufferMs(cushionMs);
+        return new int[]{target, Math.max(1500, target / 2),
+                target + 12000};
+    }
+    static int[] liveOffsetMs() {
+        return liveOffsetMs(CUSHION_DEFAULT_MS);
+    }
+    /** Behind-live stale line scales with the designed
+     *  offset: cushion-deep HLS is not an old scene. Drift
+     *  (wall minus position) keeps the flat 12s line. */
+    static long staleBehindThresholdMs(long cushionMs) {
+        return Math.max(LIVE_STALE_BEHIND_MS,
+                clampManualBufferMs((int) Math.min(
+                        cushionMs, MANUAL_BUFFER_MAX_MS)) + 6000L);
+    }
     static float liveMinSpeed() { return 1f; }
     static float liveMaxSpeed() { return 1f; }
 
@@ -2134,7 +2159,7 @@ final class StartLogic {
         boolean stale = explicitReselect
                 || pausedMs > Math.max(LIVE_PAUSE_EDGE_MS,
                         cushionCoverMs)
-                || behindMs > LIVE_STALE_BEHIND_MS;
+                || behindMs > staleBehindThresholdMs(cushionCoverMs);
         if (!stale) return EDGE_NONE;
         return dynamicWindow ? EDGE_SEEK : EDGE_RESTART;
     }
@@ -2154,8 +2179,14 @@ final class StartLogic {
      */
     static int adoptedLiveEdgeAction(boolean live, boolean quran,
             long behindMs, boolean dynamicWindow) {
+        return adoptedLiveEdgeAction(live, quran, behindMs,
+                dynamicWindow, 0);
+    }
+    static int adoptedLiveEdgeAction(boolean live, boolean quran,
+            long behindMs, boolean dynamicWindow,
+            long cushionMs) {
         if (!live || quran || !dynamicWindow) return EDGE_NONE;
-        return behindMs > LIVE_STALE_BEHIND_MS
+        return behindMs > staleBehindThresholdMs(cushionMs)
                 ? EDGE_SEEK : EDGE_NONE;
     }
 
@@ -2177,8 +2208,25 @@ final class StartLogic {
     static int liveDriftAction(boolean live, boolean quran,
             long driftMs, long behindMs,
             boolean dynamicWindow, boolean cooldownOk) {
+        return liveDriftAction(live, quran, driftMs, behindMs,
+                dynamicWindow, cooldownOk, -1, 0);
+    }
+    /** Drift return deferred while the bank is low (photo:
+     *  rebuffers 3, drift 32.6s, ahead low, net high: edge
+     *  seek discarded the bank and buffering again). Smooth
+     *  first: keep playing the old scene until ahead
+     *  recovers to half the cushion (cap 10s); drift past
+     *  60s returns anyway. aheadMs < 0 = unknown, act. */
+    static int liveDriftAction(boolean live, boolean quran,
+            long driftMs, long behindMs,
+            boolean dynamicWindow, boolean cooldownOk,
+            long aheadMs, long cushionMs) {
         if (!live || quran || !cooldownOk) return EDGE_NONE;
         if (driftMs <= LIVE_STALE_BEHIND_MS) return EDGE_NONE;
+        long need = Math.min(10000,
+                Math.max(4000, cushionMs / 2));
+        if (aheadMs >= 0 && aheadMs < need
+                && driftMs < 60000) return EDGE_NONE;
         return dynamicWindow ? EDGE_SEEK : EDGE_RESTART;
     }
 

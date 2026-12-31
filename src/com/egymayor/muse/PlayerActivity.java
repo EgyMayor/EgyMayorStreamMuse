@@ -2459,7 +2459,7 @@ public class PlayerActivity extends Activity {
         if (mime.isEmpty()) mime = StartLogic.mimeTypeForUrl(url);
         if (!mime.isEmpty()) b.setMimeType(mime);
         if (live && !quran) {
-            int[] o = StartLogic.liveOffsetMs();
+            int[] o = StartLogic.liveOffsetMs(cushionMs);
             b.setLiveTargetOffsetMs(o[0])
                     .setLiveMinOffsetMs(o[1])
                     .setLiveMaxOffsetMs(o[2])
@@ -2578,7 +2578,7 @@ public class PlayerActivity extends Activity {
         }
         int act = adoptedCarry
                 ? StartLogic.adoptedLiveEdgeAction(live, quran,
-                        behind, dynamic)
+                        behind, dynamic, cushionMs)
                 : StartLogic.liveEdgeAction(live, quran, pausedMs,
                         behind, dynamic, explicit, cushionCoverMs);
         if (live && !quran && (explicit || pausedMs > 0
@@ -2652,6 +2652,11 @@ public class PlayerActivity extends Activity {
                 // user seek; restart fallback clears it in
                 // startEngineInner (seekDone).
                 seekPending = true;
+                // Fast resume like a user seek: startup
+                // threshold, not the rebuffer bank (edge
+                // seek buffering read as another rebuffer).
+                if (loadControl != null)
+                    loadControl.setSeekResume(true);
                 seekTargetMs = player.getCurrentPosition();
                 // Live-edge seek frame gap is not frozen
                 // picture (same grace as seekToMs): without
@@ -6195,7 +6200,8 @@ public class PlayerActivity extends Activity {
                     : StartLogic.liveDriftAction(live, quran,
                     drift, behind, dynamic,
                     lastLiveEdgeAtMs == 0
-                            || now - lastLiveEdgeAtMs > 30000);
+                            || now - lastLiveEdgeAtMs > 30000,
+                    tickAheadMs, cushionMs);
             if (act != StartLogic.EDGE_NONE) {
                 trace("old scene drift "
                         + StartLogic.formatSeconds(drift)
