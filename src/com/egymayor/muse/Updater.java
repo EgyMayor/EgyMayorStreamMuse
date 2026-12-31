@@ -964,12 +964,16 @@ final class Updater {
         if (!sha256(apk).equalsIgnoreCase(expectedSha))
             throw new Exception("Downloaded file does not match its SHA-256, rejected");
         PackageManager pm = act.getPackageManager();
-        // GET_SIGNING_CERTIFICATES / signingInfo are API 28+;
-        // API 21-27 must ask for GET_SIGNATURES instead or
-        // signerSha dies with an Error on old boxes.
-        int sigFlag = Build.VERSION.SDK_INT >= 28
-                ? PackageManager.GET_SIGNING_CERTIFICATES
-                : PackageManager.GET_SIGNATURES;
+        // Archive signingInfo is null on API 28/29 (and some
+        // API 33 builds) when only GET_SIGNING_CERTIFICATES is
+        // passed: getPackageArchiveInfo only fills it when
+        // GET_SIGNATURES is also requested. That made every
+        // correctly signed update read as signer mismatch on
+        // Android 9 boxes. Always ask for both; signerSha
+        // falls back to the legacy signatures array.
+        int sigFlag = PackageManager.GET_SIGNATURES
+                | (Build.VERSION.SDK_INT >= 28
+                        ? PackageManager.GET_SIGNING_CERTIFICATES : 0);
         PackageInfo info = pm.getPackageArchiveInfo(
                 apk.getAbsolutePath(), sigFlag);
         if (info == null) throw new Exception("Downloaded file is not a valid app");
@@ -994,22 +998,25 @@ final class Updater {
         // An unreadable signer is a rejection, not a pass --
         // SHA-256 alone only proves the file matches the
         // metadata, not who signed it.
-        if (theirs == null || !PINNED_SIGNER_SHA256.equals(theirs))
+        if (theirs == null)
+            throw new Exception("Signing certificate unreadable, rejected");
+        if (!PINNED_SIGNER_SHA256.equals(theirs))
             throw new Exception("Signing certificate does not match, rejected");
-        if (mine != null && theirs != null && !mine.equals(theirs))
-            throw new Exception("Signing certificate does not match, rejected");
+        if (mine != null && !mine.equals(theirs))
+            throw new Exception("Installed app signer differs, rejected");
     }
 
     private static String signerSha(PackageInfo pi) throws Exception {
-        Signature[] sigs;
-        if (Build.VERSION.SDK_INT >= 28) {
-            if (pi.signingInfo == null) return null;
+        Signature[] sigs = null;
+        if (Build.VERSION.SDK_INT >= 28 && pi.signingInfo != null) {
             sigs = pi.signingInfo.getApkContentsSigners();
             if (sigs == null || sigs.length == 0)
                 sigs = pi.signingInfo.getSigningCertificateHistory();
-        } else {
-            sigs = pi.signatures; // API 21-27 (GET_SIGNATURES)
         }
+        // Fallback: archive signingInfo is null on API 28/29;
+        // the v1/JAR cert in signatures is populated there and
+        // is the same certificate (APK is v1+v2+v3 signed).
+        if (sigs == null || sigs.length == 0) sigs = pi.signatures;
         if (sigs == null || sigs.length == 0) return null;
         return hex(MessageDigest.getInstance("SHA-256").digest(sigs[0].toByteArray()));
     }
