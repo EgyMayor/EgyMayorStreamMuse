@@ -500,10 +500,7 @@ final class Store {
             a.name = "My account";
         java.util.List<Account> list = accounts();
         for (Account e : list) {
-            boolean same = a.isM3u() ? a.m3u.equals(e.m3u)
-                    : normalizeServer(a.server).equals(
-                            normalizeServer(e.server))
-                            && a.user.equals(e.user);
+            boolean same = sameAccountIdentity(a, e);
             if (same) {
                 a.id = e.id;
                 // Re-login/import must not erase a custom name.
@@ -534,7 +531,29 @@ final class Store {
         return v;
     }
 
-    /** Edit in place: same id, same position in the order. */
+    /** Canonical identity: same panel (host + effective
+     *  port + path, scheme/case/default-port insensitive)
+     *  and same user, or the same trimmed M3U locator.
+     *  String equality missed http://HOST:80/ vs
+     *  https://host spellings and duplicated the account. */
+    static boolean sameAccountIdentity(Account a, Account e) {
+        if (a == null || e == null) return false;
+        if (a.isM3u() || e.isM3u())
+            return a.isM3u() && e.isM3u()
+                    && a.m3u.trim().equals(e.m3u.trim());
+        String au = a.user == null ? "" : a.user.trim();
+        String eu = e.user == null ? "" : e.user.trim();
+        return au.equals(eu)
+                && UpdateLogic.sameServerUrl(
+                        normalizeServer(a.server),
+                        normalizeServer(e.server));
+    }
+
+    /** Edit in place: same id, same position in the order.
+     *  An edit that lands on ANOTHER account's identity
+     *  merges into the edited account (the other row is
+     *  removed) instead of leaving two accounts that are
+     *  canonically the same server+user. */
     Account updateAccount(Account a) {
         a.server = normalizeServer(a.server);
         if (a.name == null || a.name.trim().isEmpty())
@@ -542,7 +561,12 @@ final class Store {
         java.util.List<Account> list = accounts();
         for (int i = 0; i < list.size(); i++)
             if (list.get(i).id.equals(a.id)) {
-                list.set(i, a); saveAccounts(list); return a;
+                list.set(i, a);
+                for (int j = list.size() - 1; j >= 0; j--)
+                    if (j != i && sameAccountIdentity(
+                            a, list.get(j)))
+                        list.remove(j);
+                saveAccounts(list); return a;
             }
         return upsertAccount(a);
     }
@@ -925,7 +949,11 @@ final class Store {
                     "quran_quality", "quran_sort", "quran_view",
                     "resume_prompt", "sort", "speed", "text_lang",
                     "theme_colour", "tunneling", "ua",
-                    "video_decoder"));
+                    "video_decoder",
+                    // Apply-to-all / per-section player choice
+                    // and UI size are user settings: a backup
+                    // that dropped them silently reset them.
+                    "engine_all", "ui_size"));
 
     // The boolean-typed backup settings (every other
     // allowlisted key, incl. view_*/grid_cols_*, is a string
@@ -941,12 +969,18 @@ final class Store {
 
     private static boolean backupSetting(String k) {
         if (k == null) return false;
+        // ui_size is a user setting, not ui_* screen state:
+        // the prefix block below used to swallow it even
+        // though it is allowlisted.
+        if ("ui_size".equals(k)) return true;
         if (k.startsWith("learn_") || k.startsWith("resp_")
                 || k.startsWith("urlspeed_") || k.startsWith("ui_")
                 || k.startsWith("lock_")) return false;
         if (BACKUP_SETTINGS.contains(k)) return true;
-        // Per-tab view/grid size: view_0..2, grid_cols_0..2.
-        return k.matches("(view|grid_cols)_[0-9]+");
+        // Per-tab view/grid size: view_0..2, grid_cols_0..2;
+        // per-section player: engine_apply_live/movie/series.
+        return k.matches("(view|grid_cols)_[0-9]+")
+                || k.matches("engine_apply_(live|movie|series)");
     }
 
     /** Allowlisted set_* settings for backup (never credentials). */

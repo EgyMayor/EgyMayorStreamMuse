@@ -658,9 +658,12 @@ final class Ui {
                 // Focus/press shows as accent-coloured arrow,
                 // still under the one-highlight arbiter.
                 want = ARBITER.isHighlighted(id) ? TXT : DIM;
-            } else if (kind == PILL && selected) {
-                want = ARBITER.selectionMayPaint(id, kind)
-                        ? ON_ACCENT : DIM;
+            } else if (kind == PILL && (selected || applied)) {
+                // Applied (current player) fill always paints,
+                // so its text stays on-accent even while focus
+                // (white ring) is on another pill.
+                want = ARBITER.selectionMayPaint(id, kind,
+                        applied) ? ON_ACCENT : DIM;
             } else return;
             TextView t = (TextView) v;
             if (t.getCurrentTextColor() != want) t.setTextColor(want);
@@ -2721,29 +2724,45 @@ final class Ui {
                     | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
             // Long-press shows/hides, every password field in the app
             // (account, encrypted export/import). Preserves the
-            // input class.
+            // input class. One toggle implementation, shared
+            // with the Show/Hide button so the two can never
+            // disagree about the current state.
             e.setOnLongClickListener(v -> {
-                int type = e.getInputType();
-                int variation = type
-                        & android.text.InputType.TYPE_MASK_VARIATION;
-                boolean hidden = variation
-                        == android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
-                        || variation == android.text.InputType
-                                .TYPE_NUMBER_VARIATION_PASSWORD;
-                int base = type & ~android.text.InputType.TYPE_MASK_VARIATION;
-                if (hidden) e.setInputType(base);
-                else e.setInputType(base | ((base
-                        & android.text.InputType.TYPE_MASK_CLASS)
-                        == android.text.InputType.TYPE_CLASS_NUMBER
-                        ? android.text.InputType
-                                .TYPE_NUMBER_VARIATION_PASSWORD
-                        : android.text.InputType
-                                .TYPE_TEXT_VARIATION_PASSWORD));
-                e.setSelection(e.getText().length());
+                togglePassword(e);
                 return true;
             });
         }
         return e;
+    }
+
+    /** True when a password field is currently readable.
+     *  Variation-based: flag equality broke whenever any
+     *  other input flag was present. */
+    static boolean passwordShown(EditText e) {
+        int variation = e.getInputType()
+                & android.text.InputType.TYPE_MASK_VARIATION;
+        return variation
+                != android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+                && variation != android.text.InputType
+                        .TYPE_NUMBER_VARIATION_PASSWORD;
+    }
+
+    /** Show/hide a password field, preserving input class.
+     *  Returns the new shown state. */
+    static boolean togglePassword(EditText e) {
+        boolean shown = passwordShown(e);
+        int base = e.getInputType()
+                & ~android.text.InputType.TYPE_MASK_VARIATION;
+        if (!shown) e.setInputType(base);
+        else e.setInputType(base | ((base
+                & android.text.InputType.TYPE_MASK_CLASS)
+                == android.text.InputType.TYPE_CLASS_NUMBER
+                ? android.text.InputType
+                        .TYPE_NUMBER_VARIATION_PASSWORD
+                : android.text.InputType
+                        .TYPE_TEXT_VARIATION_PASSWORD));
+        e.setSelection(e.getText().length());
+        return !shown;
     }
 
     /** Tint a SeekBar/ProgressBar with the theme accent (their

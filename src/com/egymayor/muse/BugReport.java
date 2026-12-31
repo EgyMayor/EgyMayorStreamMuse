@@ -1,6 +1,7 @@
 package com.egymayor.muse;
 
 import android.app.Activity;
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -10,8 +11,6 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
-
-import androidx.core.content.FileProvider;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -581,16 +580,26 @@ final class BugReport {
             File f = new File(dir,
                     HangLogic.reportFileName(stamp()));
             writeFile(f, report);
-            Uri uri = FileProvider.getUriForFile(act,
-                    act.getPackageName() + ".files", f);
+            Uri uri = CacheFileProvider.uriForFile(act, f);
             i.putExtra(Intent.EXTRA_STREAM, uri);
+            // ClipData carries the read grant through the
+            // chooser to the receiving app (EXTRA_STREAM +
+            // flag alone loses it on Android 11+ / OEMs).
+            i.setClipData(ClipData.newUri(
+                    act.getContentResolver(), "error log", uri));
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         } catch (Exception ignored) {
             i.putExtra(Intent.EXTRA_TEXT, report);
         }
         try {
-            act.startActivity(Intent.createChooser(i,
-                    "Share error log"));
+            Intent chooser = Intent.createChooser(i,
+                    "Share error log");
+            if (i.getClipData() != null) {
+                chooser.setClipData(i.getClipData());
+                chooser.addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            }
+            act.startActivity(chooser);
         } catch (Exception e) {
             android.widget.Toast.makeText(act, "No app to share with",
                     android.widget.Toast.LENGTH_SHORT).show();
@@ -662,9 +671,30 @@ final class BugReport {
         } catch (Exception e) { return ""; }
     }
 
+    /** Atomic write: unique temp file in the same directory,
+     *  fsync, rename over the target. A crash/power cut mid-
+     *  write leaves the previous complete report, never a
+     *  torn half-report as the only copy. */
     private static void writeFile(File f, String text) {
-        try (FileOutputStream out = new FileOutputStream(f)) {
-            out.write(text.getBytes(StandardCharsets.UTF_8));
-        } catch (Exception ignored) { }
+        File tmp = null;
+        try {
+            File dir = f.getParentFile();
+            if (dir != null) dir.mkdirs();
+            tmp = File.createTempFile("muse-", ".tmp", dir);
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(text.getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                out.getFD().sync();
+            }
+            if (!tmp.renameTo(f)) {
+                // Some filesystems refuse rename-over: fall
+                // back to replace, still from the synced tmp.
+                f.delete();
+                if (!tmp.renameTo(f)) tmp.delete();
+            }
+        } catch (Exception ignored) {
+            if (tmp != null) try { tmp.delete(); }
+                    catch (Exception ignored2) { }
+        }
     }
 }

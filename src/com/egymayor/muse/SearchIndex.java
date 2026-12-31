@@ -80,14 +80,32 @@ final class SearchIndex {
     }
 
     private static char normalize(char c) {
-        if (c >= '\u064B' && c <= '\u0652') return 0;      // Arabic diacritics
-        if (c == '\u0640') return 0;                        // tatweel
+        // Arabic vowel/Quranic marks: tanwin, harakat, shadda,
+        // madda/hamza marks, superscript alef, small high/low
+        // marks -- all dropped so vocalised and plain spellings
+        // match (stored nameNorm rebuilt once, Db namenorm_v2).
+        if (c >= '\u064B' && c <= '\u065F') return 0;
+        if (c == '\u0640' || c == '\u0670' || c == '\u0674'
+                || (c >= '\u06D6' && c <= '\u06DC')
+                || (c >= '\u06DF' && c <= '\u06E4')
+                || c == '\u06E7' || c == '\u06E8'
+                || (c >= '\u06EA' && c <= '\u06ED')) return 0;
+        // Arabic-Indic / Eastern digits fold to ASCII digits.
+        if (c >= '\u0660' && c <= '\u0669')
+            return (char) ('0' + c - '\u0660');
+        if (c >= '\u06F0' && c <= '\u06F9')
+            return (char) ('0' + c - '\u06F0');
         switch (c) {
-            case 'آ': case 'أ': case 'إ': return 'ا';
-            case 'ى': return 'ي';
-            case 'ة': return 'ه';
-            case 'ؤ': return 'و';
-            case 'ئ': return 'ي';
+            case 'آ': case 'أ': case 'إ': case 'ٱ': case 'ٲ':
+            case 'ٳ': case 'ٵ': return 'ا';
+            case 'ى': case 'ی': case 'ے': case 'ئ': return 'ي';
+            case 'ة': case 'ۀ': case 'ھ': return 'ه';
+            case 'ؤ': case 'ٶ': case 'ٷ': return 'و';
+            case 'ک': return 'ك';
+            case 'گ': return 'ك';
+            case 'پ': return 'ب';
+            case 'چ': return 'ج';
+            case 'ڤ': return 'ف';
             default: return Character.toLowerCase(c);
         }
     }

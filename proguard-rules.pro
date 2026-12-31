@@ -1,6 +1,6 @@
 # R8 shrink, one universal APK. Keep app + reflection-loaded classes.
 # App classes are direct-package only.
--keep class com.egymayor.muse.* { *; }
+-keep,allowshrinking class com.egymayor.muse.* { *; }
 # Media3 must not be renamed/optimized by our old R8 (8.2.33):
 # since R8 + Media3 1.8.1 (v0.9.82) nothing played on Media3
 # (Live/Movies/Series/Quran/preview/safe player), Built-in fine.
@@ -20,7 +20,7 @@
 -keep class androidx.media3.exoplayer.dash.DashMediaSource$Factory { <init>(...); }
 -keep class androidx.media3.exoplayer.rtsp.RtspMediaSource$Factory { <init>(...); }
 -keep class androidx.media3.exoplayer.smoothstreaming.SsMediaSource$Factory { <init>(...); }
--keep class androidx.core.content.FileProvider { *; }
+-keep class com.egymayor.muse.CacheFileProvider { *; }
 -keep class * extends android.app.Activity { *; }
 -keep class * extends android.content.BroadcastReceiver { *; }
 -keep class * extends android.content.ContentProvider { *; }
@@ -34,11 +34,22 @@
 # Media3 1.8.1 loudness controller is API 35+, gated at
 # runtime; android.jar 34 lacks it.
 -dontwarn android.media.LoudnessCodecController**
--keep,allowshrinking class tv.danmaku.ijk.** { *; }
--keep,allowshrinking class dev.jdtech.mpv.** { *; }
-# Kotlin/coroutines: shrink+obfuscate reachable only
-# (mpv JNI class itself kept above).
--dontwarn kotlin.**
--dontwarn kotlinx.**
-
--dontwarn org.jetbrains.annotations.**
+# IJK JNI_OnLoad FindClass/RegisterNatives binds exact
+# classes unused from Java (FFmpegApi, IjkMediaException,
+# IAndroidIO, IMediaDataSource...). allowshrinking removed
+# them: JNI_OnLoad failed, then every retry in the process
+# said "failed on a previous attempt" (GSY, Android 14
+# Allwinner, v0.9.168). Keep the whole package unshrunk.
+-keep class tv.danmaku.ijk.** { *; }
+-keep interface tv.danmaku.ijk.** { *; }
+# AltR reflection: ExoPlayer2 R stub reads Media3 R$string
+# fields by name (AltR.id). Shrinking/renaming either side
+# silently zeroes every alt string ID.
+-keep class com.egymayor.muse.AltR { *; }
+-keep class androidx.media3.exoplayer.R$string { *; }
+-keep class com.google.android.exoplayer2.core.R { *; }
+-keep class com.google.android.exoplayer2.core.R$* { *; }
+# Guava ListenableFuture is the real class (empty
+# listenablefuture stub jar is no longer dexed); Media3/Exo
+# bind it by exact name across engines.
+-keep class com.google.common.util.concurrent.ListenableFuture { *; }

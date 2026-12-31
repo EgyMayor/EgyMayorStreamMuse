@@ -221,6 +221,14 @@ public class MainActivity extends Activity {
             };
     private char[] pendingExportPass; // encrypted-export password, one use
 
+    /** Episodes/progress cached for the session must not
+     *  outlive the catalogue/account they came from:
+     *  refresh, edit, remove and import all invalidate. */
+    private void invalidateEpisodes() {
+        episodeCache.clear();
+        seriesProgressCache.clear();
+    }
+
     // Screen tracking for proper Back navigation (content views are
     // swapped manually, so the framework back stack knows nothing).
     private static final int SCR_HOME = 0, SCR_DASH = 1,
@@ -626,9 +634,10 @@ public class MainActivity extends Activity {
         // Wheel scroll must not select/preview (see scroll-idle
         // handlers): stamp it here, before the list consumes it.
         if (e.getAction() == MotionEvent.ACTION_SCROLL
-                && e.getAxisValue(MotionEvent.AXIS_VSCROLL) != 0)
+                && e.getAxisValue(MotionEvent.AXIS_VSCROLL) != 0) {
             lastWheelAt = System.currentTimeMillis();
             userInputAt = lastWheelAt;
+        }
         return super.dispatchGenericMotionEvent(e);
     }
 
@@ -2913,6 +2922,16 @@ public class MainActivity extends Activity {
     private void startPreview(Item it) {
         if (!previewEnabled() || screen != SCR_HOME || tab != 0
                 || previewBox == null) return;
+        // Fullscreen IJK destroy still running off the
+        // main thread (Back): preview waits (capped) rather
+        // than opening a second connection/decoder beside
+        // it, and the catalogue draw never blocks on it.
+        if (AltPlayer.releaseBlocksStart()) {
+            previewScheduledKey = it.key();
+            ui.removeCallbacks(previewStart);
+            ui.postDelayed(previewStart, 200);
+            return;
+        }
         // Compute raw address + allowed formats ONCE and
         // pass through (url0/allowedFormats each re-walked
         // account/DB state several times per start).
@@ -6729,6 +6748,10 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        BugReport.setContext(tab==0?"Live":tab==1?"Movies"
+                :tab==2?"Series":"Quran", "catalogue shown",
+                previewEngine == null || previewEngine.isEmpty()
+                        ? "none" : previewEngine);
         invalidateColsCache(); // settings may have changed away
         setItemsLoading(false, null); // Opening badge never stays
         BugReport.setListener(bugListener);
@@ -7353,6 +7376,7 @@ public class MainActivity extends Activity {
                         a.m3u = "";
                         acct = edit != null ? store.updateAccount(a)
                                 : store.upsertAccount(a);
+                        invalidateEpisodes();
                         serverFormats.remove(acct.id); // edited server
                         acctNames.remove(acct.id);
                         // Login just proved this status/expiry:
@@ -7368,7 +7392,10 @@ public class MainActivity extends Activity {
                         store.setActiveId(acct.id);
                         selCat = null; selSpecial = 0;
                         clearSavedHomeState();
-                        showHome(true);
+                        // Add/Edit opened from Quran returns
+                        // to Quran, like Back does.
+                        if (loginReturn == SCR_QURAN) showQuran();
+                        else showHome(true);
                         loadCatalogue(false,
                                 java.util.Collections.singletonList(acct));
                     });
@@ -7396,6 +7423,7 @@ public class MainActivity extends Activity {
                             || !a.m3u.equals(edit.m3u));
             acct = edit == null ? store.upsertAccount(a)
                     : store.updateAccount(a);
+            invalidateEpisodes();
             serverFormats.remove(acct.id); // edited server
             acctNames.remove(acct.id);
             if (credsChanged) {
@@ -7407,7 +7435,8 @@ public class MainActivity extends Activity {
             allMode = false;
             store.setActiveId(acct.id);
             selCat = null; selSpecial = 0; clearSavedHomeState();
-            showHome(true);
+            if (loginReturn == SCR_QURAN) showQuran();
+            else showHome(true);
             // Credentials may have changed: force this account even
             // if its lists are inside the freshness TTL.
             loadCatalogue(false,
@@ -7417,16 +7446,21 @@ public class MainActivity extends Activity {
         imp.setOnClickListener(v -> importAccounts());
         card.addView(title); card.addView(sub);
         Button showPass = Ui.button(this, "Show password");
+        // One toggle (Ui.togglePassword) for button AND
+        // long-press, label always read back from the
+        // field's real state: the two used to desync
+        // (long-press showed, button still said Show).
+        Runnable syncShowPass = () -> showPass.setText(
+                Ui.passwordShown(pass)
+                        ? "Hide password" : "Show password");
         showPass.setOnClickListener(v -> {
-            boolean shown = pass.getInputType()
-                    == android.text.InputType.TYPE_CLASS_TEXT;
-            pass.setInputType(shown
-                    ? android.text.InputType.TYPE_CLASS_TEXT
-                            | android.text.InputType
-                                    .TYPE_TEXT_VARIATION_PASSWORD
-                    : android.text.InputType.TYPE_CLASS_TEXT);
-            showPass.setText(shown ? "Show password" : "Hide password");
-            pass.setSelection(pass.getText().length());
+            Ui.togglePassword(pass);
+            syncShowPass.run();
+        });
+        pass.setOnLongClickListener(v -> {
+            Ui.togglePassword(pass);
+            syncShowPass.run();
+            return true;
         });
         java.util.List<View> loginViews = new ArrayList<>(
                 java.util.Arrays.asList(srvBtn, urlBtn, nameF, server, user, pass, showPass, m3u, go, imp));
@@ -9218,7 +9252,8 @@ public class MainActivity extends Activity {
         if (pr.ms < 0) store.setSetting("resp_" + a.id, "0");
     }
 
-    private boolean switcherProbing;
+    private volatile boolean switcherProbing;
+    private java.util.List<Account> switcherProbePending;
     private AlertDialog switcherDialog;
     private java.util.List<Account> switcherList;
     private final java.util.List<Button> switcherMains =
@@ -9235,7 +9270,15 @@ public class MainActivity extends Activity {
      *  text in place immediately: focus and scroll never move,
      *  and speeds are never left stale in the open dialog. */
     private void probeSwitcher(java.util.List<Account> list) {
-        if (switcherProbing) return;
+        if (switcherProbing) {
+            // Reopened (or account added) mid-probe: the
+            // running probe's list is stale and its row
+            // updates may land on a closed dialog. Queue
+            // the newest list; it re-probes on finish if
+            // the switcher is still open.
+            switcherProbePending = list;
+            return;
+        }
         switcherProbing = true;
         new Thread(() -> {
             // Parallel across servers; URLs of the same
@@ -9261,6 +9304,14 @@ public class MainActivity extends Activity {
             }
             pool.shutdown();
             switcherProbing = false;
+            java.util.List<Account> pending = switcherProbePending;
+            switcherProbePending = null;
+            if (pending != null)
+                ui.post(() -> {
+                    if (switcherDialog != null
+                            && switcherDialog.isShowing())
+                        probeSwitcher(pending);
+                });
         }, "acct-panel").start();
     }
 
@@ -9700,6 +9751,7 @@ public class MainActivity extends Activity {
             db.deleteAccount(victim.id);
         }, "remove-acct").start();
         serverFormats.remove(victim.id);
+        invalidateEpisodes();
         synchronized (failedAccts) { failedAccts.remove(victim.id); }
         acctNames.remove(victim.id);
         acctLabels.remove(victim.id);
@@ -9868,6 +9920,7 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             long now = System.currentTimeMillis();
             List<Account> claimed = new ArrayList<>();
+            List<Account> freshAccounts = new ArrayList<>();
             java.util.Set<String> forced = new java.util.HashSet<>();
             java.util.Map<String, Integer> claimedGen =
                     new java.util.HashMap<>();
@@ -9892,6 +9945,7 @@ public class MainActivity extends Activity {
                             && now - updated < REFRESH_TTL_MS
                             && db.hasData(a.id);
                     if (fresh) {
+                        freshAccounts.add(a);
                         oldestFresh = Math.min(oldestFresh, updated);
                         setProgress(a, "ready · updated "
                                 + ageText(updated));
@@ -9909,6 +9963,12 @@ public class MainActivity extends Activity {
                         : "Lists ready · updated " + ageText(oldestFresh)
                                 + " · press Refresh", true);
                 drainPendingForceRefresh();
+                // Fresh accounts used to skip the startup
+                // fastest-URL scan entirely (Ahmed: scan
+                // every start, switch to fastest). Deferred
+                // here, after lists publish, yielding to
+                // preview/fullscreen per probe.
+                scanFreshAccountsOnce(freshAccounts);
                 return;
             }
             // First-version fast path: saved server first.
@@ -10073,7 +10133,11 @@ public class MainActivity extends Activity {
                     refreshing.remove(a.id);
                 }
             }
-            if (ready > 0) db.optimize();
+            if (ready > 0) {
+                db.optimize();
+                // Catalogue changed under the session caches.
+                ui.post(this::invalidateEpisodes);
+            }
             BugReport.note("refresh done ready=" + ready + "/"
                     + claimed.size());
             ui.post(this::refreshBanner);
@@ -10086,8 +10150,14 @@ public class MainActivity extends Activity {
             // from the saved servers; now find the fastest
             // URL per group for the NEXT refresh/play, only
             // while no preview/fullscreen stream is playing.
+            boolean freshIncluded = false;
+            if (!startupFreshScanDone && !freshAccounts.isEmpty()) {
+                deferredScan.addAll(freshAccounts);
+                freshIncluded = true;
+            }
             if (!deferredScan.isEmpty()
                     && fullScanRunning.compareAndSet(false, true)) {
+                if (freshIncluded) startupFreshScanDone = true;
                 try {
                     runParallelAccounts(deferredScan, a -> {
                         try {
@@ -10110,6 +10180,35 @@ public class MainActivity extends Activity {
     private static final java.util.concurrent.atomic.AtomicBoolean
             fullScanRunning =
             new java.util.concurrent.atomic.AtomicBoolean();
+    // Startup fastest-scan for FRESH accounts (claimed
+    // accounts get theirs via deferredScan): once per
+    // process, deferred and yielding to playback.
+    private volatile boolean startupFreshScanDone;
+
+    /** Once-per-process deferred fastest scan for accounts
+     *  whose lists were fresh at startup. Runs on the
+     *  catalogue thread after publish; probeFullGroup
+     *  yields to preview/fullscreen before every probe,
+     *  so it never competes with a starting stream. If a
+     *  scan is already running the flag stays unset and
+     *  the next loadCatalogue retries. */
+    private void scanFreshAccountsOnce(List<Account> fresh) {
+        if (startupFreshScanDone || fresh == null
+                || fresh.isEmpty()) return;
+        if (!fullScanRunning.compareAndSet(false, true)) return;
+        startupFreshScanDone = true;
+        try {
+            runParallelAccounts(fresh, a -> {
+                try {
+                    Servers.Group g = Servers.groupFor(this, a);
+                    if (g != null && g.urls.size() > 1)
+                        probeFullGroup(a, g, true);
+                } catch (Exception ignored) { }
+            });
+        } finally {
+            fullScanRunning.set(false);
+        }
+    }
 
     // java.util.function.Consumer is API 24+; minSdk 21 needs
     // this own interface (a Consumer parameter crashes the
@@ -14559,7 +14658,9 @@ public class MainActivity extends Activity {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("*/*");
-        startActivityForResult(i, REQ_IMPORT_M3U);
+        // Guarded like every other picker: a TV box with
+        // no file manager crashed here (ActivityNotFound).
+        launchForResult(i, REQ_IMPORT_M3U);
     }
 
     private String readUriText(android.net.Uri uri, int cap) throws Exception {
@@ -14765,6 +14866,13 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** JSON null / "null" literal -> absent (org.json
+     *  optString stringifies JSONObject.NULL to "null"). */
+    private static String cleanJson(String v) {
+        return v == null || "null".equalsIgnoreCase(v.trim())
+                ? "" : v;
+    }
+
     static java.util.List<Account> parseAccounts(String json) throws Exception {
         String text = json.trim();
         JSONArray arr;
@@ -14782,12 +14890,19 @@ public class MainActivity extends Activity {
             JSONObject o = arr.optJSONObject(i);
             if (o == null) continue;
             Account a = new Account();
-            a.name = o.optString("name", "");
+            a.name = cleanJson(o.optString("name", ""));
             if (a.name.trim().isEmpty()) a.name = "Imported account";
-            a.server = o.optString("server", o.optString("host", ""));
-            a.user = o.optString("user", o.optString("username", ""));
+            a.server = cleanJson(o.optString("server",
+                    o.optString("host", "")));
+            a.user = cleanJson(o.optString("user",
+                    o.optString("username", "")));
+            // Password is never cleaned: "null" may be it.
             a.pass = o.optString("pass", o.optString("password", ""));
-            a.m3u = o.optString("m3u", o.optString("url", ""));
+            if (JSONObject.NULL.equals(o.opt("pass"))
+                    && JSONObject.NULL.equals(o.opt("password")))
+                a.pass = "";
+            a.m3u = cleanJson(o.optString("m3u",
+                    o.optString("url", "")));
             if (a.isM3u() || (a.server.length() > 0 && a.user.length() > 0)) out.add(a);
         }
         if (out.isEmpty()) throw new Exception("no usable accounts in file");
@@ -14795,6 +14910,7 @@ public class MainActivity extends Activity {
     }
 
     private void pickImported(java.util.List<Account> list) {
+        invalidateEpisodes();
         java.util.List<Account> saved = new ArrayList<>();
         for (Account a : list) {
             Servers.Group g = Servers.groupFor(this, a);
@@ -14831,6 +14947,7 @@ public class MainActivity extends Activity {
     }
 
     private void useImported(Account a) {
+        invalidateEpisodes();
         allMode = false;
         selCat = null; selSpecial = 0; clearSavedHomeState();
         acct = a;
@@ -15025,6 +15142,10 @@ public class MainActivity extends Activity {
             if (o != null) keys.add(o.optString("key"));
         }
         for (String k : keys) {
+            // Quran keys are account-free: "quran" is not
+            // an unknown account fingerprint, and asking
+            // which account they belong to was wrong.
+            if (QuranLogic.isQuranKey(k)) continue;
             String[] parts = k.split(":", 3);
             if (parts.length == 3 && !known.contains(parts[0]))
                 unknown.add(parts[0]);
@@ -15058,6 +15179,13 @@ public class MainActivity extends Activity {
     private String applyBackup(String json,
             java.util.Map<String, String> override) throws Exception {
         JSONObject root = new JSONObject(json.trim());
+        // Parse EVERYTHING fallible before mutating: the
+        // accounts block used to parse last, so a bad
+        // accounts array failed the import AFTER favs/
+        // history/settings/resume had already applied.
+        java.util.List<Account> fileAccounts = null;
+        if (root.optJSONArray("accounts") != null)
+            fileAccounts = parseAccounts(json);
         java.util.Map<String, String> fpToId = new java.util.HashMap<>();
         java.util.Set<String> localIds = new java.util.HashSet<>();
         for (Account a : store.accounts()) {
@@ -15079,6 +15207,8 @@ public class MainActivity extends Activity {
             if (!store.favs.contains(k)) { newFavs.add(k); favAdded++; }
         }
         java.util.Set<String> newWatched = new java.util.HashSet<>();
+        java.util.Map<String, Long> resumeWrites =
+                new java.util.HashMap<>();
         java.util.List<Store.Hist> merged = store.history();
         java.util.Set<String> have = new java.util.HashSet<>();
         for (Store.Hist h : merged) have.add(h.key);
@@ -15092,7 +15222,8 @@ public class MainActivity extends Activity {
             if (k == null) { skipped++; continue; }
             if (o.optBoolean("watched")) newWatched.add(k);
             long pos = o.optLong("pos");
-            if (pos > 0 && store.resume(k) == 0) store.setResume(k, pos, 0);
+            if (pos > 0 && store.resume(k) == 0)
+                resumeWrites.put(k, pos); // applied at the end
             if (!have.contains(k)) {
                 Store.Hist h = new Store.Hist();
                 h.key = k; h.name = o.optString("name");
@@ -15113,16 +15244,35 @@ public class MainActivity extends Activity {
                 (a, b) -> Long.compare(b.at, a.at));
         store.saveHistory(merged);
         store.mergeFavsWatched(newFavs, newWatched);
-        seriesProgressCache.clear(); // imported resume/watched
-        // A combined old file may also carry accounts.
+        for (java.util.Map.Entry<String, Long> e
+                : resumeWrites.entrySet())
+            store.setResume(e.getKey(), e.getValue(), 0);
+        ui.post(this::invalidateEpisodes); // imported state
+        // A combined old file may also carry accounts:
+        // import ALL of them (was: first only, and only
+        // when no account existed; the rest silently
+        // dropped while the toast counted them).
         String extra = "";
-        if (root.optJSONArray("accounts") != null) {
-            java.util.List<Account> list = parseAccounts(json);
-            if (!list.isEmpty() && acct == null) {
-                acct = list.get(0); store.saveAccount(acct);
-                serverFormats.remove(acct.id);
+        if (fileAccounts != null && !fileAccounts.isEmpty()) {
+            Account first = null;
+            for (Account a : fileAccounts) {
+                Servers.Group g = Servers.groupFor(this, a);
+                if (g != null && NameLogic.isVariant(a.name, g.id)) {
+                    java.util.List<String> taken = new ArrayList<>();
+                    for (Account o : store.accounts())
+                        taken.add(o.name);
+                    a.name = NameLogic.unique(g.id, taken);
+                }
+                Account sv = store.upsertAccount(a);
+                serverFormats.remove(sv.id);
+                if (first == null) first = sv;
             }
-            extra = " Accounts in file: " + list.size() + ".";
+            if (acct == null && first != null) {
+                acct = first;
+                store.setActiveId(first.id);
+            }
+            extra = " Imported " + fileAccounts.size()
+                    + " account(s) from the file.";
         }
         return "Imported " + favAdded + " favourite(s) and " + histAdded
                 + " history entr" + (histAdded == 1 ? "y" : "ies")
@@ -17247,7 +17397,18 @@ public class MainActivity extends Activity {
     }
 
     private void quranFetch(boolean manual) {
-        if (quranLoading) return;
+        if (quranLoading) {
+            // Manual Refresh during a fetch gave no
+            // feedback at all: say it is already running.
+            if (manual) {
+                if (quranStatus != null)
+                    quranStatus.setText(
+                            "Updating from mp3quran.net…");
+                Toast.makeText(this, "Already updating MP3Quran…",
+                        Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
         setQuranLoading(true);
         if (quranStatus != null)
             quranStatus.setText(manual || quranCat == null
@@ -17266,6 +17427,8 @@ public class MainActivity extends Activity {
                         applyPendingQuranState();
                         quranBindCats(); // deferred if press active
                         quranRebuildRows(false);
+                        if (quranStatus != null)
+                            quranStatus.setText(quranStatusText());
                         Toast.makeText(this, "MP3Quran updated: "
                                 + cat.reciters.size() + " reciters · "
                                 + cat.radios.size() + " radios",
@@ -17283,6 +17446,11 @@ public class MainActivity extends Activity {
                             ? "Could not load MP3Quran" : e.getMessage();
                     if (screen == SCR_QURAN) {
                         quranRebuildRows(false);
+                        if (quranStatus != null)
+                            quranStatus.setText(quranCat == null
+                                    ? quranError
+                                    : "MP3Quran update failed — "
+                                            + "showing saved list.");
                         Toast.makeText(this, quranCat == null
                                 ? quranError
                                 : "MP3Quran update failed — showing "
@@ -17916,6 +18084,10 @@ public class MainActivity extends Activity {
                 ui.post(() -> {
                     if (gen != quranSearchGen || screen != SCR_QURAN
                             || quranCat == null
+                            || quranLevel != QLV_LIST
+                            || quranCatKind == QCAT_RADIOS
+                            || quranCatKind == QCAT_FAV
+                            || quranCatKind == QCAT_CONT
                             || !q.equals(quranQuery())) return;
                     boolean added = false;
                     for (String code : codes) {
@@ -17931,6 +18103,25 @@ public class MainActivity extends Activity {
                         Quran.Reciter rec =
                                 quranCat.reciterByCode.get(code);
                         if (rec == null) continue;
+                        // Same category filter as local rows:
+                        // an API match outside the selected
+                        // riwayah/style must not leak in.
+                        if (quranCatKind == QCAT_RIWAYAH
+                                || quranCatKind == QCAT_STYLE) {
+                            List<Quran.Recitation> list =
+                                    quranCat.byReciter.get(rec.code);
+                            boolean has = false;
+                            if (list != null)
+                                for (Quran.Recitation rc : list)
+                                    if (quranCatKind == QCAT_RIWAYAH
+                                            ? quranCatValue.equals(
+                                                    rc.riwayahCode)
+                                            : quranCatValue.equals(
+                                                    rc.style)) {
+                                        has = true; break;
+                                    }
+                            if (!has) continue;
+                        }
                         QRow r = new QRow();
                         r.action = 0;
                         r.ref = rec;
@@ -17941,6 +18132,15 @@ public class MainActivity extends Activity {
                         added = true;
                     }
                     if (added) {
+                        // Drop the "Nothing matches"
+                        // placeholder and honour the sort:
+                        // API rows used to append unsorted
+                        // below it.
+                        for (int i = quranRows.size() - 1;
+                                i >= 0; i--)
+                            if (quranRows.get(i).action == 4)
+                                quranRows.remove(i);
+                        quranSortRows();
                         quranBindRows(false);
                         quranUpdateCount();
                     }
@@ -17960,9 +18160,19 @@ public class MainActivity extends Activity {
         if (quranCount == null) return;
         String text;
         if (quranCat == null) text = "";
-        else if (quranLevel == QLV_SURAHS)
-            text = quranRecitation == null ? ""
-                    : quranRecitation.surahCount + " surahs";
+        else if (quranLevel == QLV_SURAHS) {
+            if (quranRecitation == null) text = "";
+            else if (quranQuery().isEmpty())
+                text = quranRecitation.surahCount + " surahs";
+            else {
+                // Filtered: count matching surah rows,
+                // not the recitation's full surah count.
+                int n = 0;
+                for (QRow r : quranRows)
+                    if (r.action == 2) n++;
+                text = n + (n == 1 ? " surah" : " surahs");
+            }
+        }
         else if (quranLevel == QLV_RECITATIONS)
             text = quranRows.size() + " recitations";
         else if (quranCatKind == QCAT_RADIOS)

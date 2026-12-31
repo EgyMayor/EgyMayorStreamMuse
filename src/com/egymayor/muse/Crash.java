@@ -95,10 +95,29 @@ final class Crash {
                 sb.append("  ... ").append(frames.length - n).append(" more\n");
             t = t.getCause();
         }
+        // Atomic: synced temp file + rename, so a second
+        // crash/power cut during this write cannot tear the
+        // only crash report. Runs in the dying process:
+        // every step guarded, no allocation-heavy helpers.
         File out = new File(ctx.getFilesDir(), "crash.txt");
-        try (FileOutputStream fos = new FileOutputStream(out)) {
-            fos.write(sb.toString().getBytes(StandardCharsets.UTF_8));
-        } catch (Throwable ignored) { }
+        File tmp = null;
+        try {
+            tmp = File.createTempFile("crash-", ".tmp",
+                    ctx.getFilesDir());
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                fos.write(sb.toString()
+                        .getBytes(StandardCharsets.UTF_8));
+                fos.flush();
+                fos.getFD().sync();
+            }
+            if (!tmp.renameTo(out)) {
+                out.delete();
+                if (!tmp.renameTo(out)) tmp.delete();
+            }
+        } catch (Throwable ignored) {
+            if (tmp != null) try { tmp.delete(); }
+                    catch (Throwable ignored2) { }
+        }
     }
 
     /** Last crash report text, or "" if none. For copy-to-clipboard UI. */

@@ -3,6 +3,7 @@ package com.egymayor.muse;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.PendingIntent;
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -22,8 +23,6 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
-
-import androidx.core.content.FileProvider;
 
 import org.json.JSONObject;
 
@@ -491,6 +490,11 @@ final class Updater {
             } catch (java.net.MalformedURLException e) {
                 throw new Exception("Update address is not allowed");
             }
+            // Size gate up front: the download loop rejects
+            // >MAX_APK only after fetching it, and a missing
+            // size breaks resume/storage checks.
+            if (size <= 0 || size > MAX_APK)
+                throw new Exception("Version file has no valid size, rejected");
             if (code <= 0) code = currentCode() + 1; // name-only file
             if (!dev) {
                 recordCheck("update " + name + " found");
@@ -584,33 +588,57 @@ final class Updater {
                                  boolean dev) throws Exception {
         // Dev: version-dev.json only, never Releases Latest.
         if (dev) return fetchDual(DEV_URL, DEV_URL_ALT, attempt);
-        // Primary: GitHub Releases latest (Ahmed: update from
-        // releases, not main). Fallback: version.json on main.
-        try { return fetchRelease(attempt); }
-        catch (Exception e) { /* fall through to version.json */ }
-        return manual ? fetchDual(UPDATE_URL, UPDATE_URL_ALT, attempt)
-                : fetchOne(UPDATE_URL, attempt);
+        // Stable: Releases latest AND version.json, max of
+        // both wins. Either alone can lag the other (release
+        // published before version.json bump, or the reverse);
+        // taking only the first that answers could hide the
+        // newer stable or offer an older one. One failing
+        // source never blocks the other.
+        JSONObject release = null, file = null;
+        Exception failure = null;
+        try { release = fetchRelease(attempt); }
+        catch (Exception e) { failure = e; }
+        try {
+            file = manual ? fetchDual(UPDATE_URL, UPDATE_URL_ALT, attempt)
+                    : fetchOne(UPDATE_URL, attempt);
+        } catch (Exception e) { if (failure == null) failure = e; }
+        if (release == null && file == null) throw failure;
+        if (release == null) return file;
+        if (file == null) return release;
+        return newerInfo(release, file);
     }
 
-    /** Primary + alternate path of the same file, newer wins,
-     *  so one stale CDN edge can never hide a published update. */
+    /** The newer of two version records (code first, then
+     *  name; a name-only release record still beats an older
+     *  coded file, and vice versa). */
+    private static JSONObject newerInfo(JSONObject a, JSONObject b) {
+        int ac = a.optInt("versionCode", 0);
+        int bc = b.optInt("versionCode", 0);
+        if (ac > 0 && bc > 0) return ac >= bc ? a : b;
+        int cmp = UpdateLogic.compareNames(
+                a.optString("versionName", ""),
+                b.optString("versionName", ""));
+        if (cmp != 0) return cmp > 0 ? a : b;
+        return ac >= bc ? a : b;
+    }
+
+    /** Primary + alternate path of the same file: BOTH are
+     *  always read and the max wins, so one stale CDN edge
+     *  can never hide a published update -- including when
+     *  the stale copy is already newer than the installed
+     *  build but older than the fresh copy. */
     private JSONObject fetchDual(String primary, String altUrl,
                                  int attempt) throws Exception {
-        JSONObject info = fetchOne(primary, attempt);
-        if (!UpdateLogic.isNewer(info.optInt("versionCode", 0),
-                info.optString("versionName", ""),
-                currentCode(), currentName())) {
-            try {
-                JSONObject alt = fetchOne(altUrl, attempt);
-                if (UpdateLogic.newerCode(alt.optInt("versionCode", 0),
-                        info.optInt("versionCode", 0))
-                        == alt.optInt("versionCode", 0)
-                        && alt.optInt("versionCode", 0)
-                                > info.optInt("versionCode", 0))
-                    return alt;
-            } catch (Exception ignored) {
-                // Primary already answered; alternate is best-effort.
-            }
+        JSONObject info = null;
+        Exception failure = null;
+        try { info = fetchOne(primary, attempt); }
+        catch (Exception e) { failure = e; }
+        try {
+            JSONObject alt = fetchOne(altUrl, attempt);
+            info = info == null ? alt : newerInfo(info, alt);
+        } catch (Exception e) {
+            if (info == null) throw failure != null ? failure : e;
+            // Primary already answered; alternate is best-effort.
         }
         return info;
     }
@@ -783,6 +811,10 @@ final class Updater {
                             refreshUi(false); // throttled
                         }
                         fos.flush();
+                        // Durable before the rename to
+                        // update.apk: a power cut must not
+                        // publish a torn file as complete.
+                        fos.getFD().sync();
                     } finally { conn.disconnect(); }
                     break;
                 }
@@ -872,15 +904,22 @@ final class Updater {
                 ? info.getLongVersionCode() : info.versionCode);
         if (code <= currentCode())
             throw new Exception("Downloaded file is not newer than the installed version");
+        // The APK must be exactly the version the metadata
+        // named (stable version.json / release tag / dev
+        // file), not merely some newer build.
+        if (!newName.isEmpty() && info.versionName != null
+                && !newName.equals(info.versionName))
+            throw new Exception("Downloaded file is not version "
+                    + newName + ", rejected");
         String mine = signerSha(pm.getPackageInfo(
                 act.getPackageName(), sigFlag));
         String theirs = signerSha(info);
-        // Pin the release signer: a download signed by any
-        // other key is rejected even if this box cannot read
-        // the installed signer. Null archive signer still
-        // passes: some boxes return none, and Android itself
-        // enforces signature matching on install.
-        if (theirs != null && !PINNED_SIGNER_SHA256.equals(theirs))
+        // Signer gate, fail-closed: the archive signer must
+        // be readable AND equal the pinned release signer.
+        // An unreadable signer is a rejection, not a pass --
+        // SHA-256 alone only proves the file matches the
+        // metadata, not who signed it.
+        if (theirs == null || !PINNED_SIGNER_SHA256.equals(theirs))
             throw new Exception("Signing certificate does not match, rejected");
         if (mine != null && theirs != null && !mine.equals(theirs))
             throw new Exception("Signing certificate does not match, rejected");
@@ -1003,7 +1042,7 @@ final class Updater {
     private static void installExplicit(File apk) {
         if (act == null) return;
         try {
-            Uri uri = FileProvider.getUriForFile(act, act.getPackageName() + ".files", apk);
+            Uri uri = CacheFileProvider.uriForFile(act, apk);
             Intent i = new Intent(Intent.ACTION_VIEW);
             i.setDataAndType(uri, "application/vnd.android.package-archive");
             java.util.List<String> pkgs = new java.util.ArrayList<>();
@@ -1013,6 +1052,11 @@ final class Updater {
             String pick = UpdateLogic.preferredInstaller(pkgs);
             if (pick == null) throw new Exception("no package installer found");
             i.setPackage(pick);
+            // ClipData carries the URI grant to the installer
+            // on Android 11+ / OEM builds that ignore the
+            // intent-data grant alone.
+            i.setClipData(ClipData.newUri(
+                    act.getContentResolver(), "update", uri));
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
                     | Intent.FLAG_ACTIVITY_NEW_TASK);
             phase = Phase.INSTALLING;

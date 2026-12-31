@@ -205,40 +205,28 @@ final class Servers {
      *  real server in Edit. If the exact URL belongs to
      *  more than one group the match is ambiguous: return
      *  null (custom, masked) rather than guess.
-     *  Fallback: account name (N, H, U2, MH...) for an
-     *  old-app account whose URL has rotated out of the
-     *  list -- but only when its host is not a known
-     *  built-in host at all; a known host with a
-     *  non-matching port/path is a different server. */
+     *  No name fallback: a custom account merely NAMED
+     *  like a group (N, U2, MH...) is indistinguishable
+     *  from a rotated old-app account, and claiming it
+     *  hid its real server in Edit and let scans/login
+     *  overwrite it with a group URL. Exact-URL match
+     *  only; anything else stays custom, server shown. */
     static Group groupFor(Context ctx, Account a) {
         if (a == null || a.isM3u()) return null;
         String base = "";
         try { base = a.base(); } catch (Exception ignored) { }
         Group exact = null;
-        boolean ambiguous = false, knownHost = false;
+        boolean ambiguous = false;
         for (Group g : groups(ctx)) {
             for (String u : g.urls) {
                 if (!base.isEmpty()
                         && UpdateLogic.sameServerUrl(base, u)) {
                     if (exact != null && exact != g) ambiguous = true;
                     exact = g;
-                } else if (!base.isEmpty()
-                        && UpdateLogic.sameHost(base, u)) {
-                    knownHost = true;
                 }
             }
         }
-        if (ambiguous) return null;
-        if (exact != null) return exact;
-        if (knownHost) return null;
-        String nm = a.name == null ? "" : a.name.trim().toUpperCase();
-        for (Group g : groups(ctx)) {
-            String id = g.id.toUpperCase();
-            if (NameLogic.isVariant(nm, id)
-                    || nm.startsWith(id + " ") || nm.startsWith(id + "-"))
-                return g;
-        }
-        return null;
+        return ambiguous ? null : exact;
     }
 
     static String displayName(Group g) { return g.id; }
@@ -253,11 +241,15 @@ final class Servers {
 
     /** Fastest URL in group, probed one by one (Ahmed:
      *  never parallel). {url, ms, status, expiry}; url null when none accepted,
-     *  status/expiry from the last parsed auth (Expired must
-     *  be sayable at login, not "check username/password"). */
+     *  status/expiry OF THE BEST url when one accepted
+     *  (a later slower/expired mirror must not label the
+     *  chosen server); with no best, the last parsed auth
+     *  (Expired must be sayable at login, not
+     *  "check username/password"). */
     static String[] fastest(Group g, String user, String pass) {
         String best = null; long bestMs = Long.MAX_VALUE;
         String status = "", expiry = "";
+        String bestStatus = "", bestExpiry = "";
         for (String u : g.urls) {
             Probe pr = probeInfo(u, user, pass);
             if (!pr.status.isEmpty()) {
@@ -265,8 +257,10 @@ final class Servers {
             }
             if (pr.ms >= 0 && pr.ms < bestMs) {
                 bestMs = pr.ms; best = u;
+                bestStatus = pr.status; bestExpiry = pr.expiry;
             }
         }
+        if (best != null) { status = bestStatus; expiry = bestExpiry; }
         return new String[]{best,
                 best == null ? "-1" : String.valueOf(bestMs),
                 status, expiry};
@@ -360,6 +354,8 @@ final class Servers {
                     ui == null ? "" : ui.optString("status", ""));
             if (cls == -3 || cls == -1) { pr.ms = cls; return pr; }
             pr.status = ui.optString("status", "");
+            if ("null".equalsIgnoreCase(pr.status.trim()))
+                pr.status = ""; // JSON null literal, not a status
             String exp = ui.optString("exp_date", "");
             try {
                 long ts = Long.parseLong(exp) * 1000L;

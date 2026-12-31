@@ -176,7 +176,10 @@ final class Posters {
         if (all) {
             CACHE.evictAll();
             synchronized (FAILED) { FAILED.clear(); }
-            synchronized (PENDING) { PENDING.clear(); }
+            // PENDING is guarded by IN_FLIGHT everywhere else
+            // (claim/resolve/schedulePendingCheck); clearing it
+            // under its own monitor raced those mutations.
+            synchronized (IN_FLIGHT) { PENDING.clear(); }
         } else {
             CACHE.trimToSize(CACHE.maxSize() / 2);
         }

@@ -118,7 +118,17 @@ final class Api {
     String streamUrl(Item it) {
         if (it.url != null && it.url.length() > 0) return it.url;
         String ext = UpdateLogic.safeExt(it.ext);
-        String id = encPath(it.id);
+        String rawId = it.id == null ? "" : it.id;
+        // Episode ids are series-scoped for identity
+        // (seriesId~epId, see episodes()); the panel URL
+        // wants the raw episode id only.
+        if (it.kind == 3) {
+            int tilde = rawId.lastIndexOf('~');
+            if (tilde >= 0) rawId = rawId.substring(tilde + 1);
+            int hash = rawId.lastIndexOf('#');
+            if (hash > 0) rawId = rawId.substring(0, hash);
+        }
+        String id = encPath(rawId);
         try {
             switch (it.kind) {
                 case 0: return prefixes()[0] + id + ".m3u8";
@@ -629,6 +639,16 @@ final class Api {
             switch (k) {
                 case "id": { String v = str(r);
                     if (v.length() > 0) it.id = v; break; }
+                case "season": case "season_number": {
+                    // Flat episode arrays carry the season
+                    // per episode; without it every flat
+                    // episode grouped as season 0.
+                    String v = str(r);
+                    try {
+                        int sn = Integer.parseInt(v.trim());
+                        if (sn > 0) it.cat = "Season " + sn;
+                    } catch (Exception ignored) { }
+                    break; }
                 case "title": case "name": { String v = str(r);
                     if (v.length() > 0) it.name = v; break; }
                 case "container_extension": { String v = str(r);
@@ -726,9 +746,30 @@ final class Api {
             }
             r.endObject();
         }
-        for (Item it : out) {
+        java.util.Map<String, Integer> seenIds =
+                new java.util.HashMap<>();
+        for (int i = 0; i < out.size(); i++) {
+            Item it = out.get(i);
             if (it.img.length() == 0) it.img = seriesImg;
             it.img = normalizeImg(it.img);
+            // Flat arrays with no season field: the title's
+            // SxxExx is the only season truth there is.
+            if (it.cat == null || it.cat.isEmpty()) {
+                int sn = NameLogic.seasonOf(it.name, "");
+                if (sn > 0) it.cat = "Season " + sn;
+            }
+            // Series-scoped identity: episode ids repeat
+            // across series on some panels, so kind3:id
+            // aliased favourites/resume/history and
+            // saveEpisodes overwrote another series' rows.
+            // Scope by series; repeats inside one series
+            // get a #n suffix. streamUrl strips the scope.
+            String raw = it.id == null || it.id.isEmpty()
+                    ? "#" + i : it.id;
+            String scoped = seriesId + "~" + raw;
+            Integer n = seenIds.get(scoped);
+            seenIds.put(scoped, n == null ? 1 : n + 1);
+            it.id = n == null ? scoped : scoped + "#" + (n + 1);
         }
         return out;
     }
@@ -847,6 +888,10 @@ final class Api {
 
     private void loadM3u(Sink sink) throws Exception {
         java.util.HashMap<String, Cat> cats = new java.util.HashMap<>();
+        // Duplicate tvg-id (HD/SD variants share one) made
+        // rows alias one favourite/history/preview key.
+        java.util.HashMap<String, Integer> seenIds =
+                new java.util.HashMap<>();
         try (BufferedReader br = new BufferedReader(new InputStreamReader(openM3u(), StandardCharsets.UTF_8), 65536)) {
             String line, name = "", group = "Other", logo = "", tvgId = "";
             boolean firstLine = true;
@@ -874,6 +919,13 @@ final class Api {
                     it.id = tvgId.length() > 0 ? "t" + tvgId
                             : "m" + Integer.toHexString(
                                     (line + "|" + name).hashCode());
+                    it.kind = UpdateLogic.m3uKind(
+                            UpdateLogic.resolveRelative(
+                                    acct.m3u, line));
+                    String idKey = it.kind + ":" + it.id;
+                    Integer dup = seenIds.get(idKey);
+                    seenIds.put(idKey, dup == null ? 1 : dup + 1);
+                    if (dup != null) it.id = it.id + "#" + (dup + 1);
                     it.name = name.length() > 0 ? name : line;
                     it.img = normalizeImg(logo);
                     // Relative stream line (path-only or
@@ -882,10 +934,10 @@ final class Api {
                     // an unplayable fragment.
                     it.url = UpdateLogic.resolveRelative(
                             acct.m3u, line);
-                    // Kind from the URL path only: ".mp4" or
-                    // "/movie/" inside a query token/title
-                    // must not reclassify a live channel.
-                    it.kind = UpdateLogic.m3uKind(it.url);
+                    // Kind (set above, from the URL path
+                    // only): ".mp4" or "/movie/" inside a
+                    // query token/title must not reclassify
+                    // a live channel.
                     if (!cats.containsKey(it.kind + group)) {
                         Cat cat = new Cat(); cat.id = group; cat.name = group;
                         cats.put(it.kind + group, cat);
@@ -1236,7 +1288,12 @@ final class Api {
         JsonToken t = r.peek();
         if (t == JsonToken.NULL) { r.nextNull(); return ""; }
         if (t == JsonToken.BEGIN_OBJECT || t == JsonToken.BEGIN_ARRAY) { r.skipValue(); return ""; }
-        return r.nextString();
+        String v = r.nextString();
+        // Panels send the STRING "null" for missing values:
+        // it became a channel named null / id null / a
+        // category literally called null. Treat as absent.
+        return v != null && "null".equalsIgnoreCase(v.trim())
+                ? "" : v;
     }
 
     /** Catch-up / timeshift URL for a live channel, starting at epoch millis. */

@@ -8,7 +8,7 @@ the release flow noticing. This test pins the current,
 deliberate values. Changing one is allowed -- but it must be
 a deliberate change here too, in the same commit.
 
-NOTE version pin: 0.9.162 / 182. Every release bump must
+NOTE version pin: 0.9.169 / 189. Every release bump must
 update EXPECTED_VERSION_* below (build.sh test gate runs
 this before building, so a forgotten bump fails loudly
 instead of shipping a duplicate versionCode).
@@ -23,6 +23,7 @@ Run: python3 tests/manifest_test.py   (exit 1 on failure)
 Wired into build.sh, .github/workflows/logic-test.yml and
 ./gradlew test.
 """
+import json
 import pathlib
 import re
 import sys
@@ -31,8 +32,8 @@ import xml.etree.ElementTree as ET
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 A = "{http://schemas.android.com/apk/res/android}"
 
-EXPECTED_VERSION_CODE = "188"
-EXPECTED_VERSION_NAME = "0.9.168"
+EXPECTED_VERSION_CODE = "189"
+EXPECTED_VERSION_NAME = "0.9.169"
 EXPECTED_PERMISSIONS = {
     "android.permission.INTERNET",
     "android.permission.ACCESS_NETWORK_STATE",
@@ -133,8 +134,8 @@ def main():
           str(recv_actions))
 
     prov = component("provider",
-                     "androidx.core.content.FileProvider")
-    check("FileProvider not exported, grantUriPermissions",
+                     ".CacheFileProvider")
+    check("CacheFileProvider not exported, grantUriPermissions",
           prov is not None
           and prov.get(f"{A}exported") == "false"
           and prov.get(f"{A}grantUriPermissions") == "true"
@@ -175,6 +176,88 @@ def main():
           and all("com.egymayor.muse.DAILY" not in text
                   for name, text in src.items()
                   if name != "Receivers.java"))
+
+    # ---- queries / extraction rules ----
+    check("fullBackupContent + dataExtractionRules set",
+          app.get(f"{A}fullBackupContent") == "@xml/backup_rules"
+          and app.get(f"{A}dataExtractionRules")
+          == "@xml/data_extraction_rules")
+    for xml_name, root_tag in (
+            ("backup_rules.xml", "full-backup-content"),
+            ("data_extraction_rules.xml", "data-extraction-rules")):
+        xf = ROOT / "res/xml" / xml_name
+        ok = xf.is_file()
+        if ok:
+            try:
+                ok = ET.parse(xf).getroot().tag == root_tag
+                text = xf.read_text(encoding="utf-8")
+                ok = ok and text.count("<exclude") >= 5
+            except Exception:
+                ok = False
+        check(f"res/xml/{xml_name} excludes all domains", ok)
+    queries = m.find("queries")
+    qdata = []
+    if queries is not None:
+        for intent in queries.findall("intent"):
+            acts = [a.get(f"{A}name")
+                    for a in intent.findall("action")]
+            for d in intent.findall("data"):
+                qdata.append((acts, d.get(f"{A}scheme"),
+                              d.get(f"{A}mimeType")))
+    check("queries: external video/audio + installer + share",
+          any("android.intent.action.VIEW" in a
+              and mime == "video/*" for a, _, mime in qdata)
+          and any("android.intent.action.VIEW" in a
+                  and mime == "audio/*" for a, _, mime in qdata)
+          and any(mime == "application/vnd.android"
+                  ".package-archive" for _, _, mime in qdata)
+          and any("android.intent.action.SEND" in a
+                  and mime == "text/plain"
+                  for a, _, mime in qdata),
+          str(qdata))
+
+    # ---- stable/dev metadata must match its own APK record
+    # and never run ahead of the manifest being built ----
+    for fname in ("version.json", "version-dev.json"):
+        try:
+            meta = json.loads((ROOT / fname).read_text(
+                    encoding="utf-8"))
+        except Exception as e:
+            check(f"{fname} parses", False, str(e))
+            continue
+        name = meta.get("versionName", "")
+        code = meta.get("versionCode", 0)
+        check(f"{fname} code/name not ahead of manifest",
+              isinstance(code, int)
+              and 0 < code <= int(EXPECTED_VERSION_CODE)
+              and bool(re.fullmatch(r"0\.9\.\d+", name or "")),
+              f"{name}/{code}")
+        check(f"{fname} apkUrl matches its versionName",
+              meta.get("apkUrl", "").endswith(
+                  f"distribution-v{name}/"
+                  f"EgyMayorStreamMuse-v{name}.apk"),
+              meta.get("apkUrl", ""))
+        check(f"{fname} sha256 + size sane (updater MAX 60MB)",
+              bool(re.fullmatch(r"[0-9a-f]{64}",
+                                meta.get("sha256", "")))
+              and 0 < meta.get("size", 0) <= 60 * 1024 * 1024,
+              str(meta.get("size")))
+
+    # ---- signer pin agrees build.sh <-> Updater ----
+    build_sh = (ROOT / "build.sh").read_text(encoding="utf-8")
+    pin_build = re.search(r'SIGNER_SHA256="([0-9a-f]{64})"',
+                          build_sh)
+    pin_upd = re.search(
+            r'PINNED_SIGNER_SHA256 =\s*"([0-9a-f]{64})"',
+            src["Updater.java"])
+    check("signer pin agrees build.sh <-> Updater",
+          pin_build is not None and pin_upd is not None
+          and pin_build.group(1) == pin_upd.group(1))
+    check("build.sh APK name derives from manifest version",
+          'APK="EgyMayorStreamMuse-v$VERSION.apk"' in build_sh
+          and "EgyMayorStreamMuse-v0.9." not in build_sh)
+    check("build.sh does not dex listenablefuture stub",
+          "libs/listenablefuture.jar" not in build_sh)
 
     print(f"\n{passed} passed, {failed} failed")
     return 1 if failed else 0

@@ -1,8 +1,8 @@
 {
-  "apkUrl": "https://github.com/EgyMayor/EgyMayorStreamMuse/releases/download/distribution-v0.9.168/EgyMayorStreamMuse-v0.9.168.apk",
-  "notes": "Dev manual only. Player columns HW/SW Platform/FFmpeg. IJK native load fix. mpv fast start. APK compressed.",
-  "sha256": "497bdb0a7a08577aadc85230fb9fa19b0c1a696d05c8ba1a6c62fe81c8f643ab",
-  "size": 41213909,
-  "versionCode": 188,
-  "versionName": "0.9.168"
+  "apkUrl": "https://github.com/EgyMayor/EgyMayorStreamMuse/releases/download/distribution-v0.9.169/EgyMayorStreamMuse-v0.9.169.apk",
+  "notes": "Dev manual only. Full audit fix. Media3/Built-in/Exo/IJK only, mpv removed, mandatory libs only.",
+  "sha256": "58901b687436f7b1fdc99a03d24e094c6917e453885d59283db4654003165f98",
+  "size": 15859304,
+  "versionCode": 189,
+  "versionName": "0.9.169"
 }

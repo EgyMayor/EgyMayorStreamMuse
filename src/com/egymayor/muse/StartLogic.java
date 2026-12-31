@@ -4960,9 +4960,11 @@ final class StartLogic {
      *  settled defaults. Invalid/imported values and Media3
      *  on old Android never apply. */
     static String appliedAllEngine(String stored, int sdk) {
-        if (!media3Supported(sdk)) return "";
-        return "Media3".equals(stored)
-                || "Built-in".equals(stored) ? stored : "";
+        // Built-in applies on every Android; only a
+        // stored Media3 is ineffective on old Android.
+        if ("Built-in".equals(stored)) return stored;
+        return media3Supported(sdk)
+                && "Media3".equals(stored) ? stored : "";
     }
 
     static String engineForType(int kind, boolean quran,
@@ -4980,7 +4982,7 @@ final class StartLogic {
      *  offered on old Android. */
     // Embedded players, one version each (Ahmed):
     // Media3 1.11.2, ExoPlayer2 2.19.1, IJK GSY
-    // FFmpeg 6.1.7, Built-in, mpv 1.5.1. Free
+    // FFmpeg 6.1.7, Built-in. Free
     // software only. Alt engines are runtime manual
     // Player-menu picks: never in Auto test (only
     // its five options), never stored by Apply,
@@ -4991,10 +4993,9 @@ final class StartLogic {
     static final String ENGINE_IJK = "IJK";
     static final String ENGINE_IJK_SW = "IJK SW";
     static final String ENGINE_IJK_AT = "IJK AudioTrack";
-    static final String ENGINE_MPV = "mpv 1.5.1";
     static final String[] ALT_ENGINES = {
             ENGINE_EXOPLAYER2, ENGINE_IJK,
-            ENGINE_IJK_SW, ENGINE_IJK_AT, ENGINE_MPV};
+            ENGINE_IJK_SW, ENGINE_IJK_AT};
 
     static boolean ijkEngine(String e) {
         return ENGINE_IJK.equals(e)
@@ -5087,33 +5088,174 @@ final class StartLogic {
      *  form/UA rotation on identical material (Exo2
      *  decoder init failed on HLS and TS,
      *  UA rotated, same OMX). Explicit decoder pick
-     *  and held Player-test video are never overridden;
-     *  IJK SW is already the software material. */
+     *  and held Player-test video are never overridden.
+     *  Green picture is the same material failure (alt
+     *  green fell through to form/UA rotation); IJK SW
+     *  flips to the IJK HW variant in the caller, since
+     *  ijkVideoSw(IJK SW) ignores the fallback flag. */
     static boolean altDecoderFlip(String engine, String why,
             boolean flipDone, String videoDecoderSetting,
             int holdVideoSw) {
         return altEngine(engine) && !flipDone
-                && decodingFailedLabel(why)
+                && (decodingFailedLabel(why)
+                    || greenPictureLabel(why))
                 && videoSwFlipAllowed(videoDecoderSetting)
-                && holdVideoSw < 0
-                && !ENGINE_IJK_SW.equals(engine);
+                && holdVideoSw < 0;
+    }
+
+    /** Engine that may really start on this Android:
+     *  Media3 below API 26 falls to Built-in, but an
+     *  explicit IJK pick on API 23-25 (GSY minimum)
+     *  must NOT be forced to Built-in; alt picks below
+     *  their floor fall to Built-in. Quran keeps an
+     *  alt pick, else Media3 modern / Built-in old. */
+    static String engineAfterSdkGate(String engine,
+            int sdk, boolean quran) {
+        if (altEngine(engine))
+            return sdk >= 23 ? engine : "Built-in";
+        if (!media3Supported(sdk)) return "Built-in";
+        if (quran) return "Media3";
+        return engine == null || engine.isEmpty()
+                ? "Built-in" : engine;
+    }
+
+    /** Alt source factory kind: 0 progressive, 1 HLS,
+     *  2 DASH, 3 Smooth, 4 RTSP. Declared mime wins
+     *  over the address; the address test is the PATH
+     *  extension only (query/fragment stripped), so
+     *  .m3u8 in a token or .mp4?next=.m3u8 never
+     *  builds an HLS source for a progressive file. */
+    static int altSourceKind(String url, String mime) {
+        String m = mime == null ? "" : mime.trim()
+                .toLowerCase(java.util.Locale.US);
+        int semi = m.indexOf(';');
+        if (semi >= 0) m = m.substring(0, semi).trim();
+        if (m.contains("mpegurl")) return 1;
+        if (m.contains("dash")) return 2;
+        if (m.contains("smoothstreaming")) return 3;
+        if (m.startsWith("video/") || m.startsWith("audio/")
+                || m.equals("application/octet-stream"))
+            return 0;
+        String u = url == null ? "" : url.trim()
+                .toLowerCase(java.util.Locale.US);
+        if (u.startsWith("rtsp://") || u.startsWith("rtsps://"))
+            return 4;
+        int cut = u.length();
+        int q = u.indexOf('?'); if (q >= 0) cut = q;
+        int f = u.indexOf('#');
+        if (f >= 0) cut = Math.min(cut, f);
+        String path = u.substring(0, cut);
+        if (path.endsWith(".m3u8") || path.endsWith(".m3u"))
+            return 1;
+        if (path.endsWith(".mpd")) return 2;
+        if (path.endsWith(".ism") || path.endsWith(".ismv")
+                || path.endsWith(".isma")
+                || path.contains(".ism/"))
+            return 3;
+        return 0;
+    }
+
+    /** ExoPlayer2 live start position: TIME_UNSET
+     *  (Long.MIN_VALUE+1) = default live edge. Passing
+     *  0 started HLS at the DVR window start (old
+     *  scene). A real VOD resume position is kept. */
+    static long exoStartPositionMs(boolean live,
+            long startPosMs) {
+        return live || startPosMs <= 0
+                ? Long.MIN_VALUE + 1 : startPosMs;
+    }
+
+    /** IJK buffer options from the same durations the
+     *  other engines get {minBuffer, maxBuffer,
+     *  bufferForPlayback, bufferForPlaybackAfterRebuffer}
+     *  + byte target: {maxBufferBytes, minFrames,
+     *  firstHighWaterMs, nextHighWaterMs,
+     *  lastHighWaterMs, maxCachedDurationMs}. Fixed
+     *  15MB/25 frames ignored a manual 6s/100s size. */
+    static int[] ijkBufferOptions(int[] d, int targetBytes) {
+        int min = d != null && d.length > 0 ? d[0] : 0;
+        int max = d != null && d.length > 1 ? d[1] : 0;
+        int start = d != null && d.length > 2 ? d[2] : 0;
+        int rebuffer = d != null && d.length > 3 ? d[3] : 0;
+        if (max <= 0) max = 15000;
+        if (min <= 0) min = Math.min(max, 5000);
+        if (start <= 0) start = 1000;
+        if (rebuffer <= 0) rebuffer = Math.max(start, 2000);
+        int bytes = targetBytes > 0 ? targetBytes
+                : 15 * 1024 * 1024;
+        bytes = Math.max(1024 * 1024,
+                Math.min(64 * 1024 * 1024, bytes));
+        int frames = Math.max(5, Math.min(250,
+                Math.round(start / 40f)));
+        return new int[]{bytes, frames,
+                Math.max(100, start),
+                Math.max(start, rebuffer),
+                Math.max(rebuffer, min),
+                max};
+    }
+
+    /** IJK seek landed: position within tolerance of
+     *  the target (or at the end for an end seek). */
+    static boolean ijkSeekLanded(long targetMs, long posMs,
+            long durationMs) {
+        if (targetMs <= 0) return posMs >= 0;
+        if (Math.abs(posMs - targetMs) <= 3000) return true;
+        return durationMs > 0 && targetMs >= durationMs - 3000
+                && posMs >= durationMs - 3000;
+    }
+
+    /** Extracted IJK cache identity: ABI + app version
+     *  + APK size, so an update never loads last
+     *  version's .so; a cached file is valid only on
+     *  exact size AND CRC32 of the packaged entry. */
+    static String ijkExtractDirName(String abi,
+            int versionCode, long apkSize) {
+        return (abi == null ? "abi" : abi) + "-v"
+                + Math.max(0, versionCode) + "-"
+                + Math.max(0, apkSize);
+    }
+    static boolean ijkCacheValid(long entrySize, long entryCrc,
+            long fileSize, long fileCrc) {
+        return entrySize > 0 && fileSize == entrySize
+                && entryCrc >= 0 && fileCrc == entryCrc;
+    }
+
+    /** Alt silent verdict: picture advancing with NO
+     *  audio track selected (decoder reported "none")
+     *  is silent; genuine audio-only / Quran / a real
+     *  decoder name never fire. */
+    static boolean altSilentNoAudio(String audioDecoder,
+            boolean hasVideo, boolean genuineAudioOnly,
+            boolean quran, boolean readyOnce,
+            boolean rendered, long advancingMs) {
+        return readyOnce && rendered && hasVideo
+                && !genuineAudioOnly && !quran
+                && advancingMs >= 4000
+                && "none".equals(audioDecoder);
+    }
+
+    /** Release-wait start may proceed only resumed,
+     *  not user-paused, not finishing; otherwise the
+     *  start stays pending for resume/unpause. */
+    static boolean altReleaseWaitCanStart(boolean resumed,
+            boolean userPaused, boolean finishing) {
+        return resumed && !userPaused && !finishing;
     }
 
     static boolean altEngine(String e) {
         return ENGINE_EXOPLAYER2.equals(e)
-                || ENGINE_MPV.equals(e)
                 || ijkEngine(e);
     }
 
     static String[] playerMenuOpts(boolean quran, int sdk) {
-        // mpv needs API 26+, GSY IJK API 23+, Exo2 and
+        // GSY IJK API 23+, Exo2 and
         // Media3 rows follow the Media3 gate (26+).
         if (quran)
             return media3Supported(sdk)
                     ? new String[]{"Media3",
                             ENGINE_EXOPLAYER2,
                             ENGINE_IJK, ENGINE_IJK_SW,
-                            ENGINE_IJK_AT, ENGINE_MPV,
+                            ENGINE_IJK_AT,
                             "External"}
                     : sdk >= 23
                     ? new String[]{"Built-in",
@@ -5124,7 +5266,7 @@ final class StartLogic {
                 ? new String[]{"Media3", "Built-in",
                         ENGINE_EXOPLAYER2,
                         ENGINE_IJK, ENGINE_IJK_SW,
-                        ENGINE_IJK_AT, ENGINE_MPV,
+                        ENGINE_IJK_AT,
                         "External", "ApplySection",
                         "ApplyAll", "UseDefaults"}
                 : sdk >= 23
@@ -5187,7 +5329,7 @@ final class StartLogic {
     // only offered where that player can really do it:
     // Media3 all four; Built-in HW + Platform only;
     // ExoPlayer2 HW/SW + Platform (no FFmpeg audio);
-    // IJK/mpv HW/SW + FFmpeg audio (no platform decode).
+    // IJK HW/SW + FFmpeg audio (no platform decode).
     // Quran is audio-only: video cells disabled.
     static final int GRID_HW = 1, GRID_SW = 2,
             GRID_PLATFORM = 4, GRID_FFMPEG = 8;
@@ -5196,15 +5338,13 @@ final class StartLogic {
         if (quran)
             return media3Supported(sdk)
                     ? new String[]{"Media3",
-                            ENGINE_EXOPLAYER2, ENGINE_IJK,
-                            ENGINE_MPV}
+                            ENGINE_EXOPLAYER2, ENGINE_IJK}
                     : sdk >= 23
                     ? new String[]{"Built-in", ENGINE_IJK}
                     : new String[]{"Built-in"};
         return media3Supported(sdk)
                 ? new String[]{"Media3", "Built-in",
-                        ENGINE_EXOPLAYER2, ENGINE_IJK,
-                        ENGINE_MPV}
+                        ENGINE_EXOPLAYER2, ENGINE_IJK}
                 : sdk >= 23
                 ? new String[]{"Built-in", ENGINE_IJK}
                 : new String[]{"Built-in"};
@@ -5219,7 +5359,7 @@ final class StartLogic {
             caps = GRID_HW | GRID_PLATFORM;
         else if (ENGINE_EXOPLAYER2.equals(opt))
             caps = GRID_HW | GRID_SW | GRID_PLATFORM;
-        else if (ijkEngine(opt) || ENGINE_MPV.equals(opt))
+        else if (ijkEngine(opt))
             caps = GRID_HW | GRID_SW | GRID_FFMPEG;
         else caps = 0;
         return quran ? caps & ~(GRID_HW | GRID_SW) : caps;
@@ -5245,6 +5385,100 @@ final class StartLogic {
                         && (caps & GRID_PLATFORM) != 0 ? 0
                 : (caps & GRID_FFMPEG) != 0 ? 1 : 0;
         return new int[]{v, a};
+    }
+
+    /** Player list fits one screen, no scroll (Ahmed):
+     *  row height from screen height. Chrome = dialog
+     *  title + Back bar + padding; hint/head shrink away
+     *  on short screens. TV 962x541dp, 5 players + 5
+     *  extra rows: 37dp rows. Tall screens cap at 44dp.
+     *  Short screens shrink chrome/head and rows below
+     *  the old 22dp floor: the floor clipped the last
+     *  rows off a 240dp-high screen (no scroll). */
+    static int playerGridChromeDp(int heightDp) {
+        return heightDp >= 480 ? 118
+                : heightDp >= 360 ? 96 : 72;
+    }
+    static int playerGridRowDp(int heightDp, int rows,
+                               int extras) {
+        int lines = Math.max(1, rows + extras);
+        int avail = heightDp - playerGridChromeDp(heightDp)
+                - playerGridHintDp(heightDp)
+                - playerGridHeadDp(heightDp)
+                - extras * 2; // extra-row top margins
+        int row = avail / lines;
+        return Math.max(12, Math.min(44, row));
+    }
+    static int playerGridHintDp(int heightDp) {
+        return heightDp >= 420 ? 18 : 0;
+    }
+    static int playerGridHeadDp(int heightDp) {
+        return heightDp >= 420 ? 22
+                : heightDp >= 300 ? 18 : 0;
+    }
+
+    /** Actual grid material {videoSw, audioFfmpeg}
+     *  from the decoder really running, not the label:
+     *  IJK SW variant / FFmpeg audio, Built-in HW +
+     *  platform, Media3 safe = platform audio, decoder
+     *  name beats the requested flag. Holds are the
+     *  caller's separate same-material check. */
+    static int[] gridActualMaterial(String engine,
+            String videoDecoder, String audioDecoder,
+            boolean videoSwFallback, boolean swAudio,
+            boolean safePlayer) {
+        int v = ENGINE_IJK_SW.equals(engine) ? 1
+                : "Built-in".equals(engine) ? 0
+                : actualVideoSw(videoDecoder,
+                        videoSwFallback) ? 1 : 0;
+        int a = ijkEngine(engine) ? 1
+                : "Media3".equals(engine)
+                ? (!safePlayer && actualSwAudio(
+                        audioDecoder, swAudio) ? 1 : 0)
+                : 0;
+        return new int[]{v, a};
+    }
+
+    /** Same player + same ACTUAL material + holds
+     *  already matching the pick = no restart. A hold
+     *  that differs is a change even when the picture
+     *  material matches (the ladder would flip it). */
+    static boolean gridSameMaterial(String picked,
+            String engine, int[] grid, int[] actual,
+            int holdVideoSw, int holdAudioFfmpeg) {
+        if (picked == null || !picked.equals(engine))
+            return false;
+        if (grid == null || actual == null) return true;
+        if (grid[0] >= 0 && grid[0] != actual[0])
+            return false;
+        if (grid[1] >= 0 && grid[1] != actual[1])
+            return false;
+        if (grid[0] >= 0 && holdVideoSw >= 0
+                && holdVideoSw != grid[0]) return false;
+        if (grid[1] >= 0 && holdAudioFfmpeg >= 0
+                && holdAudioFfmpeg != grid[1]) return false;
+        return true;
+    }
+
+    /** Apply-row (current) marking = what a fresh
+     *  start will EFFECTIVELY use, not the runtime
+     *  player: stored section wins its section, stored
+     *  all counts only with no section override, a
+     *  stored Media3 on old Android is not effective,
+     *  defaults count only when nothing stored applies. */
+    static boolean applyRowCurrent(String opt,
+            String storedAll, String storedSection,
+            boolean anySection, int sdk) {
+        String all = appliedAllEngine(storedAll, sdk);
+        String section = appliedAllEngine(
+                storedSection, sdk);
+        if ("ApplySection".equals(opt))
+            return !section.isEmpty();
+        if ("ApplyAll".equals(opt))
+            return !all.isEmpty() && !anySection;
+        if ("UseDefaults".equals(opt))
+            return all.isEmpty() && !anySection;
+        return false;
     }
 
     static String playerGridLabel(String opt) {
@@ -7768,6 +8002,25 @@ final class StartLogic {
             "Run auto \u2014 5 options, 5 tries each, "
             + "stop at first that plays";
 
+    /** Run label with the ACTUAL option count for
+     *  this Android/section (Quran modern 4, old
+     *  Android 1), never a fixed five. */
+    static String autoRunLabel(int options) {
+        int n = Math.max(0, options);
+        return "Run auto \u2014 " + n + " option"
+                + (n == 1 ? "" : "s") + ", "
+                + AUTO_TEST_TRIES + " tries each, "
+                + "stop at first that plays";
+    }
+
+    /** Exactly five tries per Auto option: a reconnect
+     *  may start only while fewer than five attempts
+     *  have run (every reconnect path, incl. the plain
+     *  reconnect() that bypassed claimRetry). */
+    static boolean autoReconnectAllowed(int attempts) {
+        return attempts < AUTO_TEST_TRIES;
+    }
+
     /** Top-bar Auto button menu (Ahmed): Run auto
      *  first, then the same five options as manual
      *  switches. The option matching the stored test
@@ -7778,7 +8031,7 @@ final class StartLogic {
             String[] cfg, String engine) {
         String[] c = ptCfg(cfg);
         String[] out = new String[options.size() + 1];
-        out[0] = AUTO_RUN_LABEL;
+        out[0] = autoRunLabel(options.size());
         for (int i = 0; i < options.size(); i++) {
             String[] o = options.get(i);
             boolean current = o[0].equals(engine)

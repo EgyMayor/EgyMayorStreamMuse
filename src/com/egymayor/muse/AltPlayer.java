@@ -9,8 +9,8 @@ import java.util.Collections;
 import java.util.List;
 
 /** Fast old-version engines beside Media3 1.11.2:
- *  ExoPlayer2 2.19.1, IJK GSY FFmpeg 6.1.7 and
- *  mpv 1.5.1, one version each. Plain stock player,
+ *  ExoPlayer2 2.19.1 and IJK GSY FFmpeg 6.1.7,
+ *  one version each. Plain stock player,
  *  platform audio only (no second FFmpeg native stack),
  *  same UA/Referer/form/buffer durations as the current
  *  engine, explicit source factories (no reflective
@@ -33,10 +33,54 @@ final class AltPlayer {
     private final Callback cb;
     private com.google.android.exoplayer2.ExoPlayer p2;
     private tv.danmaku.ijk.media.player.IjkMediaPlayer ijk;
-    private dev.jdtech.mpv.MPVLib mpv;
-    private boolean mpvReady;
     private int ijkBufferPct;
     private boolean released;
+    private SurfaceView surfaceView;
+    private long ijkSeekTargetMs = -1;
+    private int ijkSeekRetries;
+    private final android.os.Handler main =
+            new android.os.Handler(
+                    android.os.Looper.getMainLooper());
+
+    /** Error after the caller has assigned this player:
+     *  a synchronous onError inside create() laddered
+     *  and released the OLD altPlayer, then the create
+     *  assignment resurrected this dead one. */
+    private void deferError(String why) {
+        main.post(() -> {
+            if (!released) cb.onError(why);
+        });
+    }
+
+    // Native destroy off the main thread (see HangLogic):
+    // IJK release on the UI thread blocked the first
+    // catalogue draw for 8s after Back. Serialised so two
+    // destroys never race; pending count gates new starts.
+    private static final java.util.concurrent.ExecutorService
+            RELEASE_POOL =
+            java.util.concurrent.Executors
+                    .newSingleThreadExecutor(r -> {
+                        Thread t = new Thread(r, "alt-release");
+                        t.setDaemon(true);
+                        return t;
+                    });
+    private static final java.util.concurrent.atomic.AtomicInteger
+            RELEASE_PENDING =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private static volatile long releasePendingSinceMs;
+
+    static boolean releasePending() {
+        return RELEASE_PENDING.get() > 0;
+    }
+    static long releasePendingAgeMs() {
+        long since = releasePendingSinceMs;
+        return since <= 0 ? 0
+                : Math.max(0, System.currentTimeMillis() - since);
+    }
+    static boolean releaseBlocksStart() {
+        return HangLogic.altReleaseBlocksStart(
+                releasePending(), releasePendingAgeMs());
+    }
 
     private AltPlayer(String engine, Callback cb) {
         this.engine = engine;
@@ -50,14 +94,12 @@ final class AltPlayer {
             boolean live, String audioLang, String textLang,
             int capH, long startPosMs, Callback cb) {
         AltPlayer a = new AltPlayer(engine, cb);
+        a.surfaceView = surface;
         if (StartLogic.ijkEngine(engine))
-            a.startIjk(ctx, surface, url, ua, referer,
+            a.startIjkAsync(ctx, surface, url, ua, referer,
                     StartLogic.ijkVideoSw(engine, videoSw),
-                    audioLang, startPosMs);
-        else if (StartLogic.ENGINE_MPV.equals(engine))
-            a.startMpv(ctx, surface, url, ua, referer,
-                    videoSw, durationsMs, targetBytes,
-                    audioLang, textLang, startPosMs);
+                    audioLang, startPosMs, durationsMs,
+                    targetBytes);
         else
             a.start2(ctx, surface, url, mime, ua, referer,
                     videoSw, durationsMs, targetBytes, live,
@@ -66,19 +108,7 @@ final class AltPlayer {
     }
 
     private static int sourceKind(String url, String mime) {
-        String u = url == null ? "" : url.toLowerCase(
-                java.util.Locale.US);
-        String m = mime == null ? "" : mime;
-        if (u.startsWith("rtsp://") || u.startsWith("rtsps://"))
-            return 4;
-        if (m.contains("mpegurl") || u.contains(".m3u8"))
-            return 1;
-        if (m.contains("dash") || u.contains(".mpd"))
-            return 2;
-        if (m.contains("smoothstreaming")
-                || u.contains(".ism"))
-            return 3;
-        return 0;
+        return StartLogic.altSourceKind(url, mime);
     }
 
     // ---- ExoPlayer2 2.19.1 ----------------------------
@@ -203,6 +233,17 @@ final class AltPlayer {
                         .Builder().setUri(Uri.parse(url));
         if (mime != null && !mime.isEmpty())
             ib.setMimeType(mime);
+        if (live) {
+            // Same live-edge offset family as Media3:
+            // cushion is the target behind the edge.
+            int target = Math.max(1000,
+                    Math.min(30000, d != null
+                            && d.length > 0 ? d[0] : 8000));
+            ib.setLiveTargetOffsetMs(target)
+                    .setLiveMinOffsetMs(
+                            Math.max(1000, target / 2))
+                    .setLiveMaxOffsetMs(target * 2);
+        }
         com.google.android.exoplayer2.MediaItem item =
                 ib.build();
         com.google.android.exoplayer2.source.MediaSource
@@ -240,7 +281,19 @@ final class AltPlayer {
                         .createMediaSource(item);
         }
         if (surface != null) p2.setVideoSurfaceView(surface);
-        p2.setMediaSource(source, startPosMs);
+        p2.setVolume(1f);
+        p2.setAudioAttributes(new com.google.android
+                .exoplayer2.audio.AudioAttributes.Builder()
+                .setUsage(com.google.android.exoplayer2.C
+                        .USAGE_MEDIA)
+                .setContentType(com.google.android
+                        .exoplayer2.C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build(), false);
+        // Live: TIME_UNSET = default live edge, never
+        // position 0 (DVR window start / old scene).
+        p2.setMediaSource(source,
+                StartLogic.exoStartPositionMs(live,
+                        startPosMs));
         p2.prepare();
         p2.play();
     }
@@ -248,12 +301,29 @@ final class AltPlayer {
     private static com.google.android.exoplayer2.mediacodec
             .MediaCodecSelector selector2(boolean videoSw) {
         return (mimeType, secure, tunneling) -> {
+            // MP2 no sound: no platform codec declares
+            // audio/mpeg-L2, exact query came back empty,
+            // Exo2 left the audio track unselected.
+            // Same query plan as Media3: exact, then
+            // remapped audio/mpeg (platform MP3 decoder,
+            // configured as audio/mpeg like Built-in).
             List<com.google.android.exoplayer2.mediacodec
-                    .MediaCodecInfo> infos = new ArrayList<>(
-                    com.google.android.exoplayer2.mediacodec
-                            .MediaCodecSelector.DEFAULT
-                            .getDecoderInfos(mimeType, secure,
-                                    tunneling));
+                    .MediaCodecInfo> infos =
+                    Collections.emptyList();
+            for (String attempt : StartLogic
+                    .decoderQueryAttempts(mimeType,
+                            tunneling)) {
+                int bar = attempt.lastIndexOf('|');
+                infos = com.google.android.exoplayer2
+                        .mediacodec.MediaCodecSelector.DEFAULT
+                        .getDecoderInfos(
+                                attempt.substring(0, bar),
+                                secure,
+                                "1".equals(attempt
+                                        .substring(bar + 1)));
+                if (!infos.isEmpty()) break;
+            }
+            infos = new ArrayList<>(infos);
             sortDecoders(infos, mimeType, videoSw,
                     i -> i.name,
                     i -> i.softwareOnly,
@@ -404,9 +474,18 @@ final class AltPlayer {
 
     private static java.io.File extractIjkLibs(
             Context ctx, String abi) throws Exception {
+        int versionCode = 0;
+        try {
+            versionCode = ctx.getPackageManager()
+                    .getPackageInfo(ctx.getPackageName(), 0)
+                    .versionCode;
+        } catch (Exception ignored) { }
+        long apkSize = new java.io.File(
+                ctx.getApplicationInfo().sourceDir).length();
         java.io.File out = new java.io.File(
                 ctx.getDir("ijk", Context.MODE_PRIVATE),
-                abi);
+                StartLogic.ijkExtractDirName(abi,
+                        versionCode, apkSize));
         if (!out.isDirectory() && !out.mkdirs())
             throw new java.io.IOException(
                     "cannot create " + abi);
@@ -424,7 +503,11 @@ final class AltPlayer {
                             "missing " + entry);
                 java.io.File dst = new java.io.File(out,
                         "lib" + name + ".so");
-                if (dst.length() == ze.getSize())
+                // Size alone kept a stale/corrupt .so of
+                // the same length: exact CRC32 or rewrite.
+                if (dst.isFile() && StartLogic.ijkCacheValid(
+                        ze.getSize(), ze.getCrc(),
+                        dst.length(), crc32(dst)))
                     continue;
                 java.io.File tmp = new java.io.File(out,
                         "lib" + name + ".so.tmp");
@@ -445,11 +528,68 @@ final class AltPlayer {
         return out;
     }
 
+    private static long crc32(java.io.File f)
+            throws Exception {
+        java.util.zip.CRC32 crc =
+                new java.util.zip.CRC32();
+        byte[] buf = new byte[65536];
+        try (java.io.InputStream in =
+                new java.io.FileInputStream(f)) {
+            int n;
+            while ((n = in.read(buf)) > 0)
+                crc.update(buf, 0, n);
+        }
+        return crc.getValue();
+    }
+
+    /** IJK native load/extract off the main thread
+     *  (first IJK pick extracted ~30MB of .so on the UI
+     *  thread); the player itself is built back on
+     *  main, on the CURRENT surface, unless released
+     *  or superseded while loading. */
+    private void startIjkAsync(Context ctx,
+            SurfaceView surface, String url, String ua,
+            String referer, boolean videoSw,
+            String audioLang, long startPosMs,
+            int[] durationsMs, int targetBytes) {
+        if (ijkLibsLoaded) {
+            startIjk(ctx, surface, url, ua, referer,
+                    videoSw, audioLang, startPosMs,
+                    durationsMs, targetBytes);
+            return;
+        }
+        Thread t = new Thread(() -> {
+            Throwable err = null;
+            try { preloadIjk(ctx); }
+            catch (Throwable e) { err = e; }
+            final Throwable failure = err;
+            main.post(() -> {
+                if (released) return;
+                if (failure != null) {
+                    cb.onError("IJK load: "
+                            + failure.getMessage());
+                    return;
+                }
+                startIjk(ctx, surfaceView, url, ua,
+                        referer, videoSw, audioLang,
+                        startPosMs, durationsMs,
+                        targetBytes);
+            });
+        }, "ijk-load");
+        t.setDaemon(true);
+        t.start();
+    }
+
     private void startIjk(Context ctx, SurfaceView surface,
             String url, String ua, String referer,
             boolean videoSw, String audioLang,
-            long startPosMs) {
-        preloadIjk(ctx);
+            long startPosMs, int[] durationsMs,
+            int targetBytes) {
+        try { preloadIjk(ctx); }
+        catch (Throwable e) {
+            deferError("IJK load: " + e.getMessage());
+            return;
+        }
         ijk = new tv.danmaku.ijk.media.player
                 .IjkMediaPlayer();
         int player = tv.danmaku.ijk.media.player
@@ -476,9 +616,20 @@ final class AltPlayer {
                 tv.danmaku.ijk.media.player.IjkMediaPlayer
                         .SDL_FCC_RV32);
         ijk.setOption(player, "packet-buffering", 1);
-        ijk.setOption(player, "max-buffer-size",
-                15 * 1024 * 1024);
-        ijk.setOption(player, "min-frames", 25);
+        // Same buffer durations/size as Media3/Exo2
+        // (manual size exact), mapped to IJK options.
+        int[] buf = StartLogic.ijkBufferOptions(
+                durationsMs, targetBytes);
+        ijk.setOption(player, "max-buffer-size", buf[0]);
+        ijk.setOption(player, "min-frames", buf[1]);
+        ijk.setOption(player,
+                "first-high-water-mark-ms", buf[2]);
+        ijk.setOption(player,
+                "next-high-water-mark-ms", buf[3]);
+        ijk.setOption(player,
+                "last-high-water-mark-ms", buf[4]);
+        ijk.setOption(player, "max_cached_duration",
+                buf[5]);
         // Framedrop only for FFmpeg SW video (it cannot
         // keep up at 1080p); on MediaCodec HW it tore
         // the picture on late frames.
@@ -509,7 +660,7 @@ final class AltPlayer {
                     audioCodec == null ? "" : audioCodec);
             try { ijk.setVolume(1f, 1f); }
             catch (Throwable ignored) { }
-            if (startPosMs > 0) mp.seekTo(startPosMs);
+            if (startPosMs > 0) seekTo(startPosMs);
             cb.onBuffering(false);
             cb.onReady();
         });
@@ -550,6 +701,9 @@ final class AltPlayer {
         ijk.setOnCompletionListener(mp -> {
             if (!released) cb.onEnded();
         });
+        ijk.setOnSeekCompleteListener(mp -> {
+            if (!released) verifyIjkSeek();
+        });
         try {
             if (surface != null)
                 ijk.setSurface(surface.getHolder()
@@ -562,7 +716,7 @@ final class AltPlayer {
             ijk.setDataSource(url, h);
             ijk.prepareAsync();
         } catch (Exception e) {
-            cb.onError("IJK start: " + e.getMessage());
+            deferError("IJK start: " + e.getMessage());
         }
     }
 
@@ -605,195 +759,122 @@ final class AltPlayer {
     }
 
 
-    // ---- mpv 1.5.1 (libmpv, FFmpeg codecs; HW via
-    // MediaCodec copy, SW via FFmpeg; audio FFmpeg
-    // decoded to AudioTrack, stereo downmix so AC3/
-    // DTS/EAC3 are audible on TV speakers) ---------
-    private void startMpv(Context ctx, SurfaceView surface,
-            String url, String ua, String referer,
-            boolean videoSw, int[] d, int targetBytes,
-            String audioLang, String textLang,
-            long startPosMs) {
+    // ---- unified transport ----------------------------
+    /** Surface recreated (rotation/background/dialog):
+     *  reattach the SAME alt player; destroyed: detach
+     *  so the decoder never renders into a dead surface.
+     *  Alt had neither: picture stayed black after a
+     *  surface cycle while audio played. */
+    void setSurfaceView(SurfaceView sv) {
+        surfaceView = sv;
+        if (released || sv == null) return;
         try {
-            mpv = dev.jdtech.mpv.MPVLib.create(ctx);
-            if (mpv == null) {
-                cb.onError("mpv create failed");
-                return;
-            }
-            mpv.setOptionString("vo", "gpu");
-            mpv.setOptionString("gpu-context", "android");
-            mpv.setOptionString("hwdec", videoSw
-                    ? "no" : "mediacodec-copy");
-            mpv.setOptionString("ao", "audiotrack");
-            mpv.setOptionString("audio-channels", "stereo");
-            mpv.setOptionString("volume", "100");
-            mpv.setOptionString("mute", "no");
-            mpv.setOptionString("cache", "yes");
-            // Fast start: never wait to fill the whole
-            // cushion before first picture (HLS timed
-            // out at 6s on Ahmed's box, v0.9.167).
-            mpv.setOptionString("cache-pause-initial",
-                    "no");
-            mpv.setOptionString("cache-pause-wait", "1");
-            mpv.setOptionString("network-timeout", "10");
-            mpv.setOptionString("tls-verify", "no");
-            mpv.setOptionString("ytdl", "no");
-            mpv.setOptionString("cache-secs",
-                    String.valueOf(Math.max(5, d[1] / 1000)));
-            mpv.setOptionString("demuxer-max-bytes",
-                    String.valueOf(Math.max(8 * 1024 * 1024,
-                            targetBytes)));
-            mpv.setOptionString("demuxer-readahead-secs",
-                    String.valueOf(Math.max(5, d[1] / 1000)));
-            mpv.setOptionString("user-agent", ua);
-            if (referer != null && !referer.isEmpty())
-                mpv.setOptionString("http-header-fields",
-                        "Referer: " + referer);
-            if (audioLang != null && !audioLang.isEmpty())
-                mpv.setOptionString("alang", audioLang);
-            if ("off".equals(textLang))
-                mpv.setOptionString("sid", "no");
-            else if (textLang != null && !textLang.isEmpty())
-                mpv.setOptionString("slang", textLang);
-            if (startPosMs > 0)
-                mpv.setOptionString("start",
-                        String.valueOf(startPosMs / 1000.0));
-            mpv.addObserver(
-                    new dev.jdtech.mpv.MPVLib.EventObserver() {
-                @Override public void event(int e) {
-                    if (released) return;
-                    if (e == dev.jdtech.mpv.MPVLib.MpvEvent
-                            .MPV_EVENT_FILE_LOADED) {
-                        mpvReady = true;
-                        reportMpvCodecs(videoSw);
-                        cb.onBuffering(false);
-                        cb.onReady();
-                    } else if (e == dev.jdtech.mpv.MPVLib
-                            .MpvEvent
-                            .MPV_EVENT_PLAYBACK_RESTART) {
-                        cb.onBuffering(false);
-                        cb.onFirstFrame();
-                    } else if (e == dev.jdtech.mpv.MPVLib
-                            .MpvEvent
-                            .MPV_EVENT_VIDEO_RECONFIG) {
-                        reportMpvSize();
-                    }
-                }
-                @Override public void eventEndFile(
-                        int reason, int error) {
-                    if (released) return;
-                    // mpv end-file: 0 EOF, 4 error.
-                    if (reason == 4)
-                        cb.onError("mpv error " + error);
-                    else if (reason == 0) cb.onEnded();
-                }
-                @Override public void eventProperty(
-                        String name, boolean value) {
-                    if (released) return;
-                    if ("paused-for-cache".equals(name))
-                        cb.onBuffering(value);
-                }
-            });
-            mpv.init();
-            mpv.observeProperty("paused-for-cache", 3);
-            if (surface != null)
-                mpv.attachSurface(surface.getHolder()
-                        .getSurface());
-            mpv.command(new String[]{"loadfile", url});
-        } catch (Throwable e) {
-            cb.onError("mpv start: " + e.getMessage());
+            if (p2 != null) p2.setVideoSurfaceView(sv);
+            if (ijk != null) ijk.setSurface(
+                    sv.getHolder().getSurface());
+        } catch (Throwable ignored) { }
+    }
+
+    void clearSurface() {
+        try {
+            if (p2 != null && surfaceView != null)
+                p2.clearVideoSurfaceView(surfaceView);
+            if (ijk != null) ijk.setSurface(null);
+        } catch (Throwable ignored) { }
+    }
+
+    /** Audio session for Boost/Normalize (alt was
+     *  excluded: effects stayed on the stale Media3
+     *  session). -1 when not started yet. */
+    int audioSessionId() {
+        try {
+            if (ijk != null) return ijk.getAudioSessionId();
+            if (p2 != null) return p2.getAudioSessionId();
+        } catch (Throwable ignored) { }
+        return -1;
+    }
+
+    private void verifyIjkSeek() {
+        long target = ijkSeekTargetMs;
+        if (target < 0 || ijk == null || released) return;
+        long pos = ijk.getCurrentPosition();
+        if (StartLogic.ijkSeekLanded(target, pos,
+                durationMs())) {
+            ijkSeekTargetMs = -1;
+            ijkSeekRetries = 0;
+            return;
+        }
+        if (ijkSeekRetries < 1) {
+            ijkSeekRetries++;
+            try { ijk.seekTo(target); }
+            catch (Throwable ignored) { }
+            scheduleIjkSeekVerify();
+        } else {
+            ijkSeekTargetMs = -1;
+            deferError("IJK seek did not land");
         }
     }
 
-    private void reportMpvSize() {
-        if (mpv == null) return;
-        Long w = mpv.getPropertyLong("dwidth");
-        Long h = mpv.getPropertyLong("dheight");
-        if (w == null || w <= 0)
-            w = mpv.getPropertyLong("width");
-        if (h == null || h <= 0)
-            h = mpv.getPropertyLong("height");
-        if (w != null && h != null && w > 0 && h > 0)
-            cb.onVideoSize(w.intValue(), h.intValue());
+    private void scheduleIjkSeekVerify() {
+        final long target = ijkSeekTargetMs;
+        main.postDelayed(() -> {
+            if (!released && target == ijkSeekTargetMs)
+                verifyIjkSeek();
+        }, 2000);
     }
 
-    private void reportMpvCodecs(boolean videoSw) {
-        if (mpv == null) return;
-        String hw = mpv.getPropertyString("hwdec-current");
-        String vc = mpv.getPropertyString("video-codec");
-        cb.onDecoder(true, videoSw || hw == null
-                || hw.isEmpty() || "no".equals(hw)
-                ? "FFmpeg" : "MediaCodec",
-                vc == null ? "" : "video/" + vc);
-        String ac = mpv.getPropertyString("audio-codec");
-        Long aid = mpv.getPropertyLong("aid");
-        boolean hasAudio = aid != null && aid > 0;
-        cb.onDecoder(false, hasAudio ? "FFmpeg" : "none",
-                hasAudio && ac != null
-                        ? StartLogic.ijkAudioMime(ac) : "");
-        reportMpvSize();
-    }
-
-    // ---- unified transport ----------------------------
     void release() {
         released = true;
+        ijkSeekTargetMs = -1;
+        // ExoPlayer2 is bound to the main looper: release
+        // here. Native IJK destroy can wedge the GPU/
+        // linker for seconds on cheap boxes, so it runs on
+        // the release thread; callbacks already guard on
+        // released, and new starts wait (capped) via
+        // releaseBlocksStart() so no decoder/connection
+        // opens beside the dying engine.
         try { if (p2 != null) p2.release(); }
         catch (Throwable ignored) { }
-        try { if (ijk != null) ijk.release(); }
-        catch (Throwable ignored) { }
-        try {
-            if (mpv != null) {
-                mpv.detachSurface();
-                mpv.destroy();
-            }
-        } catch (Throwable ignored) { }
+        final tv.danmaku.ijk.media.player.IjkMediaPlayer
+                ijkOld = ijk;
         p2 = null;
         ijk = null;
-        mpv = null;
-        mpvReady = false;
+        if (ijkOld == null) return;
+        if (RELEASE_PENDING.getAndIncrement() == 0)
+            releasePendingSinceMs =
+                    System.currentTimeMillis();
+        RELEASE_POOL.execute(() -> {
+            try {
+                if (ijkOld != null) ijkOld.release();
+            } catch (Throwable ignored) { }
+            if (RELEASE_PENDING.decrementAndGet() <= 0)
+                releasePendingSinceMs = 0;
+        });
     }
 
     void play() {
         if (p2 != null) p2.play();
         if (ijk != null) ijk.start();
-        if (mpv != null) mpv.setPropertyBoolean("pause", false);
     }
 
     void pause() {
         if (p2 != null) p2.pause();
         if (ijk != null) ijk.pause();
-        if (mpv != null) mpv.setPropertyBoolean("pause", true);
     }
 
     boolean isPlaying() {
         if (ijk != null) return ijk.isPlaying();
-        if (mpv != null) {
-            Boolean paused = mpv.getPropertyBoolean("pause");
-            Boolean idle = mpv.getPropertyBoolean("core-idle");
-            return mpvReady && !Boolean.TRUE.equals(paused)
-                    && !Boolean.TRUE.equals(idle);
-        }
         return p2 != null && p2.isPlaying();
     }
 
     long positionMs() {
         if (ijk != null) return ijk.getCurrentPosition();
-        if (mpv != null) {
-            Double t = mpv.getPropertyDouble("time-pos");
-            return t == null || t < 0 ? 0
-                    : (long) (t * 1000);
-        }
         return p2 != null ? p2.getCurrentPosition() : 0;
     }
 
     long durationMs() {
         if (ijk != null)
             return Math.max(0, ijk.getDuration());
-        if (mpv != null) {
-            Double t = mpv.getPropertyDouble("duration");
-            return t == null || t < 0 ? 0
-                    : (long) (t * 1000);
-        }
         long d = p2 != null ? p2.getDuration() : 0;
         return d < 0 ? 0 : d;
     }
@@ -804,40 +885,32 @@ final class AltPlayer {
             return d <= 0 ? 0 : Math.max(0,
                     d * ijkBufferPct / 100 - positionMs());
         }
-        if (mpv != null) {
-            Double t = mpv.getPropertyDouble(
-                    "demuxer-cache-time");
-            return t == null ? 0 : Math.max(0,
-                    (long) (t * 1000) - positionMs());
-        }
         long b = p2 != null ? p2.getBufferedPosition() : 0;
         return Math.max(0, b - positionMs());
     }
 
     void seekTo(long ms) {
         if (p2 != null) p2.seekTo(ms);
-        if (ijk != null) ijk.seekTo(ms);
-        if (mpv != null) mpv.command(new String[]{
-                "seek", String.valueOf(ms / 1000.0),
-                "absolute"});
+        if (ijk != null) {
+            // Verify the landing (onSeekComplete or the
+            // 2s check): IJK silently ignored seeks on
+            // some containers and playback resumed at
+            // the old position with no error.
+            ijkSeekTargetMs = Math.max(0, ms);
+            ijkSeekRetries = 0;
+            ijk.seekTo(ms);
+            scheduleIjkSeekVerify();
+        }
     }
 
     void setSpeed(float speed) {
         if (p2 != null) p2.setPlaybackSpeed(speed);
         if (ijk != null) ijk.setSpeed(speed);
-        if (mpv != null)
-            mpv.setPropertyDouble("speed", speed);
     }
 
     boolean hasVideoTrack() {
         if (ijk != null)
             return ijk.getVideoWidth() > 0;
-        if (mpv != null) {
-            Long vid = mpv.getPropertyLong("vid");
-            Long w = mpv.getPropertyLong("width");
-            return (vid != null && vid > 0)
-                    || (w != null && w > 0);
-        }
         if (p2 != null) {
             for (com.google.android.exoplayer2.Tracks.Group g
                     : p2.getCurrentTracks().getGroups())

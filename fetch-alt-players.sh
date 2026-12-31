@@ -2,7 +2,6 @@
 # Embedded alt players, one version each, free software:
 #  - ExoPlayer2 2.19.1 (Apache-2.0, platform audio)
 #  - IJK GSY 16.0.0, FFmpeg 6.1.7 (LGPL obligations)
-#  - mpv 1.5.1 libmpv (GPL-3.0-or-later)
 # Beside Media3 1.11.2 + Built-in. libs/ gitignored;
 # pinned SHA-256 verified. Native x86 ABIs stripped:
 # arm64 + armv7 only, same as the rest of the APK.
@@ -10,23 +9,54 @@ set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p libs/alt-src
 # Drop removed alt versions so build.sh cannot dex them.
+rm -rf libs/alt-src
 rm -f libs/media3v181.aar libs/exoplayer2186.aar \
-  libs/exoplayer2171.aar libs/fijkplayer-full-0.7.16.aar
+  libs/exoplayer2171.aar libs/fijkplayer-full-0.7.16.aar \
+  libs/libmpv-1.5.1.aar libs/libmpv-1.5.1.aar.stamp \
+  libs/kotlin-stdlib-2.2.10.jar \
+  libs/kotlinx-coroutines-core-jvm-1.11.0.jar \
+  libs/kotlin-annotations-jvm-2.2.10.jar \
+  libs/core.aar libs/annotation-experimental.aar \
+  libs/collection.jar libs/lifecycle-common.jar \
+  libs/versionedparcelable.aar libs/checker-qual-3.33.0.jar \
+  libs/jsr305.jar libs/listenablefuture.jar
 
 fetch() { # url file sha (stripped AARs keep a stamp)
   local f="libs/$2"
-  if [ -f "$f" ] && { echo "$3  $f" | sha256sum -c - >/dev/null 2>&1 \
-      || [ -f "$f.stamp" ]; }; then
+  # Stamp = SHA-256 of the STRIPPED file, verified here.
+  # A bare stamp file once trusted any replaced/corrupt
+  # AAR forever; now a mismatch refetches and re-strips.
+  if [ -f "$f" ] && [ -f "$f.stamp" ] \
+      && echo "$(cat "$f.stamp")  $f" \
+           | sha256sum -c - >/dev/null 2>&1; then
     return
   fi
-  curl -fsSL -o "$f.tmp" "$1"
-  echo "$3  $f.tmp" | sha256sum -c -
-  mv "$f.tmp" "$f"
+  if [ -f "$f" ] && echo "$3  $f" | sha256sum -c - >/dev/null 2>&1; then
+    return # pristine download; strip_aar stamps it below
+  fi
+  local tmp
+  tmp="$(mktemp libs/.fetch.XXXXXX)"
+  if ! curl -fsSL -o "$tmp" "$1" \
+      || ! echo "$3  $tmp" | sha256sum -c -; then
+    rm -f "$tmp"; return 1
+  fi
+  rm -f "$f.stamp"
+  mv -f "$tmp" "$f"
 }
 strip_aar() { # file patterns...
   local f="libs/$1"; shift
+  # Already stripped + stamped with matching SHA: no-op
+  # (zip -d would rewrite the file and churn its hash).
+  if [ -f "$f.stamp" ] \
+      && echo "$(cat "$f.stamp")  $f" \
+           | sha256sum -c - >/dev/null 2>&1; then
+    return
+  fi
   zip -q -d "$f" "$@" || true
-  touch "$f.stamp"
+  local tmp
+  tmp="$(mktemp libs/.stamp.XXXXXX)"
+  sha256sum "$f" | cut -d' ' -f1 > "$tmp"
+  mv -f "$tmp" "$f.stamp"
 }
 
 BASE="https://dl.google.com/dl/android/maven2"
@@ -62,18 +92,4 @@ fetch "$MC/io/github/carguo/gsyvideoplayer-arm64/16.0.0/gsyvideoplayer-arm64-16.
 fetch "$MC/io/github/carguo/gsyvideoplayer-armv7a/16.0.0/gsyvideoplayer-armv7a-16.0.0.aar" \
   gsyvideoplayer-armv7a-16.0.0.aar \
   7bc3c854faa22d943a0086ac59d7fe3d5b269cc8a53a0908cfb592804f174354
-# mpv 1.5.1 + Kotlin runtime its wrapper needs.
-fetch "$MC/io/github/midasvo/libmpv/1.5.1/libmpv-1.5.1.aar" \
-  libmpv-1.5.1.aar \
-  2f95b27f170ed73d443872d5227f77b33e752df9bafe3fd306db1790d5a7f2da
-strip_aar libmpv-1.5.1.aar 'jni/x86/*' 'jni/x86_64/*'
-fetch "$MC/org/jetbrains/kotlin/kotlin-stdlib/2.2.10/kotlin-stdlib-2.2.10.jar" \
-  kotlin-stdlib-2.2.10.jar \
-  9c67cc79efd6b9215b49d2a4308f5f3433537376c7c88e89bdd6729bd096e61a
-fetch "$MC/org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.11.0/kotlinx-coroutines-core-jvm-1.11.0.jar" \
-  kotlinx-coroutines-core-jvm-1.11.0.jar \
-  d1d75aa01dffbb4d1c520e67e4c4e7f5f6174718e7cb4632412503f2f0e604fa
-fetch "$MC/org/jetbrains/kotlin/kotlin-annotations-jvm/2.2.10/kotlin-annotations-jvm-2.2.10.jar" \
-  kotlin-annotations-jvm-2.2.10.jar \
-  6054230599c840c69af3657c292b768f2b585c25fba91d26cd5ad8c992757b03
-echo "Alt players OK (ExoPlayer2 2.19.1, IJK GSY FFmpeg 6.1.7, mpv 1.5.1)"
+echo "Alt players OK (ExoPlayer2 2.19.1, IJK GSY FFmpeg 6.1.7)"

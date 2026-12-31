@@ -192,6 +192,18 @@ public final class LogicTest {
         check("no refine different word",
                 !SearchIndex.refines(SearchIndex.tokenize("roof"),
                         SearchIndex.tokenize("room")));
+        check("wasla alef fold",
+                SearchIndex.normalize("\u0671\u0644\u0642\u0646\u0627\u0629")
+                .equals(SearchIndex.normalize("القناه")));
+        check("superscript alef stripped",
+                SearchIndex.normalize("ه\u0670ذا")
+                .equals(SearchIndex.normalize("هذا")));
+        check("arabic-indic digits fold",
+                SearchIndex.normalize("قناة \u0661\u0662")
+                .equals(SearchIndex.normalize("قناه 12")));
+        check("persian yeh/kaf fold",
+                SearchIndex.normalize("\u06CC\u06A9")
+                .equals(SearchIndex.normalize("يك")));
         check("matches full name tokens",
                 SearchIndex.matches("The Roofman 2025",
                         SearchIndex.tokenize("roofman 2025"))
@@ -2446,7 +2458,7 @@ public final class LogicTest {
                         new String[]{"Media3", "Built-in",
                                 "ExoPlayer2 2.19.1", "IJK",
                                 "IJK SW", "IJK AudioTrack",
-                                "mpv 1.5.1", "External",
+                                "External",
                                 "ApplySection", "ApplyAll",
                                 "UseDefaults"})
                 && Arrays.equals(StartLogic.playerMenuOpts(
@@ -2460,7 +2472,7 @@ public final class LogicTest {
                         new String[]{"Media3",
                                 "ExoPlayer2 2.19.1", "IJK",
                                 "IJK SW", "IJK AudioTrack",
-                                "mpv 1.5.1", "External"})
+                                "External"})
                 && Arrays.equals(StartLogic.playerMenuOpts(
                         true, 21),
                         new String[]{"Built-in", "External"})
@@ -2503,12 +2515,8 @@ public final class LogicTest {
                         "ExoPlayer2 2.18.6")
                 && !StartLogic.altEngine(
                         "ExoPlayer2 2.17.1")
-                && StartLogic.altEngine("mpv 1.5.1")
-                && StartLogic.ALT_ENGINES.length == 5
-                && StartLogic.playerMenuLabel(
-                        "mpv 1.5.1", "Media3",
-                        "Live", true, false).equals(
-                        "mpv 1.5.1 (this item only)")
+                && !StartLogic.altEngine("mpv 1.5.1")
+                && StartLogic.ALT_ENGINES.length == 4
                 && StartLogic.appliedAllEngine(
                         "mpv 1.5.1", 34).isEmpty()
                 // IJK options + silent/broken fixes: HW+
@@ -2567,8 +2575,11 @@ public final class LogicTest {
                         "ExoPlayer2 2.19.1",
                         "decoder init failed: x",
                         false, "Auto", 0)
-                && !StartLogic.altDecoderFlip("IJK SW",
+                && StartLogic.altDecoderFlip("IJK SW",
                         "decoder init failed: x",
+                        false, "Auto", -1)
+                && StartLogic.altDecoderFlip("IJK",
+                        "no picture (green curtains)",
                         false, "Auto", -1)
                 && !StartLogic.altDecoderFlip("Media3",
                         "decoder init failed: x",
@@ -2594,13 +2605,11 @@ public final class LogicTest {
                 Arrays.equals(StartLogic.playerGridOpts(
                         false, 34),
                         new String[]{"Media3", "Built-in",
-                                "ExoPlayer2 2.19.1", "IJK",
-                                "mpv 1.5.1"})
+                                "ExoPlayer2 2.19.1", "IJK"})
                 && Arrays.equals(StartLogic.playerGridOpts(
                         true, 34),
                         new String[]{"Media3",
-                                "ExoPlayer2 2.19.1", "IJK",
-                                "mpv 1.5.1"})
+                                "ExoPlayer2 2.19.1", "IJK"})
                 && Arrays.equals(StartLogic.playerGridOpts(
                         false, 21),
                         new String[]{"Built-in"})
@@ -2619,8 +2628,7 @@ public final class LogicTest {
                                 | StartLogic.GRID_SW
                                 | StartLogic.GRID_FFMPEG)
                 && StartLogic.playerGridCaps("mpv 1.5.1",
-                        false) == StartLogic
-                                .playerGridCaps("IJK", false)
+                        false) == 0
                 && Arrays.equals(StartLogic
                         .playerGridClamp("Built-in", false,
                                 1, 1), new int[]{0, 0})
@@ -2634,6 +2642,139 @@ public final class LogicTest {
                         .equals("Media3 1.11.2")
                 && StartLogic.playerGridLabel("IJK SW")
                         .equals("IJK GSY"));
+        // No scroll, fits screen: TV 541dp 5+5 rows,
+        // short landscape 360dp, tall cap 44dp.
+        check("player list fits screen no scroll",
+                StartLogic.playerGridRowDp(541, 5, 5) == 37
+                && 118 + StartLogic.playerGridHintDp(541)
+                        + StartLogic.playerGridHeadDp(541)
+                        + 10 * StartLogic.playerGridRowDp(
+                                541, 5, 5) + 10 <= 541
+                && StartLogic.playerGridRowDp(360, 5, 5) == 23
+                && 96 + StartLogic.playerGridHintDp(360)
+                        + StartLogic.playerGridHeadDp(360)
+                        + 10 * StartLogic.playerGridRowDp(
+                                360, 5, 5) + 10 <= 360
+                && StartLogic.playerGridRowDp(800, 5, 5) == 44
+                && StartLogic.playerGridRowDp(541, 1, 2) == 44
+                // Short screen: rows shrink below the old
+                // 22dp floor, total still fits, no clip.
+                && StartLogic.playerGridChromeDp(240)
+                        + StartLogic.playerGridHintDp(240)
+                        + StartLogic.playerGridHeadDp(240)
+                        + 9 * StartLogic.playerGridRowDp(
+                                240, 4, 5) + 10 <= 240
+                && StartLogic.playerGridRowDp(240, 4, 5)
+                        < 22);
+        check("audit alt/auto/apply logic",
+                // IJK API 23-25 not forced Built-in.
+                StartLogic.engineAfterSdkGate("IJK", 23,
+                        false).equals("IJK")
+                && StartLogic.engineAfterSdkGate(
+                        "IJK AudioTrack", 25, true)
+                        .equals("IJK AudioTrack")
+                && StartLogic.engineAfterSdkGate("Media3",
+                        25, false).equals("Built-in")
+                && StartLogic.engineAfterSdkGate("IJK", 22,
+                        false).equals("Built-in")
+                && StartLogic.engineAfterSdkGate("Media3",
+                        34, true).equals("Media3")
+                // Source kind: mime wins, path ext only.
+                && StartLogic.altSourceKind(
+                        "http://h/x.mp4?next=.m3u8", "") == 0
+                && StartLogic.altSourceKind(
+                        "http://h/x.m3u8?token=.mp4", "") == 1
+                && StartLogic.altSourceKind(
+                        "http://h/live", "application/x-mpegURL")
+                        == 1
+                && StartLogic.altSourceKind(
+                        "http://h/x.m3u8", "video/mp4") == 0
+                && StartLogic.altSourceKind(
+                        "rtsp://h/x", "") == 4
+                && StartLogic.altSourceKind(
+                        "http://h/x.ism/manifest", "") == 3
+                // Exo live TIME_UNSET, VOD resume kept.
+                && StartLogic.exoStartPositionMs(true, 0)
+                        == Long.MIN_VALUE + 1
+                && StartLogic.exoStartPositionMs(false,
+                        60000) == 60000
+                // IJK buffer map from durations.
+                && java.util.Arrays.equals(
+                        StartLogic.ijkBufferOptions(
+                                new int[]{6000, 6000, 1000,
+                                        2000}, 4_000_000),
+                        new int[]{4_000_000, 25, 1000,
+                                2000, 6000, 6000})
+                && StartLogic.ijkBufferOptions(null, 0)[5]
+                        == 15000
+                // IJK seek verify + extract cache.
+                && StartLogic.ijkSeekLanded(60000, 61000,
+                        120000)
+                && !StartLogic.ijkSeekLanded(60000, 1000,
+                        120000)
+                && StartLogic.ijkExtractDirName(
+                        "arm64-v8a", 170, 12345)
+                        .equals("arm64-v8a-v170-12345")
+                && StartLogic.ijkCacheValid(100, 7, 100, 7)
+                && !StartLogic.ijkCacheValid(100, 7, 100, 8)
+                // Alt silent / release-wait gate.
+                && StartLogic.altSilentNoAudio("none",
+                        true, false, false, true, true, 5000)
+                && !StartLogic.altSilentNoAudio("FFmpeg",
+                        true, false, false, true, true, 5000)
+                && StartLogic.altReleaseWaitCanStart(
+                        true, false, false)
+                && !StartLogic.altReleaseWaitCanStart(
+                        false, false, false)
+                && !StartLogic.altReleaseWaitCanStart(
+                        true, true, false)
+                // Auto exactly five + actual label.
+                && StartLogic.autoReconnectAllowed(4)
+                && !StartLogic.autoReconnectAllowed(5)
+                && StartLogic.autoRunLabel(1)
+                        .contains("1 option,")
+                && StartLogic.autoRunLabel(4)
+                        .contains("4 options,")
+                && StartLogic.autoMenuLabels(
+                        StartLogic.autoTestOptions(false,
+                                false), null, "Built-in")[0]
+                        .contains("1 option,")
+                // Grid actual material + holds.
+                && java.util.Arrays.equals(
+                        StartLogic.gridActualMaterial(
+                                "IJK SW", "", "FFmpeg",
+                                false, false, false),
+                        new int[]{1, 1})
+                && java.util.Arrays.equals(
+                        StartLogic.gridActualMaterial(
+                                "Media3", "omx.qcom.video.decoder.avc",
+                                "FFmpeg", true, true, true),
+                        new int[]{0, 0})
+                && StartLogic.gridSameMaterial("IJK",
+                        "IJK", new int[]{0, 1},
+                        new int[]{0, 1}, 0, 1)
+                && !StartLogic.gridSameMaterial("IJK",
+                        "IJK", new int[]{0, 1},
+                        new int[]{0, 1}, 1, 1)
+                && !StartLogic.gridSameMaterial(
+                        "IJK AudioTrack", "IJK",
+                        new int[]{0, 1}, new int[]{0, 1},
+                        -1, -1)
+                // Apply marking effective, not runtime.
+                && StartLogic.applyRowCurrent("ApplyAll",
+                        "Built-in", "", false, 25)
+                && !StartLogic.applyRowCurrent("ApplyAll",
+                        "Media3", "", false, 25)
+                && StartLogic.applyRowCurrent(
+                        "UseDefaults", "Media3", "",
+                        false, 25)
+                && StartLogic.applyRowCurrent(
+                        "ApplySection", "Media3", "Built-in",
+                        true, 34)
+                && !StartLogic.applyRowCurrent("ApplyAll",
+                        "Media3", "Built-in", true, 34)
+                && StartLogic.appliedAllEngine(
+                        "Built-in", 25).equals("Built-in"));
         check("update resets bad settings only, once",
                 StartLogic.shouldResetBadSettings(129, 130)
                 && StartLogic.shouldResetBadSettings(0, 130)
@@ -4855,6 +4996,13 @@ public final class LogicTest {
                 && StartLogic.packagedAbi("armeabi-v7a")
                 && !StartLogic.packagedAbi("x86_64")
                 && !StartLogic.packagedAbi(null));
+        check("alt native destroy waits off-main, capped",
+                HangLogic.altReleaseBlocksStart(true, 0)
+                && HangLogic.altReleaseBlocksStart(true, 4999)
+                && !HangLogic.altReleaseBlocksStart(true, 5000)
+                && !HangLogic.altReleaseBlocksStart(true, 8000)
+                && !HangLogic.altReleaseBlocksStart(false, 0)
+                && HangLogic.ALT_RELEASE_WAIT_CAP_MS == 5000);
         check("idle main / frozen watchdog are not hangs",
                 HangLogic.isIdleMain("nativePollOnce")
                 && !HangLogic.isIdleMain("applyFilter")

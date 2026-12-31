@@ -8,19 +8,10 @@ package com.egymayor.muse;
  * runtime: every check below calls a pure decision helper
  * or the Media3 allocator, which runs on the host JVM).
  *
- * Not wired into build.sh / logic-test.yml: the pure-logic
- * gate has no Media3/android jars (fresh clone, CI). Run
- * locally after a build has populated libs/extracted:
- *
- *   export JAVA_HOME=~/workspace/toolchain/jdk-17.0.21.1+2
- *   export PATH=$JAVA_HOME/bin:$PATH
- *   CP=<android-34 android.jar>:<every libs/extracted classes.jar
- *        and libs jar, colon-joined>
- *   rm -rf /tmp/audit-test && mkdir -p /tmp/audit-test
- *   javac -encoding UTF-8 -nowarn -cp "$CP" -d /tmp/audit-test \
- *     build/gen/com/egymayor/muse/R.java \
- *     src/com/egymayor/muse/ (all .java) tests/AuditTest.java
- *   java -cp "/tmp/audit-test:$CP" com.egymayor.muse.AuditTest
+ * Wired into build.sh (after javac, before R8) and gradle
+ * `check` (auditTest task). Manual run after a build has
+ * populated libs/extracted: compile against android.jar +
+ * build/classes + library jars, then run main().
  *
  * Exits non-zero if any check fails.
  */

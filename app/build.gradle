@@ -61,8 +61,25 @@ android {
 
     packaging {
         jniLibs {
-            // Stored, page-aligned .so, same as build.sh zip -0.
+            // Legacy packaging = .so compressed in the APK and
+            // extracted at install, matching build.sh (zip -9
+            // + extractNativeLibs=true). The modern default
+            // (stored, page-aligned, loaded in place) would
+            // ship a much larger, different APK than release.
             useLegacyPackaging true
+            keepDebugSymbols += ['**/*.so']
+        }
+        resources {
+            // Library metadata that must not ship (build.sh
+            // dexes classes only; gradle would pack these).
+            excludes += [
+                    'META-INF/*.version',
+                    'META-INF/*.kotlin_module',
+                    'META-INF/DEPENDENCIES',
+                    'META-INF/LICENSE*',
+                    'META-INF/NOTICE*',
+                    '**/*.proto',
+            ]
         }
     }
 
@@ -85,18 +102,35 @@ dependencies {
     implementation "androidx.media3:media3-exoplayer-rtsp:$media3"
     implementation "androidx.media3:media3-exoplayer-smoothstreaming:$media3"
     implementation "androidx.media3:media3-extractor:$media3"
-    // FileProvider (updater APK install) only; framework UI otherwise.
-    implementation 'androidx.core:core:1.13.1'
+    // No AndroidX Core: CacheFileProvider is framework-only.
+    // Exclude non-mandatory transitive libraries; keep Guava,
+    // concurrent-futures and ExifInterface, which Media3/Exo
+    // code actually references at runtime.
+    configurations.all {
+        exclude group: 'androidx.core', module: 'core'
+        exclude group: 'androidx.lifecycle'
+        exclude group: 'androidx.collection'
+        exclude group: 'androidx.versionedparcelable'
+        exclude group: 'androidx.annotation', module: 'annotation-experimental'
+        exclude group: 'org.checkerframework'
+        exclude group: 'com.google.code.findbugs'
+        // Empty stub; Guava carries the real ListenableFuture.
+        // Dexing both risks a duplicate-class / stub win.
+        exclude group: 'com.google.guava', module: 'listenablefuture'
+    }
+    // Mandatory libs, same pinned versions fetch-media3.sh
+    // verifies for build.sh (not whatever a transitive
+    // graph happens to resolve).
+    implementation 'com.google.guava:guava:32.1.2-android'
+    implementation 'androidx.concurrent:concurrent-futures:1.1.0'
+    implementation 'androidx.exifinterface:exifinterface:1.3.6'
     // Alt engines, one version each: ExoPlayer2 2.19.1,
-    // IJK GSY FFmpeg 6.1.7, mpv 1.5.1 AARs fetched by
+    // IJK GSY FFmpeg 6.1.7 AARs fetched by
     // ../fetch-alt-players.sh into ../libs (gitignored).
     def altAars = fileTree(dir: '../libs', include: [
             'exoplayer-*-2.19.1.aar', 'gsyijkjava-1.0.0.aar',
             'gsyvideoplayer-arm64-16.0.0.aar',
-            'gsyvideoplayer-armv7a-16.0.0.aar',
-            'libmpv-1.5.1.aar', 'kotlin-stdlib-2.2.10.jar',
-            'kotlinx-coroutines-core-jvm-1.11.0.jar',
-            'kotlin-annotations-jvm-2.2.10.jar'])
+            'gsyvideoplayer-armv7a-16.0.0.aar'])
     if (!altAars.isEmpty()) implementation altAars
 }
 
@@ -167,3 +201,44 @@ tasks.named('check') {
     dependsOn tasks.named('manifestTest'),
             tasks.named('dbSqlFixtureTest')
 }
+
+// AuditTest: host checks needing android.jar + library
+// classes (AdaptiveLoadControl, Normalize, Receivers).
+// Same gate build.sh runs after javac; wired into `check`
+// only, so plain `test` stays the fast pure-logic gate.
+def auditTestClasses = layout.buildDirectory.dir('audit-test-classes')
+tasks.register('compileAuditTest', Exec) {
+    description = 'Compiles tests/AuditTest.java against debug classes.'
+    dependsOn tasks.named('compileDebugJavaWithJavac')
+    def debugClasses = tasks.named('compileDebugJavaWithJavac')
+            .get().destinationDirectory
+    def androidJar = file("${android.sdkDirectory}" +
+            "/platforms/android-34/android.jar")
+    inputs.files('../tests/AuditTest.java')
+    outputs.dir(auditTestClasses)
+    doFirst {
+        auditTestClasses.get().asFile.mkdirs()
+        def cp = ([androidJar, debugClasses.get().asFile] +
+                configurations.debugRuntimeClasspath.files)
+                .join(File.pathSeparator)
+        commandLine "${System.getProperty('java.home')}/bin/javac",
+                '-encoding', 'UTF-8', '-nowarn', '-cp', cp,
+                '-d', auditTestClasses.get().asFile.absolutePath,
+                file('../tests/AuditTest.java').absolutePath
+    }
+}
+
+tasks.register('auditTest', JavaExec) {
+    description = 'Runs AuditTest (audit-subset host checks).'
+    group = 'verification'
+    dependsOn tasks.named('compileAuditTest')
+    def debugClasses = tasks.named('compileDebugJavaWithJavac')
+            .get().destinationDirectory
+    def androidJar = file("${android.sdkDirectory}" +
+            "/platforms/android-34/android.jar")
+    classpath = files(auditTestClasses, debugClasses, androidJar,
+            configurations.debugRuntimeClasspath)
+    mainClass = 'com.egymayor.muse.AuditTest'
+}
+
+tasks.named('check') { dependsOn tasks.named('auditTest') }

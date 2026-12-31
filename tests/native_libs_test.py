@@ -4,15 +4,16 @@
 IJK GSY threw UnsatisfiedLinkError on Ahmed's box in
 v0.9.167 with no detail shown. Whatever the device-side
 cause, packaging must be provably right before signing:
-every packaged ABI carries the full IJK set (+ mpv +
-Media3 FFmpeg), each .so's ELF machine matches its ABI
+every packaged ABI carries the full IJK set +
+Media3 FFmpeg, each .so's ELF machine matches its ABI
 directory, and every DT_NEEDED is either packaged in the
 same ABI directory or a known Android system library.
 A missing/misplaced/wrong-ABI .so fails the build here
 instead of on the device.
 
 Run: python3 tests/native_libs_test.py <apk>
-Wired into build.sh before zipalign/sign.
+Wired into build.sh on the unsigned APK and again on the
+signed APK (what ships), plus dex/size gates below.
 """
 import struct
 import sys
@@ -21,7 +22,7 @@ import zipfile
 ABIS = {"arm64-v8a": 183, "armeabi-v7a": 40}  # e_machine
 REQUIRED = [
     "libijkffmpeg.so", "libijksdl.so", "libijkplayer.so",
-    "libffmpegJNI.so", "libmpv.so", "libc++_shared.so",
+    "libffmpegJNI.so",
 ]
 SYSTEM = {
     "libandroid.so", "libc.so", "libdl.so", "libm.so",
@@ -102,8 +103,24 @@ def dt_needed(data):
 def main():
     apk = sys.argv[1] if len(sys.argv) > 1 else \
         "build/unsigned.apk"
+    import os
+    size = os.path.getsize(apk)
+    # Updater rejects downloads >60 MB; a tiny APK means dex
+    # or native libs were lost in packaging.
+    check("APK size 1MB..60MB (updater MAX_APK)",
+          1024 * 1024 < size <= 60 * 1024 * 1024, str(size))
     with zipfile.ZipFile(apk) as z:
         names = set(z.namelist())
+        check("classes.dex present", "classes.dex" in names)
+        check("no x86 native libs",
+              not any(n.startswith(("lib/x86/", "lib/x86_64/"))
+                      for n in names),
+              str(sorted(n for n in names
+                         if n.startswith("lib/x86"))))
+        check("only arm64 + armv7 lib dirs",
+              {n.split("/")[1] for n in names
+               if n.startswith("lib/") and n.endswith(".so")}
+              == set(ABIS))
         for abi, machine in ABIS.items():
             prefix = f"lib/{abi}/"
             packaged = {n[len(prefix):] for n in names

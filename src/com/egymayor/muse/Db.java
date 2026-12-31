@@ -735,6 +735,55 @@ final class Db extends SQLiteOpenHelper {
         }
         storageMigration(db);
         storageMigration2(db);
+        rebuildNameNorm(db);
+    }
+
+    /** One-time nameNorm rebuild after SearchIndex fold
+     *  changes (namenorm_v2): stored norms written by the
+     *  old folder would never match new-fold queries.
+     *  Only rows whose norm actually changes are updated,
+     *  in one transaction with the flag; failure retries
+     *  next launch. Sparse rule unchanged (ASCII = ""). */
+    private void rebuildNameNorm(SQLiteDatabase db) {
+        try {
+            db.execSQL("CREATE TABLE IF NOT EXISTS kv"
+                    + "(k TEXT PRIMARY KEY,v TEXT)");
+            try (Cursor c = db.rawQuery(
+                    "SELECT v FROM kv WHERE k='namenorm_v2'",
+                    null)) {
+                if (c.moveToFirst()) return;
+            }
+            db.beginTransaction();
+            try {
+                java.util.List<String[]> fix =
+                        new java.util.ArrayList<>();
+                try (Cursor c = db.rawQuery(
+                        "SELECT acctId,kind,seq,id,name,nameNorm"
+                        + " FROM items WHERE nameNorm<>''"
+                        + " OR name GLOB '*[^ -~]*'", null)) {
+                    while (c.moveToNext()) {
+                        String name = c.getString(4);
+                        String want = StorageLogic.needsNorm(name)
+                                ? norm(name) : "";
+                        if (!want.equals(c.getString(5) == null
+                                ? "" : c.getString(5)))
+                            fix.add(new String[]{c.getString(0),
+                                    String.valueOf(c.getInt(1)),
+                                    String.valueOf(c.getLong(2)),
+                                    c.getString(3), want});
+                    }
+                }
+                for (String[] f : fix)
+                    db.execSQL("UPDATE items SET nameNorm=?"
+                            + " WHERE acctId=? AND kind=?"
+                            + " AND seq=? AND id=?",
+                            new String[]{f[4], f[0], f[1],
+                                    f[2], f[3]});
+                db.execSQL("INSERT OR REPLACE INTO kv(k,v)"
+                        + " VALUES('namenorm_v2','1')");
+                db.setTransactionSuccessful();
+            } finally { db.endTransaction(); }
+        } catch (Exception ignored) { }
     }
 
     /**
@@ -1430,17 +1479,24 @@ final class Db extends SQLiteOpenHelper {
     // publish AND every refreshCats (several times a second during a
     // parallel refresh), contending with the writers. Cache per
     // account-set; invalidated by any catalogue write below.
-    private final java.util.Map<String, long[]> totalsCache =
+    // STATIC: several Db instances live at once (Main,
+    // Player, Receivers); a catalogue write through one
+    // instance must invalidate totals cached by another,
+    // or the reader served pre-write counts indefinitely.
+    private static final java.util.Map<String, long[]> totalsCache =
             new java.util.HashMap<>();
 
-    private volatile long totalsGen;
+    private static volatile long totalsGen;
     void invalidateTotals() {
-        totalsGen++;
-        synchronized (totalsCache) { totalsCache.clear(); }
+        synchronized (totalsCache) {
+            totalsGen++;
+            totalsCache.clear();
+        }
         synchronized (perAcctCache) { perAcctCache.clear(); }
     }
 
-    private final java.util.Map<String, java.util.Map<String, Long>>
+    private static final java.util.Map<String,
+            java.util.Map<String, Long>>
             perAcctCache = new java.util.HashMap<>();
 
     /** Stored per-stage totals (kv total_<code>_<kind>,

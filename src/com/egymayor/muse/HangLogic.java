@@ -58,6 +58,20 @@ final class HangLogic {
         return tickGapMs > TICK_MS * 5;
     }
 
+    /** Native alt-engine destroy (IJK) runs off the main
+     *  thread: on Ahmed's box it wedged the first catalogue
+     *  draw in HardwareRenderer.nSyncAndDrawFrame for 8s
+     *  after an alt error + Back (2026-12-31). A new start
+     *  (preview or fullscreen, any engine) waits for that
+     *  destroy so it never opens a decoder/connection beside
+     *  the dying one, but only up to this cap: a wedged
+     *  destroy must not block playback (or the UI) forever. */
+    static final long ALT_RELEASE_WAIT_CAP_MS = 5000;
+    static boolean altReleaseBlocksStart(boolean pending,
+                                         long ageMs) {
+        return pending && ageMs < ALT_RELEASE_WAIT_CAP_MS;
+    }
+
     /** Auto-show the error log ONCE per incident, never
      *  many times (Ahmed 2026-12-17): the hang listener
      *  popped it on every capture (60s cooldown, main
