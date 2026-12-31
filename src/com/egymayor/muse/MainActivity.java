@@ -5554,7 +5554,8 @@ public class MainActivity extends Activity {
                         && !StartLogic.droppedLabel(
                                 previewLastError)
                         && !StartLogic.rendererHangLabel(
-                                previewLastError));
+                                previewLastError),
+                        previewAudioDecoder, previewEffMime);
         if (previewMp3Hang) {
             previewDecoderSuspect = false;
             previewSwDropSuspect = false;
@@ -5861,8 +5862,10 @@ public class MainActivity extends Activity {
                     previewCushionMs > 0 ? previewCushionMs
                             : StartLogic.PREVIEW_CUSHION_MS,
                     Learn.manualBufferMs(store) > 0);
-            if (!previewMpegFlipDone)
+            if (!previewMpegFlipDone) {
                 previewAudioFlip = true; // flip spent
+                previewMpegFlipDone = true;
+            }
             previewBundledAudioFlip = false;
             previewTunnelingOff = true;
             previewPassthroughOff = true;

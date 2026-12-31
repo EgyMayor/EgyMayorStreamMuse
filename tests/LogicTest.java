@@ -3879,6 +3879,22 @@ public final class LogicTest {
                 StartLogic.safeSameAudioFirst(false, false)
                 && !StartLogic.safeSameAudioFirst(true, false)
                 && !StartLogic.safeSameAudioFirst(false, true)
+                // Renderer hang platform AAC: plain+flip
+                // bundled, no plain-same repeat (photo
+                // 03:02). FFmpeg -> platform keeps
+                // plain-same first (crash photo). Unknown
+                // decoder keeps plain-same.
+                && !StartLogic.safeSameAudioFirst(false,
+                        false, "c2.android.aac.decoder",
+                        "audio/mp4a-latm")
+                && StartLogic.safeSameAudioFirst(false,
+                        false, "ffmpegLavc60.3.100-mp3",
+                        "audio/mpeg")
+                && StartLogic.safeSameAudioFirst(false,
+                        false, "", "audio/mp4a-latm")
+                && !StartLogic.safeSameAudioFirst(true,
+                        false, "c2.android.aac.decoder",
+                        "audio/mp4a-latm")
                 // Actual clock preserved across rebuild:
                 // FFmpeg running under platform label stays
                 // FFmpeg in safe; platform stays platform.

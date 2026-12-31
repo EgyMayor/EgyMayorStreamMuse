@@ -4195,6 +4195,31 @@ final class StartLogic {
         return !safePlayer && !decoderFailureOnly;
     }
 
+    /** Direction matters (photo 2026-12-31 03:02: full
+     *  HW + platform AAC renderer hang ahead 16.4s,
+     *  plain HW + same platform AAC hang again ahead
+     *  4.0s; channel played earlier on Built-in). The
+     *  plain-same step repeated the exact decoder+clock
+     *  that hung. Bundling plain+flip is only dangerous
+     *  FFmpeg -> platform (crashing platform MP3 photo
+     *  above): keep plain-same first there. Platform ->
+     *  FFmpeg bundles plain+flip in one retry, so the
+     *  matrix advances clock at once: plain HW FFmpeg
+     *  -> plain SW FFmpeg -> plain SW platform. Unknown
+     *  decoder name keeps plain-same (no evidence). */
+    static boolean safeSameAudioFirst(boolean safePlayer,
+            boolean decoderFailureOnly, String audioDecoder,
+            String mime) {
+        if (safePlayer || decoderFailureOnly) return false;
+        if (audioDecoder != null
+                && audioDecoder.trim().length() > 0
+                && !actualSwAudio(audioDecoder, false)
+                && audioFlipToSwAudio(audioDecoder, mime,
+                        false))
+            return false; // platform -> FFmpeg: bundle
+        return true;
+    }
+
     /** Info audio-mode label from the mode actually
      *  built, never the setting label alone. */
     static String audioModeLabel(boolean safePlayer,

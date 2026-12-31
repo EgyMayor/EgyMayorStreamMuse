@@ -5153,7 +5153,8 @@ public class PlayerActivity extends Activity {
                     && !cleanWhy.contains(
                             "audio renderer hang");
             if (StartLogic.safeSameAudioFirst(safePlayer,
-                    decoderFailureOnly)) {
+                    decoderFailureOnly, audioDecoder,
+                    effAudioMime)) {
                 swAudio = StartLogic.actualSwAudio(
                         audioDecoder, swAudio);
             } else {
