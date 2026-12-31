@@ -46,6 +46,7 @@ TESTPID=$!
 trap 'kill $TESTPID 2>/dev/null || true' EXIT
 stage "tests running in parallel"
 ./fetch-media3.sh
+./fetch-alt-players.sh
 rm -rf build && mkdir -p build/classes build/dex build/gen
 # Extract AARs + compile library resources, cached by exact
 # hash of every libs/*.aar+jar and aapt2. Any lib change, add
@@ -118,7 +119,10 @@ for c in "Landroidx/media3/decoder/ffmpeg/FfmpegLibrary;" \
          "Landroidx/media3/exoplayer/hls/HlsMediaSource\$Factory;" \
          "Landroidx/media3/exoplayer/dash/DashMediaSource\$Factory;" \
          "Landroidx/media3/exoplayer/rtsp/RtspMediaSource\$Factory;" \
-         "Landroidx/media3/exoplayer/smoothstreaming/SsMediaSource\$Factory;"; do
+         "Landroidx/media3/exoplayer/smoothstreaming/SsMediaSource\$Factory;" \
+         "Lcom/egymayor/muse/media3v181/exoplayer/ExoPlayer;" \
+         "Lcom/google/android/exoplayer2/ExoPlayer;" \
+         "Ltv/danmaku/ijk/media/player/IjkMediaPlayer;"; do
   grep -aqF "$c" build/dex/classes.dex || { echo "R8 stripped $c"; exit 1; }
 done
 cd build && zip -q unsigned.apk -j dex/classes*.dex && cd ..
@@ -126,7 +130,12 @@ cd build && zip -q unsigned.apk -j dex/classes*.dex && cd ..
 mkdir -p build/lib/arm64-v8a build/lib/armeabi-v7a
 cp audio-engine/jniLibs/arm64-v8a/libffmpegJNI.so build/lib/arm64-v8a/
 cp audio-engine/jniLibs/armeabi-v7a/libffmpegJNI.so build/lib/armeabi-v7a/
-cd build && zip -q -0 -r unsigned.apk lib && cd ..
+# IJK native (dev alt engine): arm64 + armv7 from AARs.
+cp libs/extracted/fijkplayer-full-0.7.16/jni/arm64-v8a/*.so build/lib/arm64-v8a/
+cp libs/extracted/fijkplayer-full-0.7.16/jni/armeabi-v7a/*.so build/lib/armeabi-v7a/
+# Compressed .so + extractNativeLibs: half APK size,
+# same extracted runtime files (IJK native is large).
+cd build && zip -q -r unsigned.apk lib && cd ..
 # 16 KB page alignment for .so when zipalign supports -P
 # (newer build-tools); older zipalign only page-aligns 4 KB.
 if "$BT/zipalign" 2>&1 | grep -q -- "-P"; then
@@ -141,8 +150,8 @@ if [ ! -f muse-debug.keystore ]; then
     -storepass android -keypass android -dname "CN=EgyMayorStreamMuse"
 fi
 "$BT/apksigner" sign --ks muse-debug.keystore --ks-pass pass:android \
-  --out EgyMayorStreamMuse-v0.9.165.apk build/aligned.apk
-"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.165.apk | head -n 2
-ls -lh EgyMayorStreamMuse-v0.9.165.apk
-sha256sum EgyMayorStreamMuse-v0.9.165.apk
+  --out EgyMayorStreamMuse-v0.9.166.apk build/aligned.apk
+"$BT/apksigner" verify --print-certs EgyMayorStreamMuse-v0.9.166.apk | head -n 2
+ls -lh EgyMayorStreamMuse-v0.9.166.apk
+sha256sum EgyMayorStreamMuse-v0.9.166.apk
 stage "done"

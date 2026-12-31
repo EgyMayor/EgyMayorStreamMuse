@@ -2443,19 +2443,27 @@ public final class LogicTest {
                 Arrays.equals(StartLogic.playerMenuOpts(
                         false, 34),
                         new String[]{"Media3", "Built-in",
-                                "External", "ApplySection",
+                                "Media3 1.8.1",
+                                "ExoPlayer2 2.19.1", "IJK",
+                                "External", "MX Player",
+                                "VLC", "ApplySection",
                                 "ApplyAll", "UseDefaults"})
                 && Arrays.equals(StartLogic.playerMenuOpts(
                         false, 25),
                         new String[]{"Built-in", "External",
+                                "MX Player", "VLC",
                                 "ApplySection", "ApplyAll",
                                 "UseDefaults"})
                 && Arrays.equals(StartLogic.playerMenuOpts(
                         true, 34),
-                        new String[]{"Media3", "External"})
+                        new String[]{"Media3", "Media3 1.8.1",
+                                "ExoPlayer2 2.19.1", "IJK",
+                                "External", "MX Player",
+                                "VLC"})
                 && Arrays.equals(StartLogic.playerMenuOpts(
                         true, 21),
-                        new String[]{"Built-in", "External"})
+                        new String[]{"Built-in", "External",
+                                "MX Player", "VLC"})
                 && StartLogic.playerMenuLabel("ApplyAll",
                         "Built-in", "Live", true, false)
                         .equals("Apply Built-in to Live,"
@@ -5391,7 +5399,7 @@ public final class LogicTest {
         check("player test junk values normalise to current",
                 !StartLogic.playerTestIsTest(StartLogic
                         .playerTestCfg("junk", "x", null, "",
-                                "?", "mp4", "maybe", "yes"))
+                                "?", "webm", "maybe", "yes"))
                 && !StartLogic.playerTestIsTest(null));
         String[] ptPlain = StartLogic.playerTestCfg(
                 "plain", "auto", "auto", "auto", "auto",
@@ -5840,12 +5848,24 @@ public final class LogicTest {
         check("auto test all options media3 then builtin",
                 autoOpts.size() == StartLogic
                         .PLAYER_TEST_PRESETS.length
-                        + 3 * 8 + 3
+                        + 3 * 8 + 3 * 3 * 2 + 3 + 2 * 3
+                && autoOpts.stream().anyMatch(o ->
+                        "Media3 1.8.1".equals(o[0]))
+                && autoOpts.stream().anyMatch(o ->
+                        "ExoPlayer2 2.19.1".equals(o[0]))
+                && autoOpts.stream().anyMatch(o ->
+                        "IJK".equals(o[0])
+                        && o[1].contains("FFmpeg"))
+                && StartLogic.altEngine("IJK")
+                && StartLogic.altEngine("Media3 1.8.1")
+                && !StartLogic.altEngine("Media3")
                 && "Media3".equals(autoOpts.get(0)[0])
-                && "Built-in".equals(autoOpts.get(
+                && StartLogic.externalEngine(autoOpts.get(
                         autoOpts.size() - 1)[0])
-                && autoOpts.get(autoOpts.size() - 3)[1]
-                        .contains("Built-in")
+                && autoOpts.get(autoOpts.size() - 1)[1]
+                        .contains("manual check")
+                && autoOpts.stream().anyMatch(o ->
+                        "Built-in".equals(o[0]))
                 && StartLogic.AUTO_TEST_TRIES == 5
                 && StartLogic.autoTestWorked(
                         true, true, 5000, false)
@@ -5862,8 +5882,20 @@ public final class LogicTest {
                                 o -> "Built-in".equals(o[0]))
                 && StartLogic.autoTestOptions(
                         new String[]{"auto", "ts"}, false,
-                        false).stream().allMatch(
-                                o -> "Built-in".equals(o[0])));
+                        false).stream().allMatch(o ->
+                                "Built-in".equals(o[0])
+                                || StartLogic
+                                        .externalEngine(o[0]))
+                && StartLogic.fmtForExt("auto", ".mp4",
+                        false) >= 0
+                && StartLogic.fmtForExt("auto", ".mkv",
+                        false) >= 0
+                && "mp4".equals(StartLogic
+                        .playerTestFormatExtForValue("mp4"))
+                && StartLogic.fmtForExt("auto", "mp4",
+                        false) > 0
+                && "MKV".equals(StartLogic
+                        .playerTestValueLabel("mkv")));
         // Real Built-in buffer: measured ahead from
         // platform percent, resume hold after repeats.
         check("builtin real ahead and auto hold",
@@ -5912,8 +5944,8 @@ public final class LogicTest {
                         .playerTestFormatValues("ts,m3u8",
                                 false, false, vodUrl),
                         new String[]{"auto", "original",
-                                "ts", "hls", "mpeg", "dash",
-                                "smooth"})
+                                "mp4", "mkv", "ts", "hls",
+                                "mpeg", "dash", "smooth"})
                 && Arrays.equals(StartLogic
                         .playerTestFormatValues("", false,
                                 true, vodUrl),
@@ -5933,7 +5965,7 @@ public final class LogicTest {
                                 false,
                                 "http://h/timeshift/u/p/1.ts"),
                         new String[]{"auto", "ts"})
-                && StartLogic.PT_CUSTOM_VALUES[3].length == 8
+                && StartLogic.PT_CUSTOM_VALUES[3].length == 10
                 && "TS".equals(StartLogic
                         .playerTestValueLabel("ts"))
                 && "HLS".equals(StartLogic

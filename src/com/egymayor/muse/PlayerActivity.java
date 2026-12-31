@@ -105,6 +105,7 @@ public class PlayerActivity extends Activity {
 
     private ExoPlayer player;
     private MediaPlayer mp;
+    private AltPlayer altPlayer; // old-version engines
     private SurfaceView surface;
     private View staleCover; // black until this attempt renders
     // Deferred controls (faster start): minimal surface+msg
@@ -131,6 +132,8 @@ public class PlayerActivity extends Activity {
     // 5 tries each, results list (StartLogic options).
     private boolean autoTestActive;
     private java.util.ArrayList<String[]> autoOptions;
+    private final java.util.ArrayList<String[]> autoManual =
+            new java.util.ArrayList<>();
     private final java.util.ArrayList<String> autoResults =
             new java.util.ArrayList<>();
     private final java.util.ArrayList<String[]> autoWorked =
@@ -1960,7 +1963,8 @@ public class PlayerActivity extends Activity {
     private void refreshTestCfg() {
         // Auto test drives testCfg per option; the
         // stored pick is restored when it ends/stops.
-        if (!autoTestActive && store != null)
+        if (!autoTestActive && store != null
+                && !StartLogic.altEngine(engine))
             testCfg = Learn.playerTestCfg(store);
         updateTestBadge();
     }
@@ -2444,6 +2448,7 @@ public class PlayerActivity extends Activity {
         } catch (Throwable t) {
             try { releaseExo(); } catch (Throwable ignored) { }
             try { releaseBuiltIn(); } catch (Throwable ignored) { }
+            try { releaseAlt(); } catch (Throwable ignored) { }
             lastErrorHint = " " + StartLogic.startErrorLabel(t);
             if (StartLogic.fatalStartError(t)) {
                 // Error building this identical player:
@@ -2488,12 +2493,11 @@ public class PlayerActivity extends Activity {
         ladderSnapValid = false;
         hideAudioLine(); // stale line never survives an attempt
         rebufferSwitchShown = false; // re-offer if it recurs
-        if (quran && StartLogic.media3Supported(
-                android.os.Build.VERSION.SDK_INT))
-            engine = Learn.ENGINE_MEDIA3; // never Built-in (modern)
-        else if (!StartLogic.media3Supported(
+        if (!StartLogic.media3Supported(
                 android.os.Build.VERSION.SDK_INT))
             engine = Learn.ENGINE_BUILTIN; // old Android player
+        else if (quran && !StartLogic.altEngine(engine))
+            engine = Learn.ENGINE_MEDIA3; // never Built-in (modern)
         attemptGen++;
         attemptsThisItem++;
         // Reused player (zap/retry/seek): fresh analytics
@@ -2589,6 +2593,7 @@ public class PlayerActivity extends Activity {
             // green/corrupt frames, black, init failure).
             // Switching back rebuilds a clean player.
             releaseExo();
+            releaseAlt();
             // Learned TS/MPEG form (Media3 played it) is not a
             // platform format: Built-in VOD starts original.
             if (formLive() && !quran)
@@ -2635,7 +2640,12 @@ public class PlayerActivity extends Activity {
                 return;
             }
             startBuiltIn();
+        } else if (StartLogic.altEngine(engine)) {
+            releaseExo();
+            releaseBuiltIn();
+            startAlt();
         } else {
+            releaseAlt();
             // Same rule the other way: release Built-in fully
             // before Media3 opens its decoder.
             releaseBuiltIn();
@@ -3193,6 +3203,9 @@ public class PlayerActivity extends Activity {
     }
 
     private long bufferedAheadMs() {
+        if (StartLogic.altEngine(engine))
+            return altPlayer == null ? 0
+                    : altPlayer.bufferedAheadMs();
         if (player == null) return 0;
         try {
             return Math.max(0, player.getBufferedPosition()
@@ -3204,7 +3217,8 @@ public class PlayerActivity extends Activity {
      *  buffered position, Built-in platform percent
      *  of duration. -1 Built-in unknown. */
     private long realAheadMs() {
-        if (Learn.ENGINE_MEDIA3.equals(engine))
+        if (Learn.ENGINE_MEDIA3.equals(engine)
+                || StartLogic.altEngine(engine))
             return bufferedAheadMs();
         return StartLogic.builtinAheadMs(durMs(),
                 curPosMs(), builtinBufferPct,
@@ -3424,6 +3438,7 @@ public class PlayerActivity extends Activity {
     }
 
     private void learnFormUa() {
+        if (StartLogic.altEngine(engine)) return;
         if (keys == null || idx < 0 || idx >= keys.size()) return;
         // Adopted preview learns too: carried before its first
         // frame, preview never proved the form, and skipping
@@ -4954,6 +4969,101 @@ public class PlayerActivity extends Activity {
         adopted = false;
     }
 
+    private void releaseAlt() {
+        if (altPlayer != null) altPlayer.release();
+        altPlayer = null;
+    }
+
+    /** Old-version engine start (shaded 1.8.1 /
+     *  ExoPlayer2): same URL form/UA/Referer/buffer
+     *  durations, plain platform audio, callbacks feed
+     *  the same ready/frame/rebuffer state as Media3.
+     *  Errors ladder/reconnect same engine inside the
+     *  same budget (Auto test: 5 tries, ladder off). */
+    private void startAlt() {
+        releaseAlt();
+        videoDecoder = ""; audioDecoder = ""; audioMime = "";
+        decoderItemKey = keys.get(idx);
+        String url = currentUrl();
+        String mime = "bytes".equals(detectedSource)
+                ? StartLogic.mimeTypeForExt(detectedExt) : "";
+        if (mime.isEmpty())
+            mime = StartLogic.mimeTypeForUrl(url);
+        int manual = Learn.manualBufferMs(store);
+        int[] durations = StartLogic.playerTestDurationsMs(
+                pt(), cushionMs, live, quran, manual > 0);
+        int[] maxMode = Ui.displayMaxSize(this);
+        int capH = StartLogic.videoCapHeightForDisplay(
+                getResources().getDisplayMetrics().widthPixels,
+                getResources().getDisplayMetrics().heightPixels,
+                maxMode[0], maxMode[1]);
+        final int gen = attemptGen, at = idx;
+        final String eng = engine;
+        stampZapPrepare();
+        altPlayer = AltPlayer.create(this, eng,
+                quran ? null : surface, url, mime,
+                UAS[uaIdx], currentReferer(),
+                videoSwFallback, durations,
+                StartLogic.targetBufferBytesFor(cushionMs, 0,
+                        live, quran, manual > 0),
+                live, curAudioLang, curTextLang, capH,
+                !live && pendingSeekMs > 0 ? pendingSeekMs : 0,
+                new AltPlayer.Callback() {
+            private boolean stale() {
+                return gen != attemptGen || at != idx
+                        || !eng.equals(engine) || gaveUp;
+            }
+            @Override public void onReady() {
+                if (stale()) return;
+                seekDone();
+                if (!readyOnce) {
+                    onReadyCommon();
+                    pendingSeekMs = 0;
+                    initialSeekApplied = false;
+                }
+            }
+            @Override public void onFirstFrame() {
+                if (!stale()) PlayerActivity.this.onFirstFrame();
+            }
+            @Override public void onBuffering(
+                    boolean buffering) {
+                if (stale() || !readyOnce || userPaused
+                        || seekPending) return;
+                if (buffering && !inRebuffer)
+                    traceRebufferStart(true);
+                else if (!buffering && inRebuffer)
+                    traceRebufferEnd();
+            }
+            @Override public void onError(String why) {
+                if (stale() || reconnectPending) return;
+                lastErrorHint = " " + why;
+                ladder(why, KIND_ERROR);
+            }
+            @Override public void onEnded() {
+                if (!stale()) PlayerActivity.this.onEnded(false);
+            }
+            @Override public void onVideoSize(int w, int h) {
+                if (stale()) return;
+                videoW = w; videoH = h;
+                updateInfoLine();
+            }
+            @Override public void onDecoder(boolean video,
+                    String name, String mime) {
+                if (stale()) return;
+                if (video && name.length() > 0)
+                    videoDecoder = name;
+                if (!video && name.length() > 0)
+                    audioDecoder = name;
+                if (!video && mime.length() > 0)
+                    audioMime = mime;
+                updateInfoLine();
+            }
+        });
+        if (altPlayer != null)
+            altPlayer.setSpeed(StartLogic.effectiveSpeed(
+                    speed, runtimeSpeedReset));
+    }
+
     /** Show/hide the one-tap Media3 line. Never steals focus:
      *  an OK meant for Pause must not switch player. Remote
      *  Left/Right cycles onto Switch (moveControlFocus). */
@@ -5401,6 +5511,7 @@ public class PlayerActivity extends Activity {
                 player.clearMediaItems(); // codec frees in backoff
             }
             stopBuiltIn();
+            releaseAlt();
         }
         long delay = StartLogic.playerTestRetryDelayMs(pt(),
                 reconnects, StartLogic.retryDelayMs(
@@ -6761,6 +6872,7 @@ public class PlayerActivity extends Activity {
             player.clearMediaItems(); // dead: free the decoder
         }
         stopBuiltIn();
+        releaseAlt();
         String dead = "";
         if (live && !quran && StartLogic.shouldMarkDead(why)) {
             Learn.markDead(store, keys.get(idx));
@@ -7128,10 +7240,12 @@ public class PlayerActivity extends Activity {
                 if (StartLogic.workedEarned(true,
                         healthyProof)) {
                     workedThisOpen = true;
-                    Learn.rememberWorked(store,
-                            keys.get(idx));
-                    Learn.rememberWorkedEngine(store,
-                            keys.get(idx), engine);
+                    if (!StartLogic.altEngine(engine)) {
+                        Learn.rememberWorked(store,
+                                keys.get(idx));
+                        Learn.rememberWorkedEngine(store,
+                                keys.get(idx), engine);
+                    }
                 }
                 attemptsThisItem = 1; // Attempts = this incident only
                 if (audioMime.length() > 0
@@ -7572,6 +7686,9 @@ public class PlayerActivity extends Activity {
 
     private boolean hasVideoTrack() {
         if (Learn.ENGINE_BUILTIN.equals(engine)) return builtInHasVideo();
+        if (StartLogic.altEngine(engine))
+            return altPlayer != null
+                    && altPlayer.hasVideoTrack();
         if (player == null) return false;
         // Any video group, selected or not (preview rule):
         // a present-but-unselected video track is black
@@ -7595,6 +7712,8 @@ public class PlayerActivity extends Activity {
         try {
             return Learn.ENGINE_BUILTIN.equals(engine)
                     ? mp != null && mpPrepared && mp.isPlaying()
+                    : StartLogic.altEngine(engine)
+                    ? altPlayer != null && altPlayer.isPlaying()
                     : player != null && player.isPlaying();
         } catch (Exception e) { return false; }
     }
@@ -7604,6 +7723,9 @@ public class PlayerActivity extends Activity {
             long p = Learn.ENGINE_BUILTIN.equals(engine)
                     ? (mp == null || !mpPrepared ? 0
                             : mp.getCurrentPosition())
+                    : StartLogic.altEngine(engine)
+                    ? (altPlayer == null ? 0
+                            : altPlayer.positionMs())
                     : (player == null ? 0 : player.getCurrentPosition());
             // Vendor MediaPlayer on an MKV it cannot parse
             // reported 92:28:44: never display, save, or
@@ -7624,6 +7746,9 @@ public class PlayerActivity extends Activity {
             long d = Learn.ENGINE_BUILTIN.equals(engine)
                     ? (mp == null || !mpPrepared ? 0
                             : mp.getDuration())
+                    : StartLogic.altEngine(engine)
+                    ? (altPlayer == null ? 0
+                            : altPlayer.durationMs())
                     : (player == null ? 0 : player.getDuration());
             if (d == C.TIME_UNSET || d < 0) return 0;
             return StartLogic.saneDurationMs(d, live);
@@ -7740,6 +7865,8 @@ public class PlayerActivity extends Activity {
                     return;
                 }
                 mp.seekTo((int) target);
+            } else if (StartLogic.altEngine(engine)) {
+                if (altPlayer != null) altPlayer.seekTo(target);
             } else if (player != null) {
                 // In place, same player/connection/decoder:
                 // Matroska cue index / MP4 index / HLS segment,
@@ -7811,6 +7938,10 @@ public class PlayerActivity extends Activity {
                     mp.setPlaybackParams(new PlaybackParams()
                             .setSpeed(StartLogic.effectiveSpeed(speed,
                                     runtimeSpeedReset)).setPitch(1f));
+            } else if (StartLogic.altEngine(engine)) {
+                if (altPlayer != null) altPlayer.setSpeed(
+                        StartLogic.effectiveSpeed(speed,
+                                runtimeSpeedReset));
             } else if (player != null) {
                 applyTunneling(); // off before speed != 1 lands
                 player.setPlaybackSpeed(StartLogic.effectiveSpeed(speed, runtimeSpeedReset));
@@ -7857,7 +7988,9 @@ public class PlayerActivity extends Activity {
                 try {
                     graceFrozenFrame();
                     if (builtin && mp != null) { mp.seekTo(0); mp.start(); }
-                    else if (player != null) {
+                    else if (altPlayer != null) {
+                        altPlayer.seekTo(0); altPlayer.play();
+                    } else if (player != null) {
                         player.seekTo(0); player.play();
                     }
                 } catch (Exception ignored) { }
@@ -7918,7 +8051,8 @@ public class PlayerActivity extends Activity {
                     builtinHealthy = false;
                     if (mp != null && mpPrepared && mp.isPlaying())
                         mp.pause();
-                } else if (player != null) player.pause();
+                } else if (altPlayer != null) altPlayer.pause();
+                else if (player != null) player.pause();
             } catch (Exception ignored) { }
             savePos();
             showBar();
@@ -7933,6 +8067,7 @@ public class PlayerActivity extends Activity {
                     builtinHealthy = false; // paused: no hand-back
                     if (mp != null) mp.pause();
                 }
+                else if (altPlayer != null) altPlayer.pause();
                 else if (player != null) player.pause();
                 savePos();
             } else {
@@ -7979,7 +8114,8 @@ public class PlayerActivity extends Activity {
                     if (mp != null && mpPrepared) {
                         mp.start(); builtinHealthy = true;
                     }
-                } else if (player != null) player.play();
+                } else if (altPlayer != null) altPlayer.play();
+                else if (player != null) player.play();
                 refirePendingDropLadder();
             }
         } catch (Exception ignored) { }
@@ -8566,6 +8702,16 @@ public class PlayerActivity extends Activity {
                     String picked = opts[w];
                     if ("External".equals(picked)) {
                         external(); return;
+                    }
+                    if (StartLogic.externalEngine(picked)) {
+                        external(picked); return;
+                    }
+                    if (("ApplySection".equals(picked)
+                            || "ApplyAll".equals(picked))
+                            && StartLogic.altEngine(engine)) {
+                        msg.setText(engine + " is this item"
+                                + " only (old version test)");
+                        showBar(); return;
                     }
                     if ("ApplySection".equals(picked)) {
                         // This section only: engine_all and
@@ -10107,6 +10253,7 @@ public class PlayerActivity extends Activity {
                 quran);
         autoResults.clear();
         autoWorked.clear();
+        autoManual.clear();
         autoIndex = 0;
         autoItemIdx = idx;
         autoTestActive = true;
@@ -10121,6 +10268,16 @@ public class PlayerActivity extends Activity {
             return;
         }
         String[] o = autoOptions.get(autoIndex);
+        if (StartLogic.externalEngine(o[0])) {
+            // Manual check: launching another app ends
+            // the run and it cannot report a verdict.
+            autoResults.add("\u25d0 " + o[1]
+                    + " \u2014 tap to launch");
+            autoManual.add(o);
+            autoIndex++;
+            ui.post(this::autoRunOption);
+            return;
+        }
         autoEngine = o[0];
         testCfg = StartLogic.playerTestCfg(o[2], "auto",
                 o[3], o[4], o[5], o[6], o[7], "off");
@@ -10213,10 +10370,15 @@ public class PlayerActivity extends Activity {
                                 + " in Test to end)" : ""))
                 .setItems(shown, (d, w) -> {
                     if (w < autoResults.size()
-                            && shown[w].startsWith("\u2713")) {
-                        // Apply the worked option tapped:
-                        // find it by label in worked list.
+                            && (shown[w].startsWith("\u2713")
+                            || shown[w].startsWith(
+                                    "\u25d0"))) {
                         for (String[] o : autoWorked)
+                            if (shown[w].contains(o[1])) {
+                                applyAutoWorked(o);
+                                break;
+                            }
+                        for (String[] o : autoManual)
                             if (shown[w].contains(o[1])) {
                                 applyAutoWorked(o);
                                 break;
@@ -10239,6 +10401,25 @@ public class PlayerActivity extends Activity {
 
     private void applyAutoWorked(String[] o) {
         stopAutoTest(false);
+        if (StartLogic.externalEngine(o[0])) {
+            testCfg = StartLogic.playerTestCfg(o[2],
+                    "auto", o[3], o[4], o[5], o[6],
+                    o[7], "off");
+            external(o[0]);
+            return;
+        }
+        if (StartLogic.altEngine(o[0])) {
+            // Runtime only: never stored, preview/default
+            // unchanged. Material from the worked option.
+            testCfg = StartLogic.playerTestCfg(o[2], "auto",
+                    o[3], o[4], o[5], o[6], o[7], "off");
+            engine = o[0];
+            applyTestInitialMaterial();
+            startFresh(idx, true);
+            msg.setText("Auto test pick: " + o[1]);
+            showBar();
+            return;
+        }
         store.setSetting(StartLogic.PT_PRESET, o[2]);
         store.setSetting(StartLogic.PT_ENGINE, "auto");
         store.setSetting(StartLogic.PT_PLAYER, o[3]);
@@ -11127,7 +11308,10 @@ public class PlayerActivity extends Activity {
         return s == null || s.length() == 0 ? "—" : s;
     }
 
-    private void external() {
+    private void external() { external(""); }
+
+    /** Named external app (MX/VLC) or "" chooser. */
+    private void external(String named) {
         savePos();
         armRestartPos();
         // Original/learned form, never the rescue form the
@@ -11145,6 +11329,29 @@ public class PlayerActivity extends Activity {
             if (k >= 0) extFmt = k;
         }
         Intent i = new Intent(Intent.ACTION_VIEW);
+        String pkg = StartLogic.externalPackage(named);
+        if (StartLogic.ENGINE_MX.equals(named)) {
+            // MX free, else Pro (explicit class so a
+            // result can return; headers best-effort).
+            try {
+                getPackageManager().getPackageInfo(pkg, 0);
+                i.setClassName(pkg,
+                        "com.mxtech.videoplayer.ad"
+                                + ".ActivityScreen");
+            } catch (Exception e) {
+                pkg = "com.mxtech.videoplayer.pro";
+                i.setClassName(pkg,
+                        "com.mxtech.videoplayer"
+                                + ".ActivityScreen");
+            }
+            i.putExtra("return_result", true);
+        } else if (!pkg.isEmpty()) i.setPackage(pkg);
+        if (StartLogic.externalEngine(named)) {
+            String[] hdrs = {"User-Agent", UAS[uaIdx],
+                    "Referer", currentReferer()};
+            i.putExtra("headers", hdrs);
+            i.putExtra("http-headers", hdrs);
+        }
         String extUrl = variant(urls.get(idx), extFmt);
         i.setDataAndType(Uri.parse(extUrl),
                 StartLogic.externalMimeForUrl(extUrl, quran,
@@ -11153,7 +11360,10 @@ public class PlayerActivity extends Activity {
         if (!live && pendingSeekMs > 0)
             i.putExtra("position", (int) pendingSeekMs);
         try {
-            startActivity(Intent.createChooser(i, "Play with"));
+            if (pkg.isEmpty())
+                startActivity(Intent.createChooser(
+                        i, "Play with"));
+            else startActivity(i);
             // One connection: a paused internal player still
             // holds the stream, so the external app can fail on
             // a 1-connection account. Stop internal now; on
@@ -11165,8 +11375,11 @@ public class PlayerActivity extends Activity {
             // Return rebuilds fresh (startEngine in onResume).
             releaseExo();
             releaseBuiltIn();
+            releaseAlt();
         } catch (Exception e) {
-            Toast.makeText(this, "No external player found.",
+            Toast.makeText(this, pkg.isEmpty()
+                    ? "No external player found."
+                    : named + " not installed.",
                     Toast.LENGTH_LONG).show();
         }
     }
@@ -11542,7 +11755,8 @@ public class PlayerActivity extends Activity {
                         if (mp != null && mpPrepared) {
                             mp.start(); builtinHealthy = true;
                         }
-                    } else if (player != null) player.play();
+                    } else if (altPlayer != null) altPlayer.play();
+                    else if (player != null) player.play();
                 } catch (Exception ignored) { }
             }
             refirePendingDropLadder();
@@ -11722,6 +11936,7 @@ public class PlayerActivity extends Activity {
                 try { player.release(); } catch (Exception ignored) { }
                 player = null;
             }
+            releaseAlt(); // no preview hand-back for alt
         }
         if (!inPip() && !isFinishing())
             captureDropClocksForPause();
@@ -11737,6 +11952,7 @@ public class PlayerActivity extends Activity {
                 }
             } catch (Exception ignored) { }
             if (player != null) player.pause();
+            if (altPlayer != null) altPlayer.pause();
         }
     }
 
@@ -11845,6 +12061,7 @@ public class PlayerActivity extends Activity {
         if (!handedBack) Learn.releaseCarry();
         if (mp != null) { Ui.parkBuiltIn(mp); mp = null; }
         if (player != null) { player.release(); player = null; }
+        releaseAlt();
         super.onDestroy();
     }
 }

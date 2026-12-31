@@ -1,5 +1,7 @@
 # R8 shrink, one universal APK. Keep app + reflection-loaded classes.
--keep class com.egymayor.muse.** { *; }
+# App classes are direct-package only; ** would also
+# keep shaded media3v181 unshrunk.
+-keep class com.egymayor.muse.* { *; }
 # Media3 must not be renamed/optimized by our old R8 (8.2.33):
 # since R8 + Media3 1.8.1 (v0.9.82) nothing played on Media3
 # (Live/Movies/Series/Quran/preview/safe player), Built-in fine.
@@ -23,8 +25,16 @@
 -keep class * extends android.app.Activity { *; }
 -keep class * extends android.content.BroadcastReceiver { *; }
 -keep class * extends android.content.ContentProvider { *; }
+-keep,allowshrinking class com.egymayor.muse.media3v181.** { *; }
+-keep,allowshrinking interface com.egymayor.muse.media3v181.** { *; }
+-keep,allowshrinking class com.google.android.exoplayer2.** { *; }
+-keep,allowshrinking interface com.google.android.exoplayer2.** { *; }
 -dontwarn androidx.**
 -dontwarn com.google.common.**
 -dontwarn org.checkerframework.**
 -dontwarn javax.annotation.**
 -dontnote **
+# Media3 1.8.1 loudness controller is API 35+, gated at
+# runtime; android.jar 34 lacks it.
+-dontwarn android.media.LoudnessCodecController**
+-keep,allowshrinking class tv.danmaku.ijk.** { *; }

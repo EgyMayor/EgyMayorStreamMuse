@@ -2710,7 +2710,8 @@ final class StartLogic {
     // generic rescue below caps VOD at the first four
     // unless the current form is a test DASH/Smooth).
     private static final String[] FORMS_AUTO_VOD =
-            {"", ".ts", ".m3u8", ".mpeg", ".mpd", ".ism"};
+            {"", ".ts", ".m3u8", ".mpeg", ".mpd", ".ism",
+                    ".mp4", ".mkv"};
     private static final String[] STREAM_EXTS =
             {".m3u8", ".mpeg", ".mpg", ".ts", ".mpd", ".ism"};
 
@@ -2776,7 +2777,12 @@ final class StartLogic {
         if ("original".equals(ext) && live) return -1;
         if ("bare".equals(ext) || "original".equals(ext))
             ext = "";
-        String want = rescueExtForSniff(ext, live);
+        // Explicit MP4/MKV test tokens (no dot) are the
+        // invented container slots; sniffed .mp4/.mkv
+        // still rescue to VOD original below.
+        String want = ("mp4".equals(ext)
+                || "mkv".equals(ext)) && !live
+                ? "." + ext : rescueExtForSniff(ext, live);
         String[] exts = liveFormExts(format, live, allowed);
         for (int i = 0; i < exts.length; i++)
             if (exts[i].equals(want)) return i;
@@ -4931,16 +4937,60 @@ final class StartLogic {
      *  Quran never gets Apply rows (unchanged by Apply)
      *  but keeps External as a one-off. Media3 is never
      *  offered on old Android. */
+    // Fast old-version engines (dev prototype): shaded
+    // Media3 1.8.1 + ExoPlayer2 2.19.1 beside current
+    // Media3 1.11.2. Runtime / Auto test only: never
+    // stored by Apply, never a fresh-start default,
+    // preview stays current Media3/Built-in.
+    static final String ENGINE_MEDIA3_181 = "Media3 1.8.1";
+    static final String ENGINE_EXOPLAYER2 =
+            "ExoPlayer2 2.19.1";
+    static final String ENGINE_IJK = "IJK";
+    static final String[] ALT_ENGINES = {
+            ENGINE_MEDIA3_181, ENGINE_EXOPLAYER2,
+            ENGINE_IJK};
+
+    static final String ENGINE_MX = "MX Player";
+    static final String ENGINE_VLC_EXT = "VLC";
+    static final String[] EXTERNAL_ENGINES = {
+            ENGINE_MX, ENGINE_VLC_EXT};
+    static boolean externalEngine(String e) {
+        return ENGINE_MX.equals(e)
+                || ENGINE_VLC_EXT.equals(e);
+    }
+    /** Package for a named external player, "" none. */
+    static String externalPackage(String e) {
+        if (ENGINE_MX.equals(e))
+            return "com.mxtech.videoplayer.ad";
+        if (ENGINE_VLC_EXT.equals(e))
+            return "org.videolan.vlc";
+        return "";
+    }
+
+    static boolean altEngine(String e) {
+        return ENGINE_MEDIA3_181.equals(e)
+                || ENGINE_EXOPLAYER2.equals(e)
+                || ENGINE_IJK.equals(e);
+    }
+
     static String[] playerMenuOpts(boolean quran, int sdk) {
         if (quran)
             return media3Supported(sdk)
-                    ? new String[]{"Media3", "External"}
-                    : new String[]{"Built-in", "External"};
+                    ? new String[]{"Media3",
+                            ENGINE_MEDIA3_181,
+                            ENGINE_EXOPLAYER2, ENGINE_IJK,
+                            "External",
+                            ENGINE_MX, ENGINE_VLC_EXT}
+                    : new String[]{"Built-in", "External",
+                            ENGINE_MX, ENGINE_VLC_EXT};
         return media3Supported(sdk)
                 ? new String[]{"Media3", "Built-in",
-                        "External", "ApplySection",
+                        ENGINE_MEDIA3_181, ENGINE_EXOPLAYER2,
+                        ENGINE_IJK, "External", ENGINE_MX,
+                        ENGINE_VLC_EXT, "ApplySection",
                         "ApplyAll", "UseDefaults"}
                 : new String[]{"Built-in", "External",
+                        ENGINE_MX, ENGINE_VLC_EXT,
                         "ApplySection", "ApplyAll",
                         "UseDefaults"};
     }
@@ -4966,8 +5016,14 @@ final class StartLogic {
         if ("Built-in".equals(opt))
             return modern ? "Built-in (platform player)"
                     : "Built-in (old Android player)";
+        if (ENGINE_IJK.equals(opt))
+            return "IJK (FFmpeg, this item only)";
+        if (altEngine(opt))
+            return opt + " (old version, this item only)";
         if ("External".equals(opt))
             return "External (choose app)";
+        if (externalEngine(opt))
+            return opt + " (external app, this item only)";
         if ("ApplySection".equals(opt))
             return "Apply " + engine + " to " + type
                     + " only" + mark;
@@ -6988,7 +7044,7 @@ final class StartLogic {
                         "ffmpeg"),
                 ptNorm(format, "auto", "auto", "ts", "hls",
                         "mpeg", "dash", "smooth", "bare",
-                        "original"),
+                        "original", "mp4", "mkv"),
                 ptNorm(ladder, "on", "on", "off"),
                 ptNorm(learning, "off", "off", "on")};
     }
@@ -7237,7 +7293,8 @@ final class StartLogic {
         {"auto", "hardware", "software"},
         {"auto", "platform", "ffmpeg"},
         {"auto", "ts", "hls", "mpeg", "dash",
-                "smooth", "bare", "original"},
+                "smooth", "bare", "original", "mp4",
+                "mkv"},
         {"on", "off"},
         {"off", "on"},
     };
@@ -7266,6 +7323,8 @@ final class StartLogic {
             case "smooth": return "Smooth";
             case "bare": return "Bare";
             case "original": return "Original";
+            case "mp4": return "MP4";
+            case "mkv": return "MKV";
             default:
                 return Character.toUpperCase(v.charAt(0))
                         + v.substring(1);
@@ -7354,8 +7413,9 @@ final class StartLogic {
         if (url != null && !url.isEmpty()
                 && !xtream && !streamExt)
             return new String[]{"auto", "original"};
-        return new String[]{"auto", "original", "ts",
-                "hls", "mpeg", "dash", "smooth"};
+        return new String[]{"auto", "original", "mp4",
+                "mkv", "ts", "hls", "mpeg", "dash",
+                "smooth"};
     }
 
     /** Extension/token for a format value: "" = Auto
@@ -7373,6 +7433,8 @@ final class StartLogic {
             case "smooth": return ".ism";
             case "bare": return "bare";
             case "original": return "original";
+            case "mp4": return "mp4";
+            case "mkv": return "mkv";
             default: return "";
         }
     }
@@ -7434,7 +7496,11 @@ final class StartLogic {
     // combination (full/plain x hardware/software x
     // platform/FFmpeg) for every applicable format,
     // held exact (ladder off) so the verdict names
-    // that material, not a ladder rescue. Then
+    // that material, not a ladder rescue. Then the
+    // fast old versions (shaded Media3 1.8.1,
+    // ExoPlayer2 2.19.1): plain stock player, platform
+    // audio only (no second FFmpeg native stack),
+    // hardware/software video, every format. Then
     // Built-in for every applicable format. Learning
     // off throughout (caller). Quran: no Built-in on
     // modern Android (Media3 only by rule); old
@@ -7473,12 +7539,42 @@ final class StartLogic {
                                     + playerTestValueLabel(f),
                                     "current", p, v, a, f,
                                     "off"});
+            for (String alt : ALT_ENGINES)
+                for (String f : fmts)
+                    for (String v : videos)
+                        out.add(new String[]{alt,
+                                alt + " plain + " + v
+                                + (ENGINE_IJK.equals(alt)
+                                        && "software".equals(v)
+                                        ? " (FFmpeg) video"
+                                        : " video")
+                                + (ENGINE_IJK.equals(alt)
+                                        ? " + FFmpeg audio"
+                                        : " + platform audio")
+                                + " + format "
+                                + playerTestValueLabel(f),
+                                "current", "plain", v,
+                                ENGINE_IJK.equals(alt)
+                                        ? "ffmpeg" : "platform",
+                                f, "off"});
         }
         if (!quran || !media3Supported)
             for (String f : fmts)
                 out.add(new String[]{"Built-in",
                         "Built-in format "
                                 + playerTestValueLabel(f),
+                        "current", "auto", "auto", "auto",
+                        f, "off"});
+        // Named external apps last: another app cannot
+        // report played/failed back, so these are
+        // manual-check rows (tap in results to launch),
+        // never a fake worked verdict.
+        for (String ext : EXTERNAL_ENGINES)
+            for (String f : fmts)
+                out.add(new String[]{ext,
+                        ext + " external + format "
+                                + playerTestValueLabel(f)
+                                + " (manual check)",
                         "current", "auto", "auto", "auto",
                         f, "off"});
         return out;

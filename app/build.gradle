@@ -87,6 +87,13 @@ dependencies {
     implementation "androidx.media3:media3-extractor:$media3"
     // FileProvider (updater APK install) only; framework UI otherwise.
     implementation 'androidx.core:core:1.13.1'
+    // Alt old-version engines (dev): shaded Media3 1.8.1 +
+    // ExoPlayer2 2.19.1 AARs fetched by ../fetch-alt-players.sh
+    // into ../libs (gitignored). Run it before assembleDebug.
+    def altAars = fileTree(dir: '../libs', include: [
+            'media3v181.aar', 'exoplayer-*-2.19.1.aar',
+            'fijkplayer-full-0.7.16.aar'])
+    if (!altAars.isEmpty()) implementation altAars
 }
 
 // Pure-logic tests: tests/LogicTest.java is a plain main() harness
