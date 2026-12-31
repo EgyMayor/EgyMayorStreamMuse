@@ -437,7 +437,9 @@ public class PlayerActivity extends Activity {
     private int sleepMins; // current sleep-timer pick, 0 = Off
     private boolean suppressHandBack; // sleep/error finish
     private final Runnable sleepRun = () -> {
-        suppressHandBack = true; savePos(); finish();
+        suppressHandBack = true;
+        try { savePos(); } catch (Throwable ignored) { }
+        if (!isFinishing()) finish();
     };
     private final Runnable digitCommit = this::commitDigits;
     private long lastTickAt;
@@ -452,7 +454,15 @@ public class PlayerActivity extends Activity {
             new java.util.HashMap<>();
     private final Runnable watchdog = new Runnable() {
         @Override public void run() {
-            tick();
+            // One throw in tick must not crash the process
+            // or kill the watchdog chain (sudden exit).
+            try { tick(); }
+            catch (Throwable t) {
+                try {
+                    BugReport.note("player tick "
+                            + t.getClass().getSimpleName());
+                } catch (Throwable ignored) { }
+            }
             // 4x/s while anything is unsettled (starting, no
             // picture yet, rebuffering, seek in flight) so
             // timeouts/stalls fire on time; steady playback
@@ -4051,8 +4061,13 @@ public class PlayerActivity extends Activity {
             final String eng) {
         return new AltPlayer.Callback() {
             private boolean stale() {
+                // Handed back / finishing: queued Exo events
+                // must not ladder/zap in the dead fullscreen
+                // activity beside the preview player.
                 return gen != attemptGen || at != idx
-                        || !eng.equals(engine) || gaveUp;
+                        || !eng.equals(engine) || gaveUp
+                        || handedBack || isFinishing()
+                        || isDestroyed();
             }
             @Override public void onReady() {
                 if (stale()) return;
@@ -4106,11 +4121,14 @@ public class PlayerActivity extends Activity {
             @Override public void onDecoder(boolean video,
                     String name, String mime) {
                 if (stale()) return;
-                if (video && name.length() > 0)
+                if (video && name != null
+                        && name.length() > 0)
                     videoDecoder = name;
-                if (!video && name.length() > 0)
+                if (!video && name != null
+                        && name.length() > 0)
                     audioDecoder = name;
-                if (!video && mime.length() > 0)
+                if (!video && mime != null
+                        && mime.length() > 0)
                     audioMime = mime;
                 if (!video && altPlayer != null)
                     applyBoost(altPlayer.audioSessionId());
@@ -10861,7 +10879,10 @@ public class PlayerActivity extends Activity {
         int code = e.getKeyCode();
         if (code == KeyEvent.KEYCODE_ESCAPE
                 && e.getAction() == KeyEvent.ACTION_DOWN) {
-            handleBack();
+            // Held Escape auto-repeats: one press = one
+            // Back (Main already guarded; player was not,
+            // repeats could arm Main double-press exit).
+            if (e.getRepeatCount() == 0) handleBack();
             return true;
         }
         // D-pad/media BEFORE focused view: View.onKeyDown focusSearch
@@ -10921,7 +10942,9 @@ public class PlayerActivity extends Activity {
                     if (!live) skipSeek(-30000);
                     return true;
                 case KeyEvent.KEYCODE_MEDIA_STOP:
-                    handleBack(); return true;
+                    if (e.getRepeatCount() == 0)
+                        handleBack();
+                    return true;
             }
         }
         return super.dispatchKeyEvent(e);
@@ -10973,7 +10996,10 @@ public class PlayerActivity extends Activity {
             case KeyEvent.KEYCODE_PROG_YELLOW:
                 toggleAspect(); return true;
             case KeyEvent.KEYCODE_PROG_BLUE:
-                savePos(); finish(); return true; // back to the list
+                if (e.getRepeatCount() == 0) {
+                    savePos(); finish();
+                }
+                return true; // back to the list
             case KeyEvent.KEYCODE_MENU:
                 actionMenu(); return true;
             case KeyEvent.KEYCODE_INFO:
@@ -11199,6 +11225,11 @@ public class PlayerActivity extends Activity {
             try {
                 player.clearVideoSurfaceView(surface);
             } catch (Exception ignored) { }
+            // Inert fullscreen callback before hand-over:
+            // Main rebinds its preview listener on adopt.
+            // Queued events in between ran ladder/zap here.
+            try { player.setCallback(null); }
+            catch (Throwable ignored) { }
             Learn.handOver(player,
                     keys.get(idx), currentUrl(), videoSwFallback,
                     swAudio, videoDecoder, audioDecoder, audioMime,
@@ -11386,7 +11417,9 @@ public class PlayerActivity extends Activity {
                         if (gaveUp || reconnectPending
                                 || inRebuffer)
                             trace("network back");
-                        if (!userPaused && (gaveUp || reconnectPending)) {
+                        if (resumed && !isFinishing()
+                                && !userPaused
+                                && (gaveUp || reconnectPending)) {
                             if (gaveUp) {
                                 reconnects = 0;
                                 attemptsThisItem = 0;
@@ -11417,6 +11450,25 @@ public class PlayerActivity extends Activity {
         } catch (Throwable ignored) { }
     }
 
+    /** Memory pressure in fullscreen: shed poster/info
+     *  caches before LMK kills the process (sudden exit
+     *  to launcher, no crash report). Stream untouched. */
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (CacheLogic.trimAction(level)
+                == CacheLogic.TRIM_NONE) return;
+        Posters.trimMemory(true);
+        infoTraceCache.clear();
+        infoDividedCache.clear();
+    }
+
+    @Override public void onLowMemory() {
+        super.onLowMemory();
+        Posters.trimMemory(true);
+        infoTraceCache.clear();
+        infoDividedCache.clear();
+    }
+
     @Override protected void onDestroy() {
         // Mute zeroed SYSTEM volume: restore it on exit or
         // preview/whole device stays silent after Back.
@@ -11445,10 +11497,16 @@ public class PlayerActivity extends Activity {
         // A carry never adopted (start failure / wrong key)
         // must not leak its decoder in the static holder.
         // A hand-back is NOT ours to release: preview owns it.
-        if (!handedBack) Learn.releaseCarry();
+        try {
+            if (!handedBack) Learn.releaseCarry();
+        } catch (Throwable ignored) { }
         if (mp != null) { Ui.parkBuiltIn(mp); mp = null; }
-        if (player != null) { player.release(); player = null; }
-        releaseAlt();
+        if (player != null) {
+            try { player.release(); }
+            catch (Throwable ignored) { }
+            player = null;
+        }
+        try { releaseAlt(); } catch (Throwable ignored) { }
         super.onDestroy();
     }
 }

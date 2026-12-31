@@ -106,6 +106,7 @@ final class Posters {
             new java.util.concurrent.ThreadPoolExecutor(4, 4, 0L,
                     java.util.concurrent.TimeUnit.MILLISECONDS,
                     new java.util.concurrent.ArrayBlockingQueue<>(96),
+                    Ui.backgroundFactory("poster"),
                     dropOldestClearingClaim());
     /** Prefetch: own single thread, bounded queue (was
      *  unbounded: stale lists queued minutes of fetches
@@ -114,6 +115,7 @@ final class Posters {
             new java.util.concurrent.ThreadPoolExecutor(1, 1, 0L,
                     java.util.concurrent.TimeUnit.MILLISECONDS,
                     new java.util.concurrent.ArrayBlockingQueue<>(64),
+                    Ui.backgroundFactory("poster-prefetch"),
                     dropOldestClearingClaim());
     private static final Handler UI = new Handler(Looper.getMainLooper());
 
@@ -310,6 +312,13 @@ final class Posters {
         Bitmap hit = CACHE.get(url);
         if (hit != null) { show(view, hit); return; }
         view.setImageBitmap(null); // placeholder initial shows through
+        // Negative cache: a failed/missing logo must not
+        // requeue disk/network work on every rebind/recycle
+        // (catalogue draw storm). Retry after its expiry.
+        if (!"Off".equals(mode()) && failedRecently(url)) {
+            view.setBackgroundColor(0);
+            return;
+        }
         view.setBackgroundColor(0);
         if (!claim(url, view)) return; // in flight/parked; view is queued
         POOL.execute(new ResolveTask(url, false));
@@ -450,6 +459,12 @@ final class Posters {
             // not lose its waiter and blank until rebind.
             park = parkCandidate && waiters != null
                     && !waiters.isEmpty();
+            // Cap parked work: fast scroll parked every logo
+            // passed, wake then churned the UI thread with
+            // hundreds of stale resolves. Latest 64 only.
+            if (park && PENDING.size() >= 64
+                    && !PENDING.containsKey(url))
+                park = false;
             if (park) PENDING.put(url, waiters);
         }
         if (park) { schedulePendingCheck(700); return; }
@@ -657,8 +672,8 @@ final class Posters {
                 o.inSampleSize = sampleSize(o.outWidth, o.outHeight);
                 if ("image/jpeg".equals(o.outMimeType))
                     o.inPreferredConfig = Bitmap.Config.RGB_565;
-                bmp = BitmapFactory.decodeFile(
-                        f.getAbsolutePath(), o);
+                bmp = capBitmap(BitmapFactory.decodeFile(
+                        f.getAbsolutePath(), o));
             }
             if (bmp == null) { // corrupt entry: drop it, refetch next time
                 long len = f.length();
@@ -908,7 +923,30 @@ final class Posters {
         // effectively doubles the cache. Alpha logos stay ARGB.
         if ("image/jpeg".equals(o.outMimeType))
             o.inPreferredConfig = Bitmap.Config.RGB_565;
-        return BitmapFactory.decodeByteArray(data, 0, data.length, o);
+        return capBitmap(BitmapFactory.decodeByteArray(
+                data, 0, data.length, o));
+    }
+
+    /** Exact long-edge cap on the pool thread: power-of-two
+     *  sampling left wide logos at 600px for an 18dp thumb;
+     *  first catalogue draw uploaded/downscaled them all in
+     *  HWUI (nSyncAndDrawFrame hang). 384px covers grid
+     *  cells; texture + cache cost roughly halved. */
+    private static Bitmap capBitmap(Bitmap bmp) {
+        if (bmp == null) return null;
+        int w = bmp.getWidth(), h = bmp.getHeight();
+        int longest = Math.max(w, h);
+        if (longest <= 384) return bmp;
+        try {
+            float s = 384f / longest;
+            Bitmap scaled = Bitmap.createScaledBitmap(bmp,
+                    Math.max(1, Math.round(w * s)),
+                    Math.max(1, Math.round(h * s)), true);
+            if (scaled != bmp) bmp.recycle();
+            return scaled;
+        } catch (Throwable t) {
+            return bmp;
+        }
     }
 
     /** Read fully but bail out (null) past cap: a poster is not a movie. */

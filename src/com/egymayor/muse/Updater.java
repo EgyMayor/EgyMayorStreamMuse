@@ -1440,7 +1440,14 @@ final class Updater {
             primaryBtn.setEnabled(!busy);
             primaryBtn.setAlpha(busy ? 0.5f : 1f);
             closeBtn.setEnabled(true);
-            if (busy && primaryBtn.isFocused()) closeBtn.requestFocus();
+            // Never move focus to Exit/Cancel automatically:
+            // Update now -> busy -> focus on Exit -> one stray
+            // OK (bounce/double press) exited the whole app.
+            // Busy clears primary focus; Exit is deliberate
+            // D-pad/touch only. After busy, primary refocuses
+            // only when nothing is focused (user focus kept).
+            if (busy && primaryBtn.isFocused())
+                primaryBtn.clearFocus();
             else if (!busy && !primaryBtn.isFocused()
                     && !closeBtn.isFocused())
                 primaryBtn.requestFocus();

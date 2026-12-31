@@ -62,8 +62,15 @@ final class CacheLogic {
     // only UI_HIDDEN and BACKGROUND; compare with >=).
     static final int TRIM_NONE = 0, TRIM_HALF = 1, TRIM_ALL = 2;
     static int trimAction(int level) {
-        if (level >= 40) return TRIM_ALL;   // BACKGROUND and worse
-        if (level >= 20) return TRIM_HALF;  // UI_HIDDEN / RUNNING_LOW
+        // Foreground RUNNING_CRITICAL (15) / RUNNING_LOW
+        // (10) were ignored: OEM boxes then LMK-killed the
+        // process (sudden exit, no crash report). Shed
+        // before the kill; selection/scroll untouched.
+        // Exact 15 only: UI_HIDDEN (20) fires on fullscreen
+        // entry and must stay HALF, never stop preview /
+        // clear catalogue caches on every channel open.
+        if (level == 15 || level >= 40) return TRIM_ALL;
+        if (level >= 10) return TRIM_HALF;
         return TRIM_NONE;
     }
     /** Bounded session caches: evict eldest past cap (episodes/cats

@@ -521,6 +521,8 @@ final class BugReport {
         for (String line : errors.split("\n"))
             if (line.startsWith("[")) errorCount++;
         sb.append("\nErrors recorded: ").append(errorCount);
+        String exit = lastExitInfo(ctx);
+        if (!exit.isEmpty()) sb.append('\n').append(exit);
         sb.append('\n').append(Build.MANUFACTURER).append(' ')
           .append(Build.MODEL).append(" · Android ")
           .append(Build.VERSION.RELEASE);
@@ -532,6 +534,38 @@ final class BugReport {
         }
         sb.append("\nShare: Settings > Error log");
         return HangLogic.sanitize(sb.toString());
+    }
+
+    /** Why the previous process died (API 30+): ANR vs
+     *  low-memory kill vs native/Java crash. Sudden exit
+     *  to launcher left no crash.txt and no cause; this
+     *  names it in the next error-log photo. Guarded
+     *  Throwable: OEM ActivityManager quirks must not
+     *  break the report itself. */
+    private static String lastExitInfo(Context ctx) {
+        if (Build.VERSION.SDK_INT < 30) return "";
+        try {
+            android.app.ActivityManager am =
+                    (android.app.ActivityManager)
+                    ctx.getSystemService(
+                            Context.ACTIVITY_SERVICE);
+            if (am == null) return "";
+            java.util.List<android.app
+                    .ApplicationExitInfo> list =
+                    am.getHistoricalProcessExitReasons(
+                            ctx.getPackageName(), 0, 1);
+            if (list == null || list.isEmpty()) return "";
+            android.app.ApplicationExitInfo e = list.get(0);
+            return "Last exit: reason=" + e.getReason()
+                    + " status=" + e.getStatus()
+                    + " importance=" + e.getImportance()
+                    + " at " + new SimpleDateFormat(
+                            "yyyy-MM-dd HH:mm:ss", Locale.US)
+                            .format(new Date(
+                                    e.getTimestamp()));
+        } catch (Throwable t) {
+            return "";
+        }
     }
 
     static String fullReport(Context ctx, Store store, String extra) {

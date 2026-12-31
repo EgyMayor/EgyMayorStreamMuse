@@ -5043,6 +5043,8 @@ public final class LogicTest {
                 && CacheLogic.posterDiskTrimTo(32L*1024*1024) == 24L*1024*1024);
         check("trim actions + db low-ram",
                 CacheLogic.trimAction(5) == CacheLogic.TRIM_NONE
+                && CacheLogic.trimAction(10) == CacheLogic.TRIM_HALF
+                && CacheLogic.trimAction(15) == CacheLogic.TRIM_ALL
                 && CacheLogic.trimAction(20) == CacheLogic.TRIM_HALF
                 && CacheLogic.trimAction(40) == CacheLogic.TRIM_ALL
                 && CacheLogic.trimAction(80) == CacheLogic.TRIM_ALL

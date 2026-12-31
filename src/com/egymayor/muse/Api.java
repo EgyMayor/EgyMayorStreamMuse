@@ -219,7 +219,8 @@ final class Api {
         // slow auth endpoint delayed every server's channels. An
         // auth network failure does not fail the stage when the
         // streams loaded; an explicitly inactive account does.
-        ExecutorService pool = Executors.newFixedThreadPool(2);
+        ExecutorService pool = Executors.newFixedThreadPool(2,
+                Ui.backgroundFactory("catalogue-fetch"));
         try {
             Future<?> authF = kind == 0 ? pool.submit(() -> {
                 try { authWithRetry(sink); }

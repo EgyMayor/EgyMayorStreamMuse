@@ -56,7 +56,9 @@ final class AltPlayer {
                 String m) { }
     };
     private final String engine;
-    private Callback cb;
+    // Volatile: sniff loader thread + handback/release on
+    // main must see the current callback/released state.
+    private volatile Callback cb;
     private Options opts = new Options();
     private AdaptiveLoadControl loadControl;
     private com.google.android.exoplayer2.upstream
@@ -69,7 +71,55 @@ final class AltPlayer {
     private float volume = 1f;
 
     void setCallback(Callback cb) {
-        this.cb = cb == null ? NOOP : cb;
+        this.cb = guard(cb);
+    }
+
+    /** Every callback dispatch guarded: an Error in the
+     *  receiver (OOM building Info, vendor API mismatch,
+     *  null decoder name) propagated through Exo listener
+     *  dispatch and exited the process suddenly. Guard at
+     *  this one boundary covers preview + fullscreen +
+     *  carried/handback players alike. */
+    private static Callback guard(Callback c) {
+        if (c == null) return NOOP;
+        return new Callback() {
+            public void onReady() { safe(c::onReady); }
+            public void onFirstFrame() {
+                safe(c::onFirstFrame);
+            }
+            public void onBuffering(boolean b) {
+                safe(() -> c.onBuffering(b));
+            }
+            public void onError(String w) {
+                safe(() -> c.onError(w));
+            }
+            public void onEnded() { safe(c::onEnded); }
+            public void onVideoSize(int w, int h) {
+                safe(() -> c.onVideoSize(w, h));
+            }
+            public void onDecoder(boolean v, String n,
+                    String m) {
+                safe(() -> c.onDecoder(v,
+                        n == null ? "" : n,
+                        m == null ? "" : m));
+            }
+            public void onSniff(String u, String e) {
+                safe(() -> c.onSniff(u, e));
+            }
+            public void onDropped(int n, long ms) {
+                safe(() -> c.onDropped(n, ms));
+            }
+            private void safe(Runnable r) {
+                try { r.run(); }
+                catch (Throwable t) {
+                    try {
+                        BugReport.note("player callback "
+                                + t.getClass()
+                                        .getSimpleName());
+                    } catch (Throwable ignored) { }
+                }
+            }
+        };
     }
     boolean readyOnce() { return readyOnce; }
     boolean rendered() { return rendered; }
@@ -88,7 +138,7 @@ final class AltPlayer {
     private com.google.android.exoplayer2.ExoPlayer p2;
     private tv.danmaku.ijk.media.player.IjkMediaPlayer ijk;
     private int ijkBufferPct;
-    private boolean released;
+    private volatile boolean released;
     private SurfaceView surfaceView;
     private long ijkSeekTargetMs = -1;
     private int ijkSeekRetries;
@@ -138,7 +188,7 @@ final class AltPlayer {
 
     private AltPlayer(String engine, Callback cb) {
         this.engine = engine;
-        this.cb = cb == null ? NOOP : cb;
+        this.cb = guard(cb);
     }
 
     static AltPlayer create(Context ctx, String engine,
@@ -168,16 +218,28 @@ final class AltPlayer {
         if (opts != null) a.opts = opts;
         a.volume = a.opts.volume;
         a.surfaceView = surface;
-        if (StartLogic.ijkEngine(engine))
-            a.startIjkAsync(ctx, surface, url, ua, referer,
-                    videoSw,
-                    audioLang, startPosMs, durationsMs,
-                    targetBytes, switchEdge);
-        else
-            a.start2(ctx, surface, url, mime, ua, referer,
-                    videoSw, durationsMs, targetBytes, live,
-                    audioLang, textLang, capH, startPosMs,
-                    switchEdge);
+        try {
+            if (StartLogic.ijkEngine(engine))
+                a.startIjkAsync(ctx, surface, url, ua,
+                        referer, videoSw, audioLang,
+                        startPosMs, durationsMs, targetBytes,
+                        switchEdge);
+            else
+                a.start2(ctx, surface, url, mime, ua,
+                        referer, videoSw, durationsMs,
+                        targetBytes, live, audioLang,
+                        textLang, capH, startPosMs,
+                        switchEdge);
+        } catch (Throwable t) {
+            // Half-built player must not leak its decoder/
+            // connection beside the retry: caller fields
+            // are still null, so only we can release it.
+            try { a.release(); } catch (Throwable ignored) { }
+            if (t instanceof RuntimeException)
+                throw (RuntimeException) t;
+            if (t instanceof Error) throw (Error) t;
+            throw new RuntimeException(t);
+        }
         return a;
     }
 
@@ -945,7 +1007,12 @@ final class AltPlayer {
     }
 
     void release() {
-        released = true;
+        // Idempotent: player==altPlayer alias released the
+        // same object twice on Back/destroy paths.
+        synchronized (this) {
+            if (released) return;
+            released = true;
+        }
         ijkSeekTargetMs = -1;
         // ExoPlayer2 is bound to the main looper: release
         // here. Native IJK destroy can wedge the GPU/
@@ -980,45 +1047,61 @@ final class AltPlayer {
         });
     }
 
+    // Transport guarded whole: vendor/player Errors here
+    // escaped tick()/lifecycle and exited the process.
     void play() {
-        if (p2 != null) p2.play();
-        if (ijk != null) ijk.start();
+        try {
+            if (p2 != null) p2.play();
+            if (ijk != null) ijk.start();
+        } catch (Throwable ignored) { }
     }
 
     void pause() {
-        if (p2 != null) p2.pause();
-        if (ijk != null) ijk.pause();
+        try {
+            if (p2 != null) p2.pause();
+            if (ijk != null) ijk.pause();
+        } catch (Throwable ignored) { }
     }
 
     boolean isPlaying() {
-        if (ijk != null) return ijk.isPlaying();
-        return p2 != null && p2.isPlaying();
+        try {
+            if (ijk != null) return ijk.isPlaying();
+            return p2 != null && p2.isPlaying();
+        } catch (Throwable t) { return false; }
     }
 
     long positionMs() {
-        if (ijk != null) return ijk.getCurrentPosition();
-        return p2 != null ? p2.getCurrentPosition() : 0;
+        try {
+            if (ijk != null) return ijk.getCurrentPosition();
+            return p2 != null ? p2.getCurrentPosition() : 0;
+        } catch (Throwable t) { return 0; }
     }
 
     long durationMs() {
-        if (ijk != null)
-            return Math.max(0, ijk.getDuration());
-        long d = p2 != null ? p2.getDuration() : 0;
-        return d < 0 ? 0 : d;
+        try {
+            if (ijk != null)
+                return Math.max(0, ijk.getDuration());
+            long d = p2 != null ? p2.getDuration() : 0;
+            return d < 0 ? 0 : d;
+        } catch (Throwable t) { return 0; }
     }
 
     long bufferedAheadMs() {
-        if (ijk != null) {
-            long d = durationMs();
-            return d <= 0 ? 0 : Math.max(0,
-                    d * ijkBufferPct / 100 - positionMs());
-        }
-        long b = p2 != null ? p2.getBufferedPosition() : 0;
-        return Math.max(0, b - positionMs());
+        try {
+            if (ijk != null) {
+                long d = durationMs();
+                return d <= 0 ? 0 : Math.max(0,
+                        d * ijkBufferPct / 100 - positionMs());
+            }
+            long b = p2 != null
+                    ? p2.getBufferedPosition() : 0;
+            return Math.max(0, b - positionMs());
+        } catch (Throwable t) { return 0; }
     }
 
     void seekTo(long ms) {
-        if (p2 != null) p2.seekTo(ms);
+        try { if (p2 != null) p2.seekTo(ms); }
+        catch (Throwable ignored) { }
         if (ijk != null) {
             // Verify the landing (onSeekComplete or the
             // 2s check): IJK silently ignored seeks on
@@ -1026,30 +1109,36 @@ final class AltPlayer {
             // the old position with no error.
             ijkSeekTargetMs = Math.max(0, ms);
             ijkSeekRetries = 0;
-            ijk.seekTo(ms);
+            try { ijk.seekTo(ms); }
+            catch (Throwable ignored) { }
             scheduleIjkSeekVerify();
         }
     }
 
     void setSpeed(float speed) {
-        if (p2 != null) p2.setPlaybackSpeed(speed);
-        // 1.00x: never call setSpeed (SoundTouch path
-        // engaged before prepared, silent MP2 photo).
-        if (ijk != null
-                && StartLogic.ijkSpeedCallNeeded(speed))
-            ijk.setSpeed(speed);
+        try {
+            if (p2 != null) p2.setPlaybackSpeed(speed);
+            // 1.00x: never call setSpeed (SoundTouch path
+            // engaged before prepared, silent MP2 photo).
+            if (ijk != null
+                    && StartLogic.ijkSpeedCallNeeded(speed))
+                ijk.setSpeed(speed);
+        } catch (Throwable ignored) { }
     }
 
     boolean hasVideoTrack() {
-        if (ijk != null)
-            return ijk.getVideoWidth() > 0;
-        if (p2 != null) {
-            for (com.google.android.exoplayer2.Tracks.Group g
-                    : p2.getCurrentTracks().getGroups())
-                if (g.getType() == com.google.android
-                        .exoplayer2.C.TRACK_TYPE_VIDEO)
-                    return true;
-        }
+        try {
+            if (ijk != null)
+                return ijk.getVideoWidth() > 0;
+            if (p2 != null) {
+                for (com.google.android.exoplayer2
+                        .Tracks.Group g
+                        : p2.getCurrentTracks().getGroups())
+                    if (g.getType() == com.google.android
+                            .exoplayer2.C.TRACK_TYPE_VIDEO)
+                        return true;
+            }
+        } catch (Throwable ignored) { }
         return false;
     }
 

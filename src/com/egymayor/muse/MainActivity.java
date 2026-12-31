@@ -553,8 +553,16 @@ public class MainActivity extends Activity {
     }
 
     private void exitDoublePress() {
-        long now = System.currentTimeMillis();
-        if (now - lastBackAt < 2000) { finish(); return; }
+        // Elapsed realtime, strict window: wall-clock moves
+        // (NTP/manual) made the delta negative and a much
+        // later Back exited with no fresh warning. Timer is
+        // also reset on resume / screen entry below, so a
+        // Back on one root can never arm exit on another.
+        long now = android.os.SystemClock.elapsedRealtime();
+        long delta = now - lastBackAt;
+        if (lastBackAt > 0 && delta > 0 && delta < 2000) {
+            lastBackAt = 0; finish(); return;
+        }
         lastBackAt = now;
         Toast.makeText(this, "Press Back again to exit",
                 Toast.LENGTH_SHORT).show();
@@ -6305,6 +6313,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        lastBackAt = 0; // player round-trip never arms exit
         BugReport.setContext(tab==0?"Live":tab==1?"Movies"
                 :tab==2?"Series":"Quran", "catalogue shown",
                 previewEngine == null || previewEngine.isEmpty()
@@ -9583,13 +9592,16 @@ public class MainActivity extends Activity {
                     java.util.Collections.synchronizedSet(
                             new java.util.HashSet<>());
             for (Account a : claimed) okById.put(a.id, true);
-            // Cap 4 servers at once (was 8, each fetching
-            // auth+categories+streams in parallel): that
-            // download storm competed with preview/fullscreen
-            // playback for bandwidth and CPU = buffering.
+            // Cap 2 servers at once, background priority:
+            // 4 servers x auth/categories/streams beside the
+            // Live catalogue draw starved RenderThread on
+            // H_BOX (8s nSyncAndDrawFrame hang, then ANR
+            // kill = sudden exit). Smooth draw wins over
+            // refresh wall time; cached lists show first.
             java.util.concurrent.ExecutorService pool =
                     java.util.concurrent.Executors.newFixedThreadPool(
-                            Math.min(4, Math.max(1, claimed.size())));
+                            Math.min(2, Math.max(1, claimed.size())),
+                            Ui.backgroundFactory("catalogue-stage"));
             try {
                 for (int phase = 0; phase < 3; phase++) {
                     final int kind = phase;
@@ -9779,7 +9791,8 @@ public class MainActivity extends Activity {
         if (list.isEmpty()) return;
         java.util.concurrent.ExecutorService pool =
                 java.util.concurrent.Executors.newFixedThreadPool(
-                        Math.min(8, Math.max(1, list.size())));
+                        Math.min(4, Math.max(1, list.size())),
+                        Ui.backgroundFactory("server-probe"));
         java.util.concurrent.CountDownLatch done =
                 new java.util.concurrent.CountDownLatch(list.size());
         for (Account a : list) {
@@ -18283,6 +18296,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (quranLevel == QLV_RECITATIONS) {
+            lastBackAt = 0;
             quranLevel = QLV_LIST;
             quranBindCats();
             quranRebuildRows(false);
@@ -18292,6 +18306,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (quranCatKind != QCAT_RECITERS) {
+            lastBackAt = 0;
             quranCatKind = QCAT_RECITERS;
             quranCatValue = "";
             quranCatLabel = "Reciters";
@@ -18303,6 +18318,7 @@ public class MainActivity extends Activity {
         // Root of MP3Quran: back to Live if there is an account,
         // otherwise this is home — double-press to exit.
         if (!store.accounts().isEmpty()) {
+            lastBackAt = 0;
             // Return to exact home state, not Live/All.
             restoreHomeState = true;
             showHome(false);

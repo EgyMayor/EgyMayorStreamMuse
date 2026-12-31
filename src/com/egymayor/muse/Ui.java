@@ -283,6 +283,26 @@ final class Ui {
         return g;
     }
 
+    /** Background-priority thread factory for catalogue /
+     *  poster / probe work: it must never starve the main
+     *  thread or RenderThread (8s catalogue draw hang ->
+     *  ANR kill). User queries keep normal priority. */
+    static java.util.concurrent.ThreadFactory
+            backgroundFactory(String name) {
+        return r -> {
+            Thread t = new Thread(() -> {
+                try {
+                    android.os.Process.setThreadPriority(
+                            android.os.Process
+                                    .THREAD_PRIORITY_BACKGROUND);
+                } catch (Throwable ignored) { }
+                r.run();
+            }, name);
+            t.setDaemon(true);
+            return t;
+        };
+    }
+
     /** Kill platform default focus highlight (cyan ring): it is a
      *  SECOND highlight beside our one arbitrated accent outline
      *  (other app U.noGlow). API 26+; older boxes have no ring. */
