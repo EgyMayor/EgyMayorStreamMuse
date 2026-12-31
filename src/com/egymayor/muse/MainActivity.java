@@ -5002,8 +5002,10 @@ public class MainActivity extends Activity {
             String engine = it.key().equals(
                     previewEngineOverrideKey)
                     ? previewEngineOverride
-                    : StartLogic.playerTestEngine(ptCfg(),
-                            0, false, engineForKind(0, false));
+                    : StartLogic.previewEngineFor(
+                            StartLogic.playerTestEngine(
+                                    ptCfg(), 0, false,
+                                    engineForKind(0, false)));
             previewEngine = engine;
             String allowed = allowedIn;
             String url = StartLogic.liveVariant(raw,
@@ -14100,6 +14102,25 @@ public class MainActivity extends Activity {
         // Peek only -- a press never waits on a Db read.
         String af = serverFormats.get(it.acctId);
         if (af != null) i.putExtra("allowedFormats", af);
+        // Applied Exo/IJK Live default: preview ran
+        // Built-in, so its player/retry incident must
+        // NOT carry into fullscreen (that played the
+        // preview engine and ignored Apply on the
+        // first channel). Mismatch stops preview
+        // below and fullscreen starts the applied
+        // player fresh.
+        String freshEngine = it.kind == 0
+                ? StartLogic.playerTestEngine(ptCfg(), 0,
+                        false, engineForKind(0, false)) : "";
+        String previewEng = previewEngine != null
+                && !previewEngine.isEmpty() ? previewEngine
+                : previewEngineOverride;
+        // Media3/Built-in fresh: old carry stands (a
+        // preview runtime switch wins this item).
+        // Alt fresh: preview never runs it, no carry.
+        boolean carryEngineMatches = !StartLogic
+                .altEngine(freshEngine)
+                || freshEngine.equals(previewEng);
         // Retry-pending carry: the preview player is stopped
         // in counted-retry backoff. Cancelling the timer
         // here and letting fullscreen restart at once threw
@@ -14107,7 +14128,8 @@ public class MainActivity extends Activity {
         // and the retry count. Preserve both in the intent;
         // the timer itself must still be cancelled below
         // (it would restart preview beside fullscreen).
-        if (it.kind == 0 && previewRetryPending
+        if (it.kind == 0 && carryEngineMatches
+                && previewRetryPending
                 && it.key().equals(previewKey)) {
             i.putExtra("carryRetryPending", true);
             i.putExtra("carryRetryRemainingMs", Math.max(0,
@@ -14170,7 +14192,8 @@ public class MainActivity extends Activity {
         // connection on a 1-connection account (timeout). A hung
         // preview is handled by fullscreen watchdogs on this same
         // player; an errored one restarts on the same player.
-        if (StartLogic.carryPreviewToFullscreen(
+        if (carryEngineMatches
+                && StartLogic.carryPreviewToFullscreen(
                 previewPlayer != null, previewKey, it.key())) {
             Learn.handOver(previewPlayer, previewLoadControl, it.key(),
                     previewUrl, previewVideoSw, previewSwAudio,
@@ -14228,7 +14251,8 @@ public class MainActivity extends Activity {
             ui.removeCallbacks(previewTimeout);
             previewRetryPending = false; previewRetryGen++;
             previewRetryDeadlineMs = 0;
-        } else if (StartLogic.carryPreviewToFullscreen(
+        } else if (carryEngineMatches
+                && StartLogic.carryPreviewToFullscreen(
                 previewMp != null, previewKey, it.key())) {
             // Built-in preview carries too: same player, same
             // connection into fullscreen, never a second one.
@@ -14297,7 +14321,12 @@ public class MainActivity extends Activity {
             ui.removeCallbacks(previewTimeout);
             previewRetryPending = false; previewRetryGen++;
             previewRetryDeadlineMs = 0;
-        } else if (previewPlayer != null || previewMp != null) {
+        } else if (previewPlayer != null || previewMp != null
+                || previewRetryPending) {
+            // Mismatch (applied alt) also cancels a
+            // retry-pending preview timer, or it would
+            // restart preview beside fullscreen on the
+            // same one-connection account.
             stopPreview(true);
         }
         setItemsLoading(false, null);

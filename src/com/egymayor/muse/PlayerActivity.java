@@ -269,6 +269,18 @@ public class PlayerActivity extends Activity {
     // keep it, zap/Auto/test clear it. -1 = no pick.
     private int manualHoldVideoSw = -1;
     private int manualHoldAudioFfmpeg = -1;
+    // Explicit player/material/test/Auto-manual switch
+    // on Live: next start lands at the live edge, not
+    // cushion-deep in the old scene. Kept through the
+    // switch's own retries until ready; cleared on
+    // ready and on zap to a different item.
+    private boolean switchLiveEdge;
+    // Explicit switch: surface must be reattached to
+    // the new engine at ready if no frame rendered
+    // yet (black screen, audio playing, exit
+    // fullscreen was the only recovery). Cleared on
+    // first frame / zap to a different item.
+    private boolean switchSurfacePending;
     private boolean videoDecoderSuspect; // HW decoder failed/black/hung
     private boolean audioDecoderSuspect; // audio decoder rejected stream
     private boolean audioTrackSuspect; // AudioTrack init/write rejected
@@ -2120,6 +2132,13 @@ public class PlayerActivity extends Activity {
 
     private void resetOpenState(int i) {
         refreshTestCfg();
+        // Zap to a different item: normal cushion-deep
+        // smooth start. Same-item reopen (Auto/Test
+        // switch armed it) keeps the live-edge start.
+        if (i != idx) {
+            switchLiveEdge = false;
+            switchSurfacePending = false;
+        }
         idx = i;
         updateFavBtn(); // zap/next/auto-next: star follows item
         attemptsThisItem = 0;
@@ -2646,6 +2665,8 @@ public class PlayerActivity extends Activity {
         if (player != null
                 && Learn.ENGINE_MEDIA3.equals(engine))
             installAnalytics(player);
+        if (switchLiveEdge && live && !quran)
+            trace("switch live edge start " + engine);
         if (StartLogic.retryTraceDue(reconnects,
                 retryForever()))
             trace("attempt " + attemptsThisItem + " " + engine
@@ -2881,8 +2902,8 @@ public class PlayerActivity extends Activity {
         if (mime.isEmpty()) mime = StartLogic.mimeTypeForUrl(url);
         if (!mime.isEmpty()) b.setMimeType(mime);
         if (live && !quran) {
-            int[] o = StartLogic.playerTestLiveOffsetMs(pt(),
-                    cushionMs);
+            int[] o = StartLogic.switchLiveOffsetMs(pt(),
+                    cushionMs, switchLiveEdge);
             b.setLiveTargetOffsetMs(o[0])
                     .setLiveMinOffsetMs(o[1])
                     .setLiveMaxOffsetMs(o[2])
@@ -3418,6 +3439,42 @@ public class PlayerActivity extends Activity {
         restorePreMuteIfOurs();
     }
 
+    /** Switch black screen (audio playing, exit
+     *  fullscreen was the only recovery): the new
+     *  engine prepared against a surface the old
+     *  engine's release had detached, or the attach
+     *  raced the dialog/surface cycle. At first
+     *  ready after an explicit switch, if no frame
+     *  rendered yet, clear + reattach the SAME
+     *  surface to the CURRENT engine once. Normal
+     *  zap/open never pays this; rendered carry
+     *  never flickers. */
+    private void reattachSurfaceAfterSwitch() {
+        if (!switchSurfacePending || renderedFrame
+                || quran || !surfaceReady
+                || surface == null) return;
+        switchSurfacePending = false;
+        trace("switch surface reattach " + engine);
+        try {
+            if (Learn.ENGINE_BUILTIN.equals(engine)) {
+                if (mp != null) {
+                    mp.setSurface(null);
+                    mp.setSurface(surface.getHolder()
+                            .getSurface());
+                }
+            } else if (StartLogic.altEngine(engine)) {
+                if (altPlayer != null) {
+                    altPlayer.clearSurface();
+                    altPlayer.setSurfaceView(surface);
+                }
+            } else if (player != null) {
+                player.clearVideoSurfaceView(surface);
+                player.setVideoSurfaceView(surface);
+            }
+        } catch (Throwable ignored) { }
+        applyAspect();
+    }
+
     private void onReadyCommon() {
         claimAudioAfterPrepare();
         boolean firstReady = !readyOnce;
@@ -3425,6 +3482,8 @@ public class PlayerActivity extends Activity {
         // Ready alone is not worked proof (black/green/
         // hang all ready): sustained healthy tick earns it.
         if (firstReady) {
+            switchLiveEdge = false; // edge start landed
+            reattachSurfaceAfterSwitch();
             trace("ready");
             stampLiveAnchor(curPosMs(), 0);
         }
@@ -3450,6 +3509,7 @@ public class PlayerActivity extends Activity {
     private void onFirstFrame() {
         boolean firstPicture = !renderedFrame;
         renderedFrame = true;
+        switchSurfacePending = false;
         hideStaleCover(); // this attempt's frame is up
         if (Learn.ENGINE_MEDIA3.equals(engine))
             applyAfrStrategy(); // after first frame only
@@ -4747,6 +4807,19 @@ public class PlayerActivity extends Activity {
             // now (not at start, see startEngineInner).
             if (videoW > 0 && videoH > 0) matchDisplayMode(false);
             else clearAfrMode();
+            // Player switch live edge (Built-in HLS):
+            // decide before onReadyCommon clears the
+            // switch flag; seek applied below.
+            long edgeSeekMs = -1;
+            try {
+                boolean hls = ".m3u8".equals(detectedExt)
+                        || ".m3u8".equals(StartLogic
+                                .addressExt(currentUrl()));
+                edgeSeekMs = StartLogic.builtinEdgeSeekMs(
+                        live, switchLiveEdge, hls,
+                        p.getDuration(),
+                        p.getCurrentPosition());
+            } catch (Exception ignored) { }
             onReadyCommon();
             selectLearnedBuiltInTracks(true);
             trace(Ui.builtInTrackSummary(p));
@@ -4760,6 +4833,16 @@ public class PlayerActivity extends Activity {
                 seekTargetMs = pendingSeekMs;
                 graceFrozenFrame();
                 try { p.seekTo((int) pendingSeekMs); }
+                catch (Exception ignored) { }
+            } else if (edgeSeekMs > 0) {
+                pendingSeekMs = 0;
+                seekPending = true;
+                seekTargetMs = edgeSeekMs;
+                graceFrozenFrame();
+                trace("switch live edge seek built-in "
+                        + StartLogic.formatSeconds(
+                                edgeSeekMs));
+                try { p.seekTo((int) edgeSeekMs); }
                 catch (Exception ignored) { }
             } else pendingSeekMs = 0;
             applyBoost(p.getAudioSessionId());
@@ -5153,6 +5236,7 @@ public class PlayerActivity extends Activity {
                         live, quran, manual > 0),
                 live, curAudioLang, curTextLang, capH,
                 !live && pendingSeekMs > 0 ? pendingSeekMs : 0,
+                switchLiveEdge && live && !quran,
                 new AltPlayer.Callback() {
             private boolean stale() {
                 return gen != attemptGen || at != idx
@@ -8902,6 +8986,11 @@ public class PlayerActivity extends Activity {
         // ready; cooldown from the switch.
         liveAnchorAtMs = 0; liveDriftMs = 0;
         lastLiveEdgeAtMs = System.currentTimeMillis();
+        // Changing player stays at the live edge: the
+        // new engine must not restart cushion-deep in
+        // the old scene (Ahmed 2026-12-31).
+        if (live && !quran) switchLiveEdge = true;
+        switchSurfacePending = true;
         if (keepFormUa) {
             fmtIdx = keepFmt; uaIdx = keepUa;
             uaRotations = 0;
@@ -9186,8 +9275,9 @@ public class PlayerActivity extends Activity {
             // IJK AudioTrack marks its own row.
             boolean current = StartLogic.ENGINE_IJK_AT
                     .equals(opt) ? ijkAtCurrent
-                    : StartLogic.applyRowCurrent(opt, all,
-                            section, anySection, sdk);
+                    : StartLogic.applyRowCurrent(opt,
+                            engine, all, section,
+                            anySection, sdk);
             Button b = Ui.button(this,
                     StartLogic.playerMenuLabel(opt, engine,
                             type, modern, current));
@@ -9214,13 +9304,10 @@ public class PlayerActivity extends Activity {
                 if (StartLogic.ENGINE_IJK_AT.equals(opt)) {
                     manualSwitchEngine(opt); return;
                 }
-                if (("ApplySection".equals(opt)
-                        || "ApplyAll".equals(opt))
-                        && StartLogic.altEngine(engine)) {
-                    msg.setText(engine
-                            + " is this item only");
-                    showBar(); return;
-                }
+                // Apply stores ANY embedded player,
+                // Exo/IJK variants included (Ahmed:
+                // Apply to Live not working). A normal
+                // pick above stays this item only.
                 if ("ApplySection".equals(opt)) {
                     store.setSetting(StartLogic
                             .sectionEngineKey(contentKind),
@@ -10828,6 +10915,8 @@ public class PlayerActivity extends Activity {
             return;
         }
         savePos();
+        if (live && !quran) switchLiveEdge = true;
+        switchSurfacePending = true;
         msg.setText("Auto option: " + o[1]
                 + " \u2014 restarting\u2026");
         startFresh(idx);
@@ -11118,6 +11207,8 @@ public class PlayerActivity extends Activity {
             return;
         }
         savePos();
+        if (live && !quran) switchLiveEdge = true;
+        switchSurfacePending = true;
         msg.setText("Player test: "
                 + StartLogic.playerTestLabel(pt())
                 + " \u2014 restarting\u2026");

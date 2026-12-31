@@ -1,8 +1,8 @@
 {
-  "apkUrl": "https://github.com/EgyMayor/EgyMayorStreamMuse/releases/download/distribution-v0.9.169/EgyMayorStreamMuse-v0.9.169.apk",
-  "notes": "Dev manual only. Full audit fix. Media3/Built-in/Exo/IJK only, mpv removed, mandatory libs only.",
-  "sha256": "58901b687436f7b1fdc99a03d24e094c6917e453885d59283db4654003165f98",
+  "apkUrl": "https://github.com/EgyMayor/EgyMayorStreamMuse/releases/download/distribution-v0.9.170/EgyMayorStreamMuse-v0.9.170.apk",
+  "notes": "Dev manual only. IJK slow image, live edge switch, black screen, Apply all players.",
+  "sha256": "d7f62c1b4726604a879937c09fb7ec8ea0e6aed1f7b926603cb70617e6c8030d",
   "size": 15859304,
-  "versionCode": 189,
-  "versionName": "0.9.169"
+  "versionCode": 190,
+  "versionName": "0.9.170"
 }

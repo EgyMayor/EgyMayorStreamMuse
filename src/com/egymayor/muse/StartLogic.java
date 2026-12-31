@@ -4956,15 +4956,33 @@ final class StartLogic {
                 || prefKey.startsWith("set_urlspeed_");
     }
 
-    /** Valid explicit Apply-to-all player, or "" for the
-     *  settled defaults. Invalid/imported values and Media3
-     *  on old Android never apply. */
+    /** Valid explicit Apply player, or "" for the
+     *  settled defaults. Every embedded player can be
+     *  applied (Ahmed: Apply ExoPlayer2 to Live only
+     *  showed (current) but stored nothing and the
+     *  next channel defaulted again). SDK floors:
+     *  Built-in every Android, IJK GSY API 23+,
+     *  Media3/ExoPlayer2 API 26+ in this app.
+     *  Invalid/imported/removed values never apply. */
     static String appliedAllEngine(String stored, int sdk) {
-        // Built-in applies on every Android; only a
-        // stored Media3 is ineffective on old Android.
         if ("Built-in".equals(stored)) return stored;
+        if (ijkEngine(stored))
+            return sdk >= 23 ? stored : "";
         return media3Supported(sdk)
-                && "Media3".equals(stored) ? stored : "";
+                && ("Media3".equals(stored)
+                    || ENGINE_EXOPLAYER2.equals(stored))
+                ? stored : "";
+    }
+
+    /** Preview engine for a fresh-start choice: the
+     *  preview pane runs Media3/Built-in only (no alt
+     *  preview/hand-back), so an applied Exo/IJK Live
+     *  default previews on Built-in and fullscreen
+     *  starts the applied player fresh, never carrying
+     *  the preview player into the wrong engine. */
+    static String previewEngineFor(String freshEngine) {
+        return "Media3".equals(freshEngine)
+                ? "Media3" : "Built-in";
     }
 
     static String engineForType(int kind, boolean quran,
@@ -4983,11 +5001,12 @@ final class StartLogic {
     // Embedded players, one version each (Ahmed):
     // Media3 1.11.2, ExoPlayer2 2.19.1, IJK GSY
     // FFmpeg 6.1.7, Built-in. Free
-    // software only. Alt engines are runtime manual
-    // Player-menu picks: never in Auto test (only
-    // its five options), never stored by Apply,
-    // never a fresh-start default, preview stays
-    // current Media3/Built-in.
+    // software only. Alt engines are manual
+    // Player-menu picks, never in Auto test (only
+    // its five options); a normal pick is this item
+    // only, but an explicit Apply row stores any of
+    // them as the fresh-start default. Preview stays
+    // Media3/Built-in (previewEngineFor).
     static final String ENGINE_EXOPLAYER2 =
             "ExoPlayer2 2.19.1";
     static final String ENGINE_IJK = "IJK";
@@ -5194,6 +5213,18 @@ final class StartLogic {
                 max};
     }
 
+    /** IJK A/V sync options {framedrop, maxFps,
+     *  mediacodecSync, syncAvStart}. Native defaults
+     *  framedrop=0 and max-fps=31: a 50/60fps channel
+     *  was capped near 31fps and late HW frames were
+     *  never dropped, so picture ran slow behind the
+     *  (correct) voice. Drop late frames to the audio
+     *  clock in HW and SW alike, allow 60fps (display
+     *  rate), keep MediaCodec sync pacing HW only. */
+    static int[] ijkSyncOptions(boolean videoSw) {
+        return new int[]{1, 60, videoSw ? 0 : 1, 1};
+    }
+
     /** IJK seek landed: position within tolerance of
      *  the target (or at the end for an end seek). */
     static boolean ijkSeekLanded(long targetMs, long posMs,
@@ -5286,7 +5317,8 @@ final class StartLogic {
      *  refuses to run Media3 (old Android). */
     static String storedApplyEngine(String stored) {
         return "Media3".equals(stored)
-                || "Built-in".equals(stored) ? stored : "";
+                || "Built-in".equals(stored)
+                || altEngine(stored) ? stored : "";
     }
 
     /** Exact Player-menu row label. current marks the
@@ -5467,15 +5499,20 @@ final class StartLogic {
      *  stored Media3 on old Android is not effective,
      *  defaults count only when nothing stored applies. */
     static boolean applyRowCurrent(String opt,
-            String storedAll, String storedSection,
-            boolean anySection, int sdk) {
+            String engine, String storedAll,
+            String storedSection, boolean anySection,
+            int sdk) {
         String all = appliedAllEngine(storedAll, sdk);
         String section = appliedAllEngine(
                 storedSection, sdk);
+        // Exact engine match: any stored section used
+        // to mark "Apply ExoPlayer2 to Live only
+        // (current)" while Built-in was stored and
+        // Exo was refused (Ahmed photo).
         if ("ApplySection".equals(opt))
-            return !section.isEmpty();
+            return section.equals(engine);
         if ("ApplyAll".equals(opt))
-            return !all.isEmpty() && !anySection;
+            return all.equals(engine) && section.isEmpty();
         if ("UseDefaults".equals(opt))
             return all.isEmpty() && !anySection;
         return false;
@@ -5512,8 +5549,10 @@ final class StartLogic {
             String storedAll, String storedSection, int sdk) {
         // Quran is not part of Apply: Media3 on
         // Android 8+, Built-in on old Android, always.
-        if (quran || !media3Supported(sdk))
-            return defaultEngine(kind, quran, sdk);
+        // Old Android: an applied IJK (API 23+) still
+        // applies; Media3/Exo stored there is
+        // ineffective and falls through to default.
+        if (quran) return defaultEngine(kind, quran, sdk);
         String section = appliedAllEngine(storedSection, sdk);
         if (!section.isEmpty()) return section;
         String all = appliedAllEngine(storedAll, sdk);
@@ -8481,6 +8520,51 @@ final class StartLogic {
                 || pr == PT_PROFILE_1215)
             return new int[]{2500, 1250, 14500};
         return new int[]{4000, 2000, 16000};
+    }
+
+    /** Player switch is an explicit return event (Ahmed
+     *  2026-12-31: changing player, why not stay from
+     *  live edge): the new engine starts at the edge,
+     *  not cushion-deep in the old scene (cushion 30s
+     *  meant every switch replayed 30s behind). Edge
+     *  target 4s, min 2s, max 16s lets Media3/Exo2
+     *  widen for long segments; a daily preset already
+     *  shallower (2.5s) keeps its own offset. Load
+     *  control cushion is unchanged and the existing
+     *  offset rebake regrows the bank ahead on the
+     *  first rebuffer without moving the scene back.
+     *  Normal open/zap/retry keep cushion-deep smooth
+     *  start; only an explicit player/material/test/
+     *  Auto-manual switch arms this, Live only. */
+    static int[] switchLiveOffsetMs(String[] cfg,
+            int cushionMs, boolean switchEdge) {
+        int[] o = playerTestLiveOffsetMs(cfg, cushionMs);
+        if (!switchEdge || o[0] <= 4000) return o;
+        return new int[]{4000, 2000, 16000};
+    }
+
+    /** IJK HLS start segment on a player switch:
+     *  FFmpeg live_start_index -1 = last segment
+     *  (live edge); unset keeps the demuxer default
+     *  (several segments behind) for normal starts. */
+    static int ijkLiveStartIndex(boolean switchEdge) {
+        return switchEdge ? -1 : 0;
+    }
+
+    /** Built-in HLS edge seek on a player switch:
+     *  platform player starts cushion/window-deep and
+     *  has no live-offset API, so seek near the window
+     *  end once prepared. -1 = no seek (not live, not
+     *  a switch, not HLS, unknown/short window, or
+     *  already within 8s of the edge). TS fresh
+     *  connection already starts at the edge. */
+    static long builtinEdgeSeekMs(boolean live,
+            boolean switchEdge, boolean hls,
+            long durationMs, long positionMs) {
+        if (!live || !switchEdge || !hls
+                || durationMs <= 12000) return -1;
+        long target = durationMs - 4000;
+        return positionMs < target - 4000 ? target : -1;
     }
 
     /** Restored tab must be a real section (0 Live 1 Movies 2 Series). */

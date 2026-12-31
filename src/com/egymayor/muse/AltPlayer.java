@@ -92,18 +92,20 @@ final class AltPlayer {
             String ua, String referer, boolean videoSw,
             int[] durationsMs, int targetBytes,
             boolean live, String audioLang, String textLang,
-            int capH, long startPosMs, Callback cb) {
+            int capH, long startPosMs,
+            boolean switchEdge, Callback cb) {
         AltPlayer a = new AltPlayer(engine, cb);
         a.surfaceView = surface;
         if (StartLogic.ijkEngine(engine))
             a.startIjkAsync(ctx, surface, url, ua, referer,
                     StartLogic.ijkVideoSw(engine, videoSw),
                     audioLang, startPosMs, durationsMs,
-                    targetBytes);
+                    targetBytes, switchEdge);
         else
             a.start2(ctx, surface, url, mime, ua, referer,
                     videoSw, durationsMs, targetBytes, live,
-                    audioLang, textLang, capH, startPosMs);
+                    audioLang, textLang, capH, startPosMs,
+                    switchEdge);
         return a;
     }
 
@@ -117,7 +119,7 @@ final class AltPlayer {
             String referer, boolean videoSw,
             int[] d, int targetBytes, boolean live,
             String audioLang, String textLang, int capH,
-            long startPosMs) {
+            long startPosMs, boolean switchEdge) {
         com.google.android.exoplayer2.upstream
                 .DefaultHttpDataSource.Factory http =
                 new com.google.android.exoplayer2.upstream
@@ -235,14 +237,18 @@ final class AltPlayer {
             ib.setMimeType(mime);
         if (live) {
             // Same live-edge offset family as Media3:
-            // cushion is the target behind the edge.
-            int target = Math.max(1000,
+            // cushion is the target behind the edge,
+            // except an explicit player switch starts
+            // at the edge (4s target, widen to 16s).
+            int target = switchEdge ? 4000
+                    : Math.max(1000,
                     Math.min(30000, d != null
                             && d.length > 0 ? d[0] : 8000));
             ib.setLiveTargetOffsetMs(target)
                     .setLiveMinOffsetMs(
                             Math.max(1000, target / 2))
-                    .setLiveMaxOffsetMs(target * 2);
+                    .setLiveMaxOffsetMs(switchEdge
+                            ? 16000 : target * 2);
         }
         com.google.android.exoplayer2.MediaItem item =
                 ib.build();
@@ -551,11 +557,12 @@ final class AltPlayer {
             SurfaceView surface, String url, String ua,
             String referer, boolean videoSw,
             String audioLang, long startPosMs,
-            int[] durationsMs, int targetBytes) {
+            int[] durationsMs, int targetBytes,
+            boolean switchEdge) {
         if (ijkLibsLoaded) {
             startIjk(ctx, surface, url, ua, referer,
                     videoSw, audioLang, startPosMs,
-                    durationsMs, targetBytes);
+                    durationsMs, targetBytes, switchEdge);
             return;
         }
         Thread t = new Thread(() -> {
@@ -573,7 +580,7 @@ final class AltPlayer {
                 startIjk(ctx, surfaceView, url, ua,
                         referer, videoSw, audioLang,
                         startPosMs, durationsMs,
-                        targetBytes);
+                        targetBytes, switchEdge);
             });
         }, "ijk-load");
         t.setDaemon(true);
@@ -584,7 +591,7 @@ final class AltPlayer {
             String url, String ua, String referer,
             boolean videoSw, String audioLang,
             long startPosMs, int[] durationsMs,
-            int targetBytes) {
+            int targetBytes, boolean switchEdge) {
         try { preloadIjk(ctx); }
         catch (Throwable e) {
             deferError("IJK load: " + e.getMessage());
@@ -601,11 +608,16 @@ final class AltPlayer {
         ijk.setOption(player, "mediacodec-auto-rotate", 1);
         ijk.setOption(player,
                 "mediacodec-handle-resolution-change", 1);
-        // HW frame pacing through the msg queue: direct
-        // MediaCodec output broke up on Allwinner while
-        // IJK was the only engine that opened the channel.
-        if (!videoSw)
-            ijk.setOption(player, "mediacodec-sync", 1);
+        // A/V sync (StartLogic.ijkSyncOptions): framedrop
+        // HW+SW and max-fps 60, else picture runs slow
+        // behind voice; mediacodec-sync HW pacing kept
+        // (direct MediaCodec output broke up on
+        // Allwinner).
+        int[] sync = StartLogic.ijkSyncOptions(videoSw);
+        ijk.setOption(player, "framedrop", sync[0]);
+        ijk.setOption(player, "max-fps", sync[1]);
+        ijk.setOption(player, "mediacodec-sync", sync[2]);
+        ijk.setOption(player, "sync-av-start", sync[3]);
         // OpenSL ES audio output by default: the SDL/
         // AudioTrack route played picture with no sound
         // on Ahmed's box. IJK AudioTrack row keeps the
@@ -630,12 +642,15 @@ final class AltPlayer {
                 "last-high-water-mark-ms", buf[4]);
         ijk.setOption(player, "max_cached_duration",
                 buf[5]);
-        // Framedrop only for FFmpeg SW video (it cannot
-        // keep up at 1080p); on MediaCodec HW it tore
-        // the picture on late frames.
-        ijk.setOption(player, "framedrop", videoSw ? 1 : 0);
         ijk.setOption(player, "start-on-prepared", 1);
         ijk.setOption(format, "reconnect", 1);
+        // Player switch: HLS starts at the last
+        // segment (live edge), not demuxer-default
+        // segments behind in the old scene.
+        int liveStart = StartLogic.ijkLiveStartIndex(
+                switchEdge);
+        if (liveStart != 0) ijk.setOption(format,
+                "live_start_index", liveStart);
         ijk.setOption(format, "user_agent", ua);
         String headers = "User-Agent: " + ua + "\r\n"
                 + (referer == null || referer.isEmpty()
@@ -834,6 +849,13 @@ final class AltPlayer {
         // releaseBlocksStart() so no decoder/connection
         // opens beside the dying engine.
         try { if (p2 != null) p2.release(); }
+        catch (Throwable ignored) { }
+        // Detach the surface NOW, on this thread:
+        // async native destroy below could detach it
+        // after the next engine attached the same
+        // surface, leaving black picture with audio
+        // until exit fullscreen recreated the surface.
+        try { if (ijk != null) ijk.setSurface(null); }
         catch (Throwable ignored) { }
         final tv.danmaku.ijk.media.player.IjkMediaPlayer
                 ijkOld = ijk;

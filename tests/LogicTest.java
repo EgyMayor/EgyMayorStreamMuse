@@ -2449,6 +2449,59 @@ public final class LogicTest {
                         "set_engine_apply_live", 165)
                 && !StartLogic.isBadSettingKey(
                         "set_engine_apply_series", 165));
+        check("apply Exo/IJK defaults fresh start, sdk gates",
+                // Apply to Live only: next Live item Exo,
+                // Movies still default, Quran unchanged.
+                StartLogic.engineForType(0, false, "",
+                        "ExoPlayer2 2.19.1", 34)
+                        .equals("ExoPlayer2 2.19.1")
+                && StartLogic.engineForType(1, false, "",
+                        "", 34).equals("Media3")
+                && StartLogic.engineForType(0, true,
+                        "ExoPlayer2 2.19.1", "", 34)
+                        .equals("Media3")
+                // Apply all IJK variants exact, episode
+                // counts Series, section beats all.
+                && StartLogic.engineForType(3, false,
+                        "IJK SW", "", 34).equals("IJK SW")
+                && StartLogic.engineForType(2, false,
+                        "IJK", "IJK AudioTrack", 34)
+                        .equals("IJK AudioTrack")
+                && StartLogic.engineForType(0, false,
+                        "IJK", "", 34).equals("IJK")
+                // SDK floors: IJK API 23+, Exo API 26+;
+                // ineffective section falls to all/default.
+                && StartLogic.engineForType(0, false, "",
+                        "IJK", 23).equals("IJK")
+                && StartLogic.engineForType(0, false, "",
+                        "IJK", 22).equals("Built-in")
+                && StartLogic.engineForType(0, false,
+                        "IJK", "ExoPlayer2 2.19.1", 25)
+                        .equals("IJK")
+                && StartLogic.engineForType(1, false, "",
+                        "ExoPlayer2 2.19.1", 25)
+                        .equals("Built-in")
+                // Removed/junk never applies or stores.
+                && StartLogic.appliedAllEngine(
+                        "mpv 1.5.1", 34).isEmpty()
+                && StartLogic.storedApplyEngine(
+                        "ExoPlayer2 2.19.1")
+                        .equals("ExoPlayer2 2.19.1")
+                && StartLogic.storedApplyEngine("IJK SW")
+                        .equals("IJK SW")
+                && StartLogic.storedApplyEngine(
+                        "mpv 1.5.1").isEmpty()
+                // Preview pane: alt default previews
+                // Built-in, Media3/Built-in unchanged.
+                && StartLogic.previewEngineFor(
+                        "ExoPlayer2 2.19.1")
+                        .equals("Built-in")
+                && StartLogic.previewEngineFor("IJK")
+                        .equals("Built-in")
+                && StartLogic.previewEngineFor("Media3")
+                        .equals("Media3")
+                && StartLogic.previewEngineFor("Built-in")
+                        .equals("Built-in"));
         // Player menu: Apply rows never hide (already-
         // applied read as missing), Quran gets no Apply
         // but keeps External, old Android no Media3.
@@ -2707,6 +2760,36 @@ public final class LogicTest {
                                 2000, 6000, 6000})
                 && StartLogic.ijkBufferOptions(null, 0)[5]
                         == 15000
+                // IJK sync: framedrop HW+SW, 60fps cap,
+                // mediacodec-sync HW only (slow picture).
+                && java.util.Arrays.equals(
+                        StartLogic.ijkSyncOptions(false),
+                        new int[]{1, 60, 1, 1})
+                && java.util.Arrays.equals(
+                        StartLogic.ijkSyncOptions(true),
+                        new int[]{1, 60, 0, 1})
+                // Player switch live edge: cushion 30s
+                // switch starts 4s from edge, normal
+                // start stays cushion-deep, daily 2.5s
+                // preset keeps its shallower offset.
+                && java.util.Arrays.equals(
+                        StartLogic.switchLiveOffsetMs(
+                                null, 30000, true),
+                        new int[]{4000, 2000, 16000})
+                && StartLogic.switchLiveOffsetMs(
+                        null, 30000, false)[0] == 30000
+                && StartLogic.ijkLiveStartIndex(true) == -1
+                && StartLogic.ijkLiveStartIndex(false) == 0
+                && StartLogic.builtinEdgeSeekMs(true,
+                        true, true, 120000, 90000) == 116000
+                && StartLogic.builtinEdgeSeekMs(true,
+                        true, true, 120000, 114000) == -1
+                && StartLogic.builtinEdgeSeekMs(true,
+                        true, false, 120000, 0) == -1
+                && StartLogic.builtinEdgeSeekMs(false,
+                        true, true, 120000, 0) == -1
+                && StartLogic.builtinEdgeSeekMs(true,
+                        false, true, 120000, 0) == -1
                 // IJK seek verify + extract cache.
                 && StartLogic.ijkSeekLanded(60000, 61000,
                         120000)
@@ -2760,19 +2843,31 @@ public final class LogicTest {
                         "IJK AudioTrack", "IJK",
                         new int[]{0, 1}, new int[]{0, 1},
                         -1, -1)
-                // Apply marking effective, not runtime.
+                // Apply marking effective + exact engine,
+                // not runtime, not any-stored-section.
                 && StartLogic.applyRowCurrent("ApplyAll",
-                        "Built-in", "", false, 25)
+                        "Built-in", "Built-in", "", false, 25)
                 && !StartLogic.applyRowCurrent("ApplyAll",
-                        "Media3", "", false, 25)
+                        "Media3", "Media3", "", false, 25)
                 && StartLogic.applyRowCurrent(
-                        "UseDefaults", "Media3", "",
+                        "UseDefaults", "Media3", "Media3", "",
                         false, 25)
                 && StartLogic.applyRowCurrent(
-                        "ApplySection", "Media3", "Built-in",
-                        true, 34)
+                        "ApplySection", "Built-in", "Media3",
+                        "Built-in", true, 34)
                 && !StartLogic.applyRowCurrent("ApplyAll",
-                        "Media3", "Built-in", true, 34)
+                        "Media3", "Media3", "Built-in",
+                        true, 34)
+                // Ahmed photo: stored Built-in section
+                // must NOT mark Apply Exo (current).
+                && !StartLogic.applyRowCurrent(
+                        "ApplySection",
+                        "ExoPlayer2 2.19.1", "",
+                        "Built-in", true, 34)
+                && StartLogic.applyRowCurrent(
+                        "ApplySection",
+                        "ExoPlayer2 2.19.1", "",
+                        "ExoPlayer2 2.19.1", true, 34)
                 && StartLogic.appliedAllEngine(
                         "Built-in", 25).equals("Built-in"));
         check("update resets bad settings only, once",
