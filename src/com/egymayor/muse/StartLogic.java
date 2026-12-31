@@ -2194,6 +2194,79 @@ final class StartLogic {
     static float liveMinSpeed() { return 1f; }
     static float liveMaxSpeed() { return 1f; }
 
+    /** HLS source routing (Ahmed 2026-12-31: every Player
+     *  test preset hangs Media3 renderer, Built-in works).
+     *  DefaultMediaSourceFactory builds HlsMediaSource with
+     *  chunkless preparation ON and timestamp-adjuster
+     *  initialization timeout 0 = infinite: tracks are
+     *  selected from the multivariant playlist before any
+     *  segment is read, and a separate audio rendition can
+     *  wait forever for the primary rendition's timestamp
+     *  adjuster, so video renders, buffer banks, READY
+     *  never arrives and position stays 0 in every preset
+     *  (all presets share the source factory). Built-in
+     *  reads segments first and rebases audio/video
+     *  together. Ui.media3SourceFactory therefore routes
+     *  HLS through HlsMediaSource.Factory with chunkless
+     *  preparation OFF (segment-first, like Built-in) and
+     *  a finite adjuster timeout, preview + fullscreen +
+     *  plain/safe alike. Sniffed mime wins; address ext is
+     *  the fallback for a manifest not sniffed yet. */
+    static final long HLS_TIMESTAMP_ADJUSTER_TIMEOUT_MS = 3000;
+    static boolean hlsSourceFor(String mimeType, String url) {
+        if (mimeType != null && (mimeType.equals(
+                "application/x-mpegURL")
+                || mimeType.equals(
+                        "application/vnd.apple.mpegurl")))
+            return true;
+        String ext = addressExt(url);
+        return ".m3u8".equals(ext) || ".m3u".equals(ext);
+    }
+
+    /** Progressive TS extractor flags: ALLOW_NON_IDR only.
+     *  DETECT_ACCESS_UNITS (our extra, every preset, preview
+     *  + fullscreen + plain) re-splits H.264 access units by
+     *  SPS/slice heuristics on panels whose AUDs are absent
+     *  or wrong, which can shift/drop the first access
+     *  units and leave audio/video timestamps apart: frame
+     *  rendered, bank growing, renderer never ready, while
+     *  Built-in's platform extractor plays the same TS.
+     *  Stock Media3 HLS segment extraction uses flags 0;
+     *  direct TS keeps non-IDR joining (fast zap) and drops
+     *  the access-unit heuristic. Value mirrors
+     *  DefaultTsPayloadReaderFactory
+     *  .FLAG_ALLOW_NON_IDR_KEYFRAMES (1); Ui passes the
+     *  named constant, this is the host-tested contract. */
+    static int tsExtractorFlags() { return 1; }
+
+    /** Track-prefs reapply gate: applyMedia3TrackPrefs ran
+     *  on every adopt/hand-back and cleared audio/text
+     *  overrides unconditionally, reselecting tracks on a
+     *  preparing/playing carried player (audio renderer
+     *  reset, timestamp re-join) even when nothing changed,
+     *  and wiping a manual track pick. Reapply only when a
+     *  desired value actually differs; clear an override
+     *  only when its own language/disabled choice changed. */
+    static boolean trackPrefsChanged(String curAudio,
+            String curText, boolean curTextDisabled,
+            boolean curTunneling, boolean curAdaptVideo,
+            boolean curAdaptAudio, int curCapW, int curCapH,
+            int curMaxChannels, String wantAudio,
+            String wantText, boolean wantTextDisabled,
+            boolean wantTunneling, int wantCapW, int wantCapH,
+            int wantMaxChannels) {
+        return !eq(curAudio, wantAudio)
+                || !eq(curText, wantText)
+                || curTextDisabled != wantTextDisabled
+                || curTunneling != wantTunneling
+                || !curAdaptVideo || !curAdaptAudio
+                || curCapW != wantCapW || curCapH != wantCapH
+                || curMaxChannels != wantMaxChannels;
+    }
+    private static boolean eq(String a, String b) {
+        return a == null ? b == null : a.equals(b);
+    }
+
     // ---- old scene on return to a live channel (Ahmed
     // 2026-12-16: "browsing channels and go back to channel i
     // opened, it shows old scene not the current") ---------------
@@ -2630,8 +2703,14 @@ final class StartLogic {
     // only ever in the order when the server said mpd.
     private static final String[] FORMS_AUTO_LIVE =
             {".ts", ".m3u8", ".mpeg", ".mpd", ".ism", ""};
+    // DASH/Smooth slots exist for an explicit Player
+    // test pick; normal VOD rescue order stays
+    // original/HLS/TS/MPEG (nextMedia3VodFmt /
+    // nextBuiltInVodFmt name their forms, and the
+    // generic rescue below caps VOD at the first four
+    // unless the current form is a test DASH/Smooth).
     private static final String[] FORMS_AUTO_VOD =
-            {"", ".ts", ".m3u8", ".mpeg"};
+            {"", ".ts", ".m3u8", ".mpeg", ".mpd", ".ism"};
     private static final String[] STREAM_EXTS =
             {".m3u8", ".mpeg", ".mpg", ".ts", ".mpd", ".ism"};
 
@@ -2684,6 +2763,19 @@ final class StartLogic {
     static int fmtForExt(String format, String ext, boolean live,
             String allowed) {
         if (ext == null) return -1;
+        // Player test Bare (live) / Original (VOD) are
+        // forced empty-extension forms, distinct from
+        // Auto (no forced form): both map to the ""
+        // slot, which the server filter drops for live
+        // when allowed formats are known.
+        // Family filter: Bare is live-only, Original is
+        // VOD-only. A Settings union pick from the other
+        // family must fall back, never force the empty
+        // slot on the wrong family.
+        if ("bare".equals(ext) && !live) return -1;
+        if ("original".equals(ext) && live) return -1;
+        if ("bare".equals(ext) || "original".equals(ext))
+            ext = "";
         String want = rescueExtForSniff(ext, live);
         String[] exts = liveFormExts(format, live, allowed);
         for (int i = 0; i < exts.length; i++)
@@ -2800,6 +2892,42 @@ final class StartLogic {
         return stem + ext + query;
     }
 
+    /** Carry mismatch for a forced test form: true only
+     *  when the wanted form actually rewrites the item to
+     *  a different URL than the carried preview is playing.
+     *  A pick that cannot rewrite (timeshift DASH, direct
+     *  undeclared manifest/file) must not release the carry
+     *  and reconnect the identical URL. Bare/Original
+     *  (wantEmptyForm) mismatches only a carried invented
+     *  stream form, live or VOD. */
+    static boolean testFormCarryMismatch(String rawUrl,
+            String carriedUrl, String wantExt,
+            boolean wantEmptyForm, boolean live,
+            String allowed) {
+        if (carriedUrl == null || carriedUrl.isEmpty())
+            return false;
+        if (wantEmptyForm) {
+            String carriedExt = addressExt(carriedUrl);
+            if (carriedExt.isEmpty()) return false;
+            // Original VOD address as given (.mkv etc.)
+            // is not an invented form.
+            if (!live && carriedUrl.equals(rawUrl))
+                return false;
+            for (String e : STREAM_EXTS)
+                if (e.equals(carriedExt)) return true;
+            return false;
+        }
+        if (wantExt == null || wantExt.isEmpty())
+            return false;
+        int k = fmtForExt(AUTO_FORMAT, wantExt, live,
+                allowed);
+        if (k < 0) return false;
+        String wantUrl = streamVariant(rawUrl, AUTO_FORMAT,
+                k, live, allowed);
+        return !wantUrl.equals(carriedUrl)
+                && !wantUrl.equals(rawUrl);
+    }
+
     /** Next untried form for any type (see nextLiveFmt).
      *  Normal retries: "only" means only, no form flip.
      *  Movies/series NEVER flip on a normal error: the
@@ -2854,6 +2982,11 @@ final class StartLogic {
                 allowed);
         int forms = Math.min(tried.length,
                 liveFormExts(format, live, allowed).length);
+        // Normal VOD rescue never invents DASH/Smooth;
+        // those slots are Player-test-only. Escaping a
+        // test DASH/Smooth may use every slot.
+        if (!live && currentFmt < 4)
+            forms = Math.min(forms, 4);
         for (int k = 0; k < forms; k++) {
             if (!tried[k]
                     && !streamVariant(url, format, k, live, allowed)
@@ -2899,6 +3032,8 @@ final class StartLogic {
                 allowed);
         int forms = Math.min(tried.length,
                 liveFormExts(format, live, allowed).length);
+        if (!live && currentFmt < 4)
+            forms = Math.min(forms, 4);
         for (int k = 0; k < forms; k++) {
             String v = streamVariant(url, format, k, live, allowed);
             String base = v;
@@ -6040,6 +6175,52 @@ final class StartLogic {
                 || (rebuffers >= 2 && rebufferTotalMs >= 10_000);
     }
 
+    /** Real Built-in buffered-ahead from the platform's
+     *  own numbers: buffering percent is percent of the
+     *  duration buffered, so ahead = duration*pct/100
+     *  - position. -1 = unknown (no percent, no sane
+     *  duration, or an absurd live window that is a
+     *  timestamp lie, never a real bank). Info shows
+     *  this measured value, never the cushion target
+     *  dressed as ahead. */
+    static long builtinAheadMs(long durationMs,
+            long posMs, int bufferPct, boolean live) {
+        if (durationMs <= 0 || posMs < 0
+                || bufferPct < 0 || bufferPct > 100)
+            return -1;
+        if (builtinAbsurdWindowMs(durationMs, posMs, live))
+            return -1;
+        long bufferedPos = durationMs * bufferPct / 100;
+        long ahead = bufferedPos - posMs;
+        if (ahead < 0) ahead = 0;
+        return absurdAheadMs(ahead) ? -1 : ahead;
+    }
+
+    /** Built-in auto buffer management: the platform
+     *  buffer cannot be enlarged, but resume can be
+     *  held until a real bank exists. After repeat
+     *  rebuffers, hold resume until measured ahead
+     *  reaches half the auto cushion (3-15s), so the
+     *  next hiccup is absorbed instead of rebuffering
+     *  at once. 0 = no hold (first hiccups resume
+     *  fast, smooth start wins). Caller also resumes
+     *  on buffering-end / timeout: unknown ahead can
+     *  never deadlock playback. */
+    static int builtinResumeAheadMs(int cushionMs,
+            int rebuffers) {
+        if (rebuffers < 2) return 0;
+        return Math.max(3000, Math.min(15000,
+                clampCushionMs(cushionMs) / 2));
+    }
+
+    static boolean builtinResumeReady(long aheadMs,
+            int targetMs, boolean bufferingEnded,
+            long heldMs) {
+        return targetMs <= 0 || bufferingEnded
+                || heldMs >= 8000
+                || (aheadMs >= 0 && aheadMs >= targetMs);
+    }
+
     /** Preview stall after first frame: position frozen this
      *  long while playing/buffering = hung connection, reconnect
      *  same engine (preview had NO watchdog after first frame:
@@ -6805,7 +6986,9 @@ final class StartLogic {
                         "software"),
                 ptNorm(audio, "auto", "auto", "platform",
                         "ffmpeg"),
-                ptNorm(format, "auto", "auto", "ts", "hls"),
+                ptNorm(format, "auto", "auto", "ts", "hls",
+                        "mpeg", "dash", "smooth", "bare",
+                        "original"),
                 ptNorm(ladder, "on", "on", "off"),
                 ptNorm(learning, "off", "off", "on")};
     }
@@ -7015,7 +7198,9 @@ final class StartLogic {
             if (!"auto".equals(c[i + 2])) {
                 if (over.length() > 0) over.append(", ");
                 over.append(names[i]).append('=')
-                        .append(c[i + 2]);
+                        .append("format".equals(names[i])
+                                ? playerTestValueLabel(c[i + 2])
+                                : c[i + 2]);
             }
         if ("off".equals(c[6])) {
             if (over.length() > 0) over.append(", ");
@@ -7051,13 +7236,17 @@ final class StartLogic {
         {"auto", "full", "plain"},
         {"auto", "hardware", "software"},
         {"auto", "platform", "ffmpeg"},
-        {"auto", "ts", "hls"},
+        {"auto", "ts", "hls", "mpeg", "dash",
+                "smooth", "bare", "original"},
         {"on", "off"},
         {"off", "on"},
     };
-    /** First custom row in the picker list. */
+    /** First custom row in the picker list. Rows:
+     *  0 Reset, 1 Auto test, then presets. */
+    static final int PT_MENU_AUTO_AT = 1;
+    static final int PT_MENU_PRESET_AT = 2;
     static final int PT_MENU_CUSTOM_AT =
-            1 + PLAYER_TEST_PRESETS.length;
+            PT_MENU_PRESET_AT + PLAYER_TEST_PRESETS.length;
 
     static String playerTestPresetDisplay(String preset) {
         String p = ptNorm(preset, "current",
@@ -7069,8 +7258,123 @@ final class StartLogic {
 
     static String playerTestValueLabel(String v) {
         if (v == null || v.isEmpty()) return "Auto";
-        return Character.toUpperCase(v.charAt(0))
-                + v.substring(1);
+        switch (v) {
+            case "ts": return "TS";
+            case "hls": return "HLS";
+            case "mpeg": return "MPEG";
+            case "dash": return "DASH";
+            case "smooth": return "Smooth";
+            case "bare": return "Bare";
+            case "original": return "Original";
+            default:
+                return Character.toUpperCase(v.charAt(0))
+                        + v.substring(1);
+        }
+    }
+
+    /** Format choices applicable to one item, filtered
+     *  by the server's allowed_output_formats for Live
+     *  (the only family that list describes; VOD forms
+     *  are per-item container + panel VOD serving, so
+     *  the live list must not filter Movies/Series).
+     *  Live: Auto, TS, HLS, MPEG, DASH, Smooth, Bare.
+     *  VOD: Auto, Original, TS, HLS, MPEG, DASH,
+     *  Smooth. Quran/direct-unrewritable: Auto (plus
+     *  Original for a direct VOD file). Unknown server
+     *  formats keep every live form, matching the Auto
+     *  order; a known list with no inventable HTTP form
+     *  also keeps them (allowed lists are not always
+     *  enforced, liveFormExts twin). Bare drops when
+     *  formats are known: it is the default stream
+     *  again, not a declared form. Settings has no
+     *  current item/server, so it offers the union
+     *  (PT_CUSTOM_VALUES) and playback filters the
+     *  stored pick per item/server. */
+    static String[] playerTestFormatValues(String allowed,
+            boolean live, boolean quran, String url) {
+        if (quran || url == null || url.isEmpty())
+            return new String[]{"auto"};
+        String addr = addressExt(url);
+        boolean streamExt = false;
+        for (String e : STREAM_EXTS)
+            if (e.equals(addr)) streamExt = true;
+        if (live) {
+            if (isTimeshiftUrl(url))
+                return new String[]{"auto", "ts"};
+            boolean numericLive = false;
+            if (url != null && containsIc(url, "/live/")) {
+                String base = url;
+                int q = base.indexOf('?');
+                if (q >= 0) base = base.substring(0, q);
+                int slash = base.lastIndexOf('/');
+                String tail = slash >= 0
+                        ? base.substring(slash + 1) : "";
+                int dot = tail.lastIndexOf('.');
+                if (dot > 0) tail = tail.substring(0, dot);
+                numericLive = tail.length() > 0;
+                for (int i = 0; i < tail.length(); i++)
+                    if (!Character.isDigit(tail.charAt(i)))
+                        numericLive = false;
+            }
+            // A non-stream container ext (.mkv/.mp4 live
+            // file) cannot be rewritten even with a numeric
+            // tail: Auto only, picker offers no dead forms.
+            if (!addr.isEmpty() && !streamExt)
+                return new String[]{"auto"};
+            if (!streamExt && !numericLive)
+                return new String[]{"auto"};
+            String n = normalizeServerFormats(allowed);
+            // Direct DASH/Smooth the server does not
+            // declare plays as given, never rewritten.
+            if ((".mpd".equals(addr) || ".ism".equals(addr))
+                    && (n.isEmpty()
+                            || !serverAllowsNorm(n, addr)))
+                return new String[]{"auto"};
+            if (n.isEmpty()
+                    || (!serverAllowsNorm(n, ".ts")
+                            && !serverAllowsNorm(n, ".m3u8")
+                            && !serverAllowsNorm(n, ".mpeg")
+                            && !serverAllowsNorm(n, ".mpd")
+                            && !serverAllowsNorm(n, ".ism")))
+                return new String[]{"auto", "ts", "hls",
+                        "mpeg", "dash", "smooth", "bare"};
+            java.util.ArrayList<String> out =
+                    new java.util.ArrayList<>();
+            out.add("auto");
+            if (serverAllowsNorm(n, ".ts")) out.add("ts");
+            if (serverAllowsNorm(n, ".m3u8")) out.add("hls");
+            if (serverAllowsNorm(n, ".mpeg")) out.add("mpeg");
+            if (serverAllowsNorm(n, ".mpd")) out.add("dash");
+            if (serverAllowsNorm(n, ".ism")) out.add("smooth");
+            return out.toArray(new String[0]);
+        }
+        boolean xtream = url != null
+                && (containsIc(url, "/movie/")
+                        || containsIc(url, "/series/"));
+        if (url != null && !url.isEmpty()
+                && !xtream && !streamExt)
+            return new String[]{"auto", "original"};
+        return new String[]{"auto", "original", "ts",
+                "hls", "mpeg", "dash", "smooth"};
+    }
+
+    /** Extension/token for a format value: "" = Auto
+     *  (no forced form); bare/original keep their name
+     *  as a token so forced empty-extension is never
+     *  confused with Auto. fmtForExt maps the token to
+     *  the "" slot (server-filtered for live). */
+    static String playerTestFormatExtForValue(String v) {
+        if (v == null) return "";
+        switch (v) {
+            case "ts": return ".ts";
+            case "hls": return ".m3u8";
+            case "mpeg": return ".mpeg";
+            case "dash": return ".mpd";
+            case "smooth": return ".ism";
+            case "bare": return "bare";
+            case "original": return "original";
+            default: return "";
+        }
     }
 
     /** Picker rows: Reset, presets (active marked), then
@@ -7080,8 +7384,11 @@ final class StartLogic {
         String[] out = new String[PT_MENU_CUSTOM_AT + 1
                 + PT_CUSTOM_TITLES.length];
         out[0] = "Reset player test";
+        out[PT_MENU_AUTO_AT] = "Auto test \u2014 all options"
+                + " (Media3, then Built-in, 5 tries each)";
         for (int i = 0; i < PLAYER_TEST_PRESETS.length; i++)
-            out[1 + i] = (PLAYER_TEST_PRESETS[i].equals(c[0])
+            out[PT_MENU_PRESET_AT + i] =
+                    (PLAYER_TEST_PRESETS[i].equals(c[0])
                     ? "\u25cf " : "")
                     + playerTestPresetDisplay(
                             PLAYER_TEST_PRESETS[i]);
@@ -7100,8 +7407,8 @@ final class StartLogic {
         String p = ptCfg(cfg)[0];
         for (int i = 0; i < PLAYER_TEST_PRESETS.length; i++)
             if (PLAYER_TEST_PRESETS[i].equals(p))
-                return 1 + i;
-        return 1;
+                return PT_MENU_PRESET_AT + i;
+        return PT_MENU_PRESET_AT;
     }
 
     /** Normalised cfg identity: a fullscreen pick that
@@ -7116,6 +7423,91 @@ final class StartLogic {
     static boolean playerTestChanged(String[] a,
             String[] b) {
         return !playerTestSig(a).equals(playerTestSig(b));
+    }
+
+    // ---- Auto test (Ahmed: starts Media3, tries all
+    // possible options, then Built-in, 5 tries per
+    // option, show which worked fine) ----------------
+    // One option = String[]{engine, label, preset,
+    // player, video, audio, format, ladder}. Media3
+    // first: every preset, then every custom material
+    // combination (full/plain x hardware/software x
+    // platform/FFmpeg) for every applicable format,
+    // held exact (ladder off) so the verdict names
+    // that material, not a ladder rescue. Then
+    // Built-in for every applicable format. Learning
+    // off throughout (caller). Quran: no Built-in on
+    // modern Android (Media3 only by rule); old
+    // Android: Built-in only. Formats come from
+    // playerTestFormatValues (server-filtered).
+    static final int AUTO_TEST_TRIES = 5;
+    static final long AUTO_TEST_OPTION_CAP_MS = 180_000;
+    static final long AUTO_TEST_WORKED_MS = 5000;
+
+    static java.util.ArrayList<String[]> autoTestOptions(
+            String[] formats, boolean media3Supported,
+            boolean quran) {
+        java.util.ArrayList<String[]> out =
+                new java.util.ArrayList<>();
+        String[] fmts = formats == null
+                || formats.length == 0
+                ? new String[]{"auto"} : formats;
+        if (media3Supported) {
+            for (String preset : PLAYER_TEST_PRESETS)
+                out.add(new String[]{"Media3",
+                        "Media3 " + playerTestPresetLabel(
+                                preset),
+                        preset, "auto", "auto", "auto",
+                        "auto", "on"});
+            String[] players = {"full", "plain"};
+            String[] videos = {"hardware", "software"};
+            String[] audios = {"platform", "ffmpeg"};
+            for (String f : fmts)
+                for (String p : players)
+                    for (String v : videos)
+                        for (String a : audios)
+                            out.add(new String[]{"Media3",
+                                    "Media3 " + p + " + "
+                                    + v + " video + " + a
+                                    + " audio + format "
+                                    + playerTestValueLabel(f),
+                                    "current", p, v, a, f,
+                                    "off"});
+        }
+        if (!quran || !media3Supported)
+            for (String f : fmts)
+                out.add(new String[]{"Built-in",
+                        "Built-in format "
+                                + playerTestValueLabel(f),
+                        "current", "auto", "auto", "auto",
+                        f, "off"});
+        return out;
+    }
+
+    /** Worked fine = ready, picture proven (or genuine
+     *  audio), position advancing sustained, not in a
+     *  rebuffer at the verdict moment. */
+    static boolean autoTestWorked(boolean readyOnce,
+            boolean pictureProven, long advancingMs,
+            boolean buffering) {
+        return readyOnce && pictureProven && !buffering
+                && advancingMs >= AUTO_TEST_WORKED_MS;
+    }
+
+    static String autoTestResultLine(String label,
+            boolean worked, int tries, long firstFrameMs,
+            int rebuffers, String why) {
+        return (worked ? "\u2713 " : "\u2717 ") + label
+                + " \u2014 " + (worked ? "worked fine"
+                        : "failed")
+                + ", tries " + tries + "/" + AUTO_TEST_TRIES
+                + (firstFrameMs >= 0
+                        ? ", picture " + formatSeconds(
+                                firstFrameMs) : "")
+                + ", rebuffers " + rebuffers
+                + (!worked && why != null
+                        && why.length() > 0
+                        ? " (" + why + ")" : "");
     }
 
     // Effective initial value per field: explicit custom
@@ -7239,9 +7631,8 @@ final class StartLogic {
 
     /** Initial forced form extension, "" = auto/normal. */
     static String playerTestFormatExt(String[] cfg) {
-        String v = ptFormatValue(ptCfg(cfg));
-        return "ts".equals(v) ? ".ts"
-                : "hls".equals(v) ? ".m3u8" : "";
+        return playerTestFormatExtForValue(
+                ptFormatValue(ptCfg(cfg)));
     }
 
     // Held through the ladder: explicit custom picks and
@@ -7269,9 +7660,7 @@ final class StartLogic {
     /** Held form extension (custom format only; the
      *  ts_first/hls_first presets are first, not only). */
     static String playerTestHoldFormatExt(String[] cfg) {
-        String[] c = ptCfg(cfg);
-        return "ts".equals(c[5]) ? ".ts"
-                : "hls".equals(c[5]) ? ".m3u8" : "";
+        return playerTestFormatExtForValue(ptCfg(cfg)[5]);
     }
 
     /** Audio hold verdict: platform-held may still flip

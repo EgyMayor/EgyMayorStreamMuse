@@ -1613,12 +1613,14 @@ final class Ui {
             @Override protected androidx.media3.exoplayer.audio.AudioSink
                     buildAudioSink(Context c, boolean floatOut,
                             boolean playbackParams) {
-                return retryingSink(
-                        new androidx.media3.exoplayer.audio
+                // Plain = stock sink path: no retrying
+                // wrapper (its false-return hold is one
+                // more audio-clock variable in a hang),
+                // no offload provider extra. Stereo PCM
+                // floor only, so a rejected surround
+                // AudioTrack is never re-opened.
+                return new androidx.media3.exoplayer.audio
                         .DefaultAudioSink.Builder()
-                        .setAudioOffloadSupportProvider(
-                                new androidx.media3.exoplayer.audio
-                                        .DefaultAudioOffloadSupportProvider(c))
                         .setEnableFloatOutput(false)
                         .setEnableAudioTrackPlaybackParams(
                                 playbackParams)
@@ -1628,7 +1630,7 @@ final class Ui {
                                         android.media.AudioFormat
                                                 .ENCODING_PCM_16BIT},
                                         2))
-                        .build());
+                        .build();
             }
             @Override protected void buildVideoRenderers(
                     Context c, int extensionMode,
@@ -1792,26 +1794,148 @@ final class Ui {
         };
     }
 
-    /** ONE extractors setup for preview AND fullscreen: TS
-     *  AUD/non-IDR flags (direct .ts from IPTV panels) were
-     *  fullscreen-only, so preview could fail/black on a TS
-     *  channel fullscreen played. cuesOff = Matroska cue-seek
-     *  off (live/no-Range only; see StartLogic). */
+    /** ONE extractors setup for preview AND fullscreen.
+     *  TS flags: ALLOW_NON_IDR only (StartLogic
+     *  .tsExtractorFlags): DETECT_ACCESS_UNITS was our
+     *  extra in every preset and can split/shift the first
+     *  H.264 access units so audio/video timestamps part
+     *  and the renderer never readies, while Built-in
+     *  plays the same TS. cuesOff = Matroska cue-seek off
+     *  (live/no-Range only; see StartLogic). */
     static androidx.media3.extractor.DefaultExtractorsFactory
             media3Extractors(boolean cuesOff) {
         androidx.media3.extractor.DefaultExtractorsFactory ex =
                 new androidx.media3.extractor.DefaultExtractorsFactory()
                 .setTsExtractorFlags(
-                        androidx.media3.extractor.ts
-                                .DefaultTsPayloadReaderFactory
-                                .FLAG_ALLOW_NON_IDR_KEYFRAMES
-                        | androidx.media3.extractor.ts
-                                .DefaultTsPayloadReaderFactory
-                                .FLAG_DETECT_ACCESS_UNITS);
+                        StartLogic.tsExtractorFlags());
         if (cuesOff) ex.setMatroskaExtractorFlags(
                 androidx.media3.extractor.mkv.MatroskaExtractor
                         .FLAG_DISABLE_SEEK_FOR_CUES);
         return ex;
+    }
+
+    /** ONE media-source factory for preview AND fullscreen,
+     *  plain/safe included. HLS does NOT go through
+     *  DefaultMediaSourceFactory: that builds HlsMediaSource
+     *  with chunkless preparation on and an infinite
+     *  timestamp-adjuster wait, so a separate audio
+     *  rendition can hang the renderer forever (frame
+     *  rendered, buffer banked, never READY) in every
+     *  Player test preset, while Built-in reads segments
+     *  first and plays. HLS here is segment-first
+     *  (chunkless OFF) with a finite adjuster timeout
+     *  (StartLogic.hlsSourceFor); everything else keeps
+     *  the default factory + our extractors. Same data
+     *  source (UA/Referer/sniff) and segment retry either
+     *  way, so carry preview<->fullscreen is unchanged. */
+    static androidx.media3.exoplayer.source.MediaSource.Factory
+            media3SourceFactory(Context ctx,
+                    androidx.media3.extractor
+                            .DefaultExtractorsFactory extractors,
+                    androidx.media3.datasource.DataSource.Factory
+                            dataSource) {
+        final androidx.media3.exoplayer.source
+                .DefaultMediaSourceFactory progressive =
+                new androidx.media3.exoplayer.source
+                        .DefaultMediaSourceFactory(ctx, extractors)
+                        .setDataSourceFactory(dataSource)
+                        .setLoadErrorHandlingPolicy(
+                                segmentRetryPolicy());
+        final androidx.media3.exoplayer.hls.HlsMediaSource
+                .Factory hls =
+                new androidx.media3.exoplayer.hls
+                        .HlsMediaSource.Factory(dataSource)
+                        .setAllowChunklessPreparation(false)
+                        .setTimestampAdjusterInitializationTimeoutMs(
+                                StartLogic
+                                .HLS_TIMESTAMP_ADJUSTER_TIMEOUT_MS)
+                        .setLoadErrorHandlingPolicy(
+                                segmentRetryPolicy());
+        return new androidx.media3.exoplayer.source
+                .MediaSource.Factory() {
+            @Override public androidx.media3.exoplayer.source
+                    .MediaSource createMediaSource(
+                            androidx.media3.common.MediaItem item) {
+                String mime = item.localConfiguration == null
+                        ? null
+                        : item.localConfiguration.mimeType;
+                String uri = item.localConfiguration == null
+                        || item.localConfiguration.uri == null
+                        ? "" : item.localConfiguration.uri
+                                .toString();
+                return StartLogic.hlsSourceFor(mime, uri)
+                        ? hls.createMediaSource(item)
+                        : progressive.createMediaSource(item);
+            }
+            @Override public int[] getSupportedTypes() {
+                return progressive.getSupportedTypes();
+            }
+            @Override public androidx.media3.exoplayer.source
+                    .MediaSource.Factory
+                    setDrmSessionManagerProvider(
+                            androidx.media3.exoplayer.drm
+                                    .DrmSessionManagerProvider p) {
+                progressive.setDrmSessionManagerProvider(p);
+                hls.setDrmSessionManagerProvider(p);
+                return this;
+            }
+            @Override public androidx.media3.exoplayer.source
+                    .MediaSource.Factory
+                    setLoadErrorHandlingPolicy(
+                            androidx.media3.exoplayer.upstream
+                                    .LoadErrorHandlingPolicy p) {
+                progressive.setLoadErrorHandlingPolicy(p);
+                hls.setLoadErrorHandlingPolicy(p);
+                return this;
+            }
+            @Override public androidx.media3.exoplayer.source
+                    .MediaSource.Factory setCmcdConfigurationFactory(
+                            androidx.media3.exoplayer.upstream
+                                    .CmcdConfiguration.Factory f) {
+                progressive.setCmcdConfigurationFactory(f);
+                hls.setCmcdConfigurationFactory(f);
+                return this;
+            }
+            @Override public androidx.media3.exoplayer.source
+                    .MediaSource.Factory
+                    experimentalParseSubtitlesDuringExtraction(
+                            boolean parse) {
+                progressive
+                        .experimentalParseSubtitlesDuringExtraction(
+                                parse);
+                hls.experimentalParseSubtitlesDuringExtraction(
+                        parse);
+                return this;
+            }
+            @Override public androidx.media3.exoplayer.source
+                    .MediaSource.Factory setSubtitleParserFactory(
+                            androidx.media3.extractor.text
+                                    .SubtitleParser.Factory f) {
+                progressive.setSubtitleParserFactory(f);
+                hls.setSubtitleParserFactory(f);
+                return this;
+            }
+            @Override public androidx.media3.exoplayer.source
+                    .MediaSource.Factory
+                    experimentalSetCodecsToParseWithinGopSampleDependencies(
+                            int codecs) {
+                progressive
+                        .experimentalSetCodecsToParseWithinGopSampleDependencies(
+                                codecs);
+                hls.experimentalSetCodecsToParseWithinGopSampleDependencies(
+                        codecs);
+                return this;
+            }
+            @Override public androidx.media3.exoplayer.source
+                    .MediaSource.Factory setDownloadExecutor(
+                            com.google.common.base.Supplier<
+                                    androidx.media3.exoplayer.util
+                                            .ReleasableExecutor> s) {
+                progressive.setDownloadExecutor(s);
+                hls.setDownloadExecutor(s);
+                return this;
+            }
+        };
     }
 
     /** ONE track-prefs application for preview AND fullscreen:
@@ -1856,17 +1980,63 @@ final class Ui {
         androidx.media3.exoplayer.trackselection.DefaultTrackSelector ts =
                 (androidx.media3.exoplayer.trackselection
                         .DefaultTrackSelector) player.getTrackSelector();
+        // Idempotent (StartLogic.trackPrefsChanged): adopt /
+        // hand-back reapplied identical prefs and cleared
+        // overrides unconditionally, reselecting tracks on a
+        // preparing/playing carried player (audio renderer
+        // reset + timestamp re-join) and wiping manual picks.
+        // Nothing changed = no setParameters at all; an
+        // override clears only when its own choice changed.
+        boolean textOff = "off".equals(textLang);
+        String wantAudio = audioLang == null
+                || audioLang.isEmpty() ? null : audioLang;
+        String wantText = textOff || textLang == null
+                || textLang.isEmpty() ? null : textLang;
+        boolean wantTunneling = StartLogic.tunnelingAllowed(
+                tunneling, speed, ffmpegFirst);
+        int wantCapW = capH > 0 ? capH * 16 / 9
+                : capH == 0 ? Integer.MAX_VALUE : -1;
+        int wantCapH = capH > 0 ? capH
+                : capH == 0 ? Integer.MAX_VALUE : -1;
+        int wantMaxCh = forceStereo ? 2 : Integer.MAX_VALUE;
+        androidx.media3.exoplayer.trackselection
+                .DefaultTrackSelector.Parameters cur =
+                ts.getParameters();
+        String curAudio = cur.preferredAudioLanguages.isEmpty()
+                ? null : cur.preferredAudioLanguages.get(0);
+        String curText = cur.preferredTextLanguages.isEmpty()
+                ? null : cur.preferredTextLanguages.get(0);
+        boolean curTextOff = cur.disabledTrackTypes.contains(
+                androidx.media3.common.C.TRACK_TYPE_TEXT);
+        if (capH < 0) {
+            wantCapW = cur.maxVideoWidth;
+            wantCapH = cur.maxVideoHeight;
+        }
+        if (!StartLogic.trackPrefsChanged(curAudio, curText,
+                curTextOff, cur.tunnelingEnabled,
+                cur.allowVideoNonSeamlessAdaptiveness,
+                cur.allowAudioNonSeamlessAdaptiveness,
+                cur.maxVideoWidth, cur.maxVideoHeight,
+                cur.maxAudioChannelCount, wantAudio, wantText,
+                textOff, wantTunneling, wantCapW, wantCapH,
+                wantMaxCh))
+            return;
         androidx.media3.exoplayer.trackselection.DefaultTrackSelector
                 .Parameters.Builder b = ts.buildUponParameters();
-        b.clearOverridesOfType(androidx.media3.common.C.TRACK_TYPE_AUDIO);
-        b.clearOverridesOfType(androidx.media3.common.C.TRACK_TYPE_TEXT);
-        b.setPreferredAudioLanguage(audioLang);
-        b.setPreferredTextLanguage(
-                "off".equals(textLang) ? null : textLang);
+        if (wantAudio == null ? curAudio != null
+                : !wantAudio.equals(curAudio))
+            b.clearOverridesOfType(
+                    androidx.media3.common.C.TRACK_TYPE_AUDIO);
+        if ((wantText == null ? curText != null
+                : !wantText.equals(curText))
+                || textOff != curTextOff)
+            b.clearOverridesOfType(
+                    androidx.media3.common.C.TRACK_TYPE_TEXT);
+        b.setPreferredAudioLanguage(wantAudio);
+        b.setPreferredTextLanguage(wantText);
         b.setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_TEXT,
-                "off".equals(textLang));
-        b.setTunnelingEnabled(StartLogic.tunnelingAllowed(
-                tunneling, speed, ffmpegFirst));
+                textOff);
+        b.setTunnelingEnabled(wantTunneling);
         // Stock adaptiveness (allow non-seamless, the
         // Media3 default every other player ships):
         // forbidding it pinned ABR to the starting

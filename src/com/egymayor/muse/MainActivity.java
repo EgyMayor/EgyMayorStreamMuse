@@ -1362,7 +1362,9 @@ public class MainActivity extends Activity {
         if (!holdExt.isEmpty() && raw != null) {
             int k = StartLogic.fmtForExt(
                     StartLogic.AUTO_FORMAT, holdExt, true,
-                    "");
+                    previewItem == null ? ""
+                            : allowedFormats(
+                                    previewItem.acctId));
             if (k >= 0) previewFmt = k;
         }
     }
@@ -1484,6 +1486,11 @@ public class MainActivity extends Activity {
     private boolean previewOffsetRebakePending;
     private boolean previewInRebuffer;
     private boolean previewMpBuffering;
+    private int previewBuiltinBufferPct = -1;
+    private int previewBuiltinRebuffers;
+    private boolean previewBuiltinHoldActive;
+    private long previewBuiltinHoldSinceMs;
+    private int previewBuiltinHoldTargetMs;
     private boolean previewMpPrepared; // onPrepared fired
     private boolean previewMpLive; // preparing/playing, not reset/error/dead
     private boolean previewMpFreshNext; // counted retry: fresh MediaPlayer
@@ -1520,6 +1527,8 @@ public class MainActivity extends Activity {
                     || (previewPlayer == null && previewMp == null))
                 return;
             long now = System.currentTimeMillis();
+            if (previewBuiltinHoldActive)
+                previewBuiltinHoldTick(now);
             // Retry-pending: stopped player's position/state
             // must not earn healthy budget, learn, drift-
             // restart or re-claim a hang for the next attempt.
@@ -1766,7 +1775,7 @@ public class MainActivity extends Activity {
             if (!previewRetryPending && previewMp != null
                     && !previewGenuineAudioOnly
                     && previewMpPrepared && previewRendered
-                    && previewPlaying() && !previewMpBuffering
+                    && (previewPlaying() || previewMpBuffering)
                     && !previewMpHashSampling
                     && now - previewMpHashSampleAtMs >= 2000) {
                 previewMpHashSampleAtMs = now;
@@ -3022,12 +3031,14 @@ public class MainActivity extends Activity {
         // Same learned form fullscreen would start with (0/1/2);
         // the list-type setting itself is applied in playPreviewUrl.
         String lf = StartLogic.AUTO_FORMAT;
-        // Forced test form: server-format filtering would
-        // map the slot onto the declared form and run the
-        // wrong form (fullscreen allowedFormats twin).
+        // Test form is server-filtered like Auto: a
+        // stored pick this server does not declare
+        // (picked in Settings for another server) falls
+        // back to Auto here, never invents the form.
         String testExt = StartLogic.playerTestFormatExt(
                 ptCfg());
-        String allowed = testExt.isEmpty() ? allowed0 : "";
+        String allowed = allowed0;
+        boolean testApplied = false;
         String[] srcOut = new String[1];
         if (!restoreRetained) {
             previewFmt = Learn.initialFmtAndSource(store,
@@ -3037,8 +3048,14 @@ public class MainActivity extends Activity {
             // start on the first form, learned ignored.
             if (!testExt.isEmpty()) {
                 int k = StartLogic.fmtForExt(lf, testExt,
-                        true, "");
-                if (k >= 0) previewFmt = k;
+                        true, allowed);
+                if (k >= 0) {
+                    previewFmt = k;
+                    testApplied = true;
+                } else if (StartLogic
+                        .playerTestIgnoreLearnedMaterial(
+                                ptCfg()))
+                    previewFmt = 0;
             } else if (StartLogic
                     .playerTestIgnoreLearnedMaterial(
                             ptCfg()))
@@ -3047,7 +3064,7 @@ public class MainActivity extends Activity {
         previewDetectedExt = StartLogic.actualFormExt(raw0,
                 lf, previewFmt, true, allowed);
         previewDetectedSource = restoreRetained ? "address"
-                : !testExt.isEmpty() ? "test"
+                : testApplied ? "test"
                 : StartLogic.directUnrewritten(
                         raw0, lf, previewFmt, true, allowed)
                         ? "address" : srcOut[0];
@@ -4559,6 +4576,50 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** Preview twin of fullscreen Built-in auto buffer
+     *  hold: repeat rebuffers pause resume until a real
+     *  measured bank exists, timeout/end always resume. */
+    private void previewBuiltinHoldStart(
+            android.media.MediaPlayer p) {
+        if (previewBuiltinHoldActive || !previewRendered
+                || !previewMpPrepared) return;
+        int target = StartLogic.builtinResumeAheadMs(
+                previewCushionMs > 0 ? previewCushionMs
+                        : StartLogic.PREVIEW_CUSHION_MS,
+                previewBuiltinRebuffers);
+        if (target <= 0) return;
+        try { p.pause(); } catch (Exception e) { return; }
+        previewBuiltinHoldActive = true;
+        previewBuiltinHoldTargetMs = target;
+        previewBuiltinHoldSinceMs =
+                System.currentTimeMillis();
+    }
+
+    private void previewBuiltinHoldTick(long now) {
+        if (!previewBuiltinHoldActive) return;
+        if (previewMp == null || !previewMpPrepared) {
+            previewBuiltinHoldActive = false;
+            return;
+        }
+        long ahead = -1;
+        try {
+            ahead = StartLogic.builtinAheadMs(
+                    previewMp.getDuration(),
+                    previewMp.getCurrentPosition(),
+                    previewBuiltinBufferPct, true);
+        } catch (Exception ignored) { }
+        if (!StartLogic.builtinResumeReady(ahead,
+                previewBuiltinHoldTargetMs,
+                !previewMpBuffering,
+                now - previewBuiltinHoldSinceMs)) {
+            previewLastAdvanceAt = now; // hold, not stall
+            return;
+        }
+        previewBuiltinHoldActive = false;
+        try { previewMp.start(); } catch (Exception ignored) { }
+        previewLastAdvanceAt = now;
+    }
+
     /** Built-in preview listeners, generation-guarded so a stopped
      *  or handed-over player can never fail/restart a newer one. */
     private void attachPreviewMpListeners(
@@ -4601,6 +4662,10 @@ public class MainActivity extends Activity {
             previewVideoW = w; previewVideoH = h;
             rememberPreviewQuality(w, h);
             applyPreviewAspect();
+        });
+        mp.setOnBufferingUpdateListener((p, percent) -> {
+            if (gen == previewMpGen)
+                previewBuiltinBufferPct = percent;
         });
         mp.setOnInfoListener((p, what, extra) -> {
             if (gen != previewMpGen || previewRetryPending)
@@ -4650,10 +4715,16 @@ public class MainActivity extends Activity {
                     Learn.rememberCushionMs(store, previewItem.key(),
                             previewItem.acctId, previewCushionMs);
                 }
+                if (!previewMpBuffering && previewRendered)
+                    previewBuiltinRebuffers++;
                 previewMpBuffering = true;
+                previewBuiltinHoldStart(p);
             } else if (what == android.media.MediaPlayer
                     .MEDIA_INFO_BUFFERING_END) {
+                previewBuiltinBufferPct = -1;
                 previewMpBuffering = false;
+                previewBuiltinHoldTick(
+                        System.currentTimeMillis());
             } else if (what == 803) { // VIDEO_NOT_PLAYING
                 // Audio-only Built-in preview (HEVC track
                 // unselected/dropped): counted same-engine
@@ -4915,9 +4986,7 @@ public class MainActivity extends Activity {
                     : StartLogic.playerTestEngine(ptCfg(),
                             0, false, engineForKind(0, false));
             previewEngine = engine;
-            String allowed = StartLogic
-                    .playerTestFormatExt(ptCfg()).isEmpty()
-                    ? allowedIn : "";
+            String allowed = allowedIn;
             String url = StartLogic.liveVariant(raw,
                     StartLogic.AUTO_FORMAT, previewFmt,
                     allowed);
@@ -4929,6 +4998,9 @@ public class MainActivity extends Activity {
             previewVideoW = previewVideoH = 0;
             previewInRebuffer = false;
             previewMpBuffering = false;
+            previewBuiltinBufferPct = -1;
+            previewBuiltinRebuffers = 0;
+            previewBuiltinHoldActive = false;
             previewLastPosMs = -1;
             previewHealthySince = 0;
             previewAttemptPeakAheadMs = 0; // fresh evidence
@@ -5013,12 +5085,12 @@ public class MainActivity extends Activity {
                 int bf = StartLogic.builtInLiveFmt(raw,
                         StartLogic.AUTO_FORMAT,
                         previewFmt, allowed);
-                // A forced test form is the point of the
-                // test: the MPEG-label TS rule must not
-                // silently run a different form.
-                if (bf != previewFmt && StartLogic
-                        .playerTestFormatExt(ptCfg())
-                        .isEmpty()) {
+                // Player test points run Media3; a manual
+                // Built-in switch is outside the test, so
+                // held MPEG/DASH/Smooth remaps to TS/HLS
+                // here exactly as fullscreen (stagefright
+                // cannot parse them / MPEG hangs loading).
+                if (bf != previewFmt) {
                     previewFmt = bf;
                     url = StartLogic.liveVariant(raw,
                             StartLogic.AUTO_FORMAT,
@@ -5164,8 +5236,9 @@ public class MainActivity extends Activity {
                                     previewAudioMime, true);
                     int pc = previewCushionMs > 0 ? previewCushionMs
                             : StartLogic.PREVIEW_CUSHION_MS;
-                    previewLoadControl = previewSafePlayer ? null
-                            : new AdaptiveLoadControl(
+                    // Plain preview: real managed buffer
+                    // too (mutable auto load control).
+                    previewLoadControl = new AdaptiveLoadControl(
                             previewDurationsMs(pc),
                             StartLogic.targetBufferBytesFor(pc,
                                     0, true), true);
@@ -5192,39 +5265,15 @@ public class MainActivity extends Activity {
                             .upstream.DefaultBandwidthMeter.Builder(this)
                             .setInitialBitrateEstimate(5_000_000L)
                             .build();
-                    if (previewSafePlayer) {
-                        int[] sd = StartLogic
-                                .previewBufferDurationsMs(pc);
-                        // Plain keeps track selector (cap
-                        // here, language/text/stereo in
-                        // applyPreviewTrackPrefs).
-                        previewPlayer = Ui.media3Builder(this,
-                                        renderers)
-                                .setTrackSelector(pts)
-                                .setLoadControl(
-                                        new androidx.media3.exoplayer
-                                                .DefaultLoadControl
-                                                .Builder()
-                                                .setBufferDurationsMs(
-                                                        sd[0], sd[1],
-                                                        sd[2], sd[3])
-                                                .setTargetBufferBytes(
-                                                        StartLogic
-                                                        .targetBufferBytesFor(
-                                                                pc, 0,
-                                                                true))
-                                                .build())
-                                .setSeekBackIncrementMs(10000)
-                                .setSeekForwardIncrementMs(30000)
-                                .build();
-                    } else previewPlayer = Ui.media3Builder(this,
-                                    renderers)
+                    androidx.media3.exoplayer.ExoPlayer.Builder pb =
+                            Ui.media3Builder(this, renderers)
                             .setLoadControl(previewLoadControl)
                             .setTrackSelector(pts)
-                            .setBandwidthMeter(previewBandwidth)
                             .setSeekBackIncrementMs(10000)
-                            .setSeekForwardIncrementMs(30000)
-                            .build();
+                            .setSeekForwardIncrementMs(30000);
+                    if (previewBandwidth != null)
+                        pb.setBandwidthMeter(previewBandwidth);
+                    previewPlayer = pb.build();
                     addPreviewListener(previewPlayer);
                 } else {
                     // Reused player, incl. fullscreen
@@ -5270,15 +5319,13 @@ public class MainActivity extends Activity {
                 if (mime.isEmpty())
                     mime = StartLogic.mimeTypeForUrl(url);
                 if (!mime.isEmpty()) itemB.setMimeType(mime);
+                // Ui.media3SourceFactory: HLS segment-first
+                // (chunkless off), same as fullscreen/plain.
                 androidx.media3.exoplayer.source.MediaSource src =
-                        new androidx.media3.exoplayer.source
-                                .DefaultMediaSourceFactory(this,
-                                        Ui.media3Extractors(true))
-                                .setDataSourceFactory(
-                                        Ui.sniffFactory(http,
-                                                this::onPreviewSniff))
-                                .setLoadErrorHandlingPolicy(
-                                        Ui.segmentRetryPolicy())
+                        Ui.media3SourceFactory(this,
+                                Ui.media3Extractors(true),
+                                Ui.sniffFactory(http,
+                                        this::onPreviewSniff))
                                 .createMediaSource(itemB.build());
                 if (previewLoadControl != null)
                     previewLoadControl.update(
@@ -5534,9 +5581,7 @@ public class MainActivity extends Activity {
                         : "")
                 + "\n" + previewLastError);
         String lf = StartLogic.AUTO_FORMAT;
-        String allowed = StartLogic.playerTestFormatExt(
-                ptCfg()).isEmpty()
-                ? allowedFormats(previewItem.acctId) : "";
+        String allowed = allowedFormats(previewItem.acctId);
         String raw = url0(previewItem);
         if (previewFatalExhausted
                 || (!previewRetryForever()
@@ -6490,6 +6535,8 @@ public class MainActivity extends Activity {
         shrinkStreamStartYield();
         previewInRebuffer = false;
         previewMpBuffering = false;
+        previewBuiltinBufferPct = -1;
+        previewBuiltinHoldActive = false;
         previewRetryPending = false;
         previewRetryGen++; // pending retry runnable goes inert
         previewHealthySince = 0;
@@ -15454,10 +15501,21 @@ public class MainActivity extends Activity {
                         resetPlayerTestCustom();
                         onPlayerTestChanged();
                         playerTestDialog();
+                    } else if (w == StartLogic
+                            .PT_MENU_AUTO_AT) {
+                        // Auto test needs a playing item:
+                        // fullscreen Test button runs it.
+                        android.widget.Toast.makeText(this,
+                                "Open a channel, press Test, "
+                                + "Auto test",
+                                android.widget.Toast
+                                        .LENGTH_LONG).show();
+                        playerTestDialog();
                     } else if (w < customAt) {
                         store.setSetting(StartLogic.PT_PRESET,
                                 StartLogic.PLAYER_TEST_PRESETS[
-                                        w - 1]);
+                                        w - StartLogic
+                                                .PT_MENU_PRESET_AT]);
                         resetPlayerTestCustom();
                         onPlayerTestChanged();
                         playerTestDialog();
@@ -15490,6 +15548,11 @@ public class MainActivity extends Activity {
      *  3 format 4 ladder 5 learning. No Engine switch:
      *  Player test is Media3-only. */
     private void playerTestCustomDialog(int field) {
+        // Settings is global (no current item/server):
+        // Format offers every supported form; preview
+        // and fullscreen filter the stored pick by the
+        // item family and the server's allowed formats.
+        // The fullscreen picker itself is filtered.
         String[] vals = StartLogic.PT_CUSTOM_VALUES[field];
         String[] labels = new String[vals.length];
         int checked = 0;

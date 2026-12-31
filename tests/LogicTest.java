@@ -5795,7 +5795,10 @@ public final class LogicTest {
                 && "Reset player test".equals(ptOpts[0])
                 && ptOpts[StartLogic.playerTestMenuSel(ptMenu)]
                         .equals("\u25cf 12-17 Default v110")
-                && ptOpts[1].equals(
+                && ptOpts[StartLogic.PT_MENU_AUTO_AT]
+                        .startsWith("Auto test")
+                && ptOpts[StartLogic.PT_MENU_PRESET_AT]
+                        .equals(
                         "Current default / Auto matrix")
                 && ptOpts[StartLogic.PT_MENU_CUSTOM_AT]
                         .equals("\u2014 Custom \u2014")
@@ -5811,7 +5814,7 @@ public final class LogicTest {
                         .contains("Built-in first")
                 && !Arrays.toString(ptOpts)
                         .contains("Media3 first")
-                && StartLogic.playerTestMenuSel(ptCur) == 1
+                && StartLogic.playerTestMenuSel(ptCur) == StartLogic.PT_MENU_PRESET_AT
                 && StartLogic.PT_CUSTOM_KEYS.length == 6
                 && StartLogic.PT_CUSTOM_TITLES.length == 6
                 && "Player".equals(
@@ -5827,6 +5830,170 @@ public final class LogicTest {
                         StartLogic.playerTestCfg("current",
                                 "auto", "auto", "auto", "auto",
                                 "auto", "on", "on")));
+        // Auto test: Media3 all presets + all material
+        // combos per format, then Built-in per format;
+        // 5 tries each; worked = sustained advancing.
+        java.util.ArrayList<String[]> autoOpts =
+                StartLogic.autoTestOptions(
+                        new String[]{"auto", "ts", "hls"},
+                        true, false);
+        check("auto test all options media3 then builtin",
+                autoOpts.size() == StartLogic
+                        .PLAYER_TEST_PRESETS.length
+                        + 3 * 8 + 3
+                && "Media3".equals(autoOpts.get(0)[0])
+                && "Built-in".equals(autoOpts.get(
+                        autoOpts.size() - 1)[0])
+                && autoOpts.get(autoOpts.size() - 3)[1]
+                        .contains("Built-in")
+                && StartLogic.AUTO_TEST_TRIES == 5
+                && StartLogic.autoTestWorked(
+                        true, true, 5000, false)
+                && !StartLogic.autoTestWorked(
+                        true, true, 5000, true)
+                && !StartLogic.autoTestWorked(
+                        true, false, 9000, false)
+                && StartLogic.autoTestResultLine(
+                        "Media3 Plain", true, 2, 800, 0, "")
+                        .contains("worked fine")
+                && StartLogic.autoTestOptions(
+                        new String[]{"auto"}, true, true)
+                        .stream().noneMatch(
+                                o -> "Built-in".equals(o[0]))
+                && StartLogic.autoTestOptions(
+                        new String[]{"auto", "ts"}, false,
+                        false).stream().allMatch(
+                                o -> "Built-in".equals(o[0])));
+        // Real Built-in buffer: measured ahead from
+        // platform percent, resume hold after repeats.
+        check("builtin real ahead and auto hold",
+                StartLogic.builtinAheadMs(
+                        100000, 10000, 50, false) == 40000
+                && StartLogic.builtinAheadMs(
+                        100000, 10000, -1, false) == -1
+                && StartLogic.builtinAheadMs(
+                        10000000, 0, 100, true) == -1
+                && StartLogic.builtinResumeAheadMs(
+                        12000, 1) == 0
+                && StartLogic.builtinResumeAheadMs(
+                        12000, 2) == 6000
+                && StartLogic.builtinResumeAheadMs(
+                        100000, 4) == 15000
+                && StartLogic.builtinResumeReady(
+                        6000, 6000, false, 1000)
+                && !StartLogic.builtinResumeReady(
+                        1000, 6000, false, 1000)
+                && StartLogic.builtinResumeReady(
+                        -1, 6000, true, 1000)
+                && StartLogic.builtinResumeReady(
+                        -1, 6000, false, 8000));
+        // Format choices: every supported form, filtered
+        // by item family + server allowed formats.
+        String liveUrl = "http://h/live/u/p/1.m3u8";
+        String vodUrl = "http://h/movie/u/p/1.mkv";
+        check("player test format choices server filtered",
+                Arrays.equals(StartLogic
+                        .playerTestFormatValues("", true,
+                                false, liveUrl),
+                        new String[]{"auto", "ts", "hls",
+                                "mpeg", "dash", "smooth",
+                                "bare"})
+                && Arrays.equals(StartLogic
+                        .playerTestFormatValues("ts,m3u8",
+                                true, false, liveUrl),
+                        new String[]{"auto", "ts", "hls"})
+                && Arrays.equals(StartLogic
+                        .playerTestFormatValues(
+                                "m3u8,mpeg,mpd,ism", true,
+                                false, liveUrl),
+                        new String[]{"auto", "hls", "mpeg",
+                                "dash", "smooth"})
+                && Arrays.equals(StartLogic
+                        .playerTestFormatValues("ts,m3u8",
+                                false, false, vodUrl),
+                        new String[]{"auto", "original",
+                                "ts", "hls", "mpeg", "dash",
+                                "smooth"})
+                && Arrays.equals(StartLogic
+                        .playerTestFormatValues("", false,
+                                true, vodUrl),
+                        new String[]{"auto"})
+                && Arrays.equals(StartLogic
+                        .playerTestFormatValues("", true,
+                                false,
+                                "http://h/direct/file.mp4"),
+                        new String[]{"auto"})
+                && Arrays.equals(StartLogic
+                        .playerTestFormatValues("", false,
+                                false,
+                                "http://h/direct/file.mkv"),
+                        new String[]{"auto", "original"})
+                && Arrays.equals(StartLogic
+                        .playerTestFormatValues("", true,
+                                false,
+                                "http://h/timeshift/u/p/1.ts"),
+                        new String[]{"auto", "ts"})
+                && StartLogic.PT_CUSTOM_VALUES[3].length == 8
+                && "TS".equals(StartLogic
+                        .playerTestValueLabel("ts"))
+                && "HLS".equals(StartLogic
+                        .playerTestValueLabel("hls"))
+                && "DASH".equals(StartLogic
+                        .playerTestValueLabel("dash"))
+                && "Smooth".equals(StartLogic
+                        .playerTestValueLabel("smooth")));
+        java.util.function.Function<String, String[]> fmtCfg =
+                v -> StartLogic.playerTestCfg("freeze",
+                        "auto", "auto", "auto", "auto", v,
+                        "on", "off");
+        check("player test format ext bare original slots",
+                ".mpeg".equals(StartLogic
+                        .playerTestFormatExt(fmtCfg.apply(
+                                "mpeg")))
+                && ".mpd".equals(StartLogic
+                        .playerTestHoldFormatExt(
+                                fmtCfg.apply("dash")))
+                && ".ism".equals(StartLogic
+                        .playerTestHoldFormatExt(
+                                fmtCfg.apply("smooth")))
+                && "bare".equals(StartLogic
+                        .playerTestHoldFormatExt(
+                                fmtCfg.apply("bare")))
+                && "original".equals(StartLogic
+                        .playerTestHoldFormatExt(
+                                fmtCfg.apply("original")))
+                // Bare live only when server formats
+                // unknown; known list filters it out.
+                && StartLogic.fmtForExt("Auto", "bare",
+                        true, "") == 5
+                && StartLogic.fmtForExt("Auto", "bare",
+                        true, "ts,m3u8") == -1
+                && StartLogic.fmtForExt("Auto", "mpeg",
+                        true, "ts,m3u8") == -1
+                && StartLogic.fmtForExt("Auto", "original",
+                        false, "ts,m3u8") == 0
+                && StartLogic.fmtForExt("Auto", ".mpd",
+                        false, "") == 4
+                && StartLogic.fmtForExt("Auto", ".ism",
+                        false, "") == 5
+                && StartLogic.streamVariant(vodUrl, "Auto",
+                        4, false, "")
+                        .equals("http://h/movie/u/p/1.mpd")
+                && StartLogic.streamVariant(vodUrl, "Auto",
+                        5, false, "")
+                        .equals("http://h/movie/u/p/1.ism")
+                // Normal VOD rescue still stops at MPEG;
+                // escaping a test DASH may reach Original.
+                && StartLogic.nextRescueFmt(vodUrl, "Auto",
+                        3, new boolean[]{
+                                true, true, true, false,
+                                false, false},
+                        false, "") == -1
+                && StartLogic.nextRescueFmt(vodUrl, "Auto",
+                        4, new boolean[]{
+                                false, true, true, true,
+                                false, true},
+                        false, "") == 0);
         check("player test ladder off alone is test mode",
                 StartLogic.playerTestIsTest(StartLogic
                         .playerTestCfg("current", "auto",
@@ -5836,6 +6003,67 @@ public final class LogicTest {
                         .playerTestCfg("current", "auto",
                                 "auto", "auto", "auto", "auto",
                                 "on", "on")));
+
+        check("media3 hls segment-first routing",
+                StartLogic.hlsSourceFor(
+                        "application/x-mpegURL",
+                        "http://h/live/u/p/1")
+                && StartLogic.hlsSourceFor("",
+                        "http://h/live/u/p/1.m3u8?token=x")
+                && !StartLogic.hlsSourceFor("video/MP2T",
+                        "http://h/live/u/p/1.ts")
+                && StartLogic.HLS_TIMESTAMP_ADJUSTER_TIMEOUT_MS
+                        > 0
+                && StartLogic.tsExtractorFlags() == 1);
+        check("track prefs reapply only on change",
+                !StartLogic.trackPrefsChanged("ar", "ar",
+                        false, false, true, true, 1920, 1080,
+                        Integer.MAX_VALUE, "ar", "ar", false,
+                        false, 1920, 1080, Integer.MAX_VALUE)
+                && StartLogic.trackPrefsChanged("ar", "ar",
+                        false, false, true, true, 1920, 1080,
+                        Integer.MAX_VALUE, "en", "ar", false,
+                        false, 1920, 1080, Integer.MAX_VALUE)
+                && StartLogic.trackPrefsChanged(null, null,
+                        true, false, false, true, 1920, 1080,
+                        Integer.MAX_VALUE, null, null, true,
+                        false, 1920, 1080, Integer.MAX_VALUE));
+        check("player test format family filter",
+                StartLogic.fmtForExt("Auto", "original",
+                        true, "") == -1
+                && StartLogic.fmtForExt("Auto", "bare",
+                        false, "") == -1
+                && StartLogic.fmtForExt("Auto", "bare",
+                        true, "") >= 0
+                && StartLogic.fmtForExt("Auto", "original",
+                        false, "") == 0
+                && StartLogic.playerTestFormatValues("",
+                        true, false, "").length == 1
+                && StartLogic.playerTestFormatValues("",
+                        true, false,
+                        "http://h/live/u/p/123.mkv").length
+                        == 1);
+        check("test form carry mismatch only real rewrite",
+                !StartLogic.testFormCarryMismatch(
+                        "http://h/timeshift/u/p/1.ts",
+                        "http://h/timeshift/u/p/1.ts",
+                        ".mpd", false, true, "")
+                && StartLogic.testFormCarryMismatch(
+                        "http://h/live/u/p/1.ts",
+                        "http://h/live/u/p/1.ts",
+                        ".m3u8", false, true, "")
+                && !StartLogic.testFormCarryMismatch(
+                        "http://h/live/u/p/1.m3u8",
+                        "http://h/live/u/p/1.m3u8",
+                        ".m3u8", false, true, "")
+                && StartLogic.testFormCarryMismatch(
+                        "http://h/movie/u/p/1.mkv",
+                        "http://h/movie/u/p/1.ts",
+                        "", true, false, "")
+                && !StartLogic.testFormCarryMismatch(
+                        "http://h/movie/u/p/1.mkv",
+                        "http://h/movie/u/p/1.mkv",
+                        "", true, false, ""));
 
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");

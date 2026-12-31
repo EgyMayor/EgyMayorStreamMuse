@@ -37,13 +37,11 @@ import androidx.media3.common.Tracks;
 import androidx.media3.common.VideoSize;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter;
-import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.SeekParameters;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
 import androidx.media3.exoplayer.audio.TeeAudioProcessor;
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.extractor.DefaultExtractorsFactory;
 
@@ -129,6 +127,22 @@ public class PlayerActivity extends Activity {
     private TextView title, msg, timeCur, timeDur;
     private TextView testBadge; // red TEST pill, test mode only
     private String[] testCfg; // Player test cfg, refreshed per item
+    // Auto test: all options Media3 then Built-in,
+    // 5 tries each, results list (StartLogic options).
+    private boolean autoTestActive;
+    private java.util.ArrayList<String[]> autoOptions;
+    private final java.util.ArrayList<String> autoResults =
+            new java.util.ArrayList<>();
+    private final java.util.ArrayList<String[]> autoWorked =
+            new java.util.ArrayList<>();
+    private int autoIndex, autoItemIdx = -1;
+    private long autoOptionSinceMs;
+    private String[] autoSavedCfg;
+    private String autoEngine = "";
+    // Built-in real-buffer resume hold (repeat rebuffers).
+    private boolean builtinHoldActive;
+    private long builtinHoldSinceMs;
+    private int builtinHoldTargetMs;
     private LinearLayout bar, seekRow, topBar, volWrap, brightWrap, chevCol;
     private LinearLayout audioLine; // one-tap player-switch line
     private TextView audioLineText;
@@ -622,6 +636,22 @@ public class PlayerActivity extends Activity {
                     .playerTestInitialAudioFfmpeg(pt());
             String wantExt = StartLogic
                     .playerTestFormatExt(pt());
+            // Bare/Original token = empty address ext;
+            // a pick this server does not declare is
+            // filtered to Auto, so it cannot mismatch a
+            // carried Auto preview.
+            boolean wantEmptyForm = ("bare".equals(wantExt)
+                    || "original".equals(wantExt))
+                    && !quran && StartLogic.fmtForExt(
+                            StartLogic.AUTO_FORMAT, wantExt,
+                            formLive(), allowedFormats()) >= 0;
+            if (wantEmptyForm
+                    || (!wantExt.isEmpty() && !quran
+                            && StartLogic.fmtForExt(
+                                    StartLogic.AUTO_FORMAT,
+                                    wantExt, formLive(),
+                                    allowedFormats()) < 0))
+                wantExt = "";
             boolean materialMismatch = carriedRetries == 0
                     && !quran
                     && ((carried != null && wantPlain >= 0
@@ -634,11 +664,13 @@ public class PlayerActivity extends Activity {
                                 != (wantAudio == 1))
                         || ((carried != null
                                 || carriedMp != null)
-                            && !wantExt.isEmpty()
                             && carriedUrl != null
                             && carriedUrl.length() > 0
-                            && !wantExt.equals(StartLogic
-                                    .addressExt(carriedUrl))));
+                            && StartLogic.testFormCarryMismatch(
+                                    urls.get(idx), carriedUrl,
+                                    wantExt, wantEmptyForm,
+                                    formLive(),
+                                    allowedFormats())));
             if (materialMismatch
                     || (!forcedEngine.isEmpty()
                     && ((carried != null && !Learn.ENGINE_MEDIA3
@@ -1909,10 +1941,16 @@ public class PlayerActivity extends Activity {
 
     private void updateTestBadge() {
         if (testBadge == null) return;
-        boolean test = ptTest();
+        boolean test = ptTest() || autoTestActive;
         testBadge.setVisibility(test ? View.VISIBLE
                 : View.GONE);
-        if (test) testBadge.setText("TEST: "
+        if (autoTestActive && autoOptions != null
+                && autoIndex < autoOptions.size())
+            testBadge.setText("AUTO TEST "
+                    + (autoIndex + 1) + "/"
+                    + autoOptions.size() + ": "
+                    + autoOptions.get(autoIndex)[1]);
+        else if (test) testBadge.setText("TEST: "
                 + StartLogic.playerTestLabel(pt()));
     }
 
@@ -1920,7 +1958,9 @@ public class PlayerActivity extends Activity {
      *  changed in Settings while this activity lived must
      *  apply to the next item, badge included). */
     private void refreshTestCfg() {
-        if (store != null)
+        // Auto test drives testCfg per option; the
+        // stored pick is restored when it ends/stops.
+        if (!autoTestActive && store != null)
             testCfg = Learn.playerTestCfg(store);
         updateTestBadge();
     }
@@ -1967,6 +2007,12 @@ public class PlayerActivity extends Activity {
                 fmtIdx = k;
                 refreshDetectedFromFmt();
                 detectedSource = "test";
+            } else if (StartLogic
+                    .playerTestIgnoreLearnedMaterial(pt())) {
+                // Pick filtered out by this server:
+                // daily start form, learned ignored.
+                fmtIdx = 0;
+                refreshDetectedFromFmt();
             }
         } else if (StartLogic
                 .playerTestIgnoreLearnedMaterial(pt())) {
@@ -2336,6 +2382,8 @@ public class PlayerActivity extends Activity {
     }
 
     private String chooseEngine() {
+        if (autoTestActive && autoEngine.length() > 0)
+            return autoEngine;
         // Fresh start: explicit Apply-to-all for Live/
         // Movies/Series, otherwise settled defaults. Quran
         // always Media3 modern / Built-in old Android.
@@ -2433,6 +2481,7 @@ public class PlayerActivity extends Activity {
         // frozen). One funnel: retry/switch/seek/live-edge.
         traceRebufferEnd();
         builtinBufferPct = -1;
+        builtinHoldActive = false;
         traceLowBuffer = false;
         builtinHealthy = false;
         mpPrepared = false; // new attempt: preparing again
@@ -2546,9 +2595,10 @@ public class PlayerActivity extends Activity {
                 fmtIdx = StartLogic.builtInLiveFmt(urls.get(idx),
                         StartLogic.AUTO_FORMAT,
                         fmtIdx, allowedFormats());
+            // Held test MPEG/DASH/Smooth/TS must not start
+            // Built-in VOD unremapped (unparseable / hang
+            // label): original first, same as normal.
             if (!formLive() && !quran
-                    && StartLogic.playerTestFormatExt(pt())
-                            .isEmpty()
                     && !StartLogic.builtInVodStartAllowed(
                             StartLogic.AUTO_FORMAT,
                             fmtIdx, allowedFormats(), fmtTried))
@@ -3150,6 +3200,62 @@ public class PlayerActivity extends Activity {
         } catch (Exception e) { return 0; }
     }
 
+    /** Real measured ahead, both engines: Media3
+     *  buffered position, Built-in platform percent
+     *  of duration. -1 Built-in unknown. */
+    private long realAheadMs() {
+        if (Learn.ENGINE_MEDIA3.equals(engine))
+            return bufferedAheadMs();
+        return StartLogic.builtinAheadMs(durMs(),
+                curPosMs(), builtinBufferPct,
+                live && !quran);
+    }
+
+    /** Built-in auto buffer: after repeat rebuffers,
+     *  pause resume until a real bank is measured
+     *  (StartLogic.builtinResumeAheadMs). First
+     *  hiccups never hold: fast resume wins. */
+    private void builtinHoldStart() {
+        if (builtinHoldActive || userPaused || gaveUp
+                || !readyOnce || seekPending
+                || !Learn.ENGINE_BUILTIN.equals(engine)
+                || mp == null || !mpPrepared) return;
+        int target = StartLogic.builtinResumeAheadMs(
+                cushionMs, rebufferCount);
+        if (target <= 0) return;
+        try { mp.pause(); } catch (Exception e) { return; }
+        builtinHoldActive = true;
+        builtinHoldTargetMs = target;
+        builtinHoldSinceMs = System.currentTimeMillis();
+        trace("Built-in buffer hold: resume at ahead "
+                + StartLogic.formatSeconds(target));
+        msg.setText("Buffering\u2026 building buffer "
+                + StartLogic.formatSeconds(target));
+    }
+
+    private void builtinHoldTick(long now) {
+        if (!builtinHoldActive) return;
+        if (userPaused || gaveUp || mp == null
+                || !Learn.ENGINE_BUILTIN.equals(engine)) {
+            builtinHoldActive = false;
+            return;
+        }
+        long ahead = realAheadMs();
+        if (!StartLogic.builtinResumeReady(ahead,
+                builtinHoldTargetMs, !mpBuffering,
+                now - builtinHoldSinceMs)) {
+            lastAdvanceAt = now; // hold is not a stall
+            return;
+        }
+        builtinHoldActive = false;
+        trace("Built-in buffer hold end: ahead "
+                + (ahead >= 0 ? StartLogic
+                        .formatSeconds(ahead) : "unknown"));
+        try { mp.start(); } catch (Exception ignored) { }
+        lastAdvanceAt = now;
+        if (readyOnce) msg.setText("");
+    }
+
     /** After prepare, before/at first sound: claim focus
      *  and undo a mute we left in a previous process. */
     private void claimAudioAfterPrepare() {
@@ -3703,6 +3809,64 @@ public class PlayerActivity extends Activity {
             decoderItemKey = key;
             updateInfoLine();
         }
+        // Audio-clock evidence in the trace photo: which
+        // audio track/format was selected, whether the sink
+        // position ever advanced, and any sink error
+        // (discontinuity/init). Renderer hang = frame +
+        // bank + no audio position advancing.
+        @Override public void onAudioInputFormatChanged(
+                EventTime t, androidx.media3.common.Format f,
+                androidx.media3.exoplayer.DecoderReuseEvaluation e) {
+            if (!StartLogic.dropCallbackCurrent(gen,
+                    attemptGen, at, idx, key,
+                    keys != null && idx >= 0
+                            && idx < keys.size()
+                            ? keys.get(idx) : "",
+                    owner == player)) return;
+            if (f.sampleMimeType != null)
+                audioMime = f.sampleMimeType;
+            trace("audio track " + f.sampleMimeType + " "
+                    + (f.language == null ? "" : f.language)
+                    + " " + f.channelCount + "ch "
+                    + f.sampleRate + "Hz");
+            updateInfoLine();
+        }
+        @Override public void onVideoInputFormatChanged(
+                EventTime t, androidx.media3.common.Format f,
+                androidx.media3.exoplayer.DecoderReuseEvaluation e) {
+            if (!StartLogic.dropCallbackCurrent(gen,
+                    attemptGen, at, idx, key,
+                    keys != null && idx >= 0
+                            && idx < keys.size()
+                            ? keys.get(idx) : "",
+                    owner == player)) return;
+            trace("video track " + f.sampleMimeType + " "
+                    + f.width + "x" + f.height);
+        }
+        @Override public void onAudioPositionAdvancing(
+                EventTime t, long positionUs) {
+            if (!StartLogic.dropCallbackCurrent(gen,
+                    attemptGen, at, idx, key,
+                    keys != null && idx >= 0
+                            && idx < keys.size()
+                            ? keys.get(idx) : "",
+                    owner == player)) return;
+            trace("audio position advancing "
+                    + StartLogic.formatSeconds(
+                            positionUs / 1000));
+        }
+        @Override public void onAudioSinkError(
+                EventTime t, Exception e) {
+            if (!StartLogic.dropCallbackCurrent(gen,
+                    attemptGen, at, idx, key,
+                    keys != null && idx >= 0
+                            && idx < keys.size()
+                            ? keys.get(idx) : "",
+                    owner == player)) return;
+            trace("audio sink error "
+                    + e.getClass().getSimpleName() + ": "
+                    + e.getMessage());
+        }
         @Override public void onDroppedVideoFrames(EventTime t,
                 int droppedFrames, long elapsedMs) {
             if (!StartLogic.dropCallbackCurrent(gen,
@@ -3955,15 +4119,14 @@ public class PlayerActivity extends Activity {
                     buildAudioSink(android.content.Context c,
                             boolean floatOut,
                             boolean playbackParams) {
-                return Ui.retryingSink(
-                        new androidx.media3.exoplayer.audio
-                        // No-arg Builder: Builder(context)
-                        // discards custom capabilities in
-                        // Media3 1.11.1 (see Ui.media3Renderers).
+                // Plain = stock sink path, same identity
+                // as Ui.safeMedia3Renderers: no retrying
+                // wrapper, no offload provider extra.
+                // No-arg Builder: Builder(context)
+                // discards custom capabilities in
+                // Media3 1.11.1 (see Ui.media3Renderers).
+                return new androidx.media3.exoplayer.audio
                         .DefaultAudioSink.Builder()
-                        .setAudioOffloadSupportProvider(
-                                new androidx.media3.exoplayer.audio
-                                        .DefaultAudioOffloadSupportProvider(c))
                         .setEnableFloatOutput(false)
                         .setEnableAudioTrackPlaybackParams(
                                 playbackParams)
@@ -3973,7 +4136,7 @@ public class PlayerActivity extends Activity {
                                         android.media.AudioFormat
                                                 .ENCODING_PCM_16BIT},
                                         2))
-                        .build());
+                        .build();
             }
 
             // Same hardware-first decoder try order as the
@@ -4033,7 +4196,6 @@ public class PlayerActivity extends Activity {
                 // decoder this file already failed on.
                 .setMediaCodecSelector(
                         Ui.decoderSelector(videoSwFallback));
-        loadControl = null;
         int safeManual = Learn.manualBufferMs(store);
         if (safeManual > 0) cushionMs = safeManual;
         else cushionMs = StartLogic.dropSafeCushionMs(
@@ -4074,22 +4236,21 @@ public class PlayerActivity extends Activity {
         else safeParams.clearVideoSizeConstraints();
         safeTracks.setParameters(safeParams);
         player = Ui.media3Builder(this, renderers)
-                .setMediaSourceFactory(new DefaultMediaSourceFactory(this, safeExtractors)
-                        .setDataSourceFactory(Ui.sniffFactory(
-                                http, this::onSniff))
-                        .setLoadErrorHandlingPolicy(
-                                Ui.segmentRetryPolicy()))
+                .setMediaSourceFactory(Ui.media3SourceFactory(
+                        this, safeExtractors, Ui.sniffFactory(
+                                http, this::onSniff)))
                 .setTrackSelector(safeTracks)
-                // Plain Media3 class, our numbers: the default
-                // 50s/50s/2.5s/5s made safe mode buffer forever.
-                .setLoadControl(new DefaultLoadControl.Builder()
-                        .setBufferDurationsMs(safeD[0], safeD[1],
-                                safeD[2], safeD[3])
-                        .setTargetBufferBytes(StartLogic
+                // Plain renderers/sink, real managed
+                // buffer: same mutable auto load control
+                // as full, so cushion adaptation and the
+                // Buffer pick apply in place here too
+                // (baked DefaultLoadControl made plain
+                // buffer fake: next-start only).
+                .setLoadControl(loadControl = new AdaptiveLoadControl(
+                        safeD, StartLogic
                                 .targetBufferBytesFor(cushionMs, 0,
                                         live, quran,
-                                        safeManual > 0))
-                        .build())
+                                        safeManual > 0), live))
                 .setSeekBackIncrementMs(10000)
                 .setSeekForwardIncrementMs(30000)
                 .build();
@@ -4179,11 +4340,11 @@ public class PlayerActivity extends Activity {
                         buildManual > 0),
                 StartLogic.targetBufferBytesFor(cushionMs, 0, live,
                         quran, buildManual > 0), live);
-        // TS: AUD / non-IDR keyframes for direct .ts from IPTV panels.
-        // (Applies to progressive extraction; HLS uses its own extractor.)
+        // TS: non-IDR keyframes for direct .ts from IPTV panels
+        // (progressive extraction; HLS segment extraction is
+        // stock inside Ui.media3SourceFactory, chunkless off).
         // No-Range safe mode: Matroska must not seek for cues (that needs
-        // HTTP Range); Media3 1.4.1 exposes no chunkless-preparation
-        // switch, so cue-seek-off + retry is the safe mode.
+        // HTTP Range), so cue-seek-off + retry is the safe mode.
         // VOD MKV always reads cues: cue-less Matroska is
         // Unseekable and seek reset to 0 (Ahmed 2026-12-17).
         // No-Range hosts cannot read cues regardless.
@@ -4191,11 +4352,9 @@ public class PlayerActivity extends Activity {
                 StartLogic.disableMatroskaCues(live, noRange,
                         pendingSeekMs));
         player = Ui.media3Builder(this, renderers)
-                .setMediaSourceFactory(new DefaultMediaSourceFactory(this, extractors)
-                        .setDataSourceFactory(Ui.sniffFactory(
-                                http, this::onSniff))
-                        .setLoadErrorHandlingPolicy(
-                                Ui.segmentRetryPolicy()))
+                .setMediaSourceFactory(Ui.media3SourceFactory(
+                        this, extractors, Ui.sniffFactory(
+                                http, this::onSniff)))
                 .setTrackSelector(tracks)
                 .setLoadControl(loadControl)
                 .setBandwidthMeter(bandwidthMeter)
@@ -4624,7 +4783,7 @@ public class PlayerActivity extends Activity {
                         trace("rebuffer switch line offered");
                         showSwitchLine(
                             "Built-in keeps buffering \u2014 "
-                            + "its buffer cannot be enlarged. "
+                            + "auto buffer hold is on. "
                             + "Switch to Media3 (buffer "
                             + StartLogic
                                 .formatSeconds(cushionMs)
@@ -4634,11 +4793,13 @@ public class PlayerActivity extends Activity {
                 }
                 mpBuffering = true;
                 if (readyOnce) msg.setText("Buffering…");
+                builtinHoldStart();
             } else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_END) {
                 traceRebufferEnd();
                 builtinBufferPct = -1;
                 mpBuffering = false;
                 if (readyOnce) msg.setText("");
+                builtinHoldTick(System.currentTimeMillis());
             }
             return true;
         });
@@ -5054,8 +5215,13 @@ public class PlayerActivity extends Activity {
                   .append(") \u00b7 dropped ")
                   .append(droppedFramesTotal);
             }
-            if (!Learn.ENGINE_MEDIA3.equals(engine))
-                sb.append("\nbuffer platform"
+            if (!Learn.ENGINE_MEDIA3.equals(engine)) {
+                long bAhead = realAheadMs();
+                sb.append("\nbuffer ahead "
+                        + (bAhead >= 0 ? StartLogic
+                                .formatSeconds(bAhead)
+                                + " real" : "unknown")
+                        + " platform"
                         + (builtinBufferPct >= 0
                                 ? " " + builtinBufferPct + "%" : "")
                         + " \u00b7 rebuffers ")
@@ -5063,6 +5229,7 @@ public class PlayerActivity extends Activity {
                   .append(StartLogic.formatSeconds(
                           rebufferTotalNowMs()))
                   .append(")");
+            }
             if (ptTest())
                 sb.append("\nTest: ").append(StartLogic
                         .playerTestLabel(pt()));
@@ -5103,6 +5270,7 @@ public class PlayerActivity extends Activity {
     // then forever on a worked-before live channel
     // ------------------------------------------------------------------
     private boolean retryForever() {
+        if (autoTestActive) return false; // 5 tries/option
         // Real live only: catch-up/timeshift (formLive
         // true, live false) gets five, like Movies/Series/
         // Quran. Worked proof only, never ready/rendered.
@@ -5125,6 +5293,12 @@ public class PlayerActivity extends Activity {
      *  spent on a never-played item (error shown) or paused. */
     private boolean claimRetry(String why) {
         if (userPaused) { rollbackLadderForm(); return false; }
+        if (autoTestActive && attemptsThisItem
+                >= StartLogic.AUTO_TEST_TRIES) {
+            rollbackLadderForm();
+            exhausted(why);
+            return false;
+        }
         if (!StartLogic.playerTestShouldReconnect(pt(),
                 reconnects, userPaused, gaveUp,
                 retryForever())) {
@@ -6549,6 +6723,10 @@ public class PlayerActivity extends Activity {
     }
 
     private void exhausted(String why) {
+        if (autoTestActive) {
+            autoRecord(false, why);
+            return;
+        }
         // SW proved it cannot keep up on this item:
         // unlearn on every dead path, not only the
         // SW-drop claim, or the next open starts on the
@@ -7017,6 +7195,9 @@ public class PlayerActivity extends Activity {
                 cleanSinceMs = now; // next shrink needs another clean stretch
             } else applyCushion(false); // byte cap follows real bitrate
         }
+        if (autoTestActive && autoTestTick(now)) return;
+        // Built-in real-buffer resume hold verdict.
+        if (builtinHoldActive) builtinHoldTick(now);
         // Frozen picture, voice only (photo 2026-12-29):
         // ready, position advancing, no new frame 5s+.
         // Stall below needs position frozen and never
@@ -7086,7 +7267,7 @@ public class PlayerActivity extends Activity {
         // ahead 15s, dropped 0, picture hung).
         if (!quran && !genuineAudioOnly && surfaceReady
                 && !seekPending && readyOnce && renderedFrame
-                && playing && !mpBuffering
+                && (playing || mpBuffering)
                 && Learn.ENGINE_BUILTIN.equals(engine)
                 && mp != null && mpPrepared && !mpHashSampling
                 && now - mpHashSampleAtMs >= 2000) {
@@ -8073,9 +8254,8 @@ public class PlayerActivity extends Activity {
                     msg.setText("Buffer: " + StartLogic.bufferLabel(
                             store.setting("buffer_cushion_ms", ""),
                             cushionMs)
-                            + (safePlayer ? " (next start)"
-                                    : Learn.ENGINE_MEDIA3.equals(engine)
-                                    ? "" : " (Media3 player)"));
+                            + (Learn.ENGINE_MEDIA3.equals(engine)
+                                    ? "" : " (Built-in auto hold)"));
                     updateTopButtons();
                     showBar();
                 }));
@@ -8515,12 +8695,10 @@ public class PlayerActivity extends Activity {
     private String allowedFormats() {
         if (quran || keys == null || idx < 0 || idx >= keys.size())
             return "";
-        // Forced test form (ts_first/hls_first/custom):
-        // server-format filtering would map the forced
-        // slot onto the declared form and the test would
-        // silently run the wrong form. Unfiltered order.
-        if (!StartLogic.playerTestFormatExt(pt()).isEmpty())
-            return "";
+        // Test form is server-filtered like Auto: the
+        // fullscreen picker only offers declared forms,
+        // and a stored pick from Settings for another
+        // server falls back to Auto on this item.
         String key = keys.get(idx);
         int bar = key == null ? -1 : key.indexOf(':');
         if (bar <= 0) return "";
@@ -9915,6 +10093,169 @@ public class PlayerActivity extends Activity {
                 }));
     }
 
+    // ---- Auto test runner -----------------------------
+    private void startAutoTest() {
+        if (autoTestActive) { showAutoResults(true); return; }
+        autoSavedCfg = pt();
+        String[] formats = StartLogic.playerTestFormatValues(
+                allowedFormats(), formLive(), quran,
+                urls == null || idx < 0 || idx >= urls.size()
+                        ? "" : urls.get(idx));
+        autoOptions = StartLogic.autoTestOptions(formats,
+                StartLogic.media3Supported(
+                        android.os.Build.VERSION.SDK_INT),
+                quran);
+        autoResults.clear();
+        autoWorked.clear();
+        autoIndex = 0;
+        autoItemIdx = idx;
+        autoTestActive = true;
+        savePos();
+        autoRunOption();
+    }
+
+    private void autoRunOption() {
+        if (!autoTestActive) return;
+        if (autoIndex >= autoOptions.size()) {
+            finishAutoTest();
+            return;
+        }
+        String[] o = autoOptions.get(autoIndex);
+        autoEngine = o[0];
+        testCfg = StartLogic.playerTestCfg(o[2], "auto",
+                o[3], o[4], o[5], o[6], o[7], "off");
+        autoOptionSinceMs = System.currentTimeMillis();
+        updateTestBadge();
+        msg.setText("Auto test " + (autoIndex + 1) + "/"
+                + autoOptions.size() + ": " + o[1]
+                + " \u2014 worked " + autoWorked.size()
+                + " so far");
+        trace("auto test " + (autoIndex + 1) + "/"
+                + autoOptions.size() + " " + o[1]);
+        startFresh(idx);
+        showBar();
+    }
+
+    private void autoRecord(boolean worked, String why) {
+        if (!autoTestActive || autoOptions == null
+                || autoIndex >= autoOptions.size()) return;
+        String[] o = autoOptions.get(autoIndex);
+        int tries = Math.max(1, Math.min(
+                StartLogic.AUTO_TEST_TRIES,
+                attemptsThisItem));
+        autoResults.add(StartLogic.autoTestResultLine(
+                o[1], worked, tries, firstFrameMs,
+                rebufferCount,
+                why == null ? "" : shortWhy(why)));
+        if (worked) autoWorked.add(o);
+        trace(autoResults.get(autoResults.size() - 1));
+        autoIndex++;
+        // Next option on a fresh open; posting avoids
+        // re-entering start from inside ladder/tick.
+        ui.post(this::autoRunOption);
+    }
+
+    /** Tick verdicts: worked fine, or option cap. */
+    private boolean autoTestTick(long now) {
+        if (!autoTestActive || userPaused || gaveUp
+                || reconnectPending) return false;
+        if (idx != autoItemIdx) {
+            stopAutoTest(false); return true;
+        }
+        boolean buffering = inRebuffer || mpBuffering;
+        if (StartLogic.autoTestWorked(readyOnce,
+                renderedFrame || genuineAudioOnly || quran,
+                advancingMs, buffering)) {
+            autoRecord(true, "");
+            return true;
+        }
+        if (now - autoOptionSinceMs
+                > StartLogic.AUTO_TEST_OPTION_CAP_MS) {
+            autoRecord(false, "timeout "
+                    + StartLogic.formatSeconds(
+                            StartLogic
+                                    .AUTO_TEST_OPTION_CAP_MS));
+            return true;
+        }
+        return false;
+    }
+
+    private void stopAutoTest(boolean showResults) {
+        if (!autoTestActive) return;
+        autoTestActive = false;
+        autoEngine = "";
+        testCfg = autoSavedCfg;
+        updateTestBadge();
+        if (showResults) showAutoResults(false);
+    }
+
+    private void finishAutoTest() {
+        stopAutoTest(false);
+        showAutoResults(false);
+        // Back on the saved pick, fresh open.
+        startFresh(idx);
+        showBar();
+    }
+
+    /** Results list: worked first in the title count,
+     *  every option with tries/picture/rebuffers.
+     *  Tapping a worked row applies that option. */
+    private void showAutoResults(boolean running) {
+        String[] rows = autoResults.toArray(new String[0]);
+        if (rows.length == 0)
+            rows = new String[]{"No results yet"};
+        final String[] shown = rows;
+        Ui.showCyclic(Ui.dialog(this)
+                .setTitle("Auto test results \u2014 worked "
+                        + autoWorked.size() + "/"
+                        + autoResults.size()
+                        + (running ? " (running, tap Stop"
+                                + " in Test to end)" : ""))
+                .setItems(shown, (d, w) -> {
+                    if (w < autoResults.size()
+                            && shown[w].startsWith("\u2713")) {
+                        // Apply the worked option tapped:
+                        // find it by label in worked list.
+                        for (String[] o : autoWorked)
+                            if (shown[w].contains(o[1])) {
+                                applyAutoWorked(o);
+                                break;
+                            }
+                    }
+                })
+                .setPositiveButton(running
+                        ? "Stop auto test" : "OK",
+                        (d, w) -> {
+                            if (running) {
+                                stopAutoTest(false);
+                                startFresh(idx);
+                            }
+                            showBar();
+                        })
+                .setNegativeButton("Back",
+                        (d, w) -> showBar())
+                .setOnCancelListener(d -> showBar()));
+    }
+
+    private void applyAutoWorked(String[] o) {
+        stopAutoTest(false);
+        store.setSetting(StartLogic.PT_PRESET, o[2]);
+        store.setSetting(StartLogic.PT_ENGINE, "auto");
+        store.setSetting(StartLogic.PT_PLAYER, o[3]);
+        store.setSetting(StartLogic.PT_VIDEO, o[4]);
+        store.setSetting(StartLogic.PT_AUDIO, o[5]);
+        store.setSetting(StartLogic.PT_FORMAT, o[6]);
+        store.setSetting(StartLogic.PT_LADDER, o[7]);
+        store.setSetting(StartLogic.PT_LEARNING, "off");
+        refreshTestCfg();
+        if (Learn.ENGINE_BUILTIN.equals(o[0])) {
+            engine = Learn.ENGINE_BUILTIN;
+            startFresh(idx, true);
+        } else startFresh(idx);
+        msg.setText("Auto test pick: " + o[1]);
+        showBar();
+    }
+
     /** Player test from the top-bar Test button: same presets /
      *  custom switches as Settings (shared StartLogic
      *  labels), active marked. A pick applies to the
@@ -9926,6 +10267,11 @@ public class PlayerActivity extends Activity {
     private void playerTestMenu() {
         String[] cfg = pt();
         String[] opts = StartLogic.playerTestMenuLabels(cfg);
+        if (autoTestActive)
+            opts[StartLogic.PT_MENU_AUTO_AT] =
+                    "Auto test running " + (autoIndex + 1)
+                    + "/" + autoOptions.size()
+                    + " \u2014 results / stop";
         int customAt = StartLogic.PT_MENU_CUSTOM_AT;
         android.app.AlertDialog d = Ui.showCyclic(
                 Ui.dialog(this)
@@ -9933,10 +10279,19 @@ public class PlayerActivity extends Activity {
                         + StartLogic.playerTestLabel(cfg))
                 .setItems(opts, (dlg, w) -> {
                     if (w == 0) {
+                        stopAutoTest(false);
                         applyPlayerTestPick("current");
+                    } else if (w == StartLogic
+                            .PT_MENU_AUTO_AT) {
+                        if (autoTestActive)
+                            showAutoResults(true);
+                        else startAutoTest();
                     } else if (w < customAt) {
+                        stopAutoTest(false);
                         applyPlayerTestPick(StartLogic
-                                .PLAYER_TEST_PRESETS[w - 1]);
+                                .PLAYER_TEST_PRESETS[w
+                                        - StartLogic
+                                                .PT_MENU_PRESET_AT]);
                     } else if (w == customAt) {
                         playerTestMenu();
                     } else {
@@ -9956,9 +10311,19 @@ public class PlayerActivity extends Activity {
     }
 
     private void playerTestCustomMenu(int field) {
-        String[] vals = StartLogic.PT_CUSTOM_VALUES[field];
+        // Format (field 3) is filtered by this item's
+        // family and its server's allowed formats;
+        // Settings offers the union for the next item.
+        String[] vals = field == 3
+                ? StartLogic.playerTestFormatValues(
+                        allowedFormats(), formLive(),
+                        quran,
+                        urls == null || idx < 0
+                                || idx >= urls.size()
+                                ? "" : urls.get(idx))
+                : StartLogic.PT_CUSTOM_VALUES[field];
         String[] labels = new String[vals.length];
-        int checked = 0;
+        int checked = -1;
         String cur = pt()[
                 StartLogic.PT_CUSTOM_CFG_INDEX[field]];
         for (int i = 0; i < vals.length; i++) {
@@ -10437,12 +10802,12 @@ public class PlayerActivity extends Activity {
                 Learn.manualBufferMs(store) > 0);
         int effMax = durations[1];
         boolean media3 = Learn.ENGINE_MEDIA3.equals(engine);
-        long aheadMs = media3 ? bufferedAheadMs() : 0;
+        long aheadMs = realAheadMs();
         if (aheadMs > peakBufferedAheadMs)
             peakBufferedAheadMs = aheadMs;
-        long heldBytes = media3 && !safePlayer && loadControl != null
+        long heldBytes = media3 && loadControl != null
                 ? loadControl.heldBytes() : 0;
-        long capBytes = media3 && !safePlayer && loadControl != null
+        long capBytes = media3 && loadControl != null
                 ? loadControl.byteCap() : 0;
         sb.append("Buffer ahead ")
                 .append(media3
@@ -10455,9 +10820,16 @@ public class PlayerActivity extends Activity {
                                         aheadMs, effMax,
                                         heldBytes, capBytes)
                                 + ")"
-                        : "platform" + (builtinBufferPct >= 0
-                                ? " " + builtinBufferPct + "%"
-                                : "")
+                        : (aheadMs >= 0
+                                ? StartLogic
+                                        .formatSeconds(aheadMs)
+                                        + " real (platform "
+                                        + builtinBufferPct + "%)"
+                                : "platform"
+                                        + (builtinBufferPct >= 0
+                                                ? " "
+                                                + builtinBufferPct
+                                                + "%" : ""))
                                 + (StartLogic
                                         .builtinAbsurdWindowMs(
                                                 durMs(),
@@ -10485,9 +10857,9 @@ public class PlayerActivity extends Activity {
                 .append(StartLogic.bufferLabel(
                         store.setting("buffer_cushion_ms", ""),
                         cushionMs))
-                .append(media3 ? "" : ", Built-in platform buffer")
+                .append(media3 ? "" : ", Built-in auto hold)")
                 .append(")")
-                .append(media3 && !safePlayer
+                .append(media3
                         ? " \u00b7 start at "
                                 + StartLogic.formatSeconds(
                                         durations[2])
