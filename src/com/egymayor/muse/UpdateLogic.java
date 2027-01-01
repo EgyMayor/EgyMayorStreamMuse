@@ -21,11 +21,21 @@ final class UpdateLogic {
      * versionCode is authoritative; versionName is only a fallback
      * when the version file carries no usable code. A remote code
      * lower than installed is never an update (no downgrades), even
-     * if its name looks bigger.
+     * if its name looks bigger. A higher code carrying an OLDER
+     * name is inconsistent/mixed metadata (e.g. a dev code paired
+     * with the stable name, Ahmed v0.9.174 offered Required
+     * v0.9.162) and is never an update either: code and name must
+     * agree the offer is ahead. Same name with a higher code (a
+     * re-release) still counts.
      */
     static boolean isNewer(int remoteCode, String remoteName,
                            int currentCode, String currentName) {
-        if (remoteCode > 0) return remoteCode > currentCode;
+        if (remoteCode > 0) {
+            if (remoteCode <= currentCode) return false;
+            return remoteName == null || remoteName.isEmpty()
+                    || currentName == null || currentName.isEmpty()
+                    || compareNames(remoteName, currentName) >= 0;
+        }
         return compareNames(remoteName, currentName) > 0;
     }
 

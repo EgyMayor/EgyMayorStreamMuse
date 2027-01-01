@@ -296,6 +296,14 @@ public final class LogicTest {
         check("same code not newer", !UpdateLogic.isNewer(31, "0.9.11", 31, "0.9.11"));
         check("downgrade never offered",
                 !UpdateLogic.isNewer(30, "9.9.9", 31, "0.9.11"));
+        check("dev ahead of stable never forced down",
+                !UpdateLogic.isNewer(182, "0.9.162", 194, "0.9.174")
+                && !UpdateLogic.isNewer(0, "0.9.162", 194, "0.9.174"));
+        check("mixed dev code + stable name never offered",
+                !UpdateLogic.isNewer(195, "0.9.162", 194, "0.9.174"));
+        check("stable newer than dev still forced",
+                UpdateLogic.isNewer(196, "0.9.176", 194, "0.9.174")
+                && UpdateLogic.isNewer(195, "0.9.174", 194, "0.9.174"));
         check("name fallback when code missing",
                 UpdateLogic.isNewer(0, "0.9.11", 30, "0.9.10")
                 && !UpdateLogic.isNewer(0, "0.9.10", 30, "0.9.10"));

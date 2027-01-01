@@ -108,6 +108,13 @@ final class Updater {
     // dev work must then abort/stay hidden, never pop back up.
     private static volatile boolean devMode = false;
     private static volatile boolean devDismissed = false;
+    // Flow generation: every new check / cancel / reset bumps
+    // it, and background fetch/download work from an older
+    // generation is dropped. Without it a stable fetch and a
+    // dev fetch racing on the shared static metadata above
+    // could pair a dev code with the stable name/size and
+    // force a downgrade box (v0.9.174 -> Required v0.9.162).
+    private static volatile int flowGen = 0;
     private static boolean errorFromCheck = false;
     private static long lastCheckMs = 0;
     private static boolean installerLaunched = false;
@@ -147,13 +154,15 @@ final class Updater {
      *  published, and the old code only checked on cold launch, so
      *  no notification ever appeared. */
     void resumeCheck() {
-        // Never reload stable metadata over a live dev flow:
-        // loadKnown() would overwrite its version/SHA/URL.
+        // Never reload persisted metadata over a live flow
+        // (dev or stable): loadKnown() would overwrite its
+        // version/SHA/URL/size and the box would then offer
+        // the persisted record under the live flow's phase.
         synchronized (Updater.class) {
-            if (devMode && phase != Phase.IDLE) return;
+            if (phase != Phase.IDLE) return;
         }
         loadKnown();
-        if (newCode > currentCode()) { check(false); return; }
+        if (offeredNewer()) { check(false); return; }
         long last = Math.max(lastCheckMs, sp.getLong("upd_last_check", 0));
         synchronized (Updater.class) {
             if (phase != Phase.IDLE) return;
@@ -255,16 +264,28 @@ final class Updater {
                     || phase == Phase.PERMISSION || phase == Phase.ERROR) {
                 // Already in the forced flow: re-show, never downgrade
                 // e.g. READY back to AVAILABLE and lose the install.
-                showDialog();
-                return;
+                // But a stale phase whose offered record is no
+                // longer newer than installed (dev build ahead
+                // of stable, mixed metadata) must never re-show
+                // as a forced downgrade: drop it and check fresh.
+                if (phase != Phase.INSTALLING && !errorFromCheck
+                        && !offeredNewer()) {
+                    phase = Phase.IDLE;
+                    error = "";
+                    clearMetadataLocked();
+                } else {
+                    showDialog();
+                    return;
+                }
             }
         }
         manualCheck = manual;
         devMode = false;
         devDismissed = false;
+        flowGen++;
         // A previously-known newer version blocks immediately, even offline.
         loadKnown();
-        if (newCode > currentCode()) {
+        if (offeredNewer()) {
             setPhase(Phase.AVAILABLE, null);
             showDialog();
             // Still refresh metadata in the background (newer still / fixed URL).
@@ -292,6 +313,16 @@ final class Updater {
                 return;
             }
             if (phase != Phase.IDLE) {
+                // Stale non-newer offer (dev ahead of stable /
+                // mixed metadata): drop it, never re-show it
+                // as required, and run the dev check fresh.
+                if (phase != Phase.INSTALLING && !errorFromCheck
+                        && !offeredNewer()) {
+                    phase = Phase.IDLE;
+                    devMode = false;
+                    error = "";
+                    clearMetadataLocked();
+                } else {
                 if (!devMode) Toast.makeText(act,
                         "Stable update required first",
                         Toast.LENGTH_LONG).show();
@@ -308,10 +339,12 @@ final class Updater {
                 }
                 showDialog();
                 return;
+                }
             }
         }
         devMode = true;
         devDismissed = false;
+        flowGen++;
         manualCheck = true;
         errorFromCheck = false;
         setPhase(Phase.CHECKING, null);
@@ -328,12 +361,15 @@ final class Updater {
         synchronized (Updater.class) {
             if (!devMode) return;
             devDismissed = true;
+            flowGen++; // in-flight fetch/download is now stale
             if (phase != Phase.DOWNLOADING
                     && phase != Phase.VERIFYING
                     && phase != Phase.INSTALLING) {
                 phase = Phase.IDLE;
                 devMode = false;
                 error = "";
+                // Dev metadata must not leak into stable logic.
+                clearMetadataLocked();
             }
         }
         dismissDialog();
@@ -343,12 +379,74 @@ final class Updater {
         return devMode && devDismissed;
     }
 
+    /** Background work from an older flow, or a cancelled
+     *  dev flow, must not touch phase/metadata/dialog. */
+    private static boolean flowStale(int gen) {
+        return gen != flowGen || devAborted();
+    }
+
+    /** Download/verify abort: a superseded generation just
+     *  stops (resetting would kill the flow that replaced
+     *  it); a cancelled dev flow of the current generation
+     *  resets itself. */
+    private static boolean downloadAborted(int gen) {
+        if (gen != flowGen) {
+            // Cancelled dev download with no flow replacing
+            // it yet: phase is still its own, so reset it.
+            // A replacing flow has moved phase on; leave it.
+            synchronized (Updater.class) {
+                if (devMode && devDismissed
+                        && (phase == Phase.DOWNLOADING
+                                || phase == Phase.VERIFYING))
+                    resetDevFlow();
+            }
+            return true;
+        }
+        if (devAborted()) { resetDevFlow(); return true; }
+        return false;
+    }
+
     private static void resetDevFlow() {
         synchronized (Updater.class) {
             phase = Phase.IDLE;
             devMode = false;
             error = "";
+            flowGen++;
+            clearMetadataLocked();
         }
+    }
+
+    /** Drop the offered record from static state. Caller
+     *  holds Updater.class (or accepts the benign race on
+     *  the volatile-adjacent fields, all guarded by phase). */
+    private static void clearMetadataLocked() {
+        newCode = 0; newName = ""; apkUrl = ""; apkUrlAlt = "";
+        sha = ""; expectedSize = 0; downloaded = 0; totalBytes = 0;
+        downloadNote = "";
+    }
+
+    /** The offered record is genuinely ahead of installed,
+     *  code and name agreeing. Every box/download/install
+     *  entry gates on this, so a dev build ahead of stable
+     *  can never be forced down to the stable record. */
+    private static boolean offeredNewer() {
+        int code; String name;
+        synchronized (Updater.class) { code = newCode; name = newName; }
+        return UpdateLogic.isNewer(code, name,
+                currentCodeStatic(), currentNameStatic());
+    }
+
+    /** Reset a stale/non-newer offer and close its box. */
+    private static void dropStaleOffer() {
+        synchronized (Updater.class) {
+            phase = Phase.IDLE;
+            devMode = false;
+            devDismissed = false;
+            error = "";
+            flowGen++;
+            clearMetadataLocked();
+        }
+        dismissDialog();
     }
 
     /** MainActivity.onResume: restore the box after installer / settings
@@ -359,6 +457,12 @@ final class Updater {
             if (phase == Phase.IDLE || phase == Phase.CHECKING) return;
             // Cancelled dev box stays gone (no forced block).
             if (devMode && devDismissed) return;
+            // Stale/non-newer offer never reappears on resume.
+            if (phase != Phase.INSTALLING && !errorFromCheck
+                    && !offeredNewer()) {
+                dropStaleOffer();
+                return;
+            }
             if (phase == Phase.INSTALLING && installerLaunched) {
                 // Back in the old version: install was cancelled or failed.
                 installerLaunched = false;
@@ -402,6 +506,7 @@ final class Updater {
 
     private void fetchInBackground(boolean knownAlready,
                                    boolean dev) {
+        final int gen = flowGen;
         new Thread(() -> {
             // Silent check yields to a starting/fullscreen
             // stream (bandwidth is the picture's), capped
@@ -423,9 +528,10 @@ final class Updater {
                     // Read manualCheck NOW, not at thread start:
                     // a manual tap during the silent check
                     // upgrades it, and its result must report.
-                    handleInfo(info, knownAlready, manualCheck, dev);
+                    handleInfo(info, knownAlready, manualCheck, dev, gen);
                     return;
                 } catch (Exception e) {
+                    if (flowStale(gen)) return;
                     failure = e;
                     if (attempt < attempts) {
                         try {
@@ -440,6 +546,7 @@ final class Updater {
             // All attempts failed. Dev failure is optional and
             // cancellable, and must not touch the stable
             // last-check record (resume timing depends on it).
+            if (flowStale(gen)) return;
             if (dev) {
                 errorFromCheck = true;
                 setPhase(Phase.ERROR,
@@ -475,7 +582,16 @@ final class Updater {
     }
 
     private void handleInfo(JSONObject info, boolean knownAlready,
-                            boolean manual, boolean dev) throws Exception {
+                            boolean manual, boolean dev,
+                            int gen) throws Exception {
+        // A superseded/cancelled flow, or a stable result
+        // landing inside a live dev flow (or vice versa),
+        // must never write phase/metadata: that mixing is
+        // what paired a dev code with the stable record.
+        if (flowStale(gen)) return;
+        synchronized (Updater.class) {
+            if (dev != devMode && phase != Phase.IDLE) return;
+        }
         int code = info.optInt("versionCode", 0);
         String name = info.optString("versionName", "");
         String url = info.optString("apkUrl", "");
@@ -567,12 +683,16 @@ final class Updater {
                         Toast.LENGTH_LONG).show();
             });
         } else {
-            // Not newer. Only clear a known update when this file is
-            // at least as new as the known one — an older file is a
-            // stale CDN copy and must not unblock the old version.
+            // Not newer (includes a dev build ahead of
+            // stable). Only keep blocking on a known update
+            // when the known record itself is genuinely
+            // newer than installed, code and name agreeing,
+            // and this file is older than it — a stale CDN
+            // copy must not unblock the old version, and a
+            // mixed/dev code must not force a downgrade.
             int known;
             synchronized (Updater.class) { known = newCode; }
-            if (known > currentCode()
+            if (offeredNewer()
                     && !UpdateLogic.mayClearKnown(code, known)) {
                 recordCheck("update " + newName + " found");
                 setPhase(Phase.AVAILABLE, null);
@@ -581,8 +701,15 @@ final class Updater {
             }
             // Up to date: the cached update APK/.part (6.5 MB)
             // must not sit in cache forever (storage slimming).
-            deleteCached();
-            deleteStaleParts(null);
+            // A dev build ahead of stable keeps its cache:
+            // the cached file may be the next dev update.
+            boolean stableBehind = code > 0
+                    ? code < currentCode()
+                    : UpdateLogic.compareNames(name, currentName()) < 0;
+            if (!stableBehind) {
+                deleteCached();
+                deleteStaleParts(null);
+            }
             recordCheck("up to date");
             // Stable caught up to the installed dev build:
             // back to Stable. Older stable keeps the marker.
@@ -742,6 +869,8 @@ final class Updater {
     }
 
     private void startDownloadOrInstall() {
+        if (!offeredNewer()) { dropStaleOffer(); return; }
+        final int gen = flowGen;
         // Cached, already-verified APK? Skip straight to install.
         setPhase(Phase.VERIFYING, null);
         refreshUi(true);
@@ -750,10 +879,10 @@ final class Updater {
             if (apk.exists() && apk.length() > 0) {
                 try {
                     verify(apk, sha);
-                    if (devAborted()) { resetDevFlow(); return; }
+                    if (downloadAborted(gen)) return;
                     downloaded = totalBytes = apk.length();
                     setPhase(Phase.READY, null);
-                    postAutoInstall();
+                    postAutoInstall(gen);
                     return;
                 } catch (Exception bad) {
                     deleteCached(); // corrupt/stale cache: fetch fresh below
@@ -762,7 +891,7 @@ final class Updater {
                     // box), not a bad file: re-downloading
                     // would hit the same wall. ERROR + Retry,
                     // never a thread dying in VERIFYING.
-                    if (devAborted()) { resetDevFlow(); return; }
+                    if (downloadAborted(gen)) return;
                     errorFromCheck = false;
                     setPhase(Phase.ERROR, "Verify failed: "
                             + friendly(bad) + blockedSuffix());
@@ -770,11 +899,11 @@ final class Updater {
                     return;
                 }
             }
-            download();
+            download(gen);
         }, "update-verify-cache").start();
     }
 
-    private void download() {
+    private void download(final int gen) {
         setPhase(Phase.DOWNLOADING, null);
         downloadNote = "";
         refreshUi(true);
@@ -797,10 +926,10 @@ final class Updater {
                     String url = UpdateLogic.downloadUrlForAttempt(
                             apkUrl, apkUrlAlt, attempt);
                     try {
-                        downloadOnce(url, part);
+                        downloadOnce(url, part, gen);
                         break;
                     } catch (Throwable e) {
-                        if (devAborted()) throw e;
+                        if (flowStale(gen)) throw e;
                         if (attempt >= attempts
                                 || !UpdateLogic.downloadRetryable(
                                         e.getClass().getName(),
@@ -814,7 +943,7 @@ final class Updater {
                             // backoff aborts promptly.
                             long wait = UpdateLogic
                                     .retryDelayMs(attempt);
-                            while (wait > 0 && !devAborted()) {
+                            while (wait > 0 && !flowStale(gen)) {
                                 long step = Math.min(wait, 250);
                                 Thread.sleep(step);
                                 wait -= step;
@@ -823,13 +952,13 @@ final class Updater {
                             Thread.currentThread().interrupt();
                             throw e;
                         }
-                        if (devAborted())
+                        if (flowStale(gen))
                             throw new Exception("dev-cancelled");
                     }
                 }
                 downloadNote = "";
 
-                if (devAborted()) { resetDevFlow(); return; }
+                if (downloadAborted(gen)) return;
                 File apk = cachedApk();
                 deleteCached();
                 if (!part.renameTo(apk)) throw new Exception("Could not save the update file");
@@ -842,13 +971,13 @@ final class Updater {
                     deleteCached(); // never offer a bad file again
                     throw bad;
                 }
-                if (devAborted()) { resetDevFlow(); return; }
+                if (downloadAborted(gen)) return;
                 downloaded = totalBytes = apk.length();
                 setPhase(Phase.READY, null);
-                postAutoInstall();
+                postAutoInstall(gen);
             } catch (Throwable e) {
                 downloadNote = "";
-                if (devAborted()) { resetDevFlow(); return; }
+                if (downloadAborted(gen)) return;
                 // Throwable, not Exception: an Error (missing
                 // API class on an old box) must land in ERROR
                 // with Retry, not kill the thread in
@@ -866,7 +995,7 @@ final class Updater {
      *  Returns only with a complete file of expectedSize;
      *  anything else throws (retryable or not, per
      *  UpdateLogic.downloadRetryable). */
-    private void downloadOnce(String url, File part) throws Exception {
+    private void downloadOnce(String url, File part, int gen) throws Exception {
         long have = part.exists() ? part.length() : 0;
         if (expectedSize > 0 && have >= expectedSize) { part.delete(); have = 0; }
         checkStorage(expectedSize > 0 ? expectedSize - have : 8L * 1024 * 1024);
@@ -907,7 +1036,7 @@ final class Updater {
                 byte[] buf = new byte[65536];
                 int n;
                 while ((n = in.read(buf)) > 0) {
-                    if (devAborted())
+                    if (flowStale(gen))
                         throw new Exception("dev-cancelled");
                     fos.write(buf, 0, n);
                     downloaded += n;
@@ -981,7 +1110,10 @@ final class Updater {
             throw new Exception("Downloaded file is a different app, rejected");
         int code = (int) (Build.VERSION.SDK_INT >= 28
                 ? info.getLongVersionCode() : info.versionCode);
-        if (code <= currentCode())
+        if (code <= currentCode()
+                || (info.versionName != null
+                        && UpdateLogic.compareNames(
+                                info.versionName, currentName()) < 0))
             throw new Exception("Downloaded file is not newer than the installed version");
         // The APK must be exactly the version the metadata
         // named (stable version.json / release tag / dev
@@ -1046,6 +1178,10 @@ final class Updater {
 
     private static void installCached() {
         if (act == null) return;
+        // Never install a record that is not ahead of
+        // installed, whatever phase/metadata produced it.
+        // verify() re-checks the APK itself as well.
+        if (!offeredNewer()) { dropStaleOffer(); return; }
         synchronized (Updater.class) {
             if (phase == Phase.INSTALLING) { showDialog(); refreshUi(true); return; }
         }
@@ -1173,10 +1309,20 @@ final class Updater {
             status = PackageInstaller.STATUS_FAILURE;
         }
         if (status == PackageInstaller.STATUS_SUCCESS) {
-            phase = Phase.IDLE;
-            devMode = false;
-            devDismissed = false;
-            installerLaunched = false;
+            synchronized (Updater.class) {
+                phase = Phase.IDLE;
+                devMode = false;
+                devDismissed = false;
+                installerLaunched = false;
+                flowGen++;
+                clearMetadataLocked();
+            }
+            try {
+                ctx.getSharedPreferences("muse", Activity.MODE_PRIVATE)
+                        .edit().remove("upd_code").remove("upd_name")
+                        .remove("upd_url").remove("upd_url_alt")
+                        .remove("upd_sha").remove("upd_size").apply();
+            } catch (Exception ignored) { }
             post(() -> dismissDialog());
             return;
         }
@@ -1226,6 +1372,19 @@ final class Updater {
         if (act == null || act.isFinishing()) return;
         act.runOnUiThread(() -> {
             if (act == null || act.isFinishing()) return;
+            // Last gate before paint: an available/ready/
+            // permission box for a record not ahead of
+            // installed (dev ahead of stable, mixed
+            // metadata) is dropped, never shown as required.
+            synchronized (Updater.class) {
+                if ((phase == Phase.AVAILABLE
+                        || phase == Phase.READY
+                        || phase == Phase.PERMISSION)
+                        && !offeredNewer()) {
+                    dropStaleOffer();
+                    return;
+                }
+            }
             if (dialog != null && dialog.isShowing()) {
                 // Mode can differ from creation (dev vs stable).
                 dialog.setCancelable(devMode);
@@ -1310,6 +1469,12 @@ final class Updater {
     private static void onPrimary() {
         Phase ph;
         synchronized (Updater.class) { ph = phase; }
+        if ((ph == Phase.AVAILABLE || ph == Phase.READY
+                || ph == Phase.PERMISSION)
+                && !offeredNewer()) {
+            dropStaleOffer();
+            return;
+        }
         switch (ph) {
             case AVAILABLE: {
                 Updater u = new Updater(act);
@@ -1332,7 +1497,7 @@ final class Updater {
                 if (devMode && errorFromCheck) {
                     synchronized (Updater.class) { phase = Phase.IDLE; }
                     u.checkDev();
-                } else if (newCode > u.currentCode() && !apkUrl.isEmpty())
+                } else if (offeredNewer() && !apkUrl.isEmpty())
                     u.startDownloadOrInstall();
                 else if (devMode) {
                     synchronized (Updater.class) { phase = Phase.IDLE; }
@@ -1469,8 +1634,9 @@ final class Updater {
     private void postShow() { post(() -> { showDialog(); refreshUi(true); }); }
 
     /** Verified: go straight to the system Install prompt. */
-    private void postAutoInstall() {
-        if (devAborted()) { resetDevFlow(); return; }
+    private void postAutoInstall(int gen) {
+        if (downloadAborted(gen)) return;
+        if (!offeredNewer()) { dropStaleOffer(); return; }
         if (!UpdateLogic.autoInstallAfterVerify(true, false)) { postShow(); return; }
         post(() -> { showDialog(); refreshUi(true); installCached(); });
     }
@@ -1514,9 +1680,21 @@ final class Updater {
     }
 
     private void loadKnown() {
+        int code = sp.getInt("upd_code", 0);
+        String name = sp.getString("upd_name", "");
+        // A persisted record at/behind installed (a dev
+        // install superseded it, or code/name disagree)
+        // is dead: clear it instead of offering a
+        // downgrade offline. Static metadata is reset
+        // either way so no stale record survives the load.
+        if (!UpdateLogic.isNewer(code, name,
+                currentCode(), currentName())) {
+            clearKnown();
+            return;
+        }
         synchronized (Updater.class) {
-            newCode = sp.getInt("upd_code", 0);
-            newName = sp.getString("upd_name", "");
+            newCode = code;
+            newName = name;
             apkUrl = sp.getString("upd_url", "");
             apkUrlAlt = sp.getString("upd_url_alt", "");
             sha = sp.getString("upd_sha", "");
@@ -1525,6 +1703,7 @@ final class Updater {
     }
 
     private void saveKnown() {
+        if (!offeredNewer()) return;
         synchronized (Updater.class) {
             sp.edit().putInt("upd_code", newCode).putString("upd_name", newName)
                     .putString("upd_url", apkUrl)
@@ -1538,10 +1717,12 @@ final class Updater {
         sp.edit().remove("upd_code").remove("upd_name").remove("upd_url")
                 .remove("upd_url_alt")
                 .remove("upd_sha").remove("upd_size").apply();
-        synchronized (Updater.class) { newCode = 0; }
+        synchronized (Updater.class) { clearMetadataLocked(); }
     }
 
-    private int currentCode() {
+    private int currentCode() { return currentCodeStatic(); }
+
+    private static int currentCodeStatic() {
         try {
             PackageInfo pi = act.getPackageManager().getPackageInfo(act.getPackageName(), 0);
             return (int) (Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : pi.versionCode);
