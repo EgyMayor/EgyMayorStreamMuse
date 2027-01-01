@@ -28,6 +28,7 @@ final class AltPlayer {
         default void onSniff(String uri, String ext) { }
         default void onDropped(int count, long elapsedMs) { }
         default void onLagging() { }
+        default void onFrameRendered() { }
     }
 
     /** Start options beyond the common transport. */
@@ -113,6 +114,9 @@ final class AltPlayer {
             }
             public void onLagging() {
                 safe(c::onLagging);
+            }
+            public void onFrameRendered() {
+                safe(c::onFrameRendered);
             }
             private void safe(Runnable r) {
                 try { r.run(); }
@@ -348,6 +352,21 @@ final class AltPlayer {
                 }
             }
         });
+        // Real per-frame stamp: first-frame only made
+        // the frozen watchdog false-fire ~5s into every
+        // healthy Exo channel, reconnecting forever.
+        final long[] lastFrameStamp = {0};
+        p2.setVideoFrameMetadataListener(
+                (presentationTimeUs, releaseTimeNs,
+                        format, mediaFormat) -> {
+                    if (released) return;
+                    long now = System.currentTimeMillis();
+                    if (!StartLogic.frameStampDue(
+                            lastFrameStamp[0], now)) return;
+                    lastFrameStamp[0] = now;
+                    rendered = true;
+                    cb.onFrameRendered();
+                });
         p2.addAnalyticsListener(new com.google.android
                 .exoplayer2.analytics.AnalyticsListener() {
             @Override public void onVideoDecoderInitialized(
@@ -390,15 +409,19 @@ final class AltPlayer {
             // cushion is the target behind the edge,
             // except an explicit player switch starts
             // at the edge (4s target, widen to 16s).
-            int target = switchEdge ? 4000
-                    : Math.max(1000,
-                    Math.min(30000, d != null
-                            && d.length > 0 ? d[0] : 8000));
-            ib.setLiveTargetOffsetMs(target)
-                    .setLiveMinOffsetMs(
-                            Math.max(1000, target / 2))
-                    .setLiveMaxOffsetMs(switchEdge
-                            ? 16000 : target * 2);
+            int cushion = d != null && d.length > 0
+                    ? d[0] : 8000;
+            int[] off = StartLogic.switchLiveOffsetMs(
+                    null, cushion, switchEdge);
+            ib.setLiveTargetOffsetMs(off[0])
+                    .setLiveMinOffsetMs(off[1])
+                    .setLiveMaxOffsetMs(off[2])
+                    // Pin 1.00x: Exo default 0.97-1.03x
+                    // sped up behind target and drained
+                    // the bank back to the offset, and
+                    // wandered the audio clock.
+                    .setLiveMinPlaybackSpeed(1f)
+                    .setLiveMaxPlaybackSpeed(1f);
         }
         com.google.android.exoplayer2.MediaItem item =
                 ib.build();
@@ -795,9 +818,21 @@ final class AltPlayer {
         ijk.setOption(player, "opensles",
                 StartLogic.ijkOpenSl(
                         opts.audioTrackFallback) ? 1 : 0);
+        // SW: YV12 avoids per-frame YUV->RGB32 CPU
+        // conversion (slow image); HW keeps RV32.
         ijk.setOption(player, "overlay-format",
                 tv.danmaku.ijk.media.player.IjkMediaPlayer
                         .SDL_FCC_RV32);
+        if (videoSw) {
+            try {
+                ijk.setOption(player, "overlay-format",
+                        tv.danmaku.ijk.media.player
+                                .IjkMediaPlayer.SDL_FCC_YV12);
+                ijk.setOption(tv.danmaku.ijk.media.player
+                        .IjkMediaPlayer.OPT_CATEGORY_CODEC,
+                        "threads", 0);
+            } catch (Throwable ignored) { }
+        }
         ijk.setOption(player, "packet-buffering", 1);
         // Same buffer durations/size as Exo/Exo2
         // (manual size exact), mapped to IJK options.
@@ -815,6 +850,15 @@ final class AltPlayer {
                 buf[5]);
         ijk.setOption(player, "start-on-prepared", 1);
         ijk.setOption(format, "reconnect", 1);
+        // Ladder owns recovery, not the demuxer: hidden
+        // FFmpeg reconnect held the connection while
+        // the watchdog laddered beside it.
+        ijk.setOption(format, "reconnect_streamed", 1);
+        ijk.setOption(format, "reconnect_delay_max", 2);
+        ijk.setOption(format, "rw_timeout",
+                Math.max(1, opts.readTimeoutMs) * 1000L);
+        ijk.setOption(format, "timeout",
+                Math.max(1, opts.connectTimeoutMs) * 1000L);
         // Player switch: HLS starts at the last
         // segment (live edge), not demuxer-default
         // segments behind in the old scene.
@@ -870,10 +914,23 @@ final class AltPlayer {
                 cb.onBuffering(false);
             else if (what == tv.danmaku.ijk.media.player
                     .IMediaPlayer
-                    .MEDIA_INFO_VIDEO_TRACK_LAGGING)
-                // Lagging is not buffering: reporting it as
-                // rebuffer hid the broken-picture cause.
-                cb.onBuffering(false);
+                    .MEDIA_INFO_VIDEO_TRACK_LAGGING) {
+                // Lagging is decoder-bound slow picture,
+                // never buffering-end: count 3/10s and
+                // ladder the decoder flip. Reporting
+                // buffering(false) cleared the episode
+                // and earned healthy on advancing audio.
+                long now = System.currentTimeMillis();
+                if (now - ijkLagFirstMs > 10000) {
+                    ijkLagFirstMs = now;
+                    ijkLagCount = 0;
+                }
+                if (++ijkLagCount >= 3) {
+                    ijkLagCount = 0;
+                    ijkLagFirstMs = now;
+                    cb.onLagging();
+                }
+            }
             return true;
         });
         ijk.setOnBufferingUpdateListener(
@@ -1107,7 +1164,10 @@ final class AltPlayer {
         try {
             if (ijk != null) {
                 long d = durationMs();
-                return d <= 0 ? 0 : Math.max(0,
+                // -1 unknown (live TS): 0 read as empty
+                // bank and always allowed cushion grow,
+                // even decoder-bound with media banked.
+                return d <= 0 ? -1 : Math.max(0,
                         d * ijkBufferPct / 100 - positionMs());
             }
             long b = p2 != null

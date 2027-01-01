@@ -1056,6 +1056,8 @@ public class MainActivity extends Activity {
     private final boolean[] previewFmtTried =
             new boolean[StartLogic.FORM_COUNT];
     private boolean previewRendered; // a frame actually showed
+    private String previewEverRenderedKey = ""; // scene-repeat guard
+    private boolean previewRestartEdge; // restart at live edge
     private int previewPinnedFmt = -1; // rendered form pin
     private boolean previewPinProvenBeforeFrame;
     private int previewGreenChecks; // green samples this attempt
@@ -1201,8 +1203,12 @@ public class MainActivity extends Activity {
     /** Preview durations under a test preset (daily
      *  startup/rebuffer, fullscreen twin values). */
     private int[] previewDurationsMs(int cushionMs) {
-        return StartLogic.playerTestPreviewDurationsMs(
+        int[] d = StartLogic.playerTestPreviewDurationsMs(
                 ptCfg(), cushionMs);
+        d[3] = Math.max(d[3], StartLogic
+                .rebufferResumeMs(cushionMs,
+                        Math.max(1, previewRebufferCount)));
+        return d;
     }
     /** After any preview cushion change: note whether the
      *  baked HLS target offset no longer matches. Bank
@@ -1400,6 +1406,8 @@ public class MainActivity extends Activity {
     // (retry/zap/stale restart) or in fullscreen adopt.
     private boolean previewOffsetRebakePending;
     private boolean previewInRebuffer;
+    private int previewRebufferCount;
+    private boolean previewHealthDone;
     private boolean previewMpBuffering;
     private int previewBuiltinBufferPct = -1;
     private int previewBuiltinRebuffers;
@@ -1500,9 +1508,11 @@ public class MainActivity extends Activity {
                 // 3-retry budget forever. 10 s of advancing
                 // earns a fresh budget (and UA rotations).
                 if (previewHealthySince == 0
-                        || now - previewLastAdvanceAt > 4000)
+                        || previewInRebuffer
+                        || now - previewLastAdvanceAt > 1500)
                     previewHealthySince = now;
-                else if (now - previewHealthySince >= 10_000
+                else if (!previewHealthDone
+                        && now - previewHealthySince >= 10_000
                         && StartLogic.droppedHealthyOk(
                                 StartLogic.dropGateTotal(
                                         previewDropEvidence,
@@ -1554,6 +1564,8 @@ public class MainActivity extends Activity {
                                     previewAudioMime),
                                         previewAudioMime
                                                 .length() > 0);
+                    previewHealthDone = true;
+                    previewRebufferCount = 0;
                     clearPreviewDropEvidence();
                     // Sustained healthy proof only earns
                     // worked (valid frame/audio gated above).
@@ -1630,6 +1642,7 @@ public class MainActivity extends Activity {
             // ahead form escape once, then material ladder
             // (renderer-hang label suppresses form/UA).
             if (!previewRetryPending && previewPlayer != null
+                    && Learn.ENGINE_EXO.equals(previewEngine)
                     && !previewGenuineAudioOnly
                     && active && previewRendered
                     && previewReadyOnce
@@ -2057,11 +2070,17 @@ public class MainActivity extends Activity {
                     // timeout it was re-proving against.
                     if (verdict == 0) {
                         previewRendered = true;
+                previewEverRenderedKey = previewItem == null
+                        ? previewEverRenderedKey
+                        : previewItem.key();
                         if (previewRenderedAtMs == 0)
                             previewRenderedAtMs =
                                     System.currentTimeMillis();
                     } else if (previewCarriedRendered) {
                         previewRendered = true;
+                previewEverRenderedKey = previewItem == null
+                        ? previewEverRenderedKey
+                        : previewItem.key();
                         if (previewRenderedAtMs == 0)
                             previewRenderedAtMs =
                                     System.currentTimeMillis();
@@ -3106,6 +3125,9 @@ public class MainActivity extends Activity {
                     previewPinnedFmt = previewFmt;
                 }
                 previewRendered = true;
+                previewEverRenderedKey = previewItem == null
+                        ? previewEverRenderedKey
+                        : previewItem.key();
                 hidePreviewStaleCover();
                 if (previewRenderedAtMs == 0)
                     previewRenderedAtMs =
@@ -3129,6 +3151,12 @@ public class MainActivity extends Activity {
                 flushPreviewQuality();
                 schedulePreviewGreenCheck(previewEngine);
             }
+            @Override public void onFrameRendered() {
+                if (!current()) return;
+                previewLastFrameAtMs =
+                        System.currentTimeMillis();
+                previewRendered = true;
+            }
             @Override public void onBuffering(
                     boolean buffering) {
                 if (!current()) return;
@@ -3136,9 +3164,15 @@ public class MainActivity extends Activity {
                         && previewReadyOnce
                         && !previewInRebuffer) {
                     previewInRebuffer = true;
+                    previewHealthySince = 0;
+                    previewHealthDone = false;
                     long flapAhead = owner
                             .bufferedAheadMs();
+                    if (!StartLogic.absurdAheadMs(flapAhead))
+                        previewRebufferCount++;
                     if (!StartLogic.absurdAheadMs(flapAhead)
+                            && StartLogic.cushionGrowAllowed(
+                                    flapAhead)
                             && !previewSafePlayer
                             && previewCushionAdaptAllowed()
                             && Learn.manualBufferMs(store)
@@ -4383,6 +4417,23 @@ public class MainActivity extends Activity {
             try { p.setVolume(v, v); } catch (Exception ignored) { }
             applyPreviewMpSpeed(p);
             selectPreviewBuiltInTracks(p, true);
+            // Restart live edge (Built-in HLS): seek near
+            // window end before start, no scene repeat.
+            try {
+                boolean hls = ".m3u8".equals(
+                        previewDetectedExt)
+                        || ".m3u8".equals(StartLogic
+                                .addressExt(previewUrl));
+                long edgeSeekMs = StartLogic
+                        .builtinEdgeSeekMs(true,
+                                previewRestartEdge, hls,
+                                p.getDuration(),
+                                p.getCurrentPosition());
+                if (edgeSeekMs > 0) {
+                    p.seekTo((int) edgeSeekMs);
+                    stampPreviewAnchor(edgeSeekMs);
+                }
+            } catch (Throwable ignored) { }
             // Same normalize as fullscreen (one player/session
             // carries over); no-op while setting off.
             try {
@@ -4417,6 +4468,9 @@ public class MainActivity extends Activity {
                     previewPinnedFmt = previewFmt;
                 }
                 previewRendered = true;
+                previewEverRenderedKey = previewItem == null
+                        ? previewEverRenderedKey
+                        : previewItem.key();
                 hidePreviewStaleCover();
                 if (previewRenderedAtMs == 0)
                     previewRenderedAtMs =
@@ -4690,6 +4744,12 @@ public class MainActivity extends Activity {
         if (screen != SCR_HOME || tab != 0 || !previewEnabled())
             return;
         hidePreviewAudioLine(); // stale line never survives
+        // Restart after a rendered frame: live-edge start,
+        // never cushion-deep replay (scene repeat, twin of
+        // fullscreen StartLogic.restartLiveEdge).
+        previewRestartEdge = StartLogic.restartLiveEdge(
+                true, false, previewAttempt,
+                it.key().equals(previewEverRenderedKey));
         // Per-attempt evidence resets every play: a suspect/
         // manifest/container/HTTP flag from the failed
         // attempt (or a late callback in backoff) must not
@@ -4990,7 +5050,8 @@ public class MainActivity extends Activity {
                         true,
                         store.setting("audio_lang", ""),
                         store.setting("subtitle_lang", ""),
-                        capH, 0, false, null, opts);
+                        capH, 0, previewRestartEdge,
+                        null, opts);
                 previewLoadControl = previewPlayer.loadControl();
                 addPreviewListener(previewPlayer);
                 if (previewSurface != null)

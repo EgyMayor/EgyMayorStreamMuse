@@ -775,7 +775,7 @@ public final class LogicTest {
                 && liveLarge[3] == 5000
                 && StartLogic.rebufferMs(45000) == 5000
                 && StartLogic.rebufferMs(6000) == 1200
-                && preview[3] == 1000);
+                && preview[3] == 1333);
         check("byte ceiling guard grows with cushion/bitrate, capped",
                 StartLogic.targetBufferBytesFor(6000, 8000000, true)
                         < StartLogic.targetBufferBytesFor(30000, 8000000, true)
@@ -954,7 +954,8 @@ public final class LogicTest {
                 && StartLogic.adaptiveDurationsMs(20000, false, false)[2] == 350
                 && StartLogic.previewBufferDurationsMs(20000)[0] == 20000
                 && StartLogic.previewBufferDurationsMs(20000)[2] == 250
-                && StartLogic.previewBufferDurationsMs(20000)[3] == 1000);
+                && StartLogic.previewBufferDurationsMs(20000)[3] == 3333
+                && StartLogic.previewBufferDurationsMs(20000, 4)[3] > 3333);
         check("shrink/network never below quality tier floor",
                 StartLogic.shrinkCushionOnClean(20000, 60000, 16000,
                         20000) == 20000
@@ -1122,6 +1123,21 @@ public final class LogicTest {
                 && !StartLogic.frozenPicture(true, true, 18000, 3999)
                 && !StartLogic.frozenPicture(true, false, 18000, 10000)
                 && !StartLogic.frozenPicture(false, true, 18000, 10000)
+                && StartLogic.frameStampDue(0, 1000)
+                && !StartLogic.frameStampDue(1000, 1400)
+                && StartLogic.frameStampDue(1000, 1500)
+                && StartLogic.frozenWatchdogArmed(true, false, false)
+                && !StartLogic.frozenWatchdogArmed(false, false, false)
+                && StartLogic.healthyBudgetProof(10000, 0, 3000, 2000, true)
+                && !StartLogic.healthyBudgetProof(5000, 0, 3000, 2000, true)
+                && !StartLogic.healthyBudgetProof(20000, 1, 3000, 2000, true)
+                && !StartLogic.healthyBudgetProof(20000, 0, 1000, 2000, true)
+                && !StartLogic.stallDue(11000, 10000, 3000, 0)
+                && StartLogic.stallDue(11000, 10000, 0, 0)
+                && StartLogic.stallDue(11000, 10000, 3000, 2)
+                && !StartLogic.cushionGrowAllowed(-1)
+                && StartLogic.cushionGrowAllowed(1000)
+                && !StartLogic.cushionGrowAllowed(5000)
                 && StartLogic.frozenPictureLabel(
                         "picture frozen, audio playing (frozen picture)")
                 && !StartLogic.frozenPictureLabel("preview stall")
@@ -2708,7 +2724,7 @@ public final class LogicTest {
                                 new int[]{6000, 6000, 1000,
                                         2000}, 4_000_000),
                         new int[]{4_000_000, 25, 1000,
-                                2000, 6000, 6000})
+                                1333, 2000, 6000})
                 && StartLogic.ijkBufferOptions(null, 0)[5]
                         == 15000
                 // IJK sync: framedrop HW+SW, 60fps cap,
@@ -2726,13 +2742,13 @@ public final class LogicTest {
                 && java.util.Arrays.equals(
                         StartLogic.switchLiveOffsetMs(
                                 null, 30000, true),
-                        new int[]{4000, 2000, 16000})
+                        new int[]{20000, 10000, 32000})
                 && StartLogic.switchLiveOffsetMs(
                         null, 30000, false)[0] == 30000
-                && StartLogic.ijkLiveStartIndex(true) == -1
+                && StartLogic.ijkLiveStartIndex(true) == -2
                 && StartLogic.ijkLiveStartIndex(false) == 0
                 && StartLogic.builtinEdgeSeekMs(true,
-                        true, true, 120000, 90000) == 116000
+                        true, true, 120000, 90000) == 112000
                 && StartLogic.builtinEdgeSeekMs(true,
                         true, true, 120000, 114000) == -1
                 && StartLogic.builtinEdgeSeekMs(true,
@@ -2741,6 +2757,22 @@ public final class LogicTest {
                         true, true, 120000, 0) == -1
                 && StartLogic.builtinEdgeSeekMs(true,
                         false, true, 120000, 0) == -1
+                // Scene repeat: restart after rendered
+                // frame starts at edge; first attempt and
+                // never-rendered retry keep cushion-deep;
+                // VOD/Quran never.
+                && StartLogic.restartLiveEdge(true,
+                        false, 1, true)
+                && StartLogic.restartLiveEdge(true,
+                        false, 5, true)
+                && StartLogic.restartLiveEdge(true,
+                        false, 0, true)
+                && !StartLogic.restartLiveEdge(true,
+                        false, 1, false)
+                && !StartLogic.restartLiveEdge(false,
+                        false, 1, true)
+                && !StartLogic.restartLiveEdge(true,
+                        true, 1, true)
                 // IJK seek verify + extract cache.
                 && StartLogic.ijkSeekLanded(60000, 61000,
                         120000)
@@ -5955,8 +5987,12 @@ public final class LogicTest {
                         6000, 6000, false, 1000)
                 && !StartLogic.builtinResumeReady(
                         1000, 6000, false, 1000)
-                && StartLogic.builtinResumeReady(
+                && !StartLogic.builtinResumeReady(
                         -1, 6000, true, 1000)
+                && StartLogic.builtinResumeReady(
+                        -1, 6000, true, 3000)
+                && !StartLogic.builtinResumeReady(
+                        1000, 6000, true, 3000)
                 && StartLogic.builtinResumeReady(
                         -1, 6000, false, 8000));
         // Format choices: every supported form, filtered

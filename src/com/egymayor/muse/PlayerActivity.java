@@ -184,6 +184,7 @@ public class PlayerActivity extends Activity {
     private int idx, prevIdx = -1, uaIdx, defaultUaIdx, fmtIdx;
     private boolean live, fill = true, readyOnce, renderedFrame, userPaused, gaveUp;
     private boolean workedThisOpen; // played before / this open: retry forever
+    private boolean everRenderedThisOpen; // scene-repeat guard
     private int greenChecks; // green-frame samples this attempt (max 2)
     private boolean reconnectPending; // counted retry waiting out backoff
     private long reconnectDeadlineMs; // backoff end (Back/background carry)
@@ -231,6 +232,10 @@ public class PlayerActivity extends Activity {
     private boolean firstFrameUnproven;
     private int lastLadderGen = -1; // throttle keyed to attempt
     private long advancingMs, pendingSeekMs;
+    private long cleanAdvancingMs; // continuous, rebuffer resets
+    private boolean budgetResetDone;
+    private int stallExtensions;
+    private long prevTickAheadMs = -1, aheadGrowthMs;
     private boolean initialSeekApplied; // resume baked into setMediaItem
     private long resumeGuardMs; // resume target not yet landed
     private boolean builtinSeekRetried; // one landing retry, survives its restart
@@ -1130,6 +1135,7 @@ public class PlayerActivity extends Activity {
                 || player.getPlaybackState()
                         == 3;
         renderedFrame = carriedRendered;
+        everRenderedThisOpen |= carriedRendered;
         if (carriedRendered) hideStaleCover();
         else showStaleCover();
         // Frame already rendered in preview: seamless AFR
@@ -1295,6 +1301,7 @@ public class PlayerActivity extends Activity {
         readyOnce = mpPrepared || carriedReadyOnce;
         if (readyOnce) readyAt = System.currentTimeMillis();
         renderedFrame = carriedRendered;
+        everRenderedThisOpen |= carriedRendered;
         if (carriedRendered) hideStaleCover();
         else showStaleCover();
         renderedAtMs = carriedRendered
@@ -1676,6 +1683,15 @@ public class PlayerActivity extends Activity {
         BugReport.setContext(quran ? "Quran"
                 : live ? "Live" : "VOD", "fullscreen", engine);
         attemptGen++;
+        // Restart after a rendered frame: live-edge start,
+        // never cushion-deep replay (scene repeat).
+        if (StartLogic.restartLiveEdge(live, quran,
+                attemptsThisItem, everRenderedThisOpen)
+                && !switchLiveEdge) {
+            switchLiveEdge = true;
+            trace("restart live edge start " + engine
+                    + " (no scene repeat)");
+        }
         attemptsThisItem++;
         // Reused player (zap/retry/seek): fresh analytics
         // identity for this attempt, or the old item's
@@ -1725,6 +1741,9 @@ public class PlayerActivity extends Activity {
         // (cue-index / dead-seek restarts re-arm it after)
         learnedDone = healthDone = false;
         advancingMs = 0;
+        cleanAdvancingMs = 0; budgetResetDone = false;
+        stallExtensions = 0; aheadGrowthMs = 0;
+        prevTickAheadMs = -1;
         zapAt = System.nanoTime();
         attemptPeakAheadMs = 0; // new attempt, fresh evidence
         startAt = System.currentTimeMillis();
@@ -2497,6 +2516,7 @@ public class PlayerActivity extends Activity {
         idx = i;
         updateFavBtn(); // zap/next/auto-next: star follows item
         attemptsThisItem = 0;
+        everRenderedThisOpen = false;
         greenChecks = 0;
         if (zapAnchorArmed) {
             zapAnchorArmed = false;
@@ -2899,7 +2919,7 @@ public class PlayerActivity extends Activity {
                             live, quran, manual > 0);
             // Smooth over fast resume: repeat rebuffers
             // raise the resume threshold in place.
-            if (!quran)
+            if (live && !quran)
                 durations[3] = Math.max(durations[3],
                         StartLogic.playerTestRebufferResumeMs(
                                 pt(), cushionMs,
@@ -3228,6 +3248,7 @@ public class PlayerActivity extends Activity {
         rebufferSinceMs = System.currentTimeMillis();
         if (!counted) return;
         rebufferCount++;
+        cleanAdvancingMs = 0;
         traceLastRebufferAtMs = traceElapsedMs();
         cleanSinceMs = rebufferSinceMs;
         trace("rebuffer start");
@@ -3391,6 +3412,7 @@ public class PlayerActivity extends Activity {
     private void onFirstFrame() {
         boolean firstPicture = !renderedFrame;
         renderedFrame = true;
+        everRenderedThisOpen = true;
         switchSurfacePending = false;
         hideStaleCover(); // this attempt's frame is up
         if (Learn.ENGINE_EXO.equals(engine))
@@ -4147,15 +4169,37 @@ public class PlayerActivity extends Activity {
                 if (!stale())
                     PlayerActivity.this.onFirstFrame();
             }
+            @Override public void onFrameRendered() {
+                if (stale()) return;
+                lastFrameAtMs = System.currentTimeMillis();
+                renderedFrame = true;
+                everRenderedThisOpen = true;
+            }
             @Override public void onBuffering(
                     boolean buffering) {
                 if (stale()) return;
                 altBuffering = buffering;
                 if (!readyOnce || userPaused
                         || seekPending) return;
-                if (buffering && !inRebuffer)
-                    traceRebufferStart(true);
-                else if (!buffering && inRebuffer)
+                if (buffering && !inRebuffer) {
+                    long ahead = bufferedAheadMs();
+                    boolean absurd = StartLogic
+                            .absurdAheadMs(ahead);
+                    traceRebufferStart(!absurd);
+                    // Grow + raise resume on entry, not
+                    // 15s later on the adapt tick the
+                    // rebuffer loop itself starves.
+                    if (!absurd && live && !quran
+                            && Learn.manualBufferMs(store) <= 0
+                            && StartLogic.cushionGrowAllowed(
+                                    ahead)) {
+                        cushionMs = StartLogic
+                                .growCushionOnRebufferEntry(
+                                        cushionMs);
+                        applyCushion(true);
+                    } else if (!absurd && live && !quran)
+                        applyCushion(false);
+                } else if (!buffering && inRebuffer)
                     traceRebufferEnd();
             }
             @Override public void onError(String why) {
@@ -4291,6 +4335,10 @@ public class PlayerActivity extends Activity {
         int manual = Learn.manualBufferMs(store);
         int[] durations = StartLogic.playerTestDurationsMs(
                 pt(), cushionMs, live, quran, manual > 0);
+        if (live && !quran)
+            durations[3] = Math.max(durations[3],
+                    StartLogic.playerTestRebufferResumeMs(
+                            pt(), cushionMs, rebufferCount));
         int[] maxMode = Ui.displayMaxSize(this);
         int capH = StartLogic.videoCapHeightForDisplay(
                 getResources().getDisplayMetrics().widthPixels,
@@ -6252,6 +6300,9 @@ public class PlayerActivity extends Activity {
                 } catch (Exception ignored) { }
             }
         }
+        if (prevTickAheadMs >= 0 && tickAheadMs > prevTickAheadMs)
+            aheadGrowthMs += tickAheadMs - prevTickAheadMs;
+        if (tickAheadMs >= 0) prevTickAheadMs = tickAheadMs;
         // Buffer-trace sample (~1s tick): aggregates over
         // the whole watch, so a buffer minutes in still
         // shows whether net fell below stream / ahead
@@ -6422,6 +6473,8 @@ public class PlayerActivity extends Activity {
         }
         if (playing && pos > lastPos && lastPos >= 0 && pos - lastPos < 5000) {
             advancingMs += tickDelta;
+            if (!inRebuffer) cleanAdvancingMs += tickDelta;
+            stallExtensions = 0; aheadGrowthMs = 0;
             lastAdvanceAt = now;
             // Learn decoder only with picture proven. Engine is
             // per-type manual/default, never learned. Genuine
@@ -6532,7 +6585,8 @@ public class PlayerActivity extends Activity {
                 // watch (drip evasion was healthy resetting
                 // WHILE dropping; droppedOk blocks that).
                 clearDropEvidence();
-                reconnects = 0; // healthy: next incident restarts the count
+                // Budget reset separate below: cumulative
+                // advancing across rebuffers laundered it.
                 // Only sustained healthy proof earns worked
                 // (valid picture/audio + advancing, gated
                 // by healthyProof above).
@@ -6561,6 +6615,17 @@ public class PlayerActivity extends Activity {
                             StartLogic.learnFfmpegAudio(swAudio,
                                     audioDecoder, audioMime),
                             audioMime.length() > 0);
+            }
+            if (!budgetResetDone && healthyProof
+                    && StartLogic.healthyBudgetProof(
+                            cleanAdvancingMs, 0, tickAheadMs,
+                            StartLogic.rebufferResumeMs(
+                                    cushionMs, rebufferCount),
+                            frameRecent)) {
+                budgetResetDone = true;
+                reconnects = 0;
+                rebufferCount = 0;
+                if (!autoTestActive) attemptsThisItem = 1;
             }
             if (advancingMs >= 16000 && !healthDone
                     && healthyProof) {
@@ -6760,6 +6825,25 @@ public class PlayerActivity extends Activity {
                         ? StartLogic.seekStallLimitMs(live)
                         : StartLogic.stallLimitMs(live, buffering,
                                 Learn.ENGINE_BUILTIN.equals(engine)))) {
+            // Bank still growing toward resume: filling
+            // across a segment gap is not a stall.
+            // Reconnecting discarded the partial bank.
+            if (buffering && !seekPending
+                    && !StartLogic.stallDue(
+                            now - lastAdvanceAt,
+                            StartLogic.stallLimitMs(live,
+                                    buffering,
+                                    Learn.ENGINE_BUILTIN
+                                            .equals(engine)),
+                            aheadGrowthMs, stallExtensions)) {
+                stallExtensions++;
+                aheadGrowthMs = 0;
+                lastAdvanceAt = now;
+                trace("filling, ahead "
+                        + StartLogic.formatSeconds(
+                                Math.max(0, tickAheadMs)));
+                return;
+            }
             lastAdvanceAt = now;
             // Post-ready material hang: rendered (or
             // audio-only) with ahead past the resume
@@ -10667,16 +10751,16 @@ public class PlayerActivity extends Activity {
         // events (the whole 40-event ring) before a
         // bigger text size. Only when all events cannot
         // fit even small does it show fewer, and the
-        // header then says so. Window is 94%, not 96%,
-        // with width/height reserves for the dialog's own
+        // header then says so. Window is full screen
+        // (Ahmed 2027-01-01), with width/height reserves for the dialog's own
         // padding and TV overscan, so nothing sits on the
         // screen edge.
         float widthDp = dm.widthPixels / dm.density;
         int maxCols = StartLogic.infoColumnsForWidth(widthDp);
         int[] colOptions = maxCols == 3 ? new int[]{3, 2}
                 : new int[]{maxCols};
-        float[] sizes = {11f, 10.5f, 10f, 9.5f, 9f, 8.5f,
-                8f, 7.5f, 7f, 6.5f};
+        float[] sizes = {12.5f, 12f, 11.5f, 11f, 10.5f,
+                10f, 9.5f, 9f, 8.5f, 8f, 7.5f, 7f, 6.5f};
         int totalEvents = traceEvents.size();
         int[] eventOptions = {totalEvents, 40, 32, 24, 18,
                 12, 8, 6, 3, 1, 0};
@@ -10739,15 +10823,17 @@ public class PlayerActivity extends Activity {
                 .setPositiveButton("OK", null).show();
         try {
             if (dialog.getWindow() != null)
+                // Full screen (Ahmed 2027-01-01): Info takes
+                // the whole display, not 94%.
                 dialog.getWindow().setLayout(
-                        (int) (dm.widthPixels * 0.94f),
-                        (int) (dm.heightPixels * 0.94f));
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT);
         } catch (Exception ignored) { }
     }
 
     /** Measured Info columns for one candidate, or null
      *  when the tallest column exceeds the height left
-     *  inside the 94% dialog after title, OK button,
+     *  inside the full-screen dialog after title, OK,
      *  padding and an overscan reserve. */
     private String[] measureInfoColumns(String mainRaw,
             int events, int cols, float sizeSp,
@@ -10755,7 +10841,7 @@ public class PlayerActivity extends Activity {
         String[] columns = buildInfoColumns(mainRaw, events,
                 cols, sizeSp, dm);
         int colWpx = infoColumnWidthPx(cols, dm);
-        int availHpx = (int) (dm.heightPixels * 0.94f)
+        int availHpx = dm.heightPixels
                 - Ui.dp(this, 118);
         android.text.TextPaint paint =
                 new android.text.TextPaint();
@@ -10772,10 +10858,10 @@ public class PlayerActivity extends Activity {
 
     private int infoColumnWidthPx(int cols,
             android.util.DisplayMetrics dm) {
-        // 94% window - root padding - column gaps - a
+        // Full-screen window - root padding - gaps - a
         // reserve for the dialog frame/overscan that used
         // to eat the right edge on Ahmed's TV.
-        int usable = (int) (dm.widthPixels * 0.94f)
+        int usable = dm.widthPixels
                 - Ui.dp(this, 24 + 12 * (cols - 1) + 16);
         return Math.max(Ui.dp(this, 80), usable / cols);
     }

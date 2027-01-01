@@ -1939,10 +1939,18 @@ final class StartLogic {
      *  preview on an 8s cushion only buffers on carry-over),
      *  startup still fast, resume 1500ms (800ms looped). */
     static int[] previewBufferDurationsMs(int cushionMs) {
-        // Manual pick applies to preview too (same player
-        // carries into fullscreen), so the wider clamp.
+        return previewBufferDurationsMs(cushionMs, 0);
+    }
+
+    /** Preview resume bank grows with repeat rebuffers
+     *  like fullscreen: fixed 1000ms resumed on a 1s
+     *  bank, drained, rebuffered forever while the
+     *  cushion label grew. */
+    static int[] previewBufferDurationsMs(int cushionMs,
+            int rebuffers) {
         int c = clampManualBufferMs(cushionMs);
-        return new int[]{c, c, PREVIEW_STARTUP_MS, 1000};
+        return new int[]{c, c, PREVIEW_STARTUP_MS,
+                rebufferResumeMs(c, Math.max(1, rebuffers))};
     }
 
     // ---- cushion adaptation (grow on trouble, shrink on clean) -------
@@ -1954,7 +1962,7 @@ final class StartLogic {
      *  30s on IJK SW added latency/RAM, decode was
      *  the fault. Grow only network-bound. */
     static boolean cushionGrowAllowed(long aheadMs) {
-        return aheadMs < 2000;
+        return aheadMs >= 0 && aheadMs < 2000;
     }
 
     static int growCushionOnStall(int cushionMs) {
@@ -5328,10 +5336,16 @@ final class StartLogic {
                 Math.min(64 * 1024 * 1024, bytes));
         int frames = Math.max(5, Math.min(250,
                 Math.round(start / 40f)));
+        // last-high-water gates resume after buffering:
+        // it was the full cushion (6-30s, manual 100s),
+        // so IJK froze until it banked the whole cushion
+        // cushion-deep, or the stall watchdog reconnected
+        // first, forever. Bank size stays bytes/min-frames;
+        // resume wait is the rebuffer threshold like Exo.
         return new int[]{bytes, frames,
                 Math.max(100, start),
-                Math.max(start, rebuffer),
-                Math.max(rebuffer, min),
+                Math.max(start, rebuffer * 2 / 3),
+                rebuffer,
                 max};
     }
 
@@ -6571,6 +6585,48 @@ final class StartLogic {
      *  for 5s while position advanced 4s+ is frozen, not
      *  a still scene (encoded stills still render frames
      *  at stream fps). */
+    /** Per-frame stamp throttle (Exo metadata listener
+     *  fires every frame; stamp at most 2/s). */
+    static boolean frameStampDue(long lastMs, long nowMs) {
+        return lastMs <= 0 || nowMs - lastMs >= 500;
+    }
+
+    /** Stamp-based frozen watchdog only where a real
+     *  per-frame callback exists (Exo). IJK/Built-in
+     *  have first-frame only: arming it there false-
+     *  fired frozen on every healthy channel ~5s in,
+     *  reconnecting forever. Hash path covers them. */
+    static boolean frozenWatchdogArmed(boolean exoEngine,
+            boolean tunneling, boolean genuineAudio) {
+        return exoEngine && !tunneling && !genuineAudio;
+    }
+
+    /** Budget-reset healthy proof: continuous clean
+     *  advancing, no rebuffer in the window, real bank.
+     *  Cumulative advancing across rebuffer gaps reset
+     *  reconnects=0 forever, so a buffering channel
+     *  never left try 1 and reconnected endlessly. */
+    static boolean healthyBudgetProof(long cleanAdvancingMs,
+            int rebuffersInWindow, long aheadMs,
+            int resumeMs, boolean frameRecent) {
+        return cleanAdvancingMs >= 10000
+                && rebuffersInWindow == 0 && frameRecent
+                && (aheadMs < 0 || resumeMs <= 0
+                        || aheadMs >= resumeMs);
+    }
+
+    /** Stall reconnect only when the bank is not
+     *  growing: filling toward the resume threshold
+     *  across a segment gap legitimately exceeds the
+     *  flat stall limit; reconnecting discarded the
+     *  partial bank and restarted thin. Max 2
+     *  extensions, then ladder regardless. */
+    static boolean stallDue(long frozenMs, long limitMs,
+            long aheadDeltaMs, int extensions) {
+        if (frozenMs <= limitMs) return false;
+        return aheadDeltaMs < 1000 || extensions >= 2;
+    }
+
     static boolean frozenPicture(boolean rendered,
             boolean readyOnce, long frameAgeMs,
             long posAdvanceSinceFrameMs) {
@@ -6902,9 +6958,13 @@ final class StartLogic {
     static boolean builtinResumeReady(long aheadMs,
             int targetMs, boolean bufferingEnded,
             long heldMs) {
-        return targetMs <= 0 || bufferingEnded
-                || heldMs >= 8000
-                || (aheadMs >= 0 && aheadMs >= targetMs);
+        // bufferingEnded alone is the too-early resume
+        // the hold exists to delay: it counts only with
+        // a real bank, or unknown ahead after 3s held.
+        return targetMs <= 0 || heldMs >= 8000
+                || (aheadMs >= 0 && aheadMs >= targetMs)
+                || (bufferingEnded && aheadMs < 0
+                        && heldMs >= 3000);
     }
 
     /** Preview stall after first frame: position frozen this
@@ -8486,8 +8546,19 @@ final class StartLogic {
     static int[] switchLiveOffsetMs(String[] cfg,
             int cushionMs, boolean switchEdge) {
         int[] o = playerTestLiveOffsetMs(cfg, cushionMs);
-        if (!switchEdge || o[0] <= 4000) return o;
-        return new int[]{4000, 2000, 16000};
+        if (!switchEdge) return o;
+        // Keep reconnect buffer: flat 4s offset could
+        // never bank the 12-30s cushion (ahead <= offset
+        // for HLS), so every restart/switch drained on
+        // the first segment gap and reconnected again.
+        // Restart 2/3 cushion behind edge (min 8s, cap
+        // cushion): scene jumps forward past the repeat,
+        // bank is real segments already published.
+        int c = clampManualBufferMs(cushionMs);
+        int target = Math.min(c,
+                Math.max(8000, c * 2 / 3));
+        return new int[]{target, Math.max(1500, target / 2),
+                target + 12000};
     }
 
     /** IJK HLS start segment on a player switch:
@@ -8495,7 +8566,29 @@ final class StartLogic {
      *  (live edge); unset keeps the demuxer default
      *  (several segments behind) for normal starts. */
     static int ijkLiveStartIndex(boolean switchEdge) {
-        return switchEdge ? -1 : 0;
+        return switchEdge ? -2 : 0;
+    }
+
+    /** Scene repeat on restart (Ahmed 2027-01-01): a
+     *  retry/reconnect/watchdog restart of a live channel
+     *  that already rendered this open restarted
+     *  cushion-deep (Exo target offset = cushion, IJK
+     *  demuxer-default segments, Built-in window-deep),
+     *  replaying the scene already seen. Only an explicit
+     *  player switch armed the live-edge start. Now any
+     *  restart after a rendered frame starts at the live
+     *  edge like a switch; a never-rendered first/retry
+     *  attempt keeps the cushion-deep smooth start (no
+     *  scene seen yet, bank helps it start). VOD/Quran
+     *  resume never touched. */
+    static boolean restartLiveEdge(boolean live,
+            boolean quran, int attemptBefore,
+            boolean everRenderedThisOpen) {
+        // attemptBefore ignored: manual retry/decoder
+        // pick/network-back reset attempts to 0 after
+        // rendering, reopening the scene-repeat hole.
+        // Zap/fresh open clears everRendered instead.
+        return live && !quran && everRenderedThisOpen;
     }
 
     /** Built-in HLS edge seek on a player switch:
@@ -8509,9 +8602,12 @@ final class StartLogic {
             boolean switchEdge, boolean hls,
             long durationMs, long positionMs) {
         if (!live || !switchEdge || !hls
-                || durationMs <= 12000) return -1;
-        long target = durationMs - 4000;
-        return positionMs < target - 4000 ? target : -1;
+                || durationMs <= 6000) return -1;
+        // Land 8s behind edge: 4s bank drained on the
+        // first segment gap into another reconnect.
+        long target = durationMs - 8000;
+        if (target < 0) target = durationMs / 2;
+        return positionMs < target - 1000 ? target : -1;
     }
 
     /** Restored tab must be a real section (0 Live 1 Movies 2 Series). */

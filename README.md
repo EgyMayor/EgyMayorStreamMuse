@@ -1,4 +1,4 @@
-# EgyMayorStreamMuse v0.9.176 (dev)
+# EgyMayorStreamMuse v0.9.177 (dev)
 
 Clean-room IPTV player built from studying EgyMayor Stream and
 applying the enhancement + performance plans. Original code
