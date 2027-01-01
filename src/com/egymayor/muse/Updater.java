@@ -67,7 +67,11 @@ import javax.net.ssl.SSLSocketFactory;
  * death all return to the same blocking box.
  *
  * Dev channel: checkDev() is manual-only, reads version-dev.json
- * (never Releases Latest), and is fully optional — a cancellable
+ * from the dev-apk branch, beside the dev APK itself, so one
+ * commit there publishes APK + metadata together (no dev
+ * pre-release, no version-dev.json push to main; stable still
+ * reads main/version.json + Releases Latest). It is fully
+ * optional — a cancellable
  * confirmation, cancellable download/error boxes, no persisted
  * known-update, so it can never block the old version. Validation,
  * download, SHA-256 and signer checks are the same code as stable.
@@ -83,10 +87,18 @@ final class Updater {
     static final String UPDATE_URL_ALT =
             "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/refs/heads/main/version.json";
     // Dev channel: manual checkDev() only, never automatic.
+    // Metadata lives on dev-apk next to the APK: publishing a
+    // dev build is ONE commit on that branch carrying both
+    // files, so the metadata can never point at an APK that
+    // is not there yet, and no main push / pre-release is
+    // needed for dev. The dev record carries no apkUrlAlt:
+    // download attempts stay on the raw dev-apk address and
+    // resume there (a stale alternate 404 would abort the
+    // download instead of falling back).
     static final String DEV_URL =
-            "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/main/version-dev.json";
+            "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/dev-apk/version-dev.json";
     static final String DEV_URL_ALT =
-            "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/refs/heads/main/version-dev.json";
+            "https://raw.githubusercontent.com/EgyMayor/EgyMayorStreamMuse/refs/heads/dev-apk/version-dev.json";
     private static final long MAX_APK = 60L * 1024 * 1024;
 
     private enum Phase {

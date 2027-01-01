@@ -8,7 +8,7 @@ the release flow noticing. This test pins the current,
 deliberate values. Changing one is allowed -- but it must be
 a deliberate change here too, in the same commit.
 
-NOTE version pin: 0.9.177 / 197. Every release bump must
+NOTE version pin: 0.9.178 / 198. Every release bump must
 update EXPECTED_VERSION_* below (build.sh test gate runs
 this before building, so a forgotten bump fails loudly
 instead of shipping a duplicate versionCode).
@@ -32,8 +32,8 @@ import xml.etree.ElementTree as ET
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 A = "{http://schemas.android.com/apk/res/android}"
 
-EXPECTED_VERSION_CODE = "197"
-EXPECTED_VERSION_NAME = "0.9.177"
+EXPECTED_VERSION_CODE = "198"
+EXPECTED_VERSION_NAME = "0.9.178"
 EXPECTED_PERMISSIONS = {
     "android.permission.INTERNET",
     "android.permission.ACCESS_NETWORK_STATE",
@@ -233,14 +233,16 @@ def main():
               and bool(re.fullmatch(r"0\.9\.\d+", name or "")),
               f"{name}/{code}")
         if fname == "version-dev.json":
-            check(f"{fname} apkUrl raw dev-apk + alt release",
+            # 1-write dev publish: APK + version-dev.json in
+            # one dev-apk commit, no pre-release, so no
+            # release apkUrlAlt (a stale alt 404 would abort
+            # the download instead of falling back).
+            check(f"{fname} apkUrl raw dev-apk, no alt",
                   meta.get("apkUrl", "") ==
                   "https://raw.githubusercontent.com/EgyMayor/"
                   "EgyMayorStreamMuse/dev-apk/"
                   f"EgyMayorStreamMuse-v{name}.apk"
-                  and meta.get("apkUrlAlt", "").endswith(
-                      f"distribution-v{name}/"
-                      f"EgyMayorStreamMuse-v{name}.apk"),
+                  and "apkUrlAlt" not in meta,
                   meta.get("apkUrl", ""))
         else:
             check(f"{fname} apkUrl matches its versionName",
@@ -253,6 +255,25 @@ def main():
                                 meta.get("sha256", "")))
               and 0 < meta.get("size", 0) <= 60 * 1024 * 1024,
               str(meta.get("size")))
+
+    # ---- update metadata locations: dev on dev-apk (one
+    # commit publishes APK + version-dev.json), stable on
+    # main, unchanged by the dev workaround ----
+    check("dev metadata URL is dev-apk branch",
+          literal("Updater.java", "DEV_URL") ==
+          "https://raw.githubusercontent.com/EgyMayor/"
+          "EgyMayorStreamMuse/dev-apk/version-dev.json"
+          and literal("Updater.java", "DEV_URL_ALT") ==
+          "https://raw.githubusercontent.com/EgyMayor/"
+          "EgyMayorStreamMuse/refs/heads/dev-apk/"
+          "version-dev.json")
+    check("stable metadata URL stays main",
+          literal("Updater.java", "UPDATE_URL") ==
+          "https://raw.githubusercontent.com/EgyMayor/"
+          "EgyMayorStreamMuse/main/version.json"
+          and literal("Updater.java", "UPDATE_URL_ALT") ==
+          "https://raw.githubusercontent.com/EgyMayor/"
+          "EgyMayorStreamMuse/refs/heads/main/version.json")
 
     # ---- signer pin agrees build.sh <-> Updater ----
     build_sh = (ROOT / "build.sh").read_text(encoding="utf-8")
