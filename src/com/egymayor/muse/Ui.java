@@ -1579,14 +1579,17 @@ final class Ui {
         // EXCEEDS under ON and PREFER alike, so the
         // flip never changed the audio clock
         // (StartLogic.extensionRendererMode).
-        renderers.setExtensionRendererMode(com.google.android.exoplayer2.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
+        renderers.setExtensionRendererMode(
+                        StartLogic.extensionRendererMode(
+                                swAudio, audioMime,
+                                liveFamily))
                 .setEnableDecoderFallback(true)
                 .setMediaCodecSelector(decoderSelector(videoSw));
         return renderers;
     }
 
     /** Plain/safe renderers, same identity fullscreen's
-     *  buildSafePlayer builds: extension OFF (no FFmpeg),
+     *  buildSafePlayer builds: extension follows the audio clock,
      *  stereo PCM sink floor (never re-open a rejected
      *  surround AudioTrack), hardware-first video selector
      *  honouring the software-video fallback, no PCM tap,
@@ -1653,11 +1656,12 @@ final class Ui {
                 }
             }
         };
-        // MPEG audio only: FFmpeg preferred, platform
-        // MP3 decoder is the hanging suspect. All other
-        // safe audio stays extension OFF / platform.
+        // Safe keeps the SAME audio clock: FFmpeg
+        // attempt stays FFmpeg, platform stays platform.
         renderers.setExtensionRendererMode(
-                        com.google.android.exoplayer2.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
+                        StartLogic
+                                .safeExtensionRendererMode(
+                                        ffmpegAudio))
                 .setEnableDecoderFallback(true)
                 .setMediaCodecSelector(decoderSelector(videoSw));
         return renderers;
@@ -2627,12 +2631,14 @@ final class Ui {
                     return ""; // playing track decodes: silent no more
                 if ((selected < 0 || i == selected)
                         && StartLogic.audioNeedsFfmpeg(mime, hasDecoder))
-                    needs = StartLogic.audioNeedsFfmpegLine(mime);
+                    needs = StartLogic.audioNeedsFfmpegLine(mime,
+                                StartLogic.ENGINE_EXOPLAYER2);
             }
             if (!hasAudio) return null;
             if (needs.length() > 0) return needs;
             if (selected == -1)
-                return StartLogic.audioNeedsFfmpegLine("");
+                return StartLogic.audioNeedsFfmpegLine("",
+                        StartLogic.ENGINE_EXOPLAYER2);
             return "";
         } catch (Exception e) {
             return ""; // unknown: never cry wolf, picture plays

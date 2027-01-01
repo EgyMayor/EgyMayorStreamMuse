@@ -653,9 +653,9 @@ final class Learn {
     }
 
     static boolean learnedFfmpeg(Store st, String key) {
-        // Stored ffmpeg token ignored: FFmpeg audio is
-        // the IJK engine now, never Exo material.
-        return false;
+        return key != null && key.length() > 0
+                && st.setting("learn_mat_" + enc(key), "")
+                        .contains("ffmpeg");
     }
 
     /** Healthy material is authoritative, not additive:
@@ -670,8 +670,13 @@ final class Learn {
             boolean audioKnown) {
         if (!learningAllowed(st)) return;
         if (key == null || key.length() == 0) return;
+        String old = st.setting(
+                "learn_mat_" + enc(key), "");
+        boolean keepFfmpeg = audioKnown ? ffmpeg
+                : old.contains("ffmpeg");
         st.setSetting("learn_mat_" + enc(key),
-                safe ? "safe" : "");
+                (safe ? "safe " : "")
+                        + (keepFfmpeg ? "ffmpeg" : ""));
     }
 
 

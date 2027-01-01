@@ -1,18 +1,23 @@
 # FFmpeg audio engine for EgyMayorStreamMuse
 
 > v0.9.172 decision (2027-01-01): Media3 removed, ExoPlayer2 2.19.1
-> default. This FFmpeg audio extension is NOT in v0.9.172 (Exo silent
-> AC3/EAC3/DTS/TrueHD shows one-tap IJK; IJK has FFmpeg audio).
-> Sources kept here for the next build. Port plan: rename Java package
-> to com.google.android.exoplayer2.ext.ffmpeg (DefaultRenderersFactory
-> reflection then loads it), adapt Media3 1.4.1 APIs to Exo2 2.19.1
-> decoder APIs, rename the 4 JNI symbol macros in jni/ffmpeg_jni.cc
-> (Java_androidx_media3_decoder_ffmpeg_* ->
-> Java_com_google_android_exoplayer2_ext_ffmpeg_*), rebuild
-> libffmpegJNI.so with NDK + FFmpeg 6.0 (ANDROID_ABI=21, minSdk 21;
-> current .so was built ABI 24), add Exo FFmpeg audio column/Auto
-> option, proguard keep + native test flip. Exo stays 2.19.1 (newer
-> than Shamel 2.18.6; no evidence 2.18.6 is better).
+> default. Ahmed approved the native rebuild ("ok Fix all", 2027-01-01).
+> Native side DONE 2027-01-01: `libffmpegJNI.so` rebuilt for
+> arm64-v8a + armeabi-v7a at ANDROID_ABI=21 (app minSdk 21; previous
+> .so was ABI 24), JNI symbols renamed
+> `Java_androidx_media3_decoder_ffmpeg_*` ->
+> `Java_com_google_android_exoplayer2_ext_ffmpeg_*`, and JNI_OnLoad
+> FindClass / growOutputBuffer signature updated to
+> `com/google/android/exoplayer2/ext/ffmpeg/FfmpegAudioDecoder` /
+> `(Lcom/google/android/exoplayer2/decoder/SimpleDecoderOutputBuffer;I)`
+> (verified against exoplayer-core/decoder 2.19.1 AARs:
+> DefaultRenderersFactory reflects
+> `com.google.android.exoplayer2.ext.ffmpeg.FfmpegAudioRenderer`).
+> Java port still pending: `src/` below is still the Media3 1.4.1
+> sources; they must move to package
+> `com.google.android.exoplayer2.ext.ffmpeg` and adapt to Exo2 2.19.1
+> decoder APIs before packaging. The Integration section below is the
+> old Media3 plan and is superseded by that port. Exo stays 2.19.1.
 
 Fixes "no sound" on channels whose audio is AC3 / E-AC3 / DTS / TrueHD
 (and other formats cheap TV boxes have no hardware decoder for), by
@@ -22,17 +27,17 @@ adding Media3's FFmpeg audio decoder extension, built from source.
 
 | Path | What |
 |---|---|
-| `jniLibs/arm64-v8a/libffmpegJNI.so` | 1,715,688 bytes, stripped, 16 KB page aligned |
-| `jniLibs/armeabi-v7a/libffmpegJNI.so` | 1,598,728 bytes, stripped |
+| `jniLibs/arm64-v8a/libffmpegJNI.so` | 1,726,112 bytes, stripped, 16 KB page aligned, API 21, Exo2 JNI symbols |
+| `jniLibs/armeabi-v7a/libffmpegJNI.so` | 1,609,556 bytes, stripped, API 21, Exo2 JNI symbols |
 | `src/androidx/media3/decoder/ffmpeg/*.java` | Media3 1.4.1 `decoder_ffmpeg` Java sources (Apache-2.0 headers kept). `ExperimentalFfmpegVideoRenderer.java` intentionally omitted (audio only). |
-| `jni/ffmpeg_jni.cc` | Media3 1.4.1 JNI shim (Apache-2.0), unmodified |
+| `jni/ffmpeg_jni.cc` | Media3 1.4.1 JNI shim (Apache-2.0), JNI names/FindClass renamed to Exo2 package |
 | `libs/checker-qual-3.33.0.jar` | Compile-time annotation jar required by `FfmpegLibrary.java` (MIT) |
 | `build-ffmpeg-audio.sh` | Reproducible rebuild script |
 | `licenses/` | Apache-2.0 (Media3), FFmpeg LGPL-2.1 text + LICENSE.md |
 
 SHA-256:
-- arm64-v8a: `b3593d34c95cd6979c9de98a56300bd0212c9eef508f05089e7389e5b357422b`
-- armeabi-v7a: `1a2012951f09f83bdf7e738da6e51d3ed22cd703b8a9837dfa2c686dcf649bef`
+- arm64-v8a: `77e784b61171bec4104e6d5b553756f632bc0f4d98557d26ed723159c4833af1`
+- armeabi-v7a: `a40c8a8a8497d7a9264841b0d0452877a4f8d8ff39e01a78904af22089be0cc0`
 
 Verified: `file` reports aarch64 / ARM EABI5 ELF shared objects;
 all 9 JNI symbols the Java classes declare are exported
@@ -40,7 +45,9 @@ all 9 JNI symbols the Java classes declare are exported
 `FfmpegAudioDecoder_ffmpeg{Initialize,Decode,GetChannelCount,GetSampleRate,Reset,Release}`);
 `DT_NEEDED` is only system libraries (libandroid, liblog, libm, libz,
 libdl, libc) — C++ STL is statically linked, so no `libc++_shared.so`
-needs packaging. Java sources compile against the app's existing
+needs packaging. `.note.android.ident` API level is 21 (0x15) in both
+files and every undefined symbol exists in the NDK API-21 stubs.
+Java sources compile against the app's existing
 Media3 1.4.1 jars, and a test APK with the `.so` files packaged,
 page-aligned (`zipalign -p`) and signed builds successfully.
 Not device-tested (no TV box here).
@@ -70,7 +77,7 @@ audio decoding only, same approach as EgyMayor Stream / Shamel.
   to the two ARM ABIs; upstream also builds x86/x86_64):
   `--target-os=android --enable-static --disable-shared
   --disable-everything --enable-swresample` + `--enable-decoder=<each above>`,
-  `ANDROID_ABI=24` (= app minSdk), armv7-a/softfp and armv8-a.
+  `ANDROID_ABI=21` (= app minSdk 21; rebuilt 2027-01-01, was 24), armv7-a/softfp and armv8-a.
   Configure reports `License: LGPL version 2.1 or later`, no external
   libraries.
 - JNI link: `clang++ -shared -fPIC -O2 -static-libstdc++ ffmpeg_jni.cc`

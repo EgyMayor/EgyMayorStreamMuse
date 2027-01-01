@@ -1949,6 +1949,14 @@ final class StartLogic {
     /** A stall/rebuffer means the cushion was too small for this
      *  channel/network right now: grow hard, applied in place (the
      *  mutable load control needs no player rebuild/restart). */
+    /** Decoder-bound freeze (ahead banked, picture
+     *  stuck) must not grow/persist cushion: banked
+     *  30s on IJK SW added latency/RAM, decode was
+     *  the fault. Grow only network-bound. */
+    static boolean cushionGrowAllowed(long aheadMs) {
+        return aheadMs < 2000;
+    }
+
     static int growCushionOnStall(int cushionMs) {
         return clampCushionMs((int) (clampCushionMs(cushionMs) * 1.5) + 2000);
     }
@@ -4013,8 +4021,13 @@ final class StartLogic {
             return explicit ? DROP_STEP_SAFE_SW
                     : DROP_STEP_SAFE_HW;
         if (!videoSw && (hwDropSuspect || explicit))
-            return explicit ? DROP_STEP_SAFE_HW
-                    : DROP_STEP_SW;
+            // Dropped-only HW: plain/safe HW same audio
+            // first (extras/pacing suspect, Built-in HW
+            // plays it). SW only after safe HW drops
+            // (safe branch above) or material proof
+            // (hang/frozen/decoding-failed). SW 1080p on
+            // a weak box is the slow-image end state.
+            return DROP_STEP_SAFE_HW;
         return DROP_STEP_NONE;
     }
 
@@ -4057,6 +4070,13 @@ final class StartLogic {
             String videoDecoderSetting,
             boolean formPinned, boolean audioFlipDone,
             boolean audioFlipBackDone) {
+        // Material proof (hang/frozen/decoding-failed)
+        // is not dropped-only: full HW Auto goes SW
+        // once, not safe HW (drop step). Safe/explicit
+        // paths share the drop matrix.
+        if (materialLabel && !safePlayer && !videoSw
+                && videoSwFlipAllowed(videoDecoderSetting))
+            return DROP_STEP_SW;
         return dropRecoveryStep(materialLabel, safePlayer,
                 videoSw, videoDecoderSetting, true, true,
                 formPinned, audioFlipDone, audioFlipBackDone);
@@ -4409,6 +4429,77 @@ final class StartLogic {
      *  probe proving sound. VOD/Quran keep ON: AC3 is
      *  common there and a flip would lose seek place.
      *  Explicit/learned FFmpeg (swAudio) stays PREFER. */
+    static final int EXT_OFF = 0, EXT_ON = 1,
+            EXT_PREFER = 2;
+
+    /** Extension mode actually built (Exo FFmpeg audio
+     *  shipped again, Ahmed 2027-01-01: Exo HW video +
+     *  FFmpeg audio, not IJK SW video for AC3/MP2).
+     *  Explicit/learned/flipped FFmpeg (swAudio) =
+     *  PREFER. Platform-first: known AC3/EAC3/DTS/
+     *  TrueHD = ON (FFmpeg fallback where the box has
+     *  no decoder); MP1/MP2 = OFF (remapped platform
+     *  MP3 is the Built-in clock; silent/hang flip
+     *  sets swAudio); Live unknown/AAC/MP3 = OFF
+     *  (smooth platform clock + tunneling, silent
+     *  ladder flips unknown AC3); VOD/Quran = ON. */
+    static int extensionRendererMode(boolean swAudio,
+            String mime, boolean liveFamily) {
+        if (swAudio) return EXT_PREFER;
+        if (encodedAudioMime(mime)
+                || ffmpegAudioCodec(mime).equals("TrueHD"))
+            return EXT_ON;
+        if (mpegLayer12Mime(mime)) return EXT_OFF;
+        return liveFamily ? EXT_OFF : EXT_ON;
+    }
+
+    /** Safe/plain: same audio clock as the attempt it
+     *  rescues. FFmpeg clock stays FFmpeg (PREFER),
+     *  platform clock stays platform (OFF): safe must
+     *  never silently change the clock (matrix rule). */
+    static int safeExtensionRendererMode(
+            boolean ffmpegAudio) {
+        return ffmpegAudio ? EXT_PREFER : EXT_OFF;
+    }
+
+    /** Healthy FFmpeg audio worth learning: actual
+     *  FFmpeg decoder (name wins over label) on a
+     *  clock-flip or encoded-surround mime. AC3 via
+     *  ON fallback must learn too, or an unknown-mime
+     *  live AC3 channel flips silent every open. */
+    /** Initial FFmpeg-first for an item: IJK always,
+     *  Exo only when learned healthy on this item.
+     *  Auto otherwise = platform first + fallback. */
+    static boolean initialSwAudio(String engine,
+            boolean learnedFfmpeg) {
+        return ijkEngine(engine) || learnedFfmpeg;
+    }
+
+    /** Manual player switch audio material: grid cell
+     *  hold wins; IJK is FFmpeg; returning to Exo with
+     *  proven bad material keeps the flipped clock;
+     *  a plain name pick is learned/default, never
+     *  the old engine's clock by accident. */
+    static boolean manualSwitchSwAudio(String picked,
+            int holdAudioFfmpeg, boolean currentSwAudio,
+            boolean learnedFfmpeg, boolean carryBad) {
+        if (holdAudioFfmpeg >= 0)
+            return holdAudioFfmpeg == 1;
+        if (ijkEngine(picked)) return true;
+        if (ENGINE_EXOPLAYER2.equals(picked)
+                && carryBad) return currentSwAudio;
+        return ENGINE_EXOPLAYER2.equals(picked)
+                && learnedFfmpeg;
+    }
+
+    static boolean learnFfmpegAudio(boolean swAudio,
+            String audioDecoder, String mime) {
+        return actualSwAudio(audioDecoder, swAudio)
+                && (audioClockFlipMime(mime)
+                        || encodedAudioMime(mime)
+                        || ffmpegAudioCodec(mime)
+                                .length() > 0);
+    }
 
     /** MPEG flip direction from the decoder ACTUALLY
      *  running, not the swAudio label: Auto MP2 already
@@ -4788,6 +4879,21 @@ final class StartLogic {
 
     static boolean swLearnOk(long totalThisAttempt,
             long recent30, long msSinceSignificant) {
+        return swLearnOk(totalThisAttempt, recent30,
+                msSinceSignificant, 0);
+    }
+
+    /** SW learn at >=1080p is near-permanent poison
+     *  on a weak box (every open starts SW, HW never
+     *  re-earned): require a near-clean long stretch
+     *  there, not 5s advancing with 49 drops. */
+    static boolean swLearnOk(long totalThisAttempt,
+            long recent30, long msSinceSignificant,
+            int videoHeight) {
+        if (videoHeight >= 1080)
+            return totalThisAttempt < 10
+                    && recent30 < 10
+                    && msSinceSignificant >= 16000;
         return totalThisAttempt < 50 && recent30 < 25
                 && msSinceSignificant >= 10000;
     }
@@ -4857,6 +4963,8 @@ final class StartLogic {
      *  internal fallback route, never a player row). */
     static String normalizeEngine(String stored) {
         if (stored == null) return "";
+        int bar = stored.indexOf('|');
+        if (bar >= 0) stored = stored.substring(0, bar);
         if ("Media3".equals(stored)
                 || ENGINE_EXOPLAYER2.equals(stored))
             return ENGINE_EXOPLAYER2;
@@ -5128,7 +5236,9 @@ final class StartLogic {
         return altEngine(engine) && !flipDone
                 && (decodingFailedLabel(why)
                     || greenPictureLabel(why)
-                    || rendererHangLabel(why))
+                    || rendererHangLabel(why)
+                    || (why != null && why.contains(
+                            "video track lagging")))
                 && videoSwFlipAllowed(videoDecoderSetting)
                 && holdVideoSw < 0;
     }
@@ -5323,6 +5433,34 @@ final class StartLogic {
         return normalizeEngine(stored);
     }
 
+    /** Apply exact variant (Ahmed): engine|v=hw/sw|
+     *  a=platform/ffmpeg in the same Apply keys.
+     *  -1 = no variant stored (old values). */
+    static String applyVariantValue(String engine,
+            int videoSw, int audioFfmpeg) {
+        String e = normalizeEngine(engine);
+        if (e.isEmpty()) return "";
+        StringBuilder b = new StringBuilder(e);
+        if (videoSw >= 0)
+            b.append("|v=").append(videoSw == 1
+                    ? "sw" : "hw");
+        if (audioFfmpeg >= 0)
+            b.append("|a=").append(audioFfmpeg == 1
+                    ? "ffmpeg" : "platform");
+        return b.toString();
+    }
+
+    static int[] parseApplyVariant(String stored) {
+        int[] out = {-1, -1};
+        if (stored == null) return out;
+        if (stored.contains("|v=sw")) out[0] = 1;
+        else if (stored.contains("|v=hw")) out[0] = 0;
+        if (stored.contains("|a=ffmpeg")) out[1] = 1;
+        else if (stored.contains("|a=platform"))
+            out[1] = 0;
+        return out;
+    }
+
     /** Exact Player-menu row label. current marks the
      *  Apply/default state already in effect; the row
      *  stays present and tappable either way. */
@@ -5354,8 +5492,8 @@ final class StartLogic {
     // Player selection grid (Ahmed): one row per player,
     // columns HW | SW and Platform | FFmpeg. A cell is
     // only offered where that player can really do it:
-    // Media3 all four; Built-in HW + Platform only;
-    // ExoPlayer2 HW/SW + Platform (no FFmpeg audio);
+    // ExoPlayer2 all four (FFmpeg audio extension);
+    // Built-in HW + Platform only;
     // IJK HW/SW + FFmpeg audio (no platform decode).
     // Quran is audio-only: video cells disabled.
     static final int GRID_HW = 1, GRID_SW = 2,
@@ -5374,7 +5512,8 @@ final class StartLogic {
         if ("Built-in".equals(opt))
             caps = GRID_HW | GRID_PLATFORM;
         else if (ENGINE_EXOPLAYER2.equals(opt))
-            caps = GRID_HW | GRID_SW | GRID_PLATFORM;
+            caps = GRID_HW | GRID_SW | GRID_PLATFORM
+                    | GRID_FFMPEG;
         else if (ijkEngine(opt))
             caps = GRID_HW | GRID_SW | GRID_FFMPEG;
         else caps = 0;
@@ -5446,7 +5585,10 @@ final class StartLogic {
         int v = "Built-in".equals(engine) ? 0
                 : actualVideoSw(videoDecoder,
                         videoSwFallback) ? 1 : 0;
-        int a = ijkEngine(engine) ? 1 : 0;
+        int a = ijkEngine(engine) ? 1
+                : "Built-in".equals(engine) ? 0
+                : actualSwAudio(audioDecoder, swAudio)
+                        ? 1 : 0;
         return new int[]{v, a};
     }
 
@@ -5592,12 +5734,32 @@ final class StartLogic {
                 && ffmpegAudioCodec(mime).length() > 0;
     }
 
+    /** One-tap silent-audio switch target: Built-in
+     *  silent -> Exo (HW video + FFmpeg audio, not
+     *  IJK SW video); Exo silent after FFmpeg flip ->
+     *  IJK; IJK silent -> none (internal route). */
+    static String audioSwitchTarget(String engine,
+            int sdk) {
+        if ("Built-in".equals(engine))
+            return ENGINE_EXOPLAYER2;
+        if (ENGINE_EXOPLAYER2.equals(engine)
+                && ijkSupported(sdk)) return ENGINE_IJK;
+        return "";
+    }
+
     /** Line under the picture; codec named when known. */
     static String audioNeedsFfmpegLine(String mime) {
+        return audioNeedsFfmpegLine(mime, ENGINE_IJK);
+    }
+
+    static String audioNeedsFfmpegLine(String mime,
+            String target) {
         String codec = ffmpegAudioCodec(mime);
+        String who = ENGINE_EXOPLAYER2.equals(target)
+                ? ENGINE_EXOPLAYER2 : "IJK";
         return codec.length() > 0
-                ? codec + " audio needs IJK player"
-                : "Audio needs IJK player";
+                ? codec + " audio needs " + who + " player"
+                : "Audio needs " + who + " player";
     }
 
     // ---- FAILED_RUNTIME_CHECK recovery (Ahmed 2026-12-12) ----------
@@ -5644,11 +5806,12 @@ final class StartLogic {
      *  video decoder) was smooth, and tunneling could never
      *  engage. The silent/runtime decoder flip still rescues
      *  a platform decoder that fails, within the 3 retries. */
-    /** Stored audio-decoder setting is ignored: Exo/
-     *  Built-in decode platform audio, IJK FFmpeg. */
+    /** Initial FFmpeg-first audio: only an explicit
+     *  "FFmpeg first" setting. Auto = platform first
+     *  with FFmpeg fallback/flip (extension mode). */
     static boolean swAudioFor(boolean quran,
             String decoderSetting) {
-        return false;
+        return "FFmpeg first".equals(decoderSetting);
     }
 
     // ---- video decoder choice (Smarters HW/SW lesson) -------------
@@ -7893,7 +8056,7 @@ final class StartLogic {
                 new java.util.ArrayList<>();
         if (quran) {
             out.add(new String[]{ENGINE_EXOPLAYER2,
-                    "ExoPlayer2, platform audio",
+                    "ExoPlayer2, platform audio + FFmpeg fallback",
                     "current", "auto", "auto",
                     "platform", "auto", "on"});
             out.add(new String[]{"Built-in",
@@ -7913,11 +8076,11 @@ final class StartLogic {
             return out;
         }
         out.add(new String[]{ENGINE_EXOPLAYER2,
-                "ExoPlayer2, hardware video, platform audio",
+                "ExoPlayer2, hardware video, platform audio + FFmpeg fallback",
                 "current", "auto", "hardware",
                 "platform", "auto", "on"});
         out.add(new String[]{ENGINE_EXOPLAYER2,
-                "ExoPlayer2, software video, platform audio",
+                "ExoPlayer2, software video, platform audio + FFmpeg fallback",
                 "current", "auto", "software",
                 "platform", "auto", "on"});
         out.add(new String[]{"Built-in",

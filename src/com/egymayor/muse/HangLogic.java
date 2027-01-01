@@ -64,9 +64,14 @@ final class HangLogic {
      *  after an alt error + Back (2026-12-31). A new start
      *  (preview or fullscreen, any engine) waits for that
      *  destroy so it never opens a decoder/connection beside
-     *  the dying one, but only up to this cap: a wedged
-     *  destroy must not block playback (or the UI) forever. */
-    static final long ALT_RELEASE_WAIT_CAP_MS = 5000;
+     *  the dying one. Cap was 5s: on a weak box a SW 1080p
+     *  IJK destroy outlived it, the next engine opened on
+     *  the same surface/decoder/connection, the late
+     *  destroy detached it, and EVERY player stayed broken
+     *  until exit fullscreen recreated the surface
+     *  (Ahmed). Wait 30s: a wedged destroy shows
+     *  "finishing previous player", Back still exits. */
+    static final long ALT_RELEASE_WAIT_CAP_MS = 30000;
     static boolean altReleaseBlocksStart(boolean pending,
                                          long ageMs) {
         return pending && ageMs < ALT_RELEASE_WAIT_CAP_MS;

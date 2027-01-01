@@ -1049,7 +1049,6 @@ public class PlayerActivity extends Activity {
         if (carriedRendered && pinnedFmt < 0 && !quran)
             pinnedFmt = fmtIdx; // rendered form stays pinned
         engine = carried.engine();
-        swAudio = StartLogic.ijkEngine(engine);
         adopted = true;
         player = carried;
         altPlayer = carried;
@@ -1363,13 +1362,11 @@ public class PlayerActivity extends Activity {
             staleCover.setVisibility(View.GONE);
     }
 
-    private void buildMinimalUi() {
-        FrameLayout root = new FrameLayout(this);
-        rootView = root;
-        root.setBackgroundColor(0xFF000000);
-        surface = new SurfaceView(this);
-        surface.getHolder().addCallback(new SurfaceHolder.Callback() {
+    private SurfaceView makeSurface() {
+        SurfaceView sv = new SurfaceView(this);
+        sv.getHolder().addCallback(new SurfaceHolder.Callback() {
             @Override public void surfaceCreated(SurfaceHolder h) {
+                if (sv != surface) return; // stale after IJK
                 surfaceReady = true;
                 pendingSurfaceSinceMs = 0;
                 // Surface teardown time is not stall/hang/
@@ -1391,21 +1388,50 @@ public class PlayerActivity extends Activity {
                     else if (mp != null) try { mp.setSurface(h.getSurface()); }
                             catch (Exception ignored) { }
                 } else if (altPlayer != null && !quran) {
-                    altPlayer.setSurfaceView(surface);
+                    altPlayer.setSurfaceView(sv);
                 }
                 // Attach done: deferred controls build now,
                 // off the surface/prepare path (see onCreate).
                 if (!controlsBuilt) ui.post(controlsFallback);
             }
             @Override public void surfaceChanged(SurfaceHolder h, int f, int w, int ht) {
-                applyAspect();
+                if (sv == surface) applyAspect();
             }
             @Override public void surfaceDestroyed(SurfaceHolder h) {
+                if (sv != surface) return; // stale after IJK
                 surfaceReady = false;
                 if (mp != null) try { mp.setSurface(null); } catch (Exception ignored) { }
                 if (altPlayer != null) altPlayer.clearSurface();
             }
         });
+        return sv;
+    }
+
+    /** Leaving IJK: fresh SurfaceView, like exit
+     *  fullscreen gave. IJK native sets producer
+     *  geometry/transform on the old surface; Exo/
+     *  Built-in attaching the same surface stayed
+     *  black/broken on every player until exit
+     *  recreated it (Ahmed). Same index/layout, cover
+     *  and controls stay above. */
+    private void recreateSurfaceAfterIjk() {
+        if (rootView == null || surface == null) return;
+        int idx = rootView.indexOfChild(surface);
+        ViewGroup.LayoutParams lp = surface.getLayoutParams();
+        releaseAlt();
+        releaseBuiltIn();
+        rootView.removeView(surface);
+        surfaceReady = false;
+        surface = makeSurface();
+        rootView.addView(surface, idx < 0 ? 0 : idx, lp);
+        trace("fresh surface after IJK");
+    }
+
+    private void buildMinimalUi() {
+        FrameLayout root = new FrameLayout(this);
+        rootView = root;
+        root.setBackgroundColor(0xFF000000);
+        surface = makeSurface();
         root.addView(surface, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER));
         // Stale-frame cover above the surface, below dim/
@@ -1570,6 +1596,9 @@ public class PlayerActivity extends Activity {
             // user-paused. Pending: resume/unpause (or
             // the repost while resumed) starts it once.
             altStartPending = true;
+            if (AltPlayer.releasePendingAgeMs() > 5000
+                    && msg != null)
+                msg.setText("Finishing previous player\u2026");
             startAt = lastAdvanceAt =
                     System.currentTimeMillis();
             ui.postDelayed(() -> {
@@ -1638,7 +1667,8 @@ public class PlayerActivity extends Activity {
         // Exo pick falls to Built-in (StartLogic).
         engine = StartLogic.engineAfterSdkGate(engine,
                 android.os.Build.VERSION.SDK_INT, quran);
-        swAudio = StartLogic.ijkEngine(engine);
+        // swAudio is ladder material: resetting it here
+        // every attempt killed every audio flip.
         // Hang context must name the real screen/engine:
         // it stayed "Live catalogue shown player=none" from
         // Main through fullscreen, hiding where the 8s
@@ -2625,7 +2655,31 @@ public class PlayerActivity extends Activity {
         lastLiveEdgeAtMs = 0; // cooldown is per item, not zap
         // Platform audio first, FFmpeg fallback for AC3/DTS the
         // platform cannot decode; FFmpeg-first only if picked.
-        swAudio = StartLogic.ijkEngine(engine);
+        swAudio = StartLogic.initialSwAudio(engine,
+                Learn.learnedFfmpeg(store, keys.get(idx)));
+        // Apply exact variant seeds fresh start (section
+        // beats all, Quran unchanged): holds + material.
+        if (!quran) {
+            String applied = store.setting(StartLogic
+                    .sectionEngineKey(contentKind), "");
+            if (StartLogic.storedApplyEngine(applied)
+                    .isEmpty())
+                applied = store.setting("engine_all", "");
+            if (engine.equals(StartLogic
+                    .storedApplyEngine(applied))) {
+                int[] var = StartLogic
+                        .parseApplyVariant(applied);
+                if (var[0] >= 0) {
+                    manualHoldVideoSw = var[0];
+                    videoSwFallback = var[0] == 1;
+                }
+                if (var[1] >= 0) {
+                    manualHoldAudioFfmpeg = var[1];
+                    swAudio = var[1] == 1
+                            || StartLogic.ijkEngine(engine);
+                }
+            }
+        }
         fill = AspectLogic.isFill(
                 Learn.learnedAspect(store, keys.get(idx)),
                 store.setting("aspect", AspectLogic.DEFAULT));
@@ -2697,7 +2751,11 @@ public class PlayerActivity extends Activity {
         bundledAudioFlip = false;
         audioFlipBackDone = false;
         mpegFlipDone = false;
-        swAudio = StartLogic.ijkEngine(engine);
+        swAudio = StartLogic.initialSwAudio(engine,
+                keys != null && idx >= 0
+                        && idx < keys.size()
+                        && Learn.learnedFfmpeg(store,
+                                keys.get(idx)));
         // Manual restart re-enters the test material, not
         // wherever the ladder ended (Current: no-op).
         applyTestInitialMaterial();
@@ -3592,7 +3650,8 @@ public class PlayerActivity extends Activity {
                 && StartLogic.ijkSupported(
                         android.os.Build.VERSION.SDK_INT)) {
             String line = StartLogic
-                    .audioNeedsFfmpegLine(audioMime);
+                    .audioNeedsFfmpegLine(audioMime,
+                            Learn.ENGINE_IJK);
             showSwitchLine(line + ". Switch to IJK?",
                     Learn.ENGINE_IJK, false);
             if (!quran)
@@ -3808,8 +3867,10 @@ public class PlayerActivity extends Activity {
                     showAudioLine(line);
                 else if (line != null
                         && android.os.Build.VERSION.SDK_INT < 26)
-                    showAudioLine(
-                            StartLogic.audioNeedsFfmpegLine(""));
+                    showAudioLine(StartLogic
+                            .audioNeedsFfmpegLine("",
+                                    StartLogic
+                                            .ENGINE_EXOPLAYER2));
                 else hideAudioLine();
             } else if (what == 700) { // VIDEO_TRACK_LAGGING
                 // Decoder cannot keep up: broken picture
@@ -4144,6 +4205,12 @@ public class PlayerActivity extends Activity {
                 if (stale()) return;
                 onDroppedFrames(count, elapsedMs);
             }
+            @Override public void onLagging() {
+                if (stale() || reconnectPending
+                        || userPaused) return;
+                ladder("picture slow, video track lagging"
+                        + " (renderer hang)", KIND_ERROR);
+            }
         };
     }
 
@@ -4231,6 +4298,7 @@ public class PlayerActivity extends Activity {
                 maxMode[0], maxMode[1]);
         AltPlayer.Options opts = new AltPlayer.Options();
         opts.safePlain = safePlayer;
+        opts.swAudio = swAudio;
         opts.passthrough = passthroughSetting();
         opts.tunneling = tunnelingSetting();
         opts.forceStereo = forceStereo;
@@ -4273,19 +4341,22 @@ public class PlayerActivity extends Activity {
      *  an OK meant for Pause must not switch player. Remote
      *  Left/Right cycles onto Switch (moveControlFocus). */
     private void showAudioLine(String line) {
+        String target = StartLogic.audioSwitchTarget(
+                engine,
+                android.os.Build.VERSION.SDK_INT);
         if (line == null || line.length() == 0 || gaveUp
-                || !StartLogic.ijkSupported(
-                        android.os.Build.VERSION.SDK_INT)
-                || Learn.ENGINE_IJK.equals(engine)) {
+                || target.isEmpty()) {
             hideAudioLine();
             return;
         }
-        showSwitchLine(line + ". Switch to IJK?",
-                Learn.ENGINE_IJK, false);
+        showSwitchLine(line + ". Switch to "
+                + (Learn.ENGINE_IJK.equals(target)
+                        ? "IJK" : target) + "?",
+                target, false);
         if (!quran && keys != null && idx >= 0
                 && idx < keys.size())
             Learn.rememberNeedsEngine(store, keys.get(idx),
-                    Learn.ENGINE_IJK);
+                    target);
     }
 
     /** One-tap player switch, never auto-switch, never
@@ -4819,7 +4890,9 @@ public class PlayerActivity extends Activity {
         }
         if (kind == KIND_STALL) {
             stallCount++;
-            if (Learn.manualBufferMs(store) <= 0) {
+            if (Learn.manualBufferMs(store) <= 0
+                    && StartLogic.cushionGrowAllowed(
+                            bufferedAheadMs())) {
                 cushionMs = StartLogic
                         .growCushionOnStall(cushionMs);
                 cushionGrown = true;
@@ -5071,6 +5144,7 @@ public class PlayerActivity extends Activity {
             // One IJK: HW/SW is the flag only.
             if (videoSwFallback)
                 videoDecoderSuspect = true;
+            else Learn.forgetVideoSw(store, keys.get(idx));
             if (!live && pendingSeekMs == 0)
                 pendingSeekMs = curPosMs();
             msg.setText(retryStatusText());
@@ -5785,7 +5859,8 @@ public class PlayerActivity extends Activity {
             // Grow the cushion in place + remember it; reconnecting
             // reuses the same player (no rebuild for buffering).
             boolean manualBuf = Learn.manualBufferMs(store) > 0;
-            if (!manualBuf) {
+            if (!manualBuf && StartLogic.cushionGrowAllowed(
+                    bufferedAheadMs())) {
                 cushionMs = StartLogic.growCushionOnStall(cushionMs);
                 cushionGrown = true;
             }
@@ -6447,7 +6522,8 @@ public class PlayerActivity extends Activity {
                                         dropEvidenceTotal,
                                         droppedFramesTotal),
                                 dropWindow.count(now, 30000),
-                                msSinceSignificantDrop(now))
+                                msSinceSignificantDrop(now),
+                                videoH)
                         && Learn.ENGINE_EXO.equals(engine))
                     Learn.rememberVideoSw(store, keys.get(idx));
                 // Proven healthy after a clean stretch:
@@ -6482,8 +6558,8 @@ public class PlayerActivity extends Activity {
                         && Learn.ENGINE_EXO.equals(engine))
                     Learn.rememberMaterial(store,
                             keys.get(idx), safePlayer,
-                            swAudio && StartLogic
-                                    .audioClockFlipMime(audioMime),
+                            StartLogic.learnFfmpegAudio(swAudio,
+                                    audioDecoder, audioMime),
                             audioMime.length() > 0);
             }
             if (advancingMs >= 16000 && !healthDone
@@ -7747,6 +7823,9 @@ public class PlayerActivity extends Activity {
                     + ", this item only)");
             showBar(); return; // no restart, no buffering
         }
+        boolean leavingIjk = !quran
+                && Learn.ENGINE_IJK.equals(engine)
+                && !Learn.ENGINE_IJK.equals(picked);
         gaveUp = false;
         lastLadderAt = 0; lastLadderGen = -1;
         // From playing (ready/rendered): keep the proven
@@ -7864,7 +7943,19 @@ public class PlayerActivity extends Activity {
                 ? grid[1] : -1;
         if (manualHoldVideoSw >= 0 && !quran)
             videoSwFallback = manualHoldVideoSw == 1;
-        swAudio = StartLogic.ijkEngine(picked);
+        swAudio = StartLogic.manualSwitchSwAudio(picked,
+                manualHoldAudioFfmpeg, swAudio,
+                keys != null && idx >= 0
+                        && idx < keys.size()
+                        && Learn.learnedFfmpeg(store,
+                                keys.get(idx)),
+                keys != null && idx >= 0
+                        && idx < keys.size()
+                        && keys.get(idx)
+                                .equals(switchCarryKey)
+                        && (switchCarryHwBad
+                                || switchCarryAudioBad
+                                || switchCarrySafe));
         // Live position resets in the new engine: old
         // anchor read drift 55.5s in Info. Re-anchor on
         // ready; cooldown from the switch.
@@ -7895,7 +7986,6 @@ public class PlayerActivity extends Activity {
         attemptsThisItem = 0;
         resetZap(); // player switch: fresh zap
         engine = picked;
-        swAudio = StartLogic.ijkEngine(engine);
         ijkAudioTrackFallback = false;
         if (!live) {
             // Never carry an absurd/end position into the
@@ -7914,8 +8004,20 @@ public class PlayerActivity extends Activity {
         updateEngineBtn();
         msg.setText("Switching to " + engine
                 + " player (this item only)\u2026");
+        if (leavingIjk) recreateSurfaceAfterIjk();
         startEngine();
         showBar();
+    }
+
+    private String applyVariantNow() {
+        int[] actual = StartLogic.gridActualMaterial(
+                engine, videoDecoder, audioDecoder,
+                videoSwFallback, swAudio, safePlayer);
+        int v = manualHoldVideoSw >= 0
+                ? manualHoldVideoSw : actual[0];
+        int a = manualHoldAudioFfmpeg >= 0
+                ? manualHoldAudioFfmpeg : actual[1];
+        return StartLogic.applyVariantValue(engine, v, a);
     }
 
     private void pickEngine() {
@@ -8189,14 +8291,15 @@ public class PlayerActivity extends Activity {
                 if ("ApplySection".equals(opt)) {
                     store.setSetting(StartLogic
                             .sectionEngineKey(contentKind),
-                            engine);
+                            applyVariantNow());
                     if (!gaveUp) msg.setText("Player: "
                             + engine + " applied to "
                             + type + " only");
                     showBar(); return;
                 }
                 if ("ApplyAll".equals(opt)) {
-                    store.setSetting("engine_all", engine);
+                    store.setSetting("engine_all",
+                            applyVariantNow());
                     for (int k = 0; k < 3; k++)
                         store.setSetting(StartLogic
                                 .sectionEngineKey(k), "");

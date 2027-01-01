@@ -27,3 +27,8 @@
 -dontwarn org.checkerframework.**
 -dontwarn javax.annotation.**
 -dontnote **
+# Exo FFmpeg audio: DefaultRenderersFactory loads
+# FfmpegAudioRenderer by reflection only; JNI binds
+# FfmpegLibrary/FfmpegAudioDecoder native names.
+# allowshrinking above would drop the whole package.
+-keep class com.google.android.exoplayer2.ext.ffmpeg.** { *; }

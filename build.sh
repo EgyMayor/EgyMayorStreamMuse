@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Lean manual build: aapt2 + javac + d8 + zipalign + apksigner.
 # Requires JDK 17, Android SDK platform 34 / build-tools 34, libs/ AARs.
-# ExoPlayer2 2.19.1 default (API 21+), one IJK GSY
+# ExoPlayer2 2.19.1 default (API 21+) + FFmpeg audio
+# extension (audio-engine/, ABI 21), one IJK GSY
 # FFmpeg (API 23+, OpenSL, AudioTrack internal fallback),
 # Built-in, External. No Media3. One APK, minSdk 21.
 set -euo pipefail
@@ -146,6 +147,8 @@ stage "R8 done"
 # JNI/reflection names must survive R8; no Media3 in dex.
 for c in "Lcom/google/android/exoplayer2/ExoPlayer;" \
          "Lcom/google/android/exoplayer2/DefaultRenderersFactory;" \
+         "Lcom/google/android/exoplayer2/ext/ffmpeg/FfmpegAudioRenderer;" \
+         "Lcom/google/android/exoplayer2/ext/ffmpeg/FfmpegLibrary;" \
          "Lcom/google/android/exoplayer2/source/hls/HlsMediaSource\$Factory;" \
          "Lcom/google/android/exoplayer2/source/dash/DashMediaSource\$Factory;" \
          "Lcom/google/android/exoplayer2/source/rtsp/RtspMediaSource\$Factory;" \
@@ -171,6 +174,9 @@ mkdir -p build/lib/arm64-v8a build/lib/armeabi-v7a
 # IJK GSY native (FFmpeg audio): arm64 + armv7 from AARs.
 cp libs/extracted/gsyvideoplayer-arm64-16.0.0/jni/arm64-v8a/*.so build/lib/arm64-v8a/
 cp libs/extracted/gsyvideoplayer-armv7a-16.0.0/jni/armeabi-v7a/*.so build/lib/armeabi-v7a/
+# Exo FFmpeg audio extension native (both ABIs, ABI 21).
+cp audio-engine/jniLibs/arm64-v8a/libffmpegJNI.so build/lib/arm64-v8a/
+cp audio-engine/jniLibs/armeabi-v7a/libffmpegJNI.so build/lib/armeabi-v7a/
 # Compressed .so + extractNativeLibs: half APK size,
 # same extracted runtime files (IJK native is large).
 # Native libs ship already stripped (no symtab/debug);

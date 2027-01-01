@@ -27,11 +27,13 @@ final class AltPlayer {
                 String mime);
         default void onSniff(String uri, String ext) { }
         default void onDropped(int count, long elapsedMs) { }
+        default void onLagging() { }
     }
 
     /** Start options beyond the common transport. */
     static final class Options {
         boolean safePlain;
+        boolean swAudio; // Exo FFmpeg-first audio
         boolean passthrough;
         boolean tunneling;
         boolean forceStereo;
@@ -109,6 +111,9 @@ final class AltPlayer {
             public void onDropped(int n, long ms) {
                 safe(() -> c.onDropped(n, ms));
             }
+            public void onLagging() {
+                safe(c::onLagging);
+            }
             private void safe(Runnable r) {
                 try { r.run(); }
                 catch (Throwable t) {
@@ -138,6 +143,8 @@ final class AltPlayer {
     private com.google.android.exoplayer2.ExoPlayer p2;
     private tv.danmaku.ijk.media.player.IjkMediaPlayer ijk;
     private int ijkBufferPct;
+    private int ijkLagCount;
+    private long ijkLagFirstMs;
     private volatile boolean released;
     private SurfaceView surfaceView;
     private long ijkSeekTargetMs = -1;
@@ -276,8 +283,10 @@ final class AltPlayer {
             Ui.PROBE.reset(true);
         com.google.android.exoplayer2.DefaultRenderersFactory
                 renderers = opts.safePlain
-                ? Ui.safeExoRenderers(ctx, videoSw)
-                : Ui.exoRenderers(ctx, false, videoSw,
+                ? Ui.safeExoRenderers(ctx, videoSw,
+                        opts.swAudio)
+                : Ui.exoRenderers(ctx, opts.swAudio,
+                        videoSw,
                         opts.passthrough, Ui.PROBE.sink(),
                         opts.audioMime, live);
         com.google.android.exoplayer2.trackselection
@@ -296,7 +305,8 @@ final class AltPlayer {
                 .build();
         Ui.applyExoTrackPrefs(p2, audioLang, textLang,
                 opts.tunneling && !opts.safePlain, 1f,
-                false, opts.forceStereo || opts.safePlain,
+                opts.swAudio,
+                opts.forceStereo || opts.safePlain,
                 capH);
         p2.addListener(new com.google.android.exoplayer2
                 .Player.Listener() {
@@ -1030,6 +1040,8 @@ final class AltPlayer {
         // until exit fullscreen recreated the surface.
         try { if (ijk != null) ijk.setSurface(null); }
         catch (Throwable ignored) { }
+        try { if (ijk != null) ijk.setDisplay(null); }
+        catch (Throwable ignored) { }
         final tv.danmaku.ijk.media.player.IjkMediaPlayer
                 ijkOld = ijk;
         p2 = null;
@@ -1039,6 +1051,11 @@ final class AltPlayer {
             releasePendingSinceMs =
                     System.currentTimeMillis();
         RELEASE_POOL.execute(() -> {
+            // Stop first: release alone left the read/
+            // decode threads holding the connection and
+            // HW decoder into the next engine's start.
+            try { if (ijkOld != null) ijkOld.stop(); }
+            catch (Throwable ignored) { }
             try {
                 if (ijkOld != null) ijkOld.release();
             } catch (Throwable ignored) { }

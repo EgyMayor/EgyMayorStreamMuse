@@ -2477,6 +2477,17 @@ public final class LogicTest {
                         "IJK AudioTrack").equals("IJK")
                 && StartLogic.storedApplyEngine(
                         "mpv 1.5.1").isEmpty()
+                && StartLogic.applyVariantValue(
+                        "ExoPlayer2 2.19.1", 1, 1).equals(
+                        "ExoPlayer2 2.19.1|v=sw|a=ffmpeg")
+                && StartLogic.storedApplyEngine(
+                        "IJK|v=hw|a=ffmpeg").equals("IJK")
+                && StartLogic.parseApplyVariant(
+                        "IJK|v=hw|a=ffmpeg")[0] == 0
+                && StartLogic.parseApplyVariant(
+                        "IJK|v=hw|a=ffmpeg")[1] == 1
+                && StartLogic.parseApplyVariant(
+                        "IJK")[0] == -1
                 // Preview follows Live Apply/default.
                 && StartLogic.previewEngineFor(
                         "ExoPlayer2 2.19.1")
@@ -2602,7 +2613,8 @@ public final class LogicTest {
                         "ExoPlayer2 2.19.1", false)
                         == (StartLogic.GRID_HW
                                 | StartLogic.GRID_SW
-                                | StartLogic.GRID_PLATFORM)
+                                | StartLogic.GRID_PLATFORM
+                                | StartLogic.GRID_FFMPEG)
                 && StartLogic.playerGridCaps("IJK", false)
                         == (StartLogic.GRID_HW
                                 | StartLogic.GRID_SW
@@ -2618,7 +2630,7 @@ public final class LogicTest {
                 && Arrays.equals(StartLogic
                         .playerGridClamp(
                                 "ExoPlayer2 2.19.1", true,
-                                1, 1), new int[]{-1, 0})
+                                1, 1), new int[]{-1, 1})
                 && StartLogic.playerGridLabel("IJK")
                         .equals("IJK GSY")
                 && StartLogic.playerGridLabel(
@@ -3115,13 +3127,17 @@ public final class LogicTest {
                 && !StartLogic.droppedHealthyOk(49, 0, 5000)
                 && StartLogic.droppedHealthyOk(49, 10000, 5000)
                 && !StartLogic.swLearnOk(53)
-                && StartLogic.swLearnOk(49));
-        check("drop recovery no ping-pong: HW->SW->safe HW"
+                && StartLogic.swLearnOk(49)
+                && !StartLogic.swLearnOk(49, 0, 20000, 1080)
+                && !StartLogic.swLearnOk(5, 0, 5000, 1080)
+                && StartLogic.swLearnOk(5, 0, 20000, 1080)
+                && StartLogic.swLearnOk(49, 0, 20000, 720));
+        check("drop recovery no ping-pong: HW->safe HW->safe SW"
                 + "->form, explicit same decoder safe,"
                 + " normalize bypass, cushion cap",
                 StartLogic.dropRecoveryStep(true, false,
                         false, "Auto", false, true)
-                        == StartLogic.DROP_STEP_SW
+                        == StartLogic.DROP_STEP_SAFE_HW
                 && StartLogic.dropRecoveryStep(true, false,
                         true, "Auto", true, false)
                         == StartLogic.DROP_STEP_SAFE_HW
@@ -4042,10 +4058,73 @@ public final class LogicTest {
                                 "OTHER.S1.E03"))
                 && ScrollLogic.continueGroupKey(1, "a:1:5", "",
                         "Movie").equals("key:a:1:5"));
-        check("stored decoder setting ignored, audio follows engine",
-                !StartLogic.swAudioFor(true, "FFmpeg first")
+        check("FFmpeg-first setting only, Auto platform-first",
+                StartLogic.swAudioFor(true, "FFmpeg first")
                 && !StartLogic.swAudioFor(false, "Auto")
                 && !StartLogic.swAudioFor(false, null));
+        check("Exo FFmpeg extension mode matrix",
+                StartLogic.extensionRendererMode(true,
+                        "audio/mp4a-latm", true)
+                        == StartLogic.EXT_PREFER
+                && StartLogic.extensionRendererMode(false,
+                        "audio/ac3", true)
+                        == StartLogic.EXT_ON
+                && StartLogic.extensionRendererMode(false,
+                        "audio/eac3", true)
+                        == StartLogic.EXT_ON
+                && StartLogic.extensionRendererMode(false,
+                        "audio/vnd.dts", true)
+                        == StartLogic.EXT_ON
+                && StartLogic.extensionRendererMode(false,
+                        "audio/true-hd", false)
+                        == StartLogic.EXT_ON
+                && StartLogic.extensionRendererMode(false,
+                        "audio/mpeg-L2", true)
+                        == StartLogic.EXT_OFF
+                && StartLogic.extensionRendererMode(false,
+                        "", true) == StartLogic.EXT_OFF
+                && StartLogic.extensionRendererMode(false,
+                        "audio/mp4a-latm", true)
+                        == StartLogic.EXT_OFF
+                && StartLogic.extensionRendererMode(false,
+                        "", false) == StartLogic.EXT_ON
+                && StartLogic.safeExtensionRendererMode(true)
+                        == StartLogic.EXT_PREFER
+                && StartLogic.safeExtensionRendererMode(false)
+                        == StartLogic.EXT_OFF);
+        check("manual switch audio material",
+                StartLogic.manualSwitchSwAudio(
+                        "ExoPlayer2 2.19.1", 1, false,
+                        false, false)
+                && !StartLogic.manualSwitchSwAudio(
+                        "ExoPlayer2 2.19.1", 0, true,
+                        true, true)
+                && StartLogic.manualSwitchSwAudio("IJK",
+                        -1, false, false, false)
+                && StartLogic.manualSwitchSwAudio(
+                        "ExoPlayer2 2.19.1", -1, true,
+                        false, true)
+                && !StartLogic.manualSwitchSwAudio(
+                        "ExoPlayer2 2.19.1", -1, true,
+                        false, false)
+                && StartLogic.manualSwitchSwAudio(
+                        "ExoPlayer2 2.19.1", -1, false,
+                        true, false)
+                && StartLogic.initialSwAudio("IJK", false)
+                && StartLogic.initialSwAudio(
+                        "ExoPlayer2 2.19.1", true)
+                && !StartLogic.initialSwAudio(
+                        "ExoPlayer2 2.19.1", false));
+        check("learn FFmpeg audio actual decoder",
+                StartLogic.learnFfmpegAudio(false,
+                        "ffmpeg", "audio/ac3")
+                && StartLogic.learnFfmpegAudio(true, "",
+                        "audio/mpeg-L2")
+                && !StartLogic.learnFfmpegAudio(false,
+                        "c2.android.aac.decoder",
+                        "audio/ac3")
+                && !StartLogic.learnFfmpegAudio(true,
+                        "ffmpeg", ""));
         check("sniff MKV/MP4 rescue maps to VOD original, not live",
                 StartLogic.rescueExtForSniff(".mkv", false)
                         .isEmpty()
@@ -4912,11 +4991,11 @@ public final class LogicTest {
                 && !StartLogic.packagedAbi(null));
         check("alt native destroy waits off-main, capped",
                 HangLogic.altReleaseBlocksStart(true, 0)
-                && HangLogic.altReleaseBlocksStart(true, 4999)
-                && !HangLogic.altReleaseBlocksStart(true, 5000)
-                && !HangLogic.altReleaseBlocksStart(true, 8000)
+                && HangLogic.altReleaseBlocksStart(true, 8000)
+                && HangLogic.altReleaseBlocksStart(true, 29999)
+                && !HangLogic.altReleaseBlocksStart(true, 30000)
                 && !HangLogic.altReleaseBlocksStart(false, 0)
-                && HangLogic.ALT_RELEASE_WAIT_CAP_MS == 5000);
+                && HangLogic.ALT_RELEASE_WAIT_CAP_MS == 30000);
         check("idle main / frozen watchdog are not hangs",
                 HangLogic.isIdleMain("nativePollOnce")
                 && !HangLogic.isIdleMain("applyFilter")
@@ -5811,8 +5890,8 @@ public final class LogicTest {
         java.util.ArrayList<String[]> autoOpts =
                 StartLogic.autoTestOptions(34, false);
         String[] autoLabels = {
-                "ExoPlayer2, hardware video, platform audio",
-                "ExoPlayer2, software video, platform audio",
+                "ExoPlayer2, hardware video, platform audio + FFmpeg fallback",
+                "ExoPlayer2, software video, platform audio + FFmpeg fallback",
                 "Built-in, hardware video, platform audio",
                 "IJK, hardware video, FFmpeg audio",
                 "IJK, software video, FFmpeg audio"};

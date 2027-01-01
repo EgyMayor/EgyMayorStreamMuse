@@ -13,6 +13,10 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+// EgyMayorStreamMuse port (2027-01-01): JNI symbols, FindClass and the
+// growOutputBuffer signature renamed from androidx.media3.decoder.ffmpeg
+// to com.google.android.exoplayer2.ext.ffmpeg (ExoPlayer2 2.19.1;
+// SimpleDecoderOutputBuffer is com.google.android.exoplayer2.decoder).
 #include <android/log.h>
 #include <jni.h>
 #include <stdlib.h>
@@ -41,22 +45,22 @@ extern "C" {
 #define LIBRARY_FUNC(RETURN_TYPE, NAME, ...)                                   \
   extern "C" {                                                                 \
   JNIEXPORT RETURN_TYPE                                                        \
-      Java_androidx_media3_decoder_ffmpeg_FfmpegLibrary_##NAME(JNIEnv *env,    \
+      Java_com_google_android_exoplayer2_ext_ffmpeg_FfmpegLibrary_##NAME(JNIEnv *env,    \
                                                                jobject thiz,   \
                                                                ##__VA_ARGS__); \
   }                                                                            \
   JNIEXPORT RETURN_TYPE                                                        \
-      Java_androidx_media3_decoder_ffmpeg_FfmpegLibrary_##NAME(                \
+      Java_com_google_android_exoplayer2_ext_ffmpeg_FfmpegLibrary_##NAME(                \
           JNIEnv *env, jobject thiz, ##__VA_ARGS__)
 
 #define AUDIO_DECODER_FUNC(RETURN_TYPE, NAME, ...)                   \
   extern "C" {                                                       \
   JNIEXPORT RETURN_TYPE                                              \
-      Java_androidx_media3_decoder_ffmpeg_FfmpegAudioDecoder_##NAME( \
+      Java_com_google_android_exoplayer2_ext_ffmpeg_FfmpegAudioDecoder_##NAME( \
           JNIEnv *env, jobject thiz, ##__VA_ARGS__);                 \
   }                                                                  \
   JNIEXPORT RETURN_TYPE                                              \
-      Java_androidx_media3_decoder_ffmpeg_FfmpegAudioDecoder_##NAME( \
+      Java_com_google_android_exoplayer2_ext_ffmpeg_FfmpegAudioDecoder_##NAME( \
           JNIEnv *env, jobject thiz, ##__VA_ARGS__)
 
 #define ERROR_STRING_BUFFER_LENGTH 256
@@ -124,14 +128,15 @@ jint JNI_OnLoad(JavaVM *vm, void *reserved) {
     return -1;
   }
   jclass clazz =
-      env->FindClass("androidx/media3/decoder/ffmpeg/FfmpegAudioDecoder");
+      env->FindClass(
+          "com/google/android/exoplayer2/ext/ffmpeg/FfmpegAudioDecoder");
   if (!clazz) {
     LOGE("JNI_OnLoad: FindClass failed");
     return -1;
   }
   growOutputBufferMethod =
       env->GetMethodID(clazz, "growOutputBuffer",
-                       "(Landroidx/media3/decoder/"
+                       "(Lcom/google/android/exoplayer2/decoder/"
                        "SimpleDecoderOutputBuffer;I)Ljava/nio/ByteBuffer;");
   if (!growOutputBufferMethod) {
     LOGE("JNI_OnLoad: GetMethodID failed");

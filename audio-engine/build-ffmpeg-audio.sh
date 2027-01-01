@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Build libffmpegJNI.so (Media3 1.4.1 decoder_ffmpeg JNI + FFmpeg 6.0 audio-only)
+# Build libffmpegJNI.so (ExoPlayer2 ext.ffmpeg JNI, ported from Media3 1.4.1
+# decoder_ffmpeg, + FFmpeg 6.0 audio-only). JNI symbols are
+# Java_com_google_android_exoplayer2_ext_ffmpeg_* (see jni/ffmpeg_jni.cc).
 # for arm64-v8a and armeabi-v7a. Adapted from androidx/media 1.4.1
 # libraries/decoder_ffmpeg/src/main/jni/build_ffmpeg.sh (Apache-2.0),
 # trimmed to the two ARM ABIs and extended decoder list.
@@ -16,11 +18,11 @@ AE="$(pwd)"
 NDK_PATH="${NDK_PATH:?set NDK_PATH to Android NDK r26b}"
 FFMPEG_PATH="${FFMPEG_PATH:?set FFMPEG_PATH to FFmpeg release/6.0 checkout}"
 HOST_PLATFORM="${HOST_PLATFORM:-linux-x86_64}"
-ANDROID_ABI="${ANDROID_ABI:-24}"   # = app minSdk; must not exceed it
+ANDROID_ABI="${ANDROID_ABI:-21}"   # = app minSdk 21; must not exceed it
 TOOLCHAIN="${NDK_PATH}/toolchains/llvm/prebuilt/${HOST_PLATFORM}/bin"
 JOBS="$(nproc 2>/dev/null || echo 4)"
 
-# Decoders Media3's FfmpegLibrary can request, plus mp1/mp2/mlp helpers.
+# Decoders FfmpegLibrary can request, plus mp1/mp2/mlp helpers.
 # All are native FFmpeg decoders under LGPL-2.1+ (no --enable-gpl,
 # no --enable-nonfree, no external libraries).
 DECODERS=(aac ac3 eac3 dca truehd mlp mp3 mp2 mp1 vorbis opus flac alac
@@ -47,10 +49,8 @@ build_abi() {
   make -j"${JOBS}" > "make-${abi}.log" 2>&1
   make install-libs >> "make-${abi}.log" 2>&1
   make clean > /dev/null 2>&1
-  mkdir -p "${OLDPWD}/jniLibs/${abi}" 2>/dev/null || true
-  local out="$(cd "$(dirname "$0")"
-AE="$(pwd)" 2>/dev/null && pwd)"
-  # Link the Media3 JNI shim against the static FFmpeg libs.
+  mkdir -p "${AE}/jniLibs/${abi}"
+  # Link the JNI shim against the static FFmpeg libs.
   local link_extra=""
   if [ "${abi}" = "arm64-v8a" ]; then
     # -Bsymbolic: required from NDK 23.1+ (ExoPlayer issue 9933).

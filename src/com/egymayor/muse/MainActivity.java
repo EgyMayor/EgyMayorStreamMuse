@@ -1032,6 +1032,9 @@ public class MainActivity extends Activity {
     private LinearLayout previewAudioLine; // Built-in silent-audio line
     private TextView previewAudioText;
     private Button previewSwitchBtn;
+    private String previewSwitchTarget = "";
+    private boolean previewLagFlipDone;
+    private boolean previewSurfaceUsedByIjk;
     private int previewListFocusId;
     private AltPlayer previewPlayer;
     private android.media.MediaPlayer previewMp;
@@ -1524,7 +1527,10 @@ public class MainActivity extends Activity {
                                     previewDropWindow.count(
                                             now, 30000),
                                     previewMsSinceSignificantDrop(
-                                            now)))
+                                            now),
+                                    previewPlayer == null ? 0
+                                            : previewPlayer
+                                                    .videoHeight()))
                         Learn.rememberVideoSw(store,
                                 previewItem.key());
                     // Exo only (fullscreen twin):
@@ -1542,10 +1548,10 @@ public class MainActivity extends Activity {
                         Learn.rememberMaterial(store,
                                 previewItem.key(),
                                 previewSafePlayer,
-                                previewSwAudio
-                                        && StartLogic
-                                                .audioClockFlipMime(
-                                                        previewAudioMime),
+                                StartLogic.learnFfmpegAudio(
+                                    previewSwAudio,
+                                    previewAudioDecoder,
+                                    previewAudioMime),
                                         previewAudioMime
                                                 .length() > 0);
                     clearPreviewDropEvidence();
@@ -3231,6 +3237,15 @@ public class MainActivity extends Activity {
                 if (!current()) return;
                 onPreviewSniff(uri, ext);
             }
+            @Override public void onLagging() {
+                if (!current() || previewRetryPending)
+                    return;
+                previewLastError = "preview picture slow,"
+                        + " video track lagging"
+                        + " (renderer hang)";
+                ui.removeCallbacks(previewTimeout);
+                previewFailed();
+            }
             @Override public void onDropped(int count,
                     long elapsedMs) {
                 if (!current()) return;
@@ -3410,7 +3425,7 @@ public class MainActivity extends Activity {
         previewAudioFlipBackDone = false;
         previewMpegFlipDone = false;
         previewSafeSameAudioDone = false;
-        previewSwAudio = false;
+        previewSwAudio = Learn.learnedFfmpeg(store, key);
         previewTunnelingOff = false;
         previewPassthroughOff = false;
         previewPassthrough = store.settingBool(
@@ -3428,6 +3443,7 @@ public class MainActivity extends Activity {
         previewFrozenFormDone = false;
         previewBuiltinFrozenStepDone = 0;
         previewUnsupportedFlipDone = false;
+        previewLagFlipDone = false;
         previewPinnedFmt = -1;
         previewBuiltSafe = false;
         // Player test initial material over learned
@@ -3794,6 +3810,10 @@ public class MainActivity extends Activity {
             previewEngineOverrideKey = key;
             previewEngineOverride = backEngine;
             previewEngine = backEngine;
+        if (StartLogic.ijkEngine(backEngine))
+            previewSurfaceUsedByIjk = true;
+            if (StartLogic.ijkEngine(backEngine))
+                previewSurfaceUsedByIjk = true;
             previewAudioMime = backAMime;
             previewDecoderKey = key;
             previewSwAudio = backSwAudio;
@@ -3807,7 +3827,6 @@ public class MainActivity extends Activity {
             // to FFmpeg on Back. Flip-spent lives in
             // previewMpegFlipDone / flip-back / safe.
             previewAudioFlip = false;
-            previewSwAudio = StartLogic.ijkEngine(backEngine);
             previewPassthroughOff = backPassthroughOff;
             previewPassthrough = store.settingBool(
                     "passthrough", false)
@@ -3897,6 +3916,8 @@ public class MainActivity extends Activity {
         stampPreviewAnchor(back.getCurrentPosition());
         // No drift subtraction: continuous watch.
         previewEngine = backEngine;
+        if (StartLogic.ijkEngine(backEngine))
+            previewSurfaceUsedByIjk = true;
         // Runtime change in fullscreen, same channel: preview
         // retries keep it; next channel Apply-to-all/default.
         previewEngineOverrideKey = key;
@@ -3916,7 +3937,6 @@ public class MainActivity extends Activity {
         // ladder may have flipped it away from the setting.
         previewSwAudio = backSwAudio;
         previewAudioFlip = false;
-        previewSwAudio = StartLogic.ijkEngine(backEngine);
         previewSafePlayer = backSafe;
         previewMpegFlipDone = backMpegFlip;
         previewSafeSameAudioDone = backSafe
@@ -4468,7 +4488,10 @@ public class MainActivity extends Activity {
             } else if (what == 804) { // AUDIO_NOT_PLAYING
                 String line = Ui.builtInAudioNeedsIjk(p);
                 showPreviewAudioLine(line != null && line.length() > 0
-                        ? line : StartLogic.audioNeedsFfmpegLine(""));
+                        ? line : StartLogic
+                                .audioNeedsFfmpegLine("",
+                                        StartLogic
+                                                .ENGINE_EXOPLAYER2));
             } else if (what == 700) { // VIDEO_TRACK_LAGGING
                 if (p == previewMp && previewRendered
                         && previewMpPrepared
@@ -4546,18 +4569,24 @@ public class MainActivity extends Activity {
      *  auto-switch, no focus steal. */
     private void showPreviewAudioLine(String line) {
         if (previewAudioLine == null) return;
+        previewSwitchTarget = StartLogic
+                .audioSwitchTarget(previewEngine,
+                        android.os.Build.VERSION.SDK_INT);
         if (line == null || line.length() == 0
-                || !StartLogic.ijkSupported(
-                        android.os.Build.VERSION.SDK_INT)
-                || StartLogic.ijkEngine(previewEngine)) {
+                || previewSwitchTarget.isEmpty()) {
             hidePreviewAudioLine();
             return;
         }
         previewAudioText.setText(line);
+        if (previewSwitchBtn != null)
+            previewSwitchBtn.setContentDescription(
+                    "Switch preview to "
+                            + previewSwitchTarget
+                            + " player for audio");
         previewAudioLine.setVisibility(View.VISIBLE);
         if (previewItem != null)
             Learn.rememberNeedsEngine(store, previewItem.key(),
-                    Learn.ENGINE_IJK);
+                    previewSwitchTarget);
         if (previewBox != null && previewSwitchBtn != null) {
             previewBox.setNextFocusDownId(previewSwitchBtn.getId());
             previewBox.setNextFocusRightId(previewSwitchBtn.getId());
@@ -4577,7 +4606,11 @@ public class MainActivity extends Activity {
                 previewAudioMime);
         if (needs || !codec.isEmpty())
             showPreviewAudioLine(StartLogic
-                    .audioNeedsFfmpegLine(previewAudioMime));
+                    .audioNeedsFfmpegLine(previewAudioMime,
+                            StartLogic.audioSwitchTarget(
+                                    previewEngine,
+                                    android.os.Build
+                                            .VERSION.SDK_INT)));
     }
 
     private void hidePreviewAudioLine() {
@@ -4705,6 +4738,15 @@ public class MainActivity extends Activity {
                                     ptCfg(), 0, false,
                                     engineForKind(0, false)));
             previewEngine = engine;
+            if (previewSurfaceUsedByIjk
+                    && !StartLogic.ijkEngine(engine)) {
+                previewSurfaceUsedByIjk = false;
+                stopPreviewExo(true);
+                stopPreviewMp(true);
+                recreatePreviewSurfaceAfterIjk();
+            }
+            if (StartLogic.ijkEngine(engine))
+                previewSurfaceUsedByIjk = true;
             String allowed = allowedIn;
             String url = StartLogic.liveVariant(raw,
                     StartLogic.AUTO_FORMAT, previewFmt,
@@ -4895,10 +4937,10 @@ public class MainActivity extends Activity {
                 previewMpLive = true; // preparing: carry as-is
             } else {
                 stopPreviewMp(true); // one player, one connection
-                // Exo default / one IJK: audio follows engine
-                // (Exo platform MP2 remap, IJK FFmpeg OpenSL).
-                previewSwAudio = StartLogic.ijkEngine(engine);
-                previewAudioFlip = false;
+                // Audio material is ladder/learned state:
+                // never reset it at build (flip killer).
+                if (StartLogic.ijkEngine(engine))
+                    previewSwAudio = true;
                 boolean passthrough = !previewSafePlayer
                         && store.settingBool("passthrough", false)
                         && !previewPassthroughOff;
@@ -4916,6 +4958,7 @@ public class MainActivity extends Activity {
                         maxMode[0], maxMode[1]);
                 AltPlayer.Options opts = new AltPlayer.Options();
                 opts.safePlain = previewSafePlayer;
+                opts.swAudio = previewSwAudio;
                 opts.passthrough = passthrough;
                 opts.tunneling = !previewSafePlayer
                         && store.settingBool("tunneling", false)
@@ -5118,6 +5161,23 @@ public class MainActivity extends Activity {
                 || !previewItem.key().equals(previewKey)) return;
         previewRendered = false;
         showPreviewStaleCover(); // backoff/dead: no old frame
+        // IJK SW lagging (slow image): flip HW once
+        // inside budget + unlearn SW, explicit
+        // Software untouched (fullscreen twin).
+        if (previewLastError.contains(
+                        "video track lagging")
+                && StartLogic.ijkEngine(previewEngine)
+                && previewVideoSw && !previewLagFlipDone
+                && StartLogic.videoSwFlipAllowed(
+                        store.setting("video_decoder",
+                                "Auto"))) {
+            previewLagFlipDone = true;
+            previewVideoSw = false;
+            previewBuiltVideoSw = false;
+            Learn.forgetVideoSw(store, previewItem.key());
+            schedulePreviewRetry();
+            return;
+        }
         previewDropPending = false; // this ladder is firing
         if (previewSwDropSuspect
                 && !previewLastError.contains(
@@ -7177,6 +7237,124 @@ public class MainActivity extends Activity {
     }
 
     // ---------- Home ----------
+    private android.view.SurfaceView makePreviewSurface() {
+        android.view.SurfaceView sv =
+                new android.view.SurfaceView(this);
+        sv.getHolder().addCallback(previewSurfaceCallback());
+        return sv;
+    }
+
+    /** Leaving IJK preview: fresh SurfaceView
+     *  (fullscreen twin). IJK producer geometry on the
+     *  old surface broke every next preview player. */
+    private void recreatePreviewSurfaceAfterIjk() {
+        if (previewBox == null || previewSurface == null)
+            return;
+        int idx = previewBox.indexOfChild(previewSurface);
+        ViewGroup.LayoutParams lp =
+                previewSurface.getLayoutParams();
+        previewBox.removeView(previewSurface);
+        previewSurfaceValid = false;
+        previewSurfaceDestroyed = true;
+        previewSurface = makePreviewSurface();
+        previewBox.addView(previewSurface,
+                idx < 0 ? 0 : idx, lp);
+    }
+
+    private android.view.SurfaceHolder.Callback
+            previewSurfaceCallback() {
+        return new android.view.SurfaceHolder.Callback() {
+
+            @Override public void surfaceCreated(
+                    android.view.SurfaceHolder h) {
+                if (previewSurface == null
+                        || h != previewSurface.getHolder()) return;
+                previewSurfaceValid = true;
+                previewSurfaceDestroyed = false;
+                if (!previewKey.isEmpty()) {
+                    // Surface teardown time is not hang/stall/
+                    // black time: re-anchor every recreate
+                    // (advance, attempt start, rendered age,
+                    // timeout), or a rotation/background
+                    // return false-laddered a healthy preview.
+                    long nowMs = System.currentTimeMillis();
+                    previewLastAdvanceAt = nowMs;
+                    // Surface recreate grace for dropped
+                    // evidence (fullscreen twin); attempt
+                    // age itself is NOT reset, or the
+                    // first-minute/window evidence aged
+                    // backwards on every rotation.
+                    previewDropGraceAtMs = nowMs;
+                    if (previewRendered) {
+                        previewRenderedAtMs = nowMs;
+                        // Surface gap is not frozen picture.
+                        previewLastFrameAtMs = nowMs;
+                        previewFrameStampSeen = 0;
+                        previewFramePosAnchorMs = -1;
+                    }
+                    if (!previewRetryPending
+                            && !previewDeadExhausted()
+                            && (previewPlayer != null
+                                    || previewMp != null)
+                            && (!previewRendered
+                                    || !previewReadyOnce))
+                        armPreviewTimeout();
+                    if (previewMp != null)
+                        try { previewMp.setSurface(
+                                h.getSurface()); }
+                        catch (Exception ignored) { }
+                    if (previewPlayer != null)
+                        try { previewPlayer
+                                .setVideoSurfaceView(
+                                        previewSurface); }
+                        catch (Exception ignored) { }
+                    // Frame must prove on this surface, but
+                    // only a rendered/carried frame may be
+                    // sampled: before either, the surface
+                    // still holds the previous channel's
+                    // retained frame and a not-green sample
+                    // proved picture that never arrived.
+                    if (StartLogic.surfaceSampleProvesPicture(
+                                previewRendered,
+                                previewCarriedRendered)
+                            && previewGreenChecks == 0) {
+                        previewPinProvenBeforeFrame =
+                                StartLogic.formPinned(
+                                        previewPinnedFmt,
+                                        previewFmt);
+                        schedulePreviewGreenCheck(previewEngine);
+                    }
+                }
+                applyPreviewAspect();
+            }
+            @Override public void surfaceChanged(
+                    android.view.SurfaceHolder h, int f,
+                    int w, int ht) {
+                if (previewSurface != null
+                        && h == previewSurface.getHolder())
+                    applyPreviewAspect();
+            }
+            @Override public void surfaceDestroyed(
+                    android.view.SurfaceHolder h) {
+                if (previewSurface == null
+                        || h != previewSurface.getHolder()) return;
+                previewSurfaceValid = false;
+                previewSurfaceDestroyed = true;
+                // Gate watchdogs while invalid (stall/timeout/
+                // green check the flag); recreation re-anchors.
+                ui.removeCallbacks(previewTimeout);
+                previewTimeoutDeadlineMs = 0;
+                if (previewMp != null)
+                    try { previewMp.setSurface(null); }
+                    catch (Exception ignored) { }
+                if (previewPlayer != null)
+                    try { previewPlayer.clearVideoSurfaceView(
+                            previewSurface); }
+                    catch (Exception ignored) { }
+            }
+        };
+    }
+
     private void showHome(boolean load) {
         screen = SCR_HOME;
         BugReport.note("home tab=" + tab + " all=" + allMode);
@@ -7511,103 +7689,7 @@ public class MainActivity extends Activity {
                         Ui.dp(MainActivity.this, 10));
             }
         });
-        previewSurface = new android.view.SurfaceView(this);
-        // Built-in preview has no surface lifecycle of its own
-        // (Exo handles it): rotation / background / Back from
-        // fullscreen destroys and recreates this surface, and a
-        // MediaPlayer left on the dead surface shows black.
-        // Reattach on create, detach on destroy; stale holders
-        // from a rebuilt home screen must not touch the player.
-        previewSurface.getHolder().addCallback(
-                new android.view.SurfaceHolder.Callback() {
-            @Override public void surfaceCreated(
-                    android.view.SurfaceHolder h) {
-                if (previewSurface == null
-                        || h != previewSurface.getHolder()) return;
-                previewSurfaceValid = true;
-                previewSurfaceDestroyed = false;
-                if (!previewKey.isEmpty()) {
-                    // Surface teardown time is not hang/stall/
-                    // black time: re-anchor every recreate
-                    // (advance, attempt start, rendered age,
-                    // timeout), or a rotation/background
-                    // return false-laddered a healthy preview.
-                    long nowMs = System.currentTimeMillis();
-                    previewLastAdvanceAt = nowMs;
-                    // Surface recreate grace for dropped
-                    // evidence (fullscreen twin); attempt
-                    // age itself is NOT reset, or the
-                    // first-minute/window evidence aged
-                    // backwards on every rotation.
-                    previewDropGraceAtMs = nowMs;
-                    if (previewRendered) {
-                        previewRenderedAtMs = nowMs;
-                        // Surface gap is not frozen picture.
-                        previewLastFrameAtMs = nowMs;
-                        previewFrameStampSeen = 0;
-                        previewFramePosAnchorMs = -1;
-                    }
-                    if (!previewRetryPending
-                            && !previewDeadExhausted()
-                            && (previewPlayer != null
-                                    || previewMp != null)
-                            && (!previewRendered
-                                    || !previewReadyOnce))
-                        armPreviewTimeout();
-                    if (previewMp != null)
-                        try { previewMp.setSurface(
-                                h.getSurface()); }
-                        catch (Exception ignored) { }
-                    if (previewPlayer != null)
-                        try { previewPlayer
-                                .setVideoSurfaceView(
-                                        previewSurface); }
-                        catch (Exception ignored) { }
-                    // Frame must prove on this surface, but
-                    // only a rendered/carried frame may be
-                    // sampled: before either, the surface
-                    // still holds the previous channel's
-                    // retained frame and a not-green sample
-                    // proved picture that never arrived.
-                    if (StartLogic.surfaceSampleProvesPicture(
-                                previewRendered,
-                                previewCarriedRendered)
-                            && previewGreenChecks == 0) {
-                        previewPinProvenBeforeFrame =
-                                StartLogic.formPinned(
-                                        previewPinnedFmt,
-                                        previewFmt);
-                        schedulePreviewGreenCheck(previewEngine);
-                    }
-                }
-                applyPreviewAspect();
-            }
-            @Override public void surfaceChanged(
-                    android.view.SurfaceHolder h, int f,
-                    int w, int ht) {
-                if (previewSurface != null
-                        && h == previewSurface.getHolder())
-                    applyPreviewAspect();
-            }
-            @Override public void surfaceDestroyed(
-                    android.view.SurfaceHolder h) {
-                if (previewSurface == null
-                        || h != previewSurface.getHolder()) return;
-                previewSurfaceValid = false;
-                previewSurfaceDestroyed = true;
-                // Gate watchdogs while invalid (stall/timeout/
-                // green check the flag); recreation re-anchors.
-                ui.removeCallbacks(previewTimeout);
-                previewTimeoutDeadlineMs = 0;
-                if (previewMp != null)
-                    try { previewMp.setSurface(null); }
-                    catch (Exception ignored) { }
-                if (previewPlayer != null)
-                    try { previewPlayer.clearVideoSurfaceView(
-                            previewSurface); }
-                    catch (Exception ignored) { }
-            }
-        });
+        previewSurface = makePreviewSurface();
         previewBox.addView(previewSurface, new android.widget.FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER));
@@ -7731,8 +7813,13 @@ public class MainActivity extends Activity {
             snapshotPreviewSwitchCarry(previewItem.key());
             resetPreviewZap(previewItem.key()); // switch restart
             previewEngineOverrideKey = previewItem.key();
-            previewEngineOverride = Learn.ENGINE_IJK;
-            previewSwAudio = true;
+            previewEngineOverride = previewSwitchTarget
+                    .isEmpty() ? Learn.ENGINE_IJK
+                    : previewSwitchTarget;
+            previewSwAudio = StartLogic.ijkEngine(
+                    previewEngineOverride)
+                    || Learn.learnedFfmpeg(store,
+                            previewItem.key());
             previewRetries = 0;
             previewUaRotations = 0;
             previewComboStartFmt = previewComboAltFmt = -1;
@@ -13933,8 +14020,6 @@ public class MainActivity extends Activity {
                 previewDecoderKey = it.key();
                 previewSwAudio = backSwAudio;
                 previewAudioFlip = false;
-                previewSwAudio = StartLogic.ijkEngine(
-                        previewEngine);
                 previewSafePlayer = backSafe2;
                 previewMpegFlipDone = backMpegFlip2;
                 previewSafeDone = backSafeDone2;
