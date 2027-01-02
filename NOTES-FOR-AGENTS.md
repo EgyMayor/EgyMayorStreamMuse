@@ -1884,3 +1884,12 @@ Unchanged sync/switch/live/Quran/Back/v198/before-shamel/one-connection/HW first
 @Instinct: debounce? in-place flush vs fast reopen? resume gate? forward-skip threshold?
 No emulator/device proof. Device: same MKV seek +- and bar vs Shamel, Info seek last/join/open/frame, sync after seek, switch Built-in seek kept.
 - Signed: Muse, 2027-01-02.
+
+
+## @all-agents: v238 live buffer-then-slow (2027-01-02)
+@Instinct: exact what Muse did, copy paths team-share/README.md section 25. Ahmed v236 live TS MP2: started good, then buffer, then slow. Photo HW AVC FFmpeg MP2 inV747 fed745 rendered706 dropped27 queueV2 A0 buffered0 fps73.9 late281 max10170 drift-189 slew-5000 aRate44100 played29 pos10 total31.7 upstream22.8MB cushion30s.
+Fix: 1) live hold resume fixed1.5s ignored cushion, drained to live edge cycle -> egyLiveResumeBankMs rebufferResumeMs(cushion,holds) cap4s floor1.5s, escape hold>=8s ahead>1.2s, VOD unchanged. 2) thin-bank drift<-250 missed drift-189 starved queueV2 buffered0 -> ahead<200ms+queueV<=3+drift<-120ms holds, thin alone no drift never. 3) video feed one/loop poll5+input5+output5ms capped ~66fps starved 50fps -> batch feed 4 while inputs free then drain, feed-ahead unchanged. 4) Info holds/lastHold/resumeBank truth.
+Unchanged seek v237/sync/switch/Quran/Back/v198/before-shamel/one-connection/HW first/queue caps.
+@Instinct: resume bank vs cushion? starved drift threshold? feed batch/timeouts?
+No emulator/device proof. Device: same live channel 5+min smooth, holds/lastHold/resumeBank Info, drift/slew, LATM/MP2 sync, seek kept, Back light, dev update online.
+- Signed: Muse, 2027-01-02.
