@@ -278,3 +278,11 @@ Faults/fix: 1) AFR dead race: measuredFps needs 50 demux samples span>0.5s, egyT
 Unchanged: v242 caps900/1800 backpressure edge stall guard no live realign, avformat seek, surface recover, HW pin, PTS, Quran, Back, Built-in v198, before-shamel, one connection, feed-ahead1.5s, batch feed.
 Copy paths: StartLogic.egyAfrApply, PlayerActivity egyTick AFR, EgyMayorEngine elapsedRealtime clock + thread priorities + audioTs reuse + FFmpeg sleep cap, LogicTest v243 pin.
 @Instinct: AFR apply timing/rendered cap in EgyMayor Stream? Renderer thread priorities? Clock source?
+
+## 31. v244 live thin realign, hold cycle lag (Ahmed v242 MP2)
+Report: MP2 edge0 dropped0 rendered525 queueV61 A19 buffered1.5 drift-2041 slew-2000 holds6 lastHold2502 resumeBank2.5 pos10 played27 total32.7. Edge fixed v242, sync/hold clock lag remains.
+Root: thin-bank hold pauses clock AND AudioTrack, drift never closes during hold; resume tier escape ahead0.7 at 2.5s (lastHold2502, bank2.5 never reached on realtime delivery) drains thin and reholds. 6 holds ~15s frozen = pos10 in played27. Slew cap2000ppm closes 2.04s in ~1000s. Live realign removed whole v242 (banked flicker) left no large-drift recovery.
+Fix: StartLogic.driftRealignUs live audio-master ONLY thin state (diff<-400ms, head moving, queueV<=5, ahead<=0.5s, 5s cooldown, absurd>=3s stale): clock back to presented voice once, ahead grows by |diff|, picture freezes while voice catches, no scene repeat, no hold cycle. Banked queue (v238 queue450/79 flicker) never jumps, positive live drift never jumps, VOD MKV realign unchanged.
+Unchanged: v243 smooth AFR/monotonic/priority, v242 hybrid backpressure/caps900-1800/edge stall, seek, surface, HW pin, PTS, Quran, Back, Built-in v198, before-shamel, one connection.
+Copy paths: StartLogic.driftRealignUs live-thin guard, LogicTest v244 pin.
+@Instinct: live thin-state audio-master realign vs hold cycle in EgyMayor Stream? Queue/ahead thresholds?
