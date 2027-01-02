@@ -299,7 +299,17 @@ final class StartLogic {
     static final float NORM_LIMIT_DB = -1f;
 
     static boolean normalizeSupported(int sdkInt) {
-        return sdkInt >= 28;
+        // LoudnessEnhancer gain (v0.9.193), API 19+:
+        // every supported Android. DynamicsProcessing
+        // (API 28+) left the audio clock path: slow
+        // motion with Normalize On, other apps fine.
+        return sdkInt >= 19;
+    }
+
+    /** One merged gain: Normalize +6 dB lift plus Boost
+     *  dB (already in millibels), never two effects. */
+    static int normalizeGainMb(boolean on, int boostMb) {
+        return (on ? 600 : 0) + Math.max(0, boostMb);
     }
 
     /** Mute zeroes SYSTEM volume. Restore it on a later
@@ -382,12 +392,95 @@ final class StartLogic {
     /** Refresh rate is an integer multiple of the frame rate
      *  (25 -> 50, 30 -> 60), or the standard 23.976/24 -> 59.94/60
      *  fallback. Anything else is uneven frame pacing (judder). */
+    /** Track-format fps sanity: vendor formats report
+     *  0, 90000 (timescale) or absurd values; only a
+     *  real frame rate may drive AFR. */
+    static float saneFps(float fps) {
+        return fps >= 10f && fps <= 120f ? fps : 0f;
+    }
+
+    /** Snap a PTS-measured frame rate to a broadcast
+     *  standard, 0 when it matches none (VFR/dropped
+     *  frames must never drive a display switch). */
+    static float snapMeasuredFps(float raw) {
+        float[] std = {23.976f, 24f, 25f, 29.97f, 30f,
+                48f, 50f, 59.94f, 60f};
+        float best = 0f;
+        for (float s : std)
+            if (Math.abs(raw - s) <= s * 0.03f
+                    && (best == 0f || Math.abs(raw - s)
+                            < Math.abs(raw - best)))
+                best = s;
+        return best;
+    }
+
+    /** Fps from video PES count over its PTS span
+     *  (90kHz). B-frame PTS reorder does not move the
+     *  span/count. Needs a real sample: >=40 frames
+     *  over >=1.8s, else 0 (keep measuring). Isolated
+     *  slow-channel path (v199): only used when the
+     *  track format reports no fps, so channels that
+     *  already pace right are never touched. */
+    static float fpsFromPtsSpan(int frames, long span90k) {
+        if (frames < 40 || span90k < 162000) return 0f;
+        return snapMeasuredFps(
+                (frames - 1) * 90000f / span90k);
+    }
+
     static boolean refreshRateMatches(float fps, float rate) {
         if (fps <= 0 || rate <= 0) return false;
         float multiple = Math.round(rate / fps);
-        if (multiple >= 1 && Math.abs(rate - fps * multiple) < 1.5f)
-            return true;
-        return fps > 23f && fps < 25f && rate > 58f && rate < 61f;
+        // Integer multiple only (v200, isolated slow
+        // channels): 24fps on 60Hz was exempted as
+        // "matching" (2.5x pulldown), so matchDisplayMode
+        // returned early and AFR never picked 24/48Hz.
+        // Ahmed v199 photo: video 24fps, DISPLAY @60Hz,
+        // slow video, sound ok. 25/30/50/60 channels are
+        // untouched; a 24fps channel with no 24/48 mode
+        // at the same resolution stays on 60 as before.
+        return multiple >= 1
+                && Math.abs(rate - fps * multiple) < 1.5f;
+    }
+
+    /** Slow-cadence channel (v204, isolated): fps known
+     *  and the display rate is not an integer multiple
+     *  (24fps on 60Hz, Ahmed v203 photo: DISPLAY
+     *  1280x720@60Hz, video 24fps, slow motion, sound
+     *  ok; box exposes no 24/48Hz mode so AFR cannot
+     *  act). Only these channels lose the continuous
+     *  PixelCopy frame-hash beside playback (next
+     *  isolated suspect after pace/PlaybackParams/
+     *  DynamicsProcessing/proxy/crop/AFR exonerated);
+     *  matching or unknown-fps channels keep 2s hash
+     *  sampling exactly as before. */
+    static boolean slowCadenceChannel(float fps, float rate) {
+        return fps > 0 && rate > 0
+                && !refreshRateMatches(fps, rate);
+    }
+    /** Slow-motion next A/B (Ahmed v205: still slow,
+     *  Smarters IJK fine; PixelCopy stop v204 did not
+     *  cure): LoudnessEnhancer (Normalize+Boost, one
+     *  effect in vendor audio clock) bypassed ONLY on
+     *  cadence-mismatch channels, restored on matching/
+     *  unknown. Setting/boost values untouched. */
+    static boolean cadenceEffectBypass(float fps,
+            float rate) {
+        return slowCadenceChannel(fps, rate);
+    }
+    /** MKV still no sound v205: 804 may never arrive
+     *  and codec stays unreported (Audio dash). MKV
+     *  direct VOD with unknown audio mime remuxes once
+     *  at position (AAC preserved, AC3/DTS transform
+     *  where decoder exists, else dropped = no worse
+     *  than silent). MP4/live/Quran/known mime/remux
+     *  spent untouched: passthrough sound never lost. */
+    static boolean mkvUnknownAudioRemuxWorth(boolean live,
+            boolean quran, String ext, String audioMime,
+            boolean remuxActive, boolean remuxDone) {
+        return !live && !quran && ".mkv".equals(ext)
+                && (audioMime == null
+                        || audioMime.length() == 0)
+                && !remuxActive && !remuxDone;
     }
 
     /** Score a display mode for AFR; lower wins, -1 = reject.
@@ -1387,6 +1480,40 @@ final class StartLogic {
                 || code == 511;
     }
 
+    /** Repeated auth refusal after a UA rotation is a
+     *  proven-bad FORM, not a bad name (Ahmed photo
+     *  v217: HLS 403 on Smarters/Exo/Mozilla UAs, TS
+     *  never tried, pinned HLS blocked escape).
+     *  First refusal rotates UA; second escapes form. */
+    static boolean authFormEscape(int code,
+            int uaRotations) {
+        return authFormEscape(code, uaRotations, true);
+    }
+
+    /** HLS 403 long start (Ahmed v222: 12.1s, two
+     *  403s on pinned HLS before TS tried): first
+     *  403 rotated UA and retried the same never-
+     *  rendered form. A form that never rendered
+     *  this session escapes immediately; UA-first
+     *  only for a proven rendered form. */
+    static boolean authFormEscape(int code,
+            int uaRotations, boolean provenRendered) {
+        return httpAuthOrLimit(code)
+                && (uaRotations >= 1 || !provenRendered);
+    }
+
+    /** Remux Transform decision: AC3/EAC3/DTS/MP2
+     *  (TS types 0x81/0x87/0x8a/0x03/0x04) must decode
+     *  to AAC when Transform is on and a platform
+     *  decoder exists; passing original into TS left
+     *  MediaPlayer audio 0 (MKV no sound v207-v212).
+     *  AAC (0x0f) passes; unknown type 0 generic. */
+    static boolean remuxTransformAudio(boolean transform,
+            int audioType, boolean decoderHere) {
+        return decoderHere && (audioType == 0
+                || (transform && audioType != 0x0f));
+    }
+
     /** Retry delay is EXACTLY the 2/4/8/16/30s schedule
      *  (Ahmed 2026-12-30), auth/limit and Built-in alike:
      *  the old 3s slot-release floor broke the exact 2s
@@ -1814,21 +1941,45 @@ final class StartLogic {
     }
 
     /**
-     * Apply a quality tier to the current cushion. Trouble this
-     * open (rebuffer/stall grow) wins: never shrink below what
-     * already proved necessary. A learned cushion far above the
-     * tier (past trouble on this channel) is also kept; anything
-     * near the old one-size default snaps to the tier, so SD
-     * drops 12s -> 8s and 4K rises 12s -> 20s.
+     * Apply a quality tier to the current cushion: the tier
+     * is a FLOOR, never a shrink. The old snap-to-tier ran
+     * at every ready/size callback with different tiers and
+     * staircased a learned 24.8s cushion down 24.8 -> 20 ->
+     * 15s in one open (Ahmed v0.9.184 photo), shrinking the
+     * proxy byte cap under the existing ring and parking
+     * the upstream reader (byte-cap full 10.1s) beside a
+     * 4.1s rebuffer with 26.6s banked. Preview already
+     * only grew to the tier; fullscreen now matches.
+     * Smooth play over latency: a learned cushion is past
+     * trouble evidence, not waste. Manual pick stays exact
+     * (callers gate it), grownThisOpen kept for callers.
      */
     static int applyQualityCushion(int cushionMs, int tierMs,
             boolean grownThisOpen) {
         int c = clampCushionMs(cushionMs);
         if (tierMs <= 0) return c;
-        int t = clampCushionMs(tierMs);
-        if (grownThisOpen) return Math.max(c, t);
-        if (c > t + 6000) return c;
-        return t;
+        return Math.max(c, clampCushionMs(tierMs));
+    }
+
+    /** Rebuffer cushion grow: only a thin/unknown bank is
+     *  network evidence. Buffering with a full bank
+     *  (26.6s ahead, v0.9.184 photo) is decoder/PTS-gap,
+     *  growing cushion only adds latency/RAM and shrinks
+     *  nothing. Unknown ahead (direct player) keeps the
+     *  old grow lever. */
+    static boolean rebufferCushionGrowAllowed(long aheadMs) {
+        return aheadMs < 0 || aheadMs < 2000;
+    }
+
+    /** Proxy byte cap never shrinks under the ring that
+     *  already exists: the RAM is already paid, shrinking
+     *  only parks the upstream reader at the cap while
+     *  the bank drains (byte-cap full 10.1s, v0.9.184).
+     *  Cap ratchets down on later updates as ring drains. */
+    static int builtinProxyCapFloor(int computedCap,
+            long ringBytes) {
+        return (int) Math.max(computedCap,
+                Math.min(ringBytes, 64L * 1024 * 1024));
     }
 
     /** Legacy Small/Auto/Large (old manual setting / old learned level)
@@ -2117,8 +2268,12 @@ final class StartLogic {
         int c = clampManualBufferMs(cushionMs);
         if (c <= CUSHION_SD_MS) return 2_500_000L;
         if (c <= CUSHION_HD_MS) return 6_000_000L;
-        if (c <= CUSHION_FHD_MS) return 12_000_000L;
-        return 25_000_000L;
+        // Cap at FHD: cushion 30s seeded 25Mbps,
+        // understating ahead 2-3x on a normal FHD
+        // channel and distorting every proxy gate
+        // until PTS measurement lands. A real 4K
+        // stream replaces the seed within ~1s.
+        return 12_000_000L;
     }
 
     /** ABR cap by the smaller display side: a 2467x1280 phone
@@ -4623,7 +4778,7 @@ final class StartLogic {
 
     static String audioModeLabel(boolean safePlayer,
             boolean swAudio, String mime, boolean liveFamily) {
-        return swAudio ? " (FFmpeg audio)"
+        return swAudio ? " (SW transform audio)"
                 : " (platform audio)";
     }
 
@@ -4639,7 +4794,7 @@ final class StartLogic {
         if (audioDecoder != null && audioDecoder
                 .toLowerCase(java.util.Locale.US)
                 .contains("ffmpeg"))
-            return " (FFmpeg audio)";
+            return " (SW transform audio)";
         return " (platform audio)";
     }
 
@@ -4973,21 +5128,33 @@ final class StartLogic {
         if (stored == null) return "";
         int bar = stored.indexOf('|');
         if (bar >= 0) stored = stored.substring(0, bar);
+        // Built-in alone (Ahmed 2027-01-01: remove all
+        // players, Built-in alone work everything).
+        // Every stored Exo/IJK/Media3 choice migrates
+        // to Built-in; variant (HW/SW, Platform/FFmpeg)
+        // is preserved by parseApplyVariant.
+        if ("EgyMayor".equals(stored)
+                || "EgyMayor Player".equals(stored))
+            return ENGINE_EGYMAYOR;
+        if ("Built-in".equals(stored))
+            return ENGINE_BUILTIN;
+        // Removed players (Media3/Exo/IJK) stored by
+        // old versions are no override at all: fresh
+        // items take the EgyMayor default, only an
+        // explicit Built-in Apply overrides it.
         if ("Media3".equals(stored)
-                || ENGINE_EXOPLAYER2.equals(stored))
-            return ENGINE_EXOPLAYER2;
-        if ("Built-in".equals(stored)) return stored;
-        if (ENGINE_IJK.equals(stored)
+                || ENGINE_EXOPLAYER2.equals(stored)
+                || ENGINE_IJK.equals(stored)
                 || "IJK SW".equals(stored)
                 || "IJK AudioTrack".equals(stored))
-            return ENGINE_IJK;
+            return "";
         return "";
     }
 
     static boolean engineSupported(String engine, int sdk) {
         String e = normalizeEngine(engine);
-        if (e.isEmpty()) return false;
-        return !ENGINE_IJK.equals(e) || ijkSupported(sdk);
+        return ENGINE_BUILTIN.equals(e)
+                || ENGINE_EGYMAYOR.equals(e);
     }
 
     static String defaultEngine(int kind, boolean quran) {
@@ -4996,11 +5163,14 @@ final class StartLogic {
 
     static String defaultEngine(int kind, boolean quran,
             int sdk) {
-        // ExoPlayer2 2.19.1 default for EVERY section
-        // (Live/Movies/Series/Quran, Ahmed), every
-        // Android: its AAR floor is API 16, below our
-        // minSdk 21, so no old-Android fallback player.
-        return ENGINE_EXOPLAYER2;
+        // EgyMayor Player default for ALL sections
+        // (Live/Movies/Series/Quran, Ahmed
+        // 2027-01-02: "Make egymayor default for
+        // all", FFmpeg audio decoders inside, HW
+        // video first + SW fallback). Built-in is
+        // manual fallback only; explicit Apply
+        // Built-in section/all still overrides.
+        return ENGINE_EGYMAYOR;
     }
 
     static String engineForType(int kind, boolean quran,
@@ -5092,8 +5262,7 @@ final class StartLogic {
         // (Apply section > Apply all > Exo default):
         // Exo/Built-in/IJK all preview and carry into
         // fullscreen on the same player/connection.
-        String e = normalizeEngine(freshEngine);
-        return e.isEmpty() ? ENGINE_EXOPLAYER2 : e;
+        return ENGINE_BUILTIN;
     }
 
     static String engineForType(int kind, boolean quran,
@@ -5122,6 +5291,7 @@ final class StartLogic {
             "ExoPlayer2 2.19.1";
     static final String ENGINE_IJK = "IJK";
     static final String ENGINE_BUILTIN = "Built-in";
+    static final String ENGINE_EGYMAYOR = "EgyMayor";
     static final String[] ALT_ENGINES = {
             ENGINE_EXOPLAYER2, ENGINE_IJK};
 
@@ -5159,6 +5329,50 @@ final class StartLogic {
      *  them. */
     static boolean ijkSpeedCallNeeded(float speed) {
         return speed > 0 && Math.abs(speed - 1f) > 0.001f;
+    }
+    /** Built-in twin (slow motion v0.9.187-191, ahead
+     *  0.0s ring 0.0MB in v191 so nothing was withheld,
+     *  others fine): setPlaybackParams(1.00x) on every
+     *  prepared/adopt engages the vendor audio
+     *  time-stretch/resample clock for no reason, same
+     *  fault as IJK setSpeed(1.00) above. At 1.00x make
+     *  NO call unless the player itself reports a
+     *  different current speed (return from a real pick
+     *  or runtime reset). A real pick always calls.
+     *  current NaN = unreadable: 1.00x still skips. */
+    static boolean builtinSpeedCallNeeded(float eff,
+            float current) {
+        if (eff <= 0) return false;
+        if (Math.abs(eff - 1f) > 0.001f) return true;
+        return !Float.isNaN(current) && current > 0
+                && Math.abs(current - eff) > 0.001f;
+    }
+    /** Speed read-back after setPlaybackParams: vendor
+     *  MP4 (passthrough audio) can silently keep 1.00x
+     *  when pitch correction cannot apply (Ahmed:
+     *  speed 2x not applied MP4). Mismatch on a non-1x
+     *  pick retries once with audio fallback mute;
+     *  1.00x never retries (no-call rule above). */
+    static boolean speedVerifyRetry(float eff,
+            float currentAfter) {
+        return Math.abs(eff - 1f) > 0.001f
+                && (Float.isNaN(currentAfter)
+                        || Math.abs(currentAfter - eff)
+                                > 0.001f);
+    }
+    /** Speed still not applied after mute fallback
+     *  (Ahmed v205 MP4: toast, Audio dash, passthrough
+     *  On, direct): unsupported/passthrough audio clock
+     *  blocks PlaybackParams. VOD once: remux rescue at
+     *  position (AAC transform audio) keeping the speed
+     *  pick, reapplied on prepared. Live/Quran/already
+     *  remux/rescue spent/1.00x: truthful reset only. */
+    static boolean speedRemuxWorth(boolean live,
+            boolean quran, boolean remuxActive,
+            boolean remuxDone, float eff) {
+        return !live && !quran && !remuxActive
+                && !remuxDone
+                && Math.abs(eff - 1f) > 0.001f;
     }
     static boolean sessionEffectsAllowed(String engine) {
         return !ijkEngine(engine);
@@ -5260,12 +5474,62 @@ final class StartLogic {
     static String engineAfterSdkGate(String engine,
             int sdk, boolean quran) {
         String e = normalizeEngine(engine);
-        if (e.isEmpty()) return ENGINE_EXOPLAYER2;
-        // IJK GSY floor API 23: below it Exo (default)
-        // plays, never a forced Built-in.
-        if (ENGINE_IJK.equals(e) && !ijkSupported(sdk))
-            return ENGINE_EXOPLAYER2;
-        return e;
+        return e.isEmpty() ? ENGINE_EGYMAYOR : e;
+    }
+
+    // ---- per-player operation settings (Ahmed 2027-01-01) ----
+    // Every player owns its operation settings: fixing or
+    // tuning one player must never corrupt another. Keys are
+    // player_op_<slug>_<base>; a future player MUST read/write
+    // through Store.playerSetting(engine,...) with its own
+    // engine name, never the bare legacy key. Legacy bare keys
+    // belong to Built-in only (sole player when they were
+    // written) and are its migration source / downgrade mirror.
+    static String playerOpSlug(String engine) {
+        String e = engine == null ? "" : engine.trim()
+                .toLowerCase(java.util.Locale.US);
+        if (e.isEmpty() || e.contains("built")) return "builtin";
+        if (e.contains("exo")) return "exo";
+        if (e.contains("ijk")) return "ijk";
+        if (e.contains("media3")) return "media3";
+        if (e.contains("external")) return "external";
+        String slug = e.replaceAll("[^a-z0-9]+", "_")
+                .replaceAll("^_+|_+$", "");
+        return slug.isEmpty() ? "builtin" : slug;
+    }
+    static boolean playerOpSetting(String base) {
+        if (base == null) return false;
+        switch (base) {
+            case "buffer_cushion_ms": case "video_decoder":
+            case "decoder": case "passthrough":
+            case "normalize": case "tunneling":
+            case "afr": case "aspect": case "speed":
+                return true;
+            default: return false;
+        }
+    }
+    static String playerOpKey(String engine, String base) {
+        return "player_op_" + playerOpSlug(engine) + "_" + base;
+    }
+    /** Base key of a namespaced player_op key, or null. */
+    static String playerOpBase(String key) {
+        if (key == null || !key.startsWith("player_op_"))
+            return null;
+        // Suffix match: a slug may itself contain '_'.
+        String[] bases = {"buffer_cushion_ms", "video_decoder",
+                "decoder", "passthrough", "normalize",
+                "tunneling", "afr", "aspect", "speed"};
+        for (String base : bases)
+            if (key.endsWith("_" + base)
+                    && key.length() > 11 + base.length())
+                return base;
+        return null;
+    }
+    static boolean playerOpBool(String base) {
+        return "passthrough".equals(base)
+                || "normalize".equals(base)
+                || "tunneling".equals(base)
+                || "afr".equals(base);
     }
 
     /** Alt source factory kind: 0 progressive, 1 HLS,
@@ -5419,21 +5683,10 @@ final class StartLogic {
         // one IJK (API 23+). HW/SW + Platform/FFmpeg are
         // grid columns, never extra player rows.
         if (quran)
-            return ijkSupported(sdk)
-                    ? new String[]{ENGINE_EXOPLAYER2,
-                            "Built-in", ENGINE_IJK,
-                            "External"}
-                    : new String[]{ENGINE_EXOPLAYER2,
-                            "Built-in", "External"};
-        return ijkSupported(sdk)
-                ? new String[]{ENGINE_EXOPLAYER2,
-                        "Built-in", ENGINE_IJK,
-                        "External", "ApplySection",
-                        "ApplyAll", "UseDefaults"}
-                : new String[]{ENGINE_EXOPLAYER2,
-                        "Built-in", "External",
-                        "ApplySection", "ApplyAll",
-                        "UseDefaults"};
+            return new String[]{"Built-in"};
+        return new String[]{"Built-in",
+                "ApplySection", "ApplyAll",
+                "UseDefaults"};
     }
 
     /** Raw stored Apply choice, valid on any Android:
@@ -5481,25 +5734,18 @@ final class StartLogic {
     static String playerMenuLabel(String opt, String engine,
             String type, boolean modern, boolean current) {
         String mark = current ? " (current)" : "";
-        if (ENGINE_EXOPLAYER2.equals(opt))
-            return "Quran".equals(type)
-                    ? ENGINE_EXOPLAYER2 + " (Quran player)"
-                    : ENGINE_EXOPLAYER2;
         if ("Built-in".equals(opt))
             return "Built-in (platform player)";
-        if (ENGINE_IJK.equals(opt))
-            return "IJK GSY (FFmpeg audio)"
-                    + " (this item only)";
-        if ("External".equals(opt))
-            return "External (choose app)";
+        String label = ENGINE_EGYMAYOR.equals(engine)
+                ? "EgyMayor Player" : engine;
         if ("ApplySection".equals(opt))
-            return "Apply " + engine + " to " + type
+            return "Apply " + label + " to " + type
                     + " only" + mark;
         if ("ApplyAll".equals(opt))
-            return "Apply " + engine
+            return "Apply " + label
                     + " to Live, Movies, Series" + mark;
         if ("UseDefaults".equals(opt))
-            return "Use default players" + mark;
+            return "Use default players (EgyMayor)" + mark;
         return opt == null ? "" : opt;
     }
 
@@ -5507,30 +5753,42 @@ final class StartLogic {
     // columns HW | SW and Platform | FFmpeg. A cell is
     // only offered where that player can really do it:
     // ExoPlayer2 all four (FFmpeg audio extension);
-    // Built-in HW + Platform only;
+    // Built-in all four via local proxy (FFmpeg audio
+    // + managed buffer) and HW-exhaustion SW probe
+    // (Info never claims SW proven: MediaPlayer does
+    // not report its decoder);
     // IJK HW/SW + FFmpeg audio (no platform decode).
     // Quran is audio-only: video cells disabled.
     static final int GRID_HW = 1, GRID_SW = 2,
             GRID_PLATFORM = 4, GRID_FFMPEG = 8;
 
     static String[] playerGridOpts(boolean quran, int sdk) {
-        return ijkSupported(sdk)
-                ? new String[]{ENGINE_EXOPLAYER2,
-                        "Built-in", ENGINE_IJK}
-                : new String[]{ENGINE_EXOPLAYER2,
-                        "Built-in"};
+        // Own prototype row beside Built-in (Ahmed
+        // 2027-01-02), non-Quran only, this item only.
+        return quran ? new String[]{"Built-in"}
+                : new String[]{"Built-in", "EgyMayor"};
     }
 
     static int playerGridCaps(String opt, boolean quran) {
         int caps;
         if ("Built-in".equals(opt))
-            caps = GRID_HW | GRID_PLATFORM;
+            caps = GRID_HW | GRID_SW | GRID_PLATFORM
+                    | GRID_FFMPEG;
+        else if ("EgyMayor".equals(opt))
+            // Own: explicit HW/SW codec, audio always
+            // external/Transform PCM. No Platform
+            // passthrough cell (never fake).
+            caps = GRID_HW | GRID_SW | GRID_FFMPEG;
         else if (ENGINE_EXOPLAYER2.equals(opt))
             caps = GRID_HW | GRID_SW | GRID_PLATFORM
                     | GRID_FFMPEG;
         else if (ijkEngine(opt))
             caps = GRID_HW | GRID_SW | GRID_FFMPEG;
         else caps = 0;
+        if (quran && "Built-in".equals(opt))
+            // Quran stays direct (no proxy): FFmpeg cell
+            // is the Exo dash-switch, never fake Built-in.
+            return GRID_PLATFORM;
         return quran ? caps & ~(GRID_HW | GRID_SW) : caps;
     }
 
@@ -5555,6 +5813,43 @@ final class StartLogic {
                 : (caps & GRID_FFMPEG) != 0 ? 1 : 0;
         return new int[]{v, a};
     }
+
+    /** Unsupported grid cell (Quran FFmpeg: Quran is
+     *  direct Platform, no proxy): Built-in is the only
+     *  player, so no dash cell switches anywhere.
+     *  Always null; cell stays disabled. */
+    static String[] playerGridDashSwitch(String opt,
+            int col, boolean quran, int curV, int curA) {
+        return null;
+    }
+
+    /** Stored Apply variant clamped to what the engine
+     *  can really do. Built-in|v=sw|a=ffmpeg is real
+     *  now (SW probe + proxy FFmpeg) and survives.
+     *  Absent (-1) stays absent. */
+    static int[] clampApplyVariant(String engine,
+            boolean quran, int[] var) {
+        int[] out = {-1, -1};
+        if (var == null) return out;
+        int[] cl = playerGridClamp(engine, quran,
+                var[0] >= 0 ? var[0] : 0,
+                var[1] >= 0 ? var[1] : 0);
+        if (var[0] >= 0) out[0] = cl[0];
+        if (var[1] >= 0) out[1] = cl[1];
+        return out;
+    }
+
+    /** Info readable floor (Ahmed 2027-01-01: full
+     *  screen, all info except channel name, clear
+     *  readable). Facts + trace summary always show;
+     *  trace events fill what remains at a readable
+     *  size instead of shrinking everything to 6.5sp
+     *  to cram all 40 events. Full trace stays in
+     *  Error log, header says latest N of M. */
+    static final float INFO_MIN_READABLE_SP = 11f;
+    static final float[] INFO_SIZES_SP = {16f, 15f, 14f,
+            13.5f, 13f, 12.5f, 12f, 11.5f, 11f, 10.5f,
+            10f, 9.5f, 9f};
 
     /** Player list fits one screen, no scroll (Ahmed):
      *  row height from screen height. Chrome = dialog
@@ -5588,19 +5883,21 @@ final class StartLogic {
 
     /** Actual grid material {videoSw, audioFfmpeg}
      *  from the decoder really running, not the label:
-     *  IJK SW variant / FFmpeg audio, Built-in HW +
-     *  platform, Media3 safe = platform audio, decoder
+     *  IJK SW variant / FFmpeg audio, Built-in SW probe
+     *  / proxy FFmpeg picks, decoder
      *  name beats the requested flag. Holds are the
      *  caller's separate same-material check. */
     static int[] gridActualMaterial(String engine,
             String videoDecoder, String audioDecoder,
             boolean videoSwFallback, boolean swAudio,
             boolean safePlayer) {
-        int v = "Built-in".equals(engine) ? 0
+        int v = "Built-in".equals(engine)
+                ? (videoSwFallback ? 1 : 0)
                 : actualVideoSw(videoDecoder,
                         videoSwFallback) ? 1 : 0;
         int a = ijkEngine(engine) ? 1
-                : "Built-in".equals(engine) ? 0
+                : "Built-in".equals(engine)
+                        ? (swAudio ? 1 : 0)
                 : actualSwAudio(audioDecoder, swAudio)
                         ? 1 : 0;
         return new int[]{v, a};
@@ -5654,6 +5951,8 @@ final class StartLogic {
     }
 
     static String playerGridLabel(String opt) {
+        if ("EgyMayor".equals(opt))
+            return "EgyMayor Player";
         if (ijkEngine(opt)) return "IJK GSY";
         return opt == null ? "" : opt;
     }
@@ -5686,7 +5985,12 @@ final class StartLogic {
         // Old Android: an applied IJK (API 23+) still
         // applies; Media3/Exo stored there is
         // ineffective and falls through to default.
-        if (quran) return defaultEngine(kind, quran, sdk);
+        if (quran) {
+            String allQ = appliedAllEngine(storedAll, sdk);
+            return allQ.isEmpty()
+                    ? defaultEngine(kind, quran, sdk)
+                    : allQ;
+        }
         String section = appliedAllEngine(storedSection, sdk);
         if (!section.isEmpty()) return section;
         String all = appliedAllEngine(storedAll, sdk);
@@ -5748,17 +6052,25 @@ final class StartLogic {
                 && ffmpegAudioCodec(mime).length() > 0;
     }
 
+    /** AUDIO_NOT_PLAYING (804) is itself the silent
+     *  evidence: rescue even when the track check
+     *  returns "" (unknown/unreported codec, Ahmed
+     *  v204 MKV direct, Audio dash, audio track 1,
+     *  no sound). null = no audio track at all:
+     *  rescue cannot invent one. Preview twin
+     *  already treated 804 this way; fullscreen
+     *  wrongly required a known codec or API < 26. */
+    static boolean audioNotPlayingRescue(String line) {
+        return line != null;
+    }
+
     /** One-tap silent-audio switch target: Built-in
      *  silent -> Exo (HW video + FFmpeg audio, not
      *  IJK SW video); Exo silent after FFmpeg flip ->
      *  IJK; IJK silent -> none (internal route). */
     static String audioSwitchTarget(String engine,
             int sdk) {
-        if ("Built-in".equals(engine))
-            return ENGINE_EXOPLAYER2;
-        if (ENGINE_EXOPLAYER2.equals(engine)
-                && ijkSupported(sdk)) return ENGINE_IJK;
-        return "";
+        return ""; // Built-in alone: FFmpeg proxy flip
     }
 
     /** Line under the picture; codec named when known. */
@@ -5768,12 +6080,12 @@ final class StartLogic {
 
     static String audioNeedsFfmpegLine(String mime,
             String target) {
+        // Built-in alone: FFmpeg audio inside the
+        // Built-in proxy, never another player.
         String codec = ffmpegAudioCodec(mime);
-        String who = ENGINE_EXOPLAYER2.equals(target)
-                ? ENGINE_EXOPLAYER2 : "IJK";
         return codec.length() > 0
-                ? codec + " audio needs " + who + " player"
-                : "Audio needs " + who + " player";
+                ? codec + " audio: no platform decoder"
+                : "Audio: no platform decoder";
     }
 
     // ---- FAILED_RUNTIME_CHECK recovery (Ahmed 2026-12-12) ----------
@@ -5825,7 +6137,8 @@ final class StartLogic {
      *  with FFmpeg fallback/flip (extension mode). */
     static boolean swAudioFor(boolean quran,
             String decoderSetting) {
-        return "FFmpeg first".equals(decoderSetting);
+        return "Transform first".equals(decoderSetting)
+                || "FFmpeg first".equals(decoderSetting);
     }
 
     // ---- video decoder choice (Smarters HW/SW lesson) -------------
@@ -6056,46 +6369,7 @@ final class StartLogic {
 
     static String deadSwitchTarget(String engine, String why,
             boolean quran, boolean vod, int sdk) {
-        if (engine == null
-                || normalizeEngine(engine).isEmpty())
-            return "";
-        String w = why == null ? ""
-                : why.toLowerCase(java.util.Locale.US)
-                        .replace('_', ' ');
-        if (w.contains("http 4") || w.contains("http 5"))
-            return "";
-        boolean engineSpecific =
-                w.contains("built-in player")
-                || w.contains("audio track")
-                || w.contains("audio decoder")
-                || w.contains("audio codec unsupported")
-                || w.contains("decoder")
-                || w.contains("malformed")
-                || w.contains("unsupported")
-                || w.contains("no picture")
-                || w.contains("renderer hang")
-                || w.contains("picture rendered")
-                || w.contains("no sound")
-                || w.contains("silent")
-                || w.contains("player internal error")
-                || w.contains("could not start")
-                || w.contains("cannot play")
-                || w.contains("needs ijk")
-                || w.contains("needs exo")
-                || w.contains("needs built-in")
-                || (vod && (w.contains("timed out")
-                        || w.contains("stall")
-                        || w.contains("stream ended")));
-        if (!engineSpecific) return "";
-        // Built-in dead -> Exo (default, real cushion);
-        // Exo dead -> IJK FFmpeg (API 23+) else Built-in;
-        // IJK dead -> Exo. One tap, never auto-switch.
-        if ("Built-in".equals(engine))
-            return ENGINE_EXOPLAYER2;
-        if (ENGINE_IJK.equals(engine))
-            return ENGINE_EXOPLAYER2;
-        return ijkSupported(sdk) ? ENGINE_IJK
-                : "Built-in";
+        return ""; // Built-in alone, no switch target
     }
 
     // ---- proven engine need: mark, never pre-pick ----------
@@ -6113,13 +6387,6 @@ final class StartLogic {
     // Dead alone proves nothing about the other engine.
     /** Row label for a CONFIRMED engine need; "" otherwise. */
     static String needsEngineLabel(String confirmed) {
-        if (ENGINE_EXOPLAYER2.equals(confirmed))
-            return "Exo only";
-        if ("Built-in".equals(confirmed))
-            return "Built-in only";
-        if (ENGINE_IJK.equals(confirmed))
-            return "IJK only";
-        // Stored Media3 mark: dropped, never shown.
         return "";
     }
 
@@ -6135,19 +6402,7 @@ final class StartLogic {
      *  cannot clear a Media3-audio mark. Healthy on X
      *  keeps the confirmed X mark. */
     static String needsAfterHealthy(String stored, String engine) {
-        if (stored == null) return "";
-        if (stored.startsWith("try:")) {
-            String cand = normalizeEngine(
-                    stored.substring(4));
-            // try:Media3 candidate is dropped too.
-            if ("Media3".equals(stored.substring(4)))
-                return "";
-            return cand.equals(engine) ? cand : "";
-        }
-        if ("Media3".equals(stored)) return "";
-        String s = normalizeEngine(stored);
-        if (!s.isEmpty() && !s.equals(engine)) return "";
-        return s;
+        return "";
     }
 
     /** Dead-screen switch target when the OTHER engine
@@ -6161,12 +6416,7 @@ final class StartLogic {
     static String deadSwitchTarget(String engine, String why,
             boolean quran, boolean vod, int sdk,
             String provenOther) {
-        String proven = normalizeEngine(provenOther);
-        if (engine != null && !proven.isEmpty()
-                && !proven.equals(engine)
-                && engineSupported(proven, sdk))
-            return proven;
-        return deadSwitchTarget(engine, why, quran, vod, sdk);
+        return ""; // Built-in alone, no switch target
     }
 
     /** Preview dead title naming both engines when the death
@@ -6439,6 +6689,26 @@ final class StartLogic {
                 ? "" : "start " + start;
     }
 
+    /** Played time for the top bar first line beside
+     *  start + clock (Ahmed): actual advancing time
+     *  this open, pause/buffer/reconnect excluded.
+     *  -1 = not started yet, empty. M:SS, H:MM:SS
+     *  past an hour. */
+    static String playedTime(long playedMs) {
+        long s = Math.max(0, playedMs) / 1000;
+        long h = s / 3600, m = s % 3600 / 60, sec = s % 60;
+        return h > 0
+                ? String.format(java.util.Locale.US,
+                        "%d:%02d:%02d", h, m, sec)
+                : String.format(java.util.Locale.US,
+                        "%d:%02d", m, sec);
+    }
+
+    static String playedLabel(long playedMs) {
+        return playedMs < 0 ? ""
+                : "played " + playedTime(playedMs);
+    }
+
     /** Top-bar details below the title (Ahmed: full details
      *  visible, fewer lines). Resolution + player + type share
      *  one short line; V and A decoders share the next logical
@@ -6469,6 +6739,57 @@ final class StartLogic {
             if (sb.length() > 0) sb.append('\n');
             sb.append(p);
         }
+        return sb.toString();
+    }
+
+    /** Top-bar V label (Ahmed: V A decoder, SW/HW shown).
+     *  Built-in/MediaPlayer does not report the decoder it
+     *  picked on his box (Info showed V decoder —), so when
+     *  no decoder name is known the applied mode is shown:
+     *  HW, or SW probe with the held-HW count. A known
+     *  decoder name wins and carries its HW/SW kind. */
+    static String topBarVideoLabel(String decoderName,
+            boolean videoSw, int swProbeHeld) {
+        if (decoderName != null && decoderName.length() > 0)
+            return decoderLabel(decoderName);
+        if (!videoSw) return "HW";
+        return swProbeHeld > 0
+                ? "SW probe (" + swProbeHeld + " HW held)"
+                : "SW probe";
+    }
+
+    /** Top-bar A label: SW transform when the proxy is
+     *  transforming (or Transform is the applied pick and
+     *  the proxy has not registered the track yet), else
+     *  Platform, with codec/mime and decoder name when
+     *  known. Never blank: Ahmed must see A HW/SW state
+     *  in the top bar even when Built-in reports nothing. */
+    static String topBarAudioLabel(String audioMime,
+            String decoderName, boolean transformActive,
+            boolean transformPicked, String proxyCodec) {
+        String codec = proxyCodec != null
+                && proxyCodec.length() > 0 ? proxyCodec
+                : audioMime != null && audioMime.length() > 0
+                        ? audioMime.replace("audio/", "") : "";
+        if ("ac3".equals(codec)) codec = "AC3";
+        else if ("eac3".equals(codec)) codec = "EAC3";
+        else if ("mpeg-L2".equals(codec)) codec = "MP2";
+        else if ("mp4a-latm".equals(codec)) codec = "AAC";
+        else if ("vnd.dts".equals(codec)) codec = "DTS";
+        StringBuilder sb = new StringBuilder();
+        if (transformActive || transformPicked) {
+            sb.append("SW transform");
+            if (codec.length() > 0)
+                sb.append(' ').append(codec)
+                        .append(" \u2192 AAC");
+        } else {
+            sb.append("Platform");
+            if (codec.length() > 0)
+                sb.append(' ').append(codec);
+        }
+        if (decoderName != null && decoderName.length() > 0
+                && !transformActive)
+            sb.append(" / ").append(decoderLabel(decoderName));
         return sb.toString();
     }
 
@@ -6625,6 +6946,20 @@ final class StartLogic {
             long aheadDeltaMs, int extensions) {
         if (frozenMs <= limitMs) return false;
         return aheadDeltaMs < 1000 || extensions >= 2;
+    }
+
+    /** Stall clock excludes rebuffer time: position is
+     *  frozen BY buffering, so counting it restarted the
+     *  channel the second buffering ended (Ahmed v0.9.201:
+     *  rebuffer 7.2s, stall same second, restart attempt 2;
+     *  Built-in limit is 8s). Effective frozen time is
+     *  capped at time since rebuffer end; a rebuffer that
+     *  never ends (sinceEndMs < 0) still stalls at the
+     *  limit, and frozen-after-end stalls limit after end. */
+    static long stallFrozenMs(long frozenMs,
+            long sinceRebufferEndMs) {
+        if (sinceRebufferEndMs < 0) return frozenMs;
+        return Math.min(frozenMs, sinceRebufferEndMs);
     }
 
     static boolean frozenPicture(boolean rendered,
@@ -6898,6 +7233,20 @@ final class StartLogic {
                 || cataloguePaused(nowMs, yieldUntilMs);
     }
 
+    /** Panel gate (one-connection accounts): an auth probe,
+     *  catalogue request or speed test on the panel must
+     *  never open beside a preview/fullscreen stream or a
+     *  starting stream: panels that count connections kick
+     *  the playing channel for the second request. User
+     *  surfaces that probe (Switch account, login, speed
+     *  test) stop preview first, so this wait only ever
+     *  parks background work. */
+    static boolean panelPaused(long nowMs, long yieldUntilMs,
+            boolean previewActive, boolean fullscreenActive) {
+        return previewActive || fullscreenActive
+                || cataloguePaused(nowMs, yieldUntilMs);
+    }
+
     /** Built-in buffer is platform-owned: the 30.0s cushion
      *  in Info is learned for Media3, Built-in cannot bank
      *  it, so growing it on every rebuffer changed nothing
@@ -7088,6 +7437,9 @@ final class StartLogic {
      *  has no star, so favourite stays there. */
     static String[] menuOpts(boolean live, boolean quran) {
         java.util.List<String> m = new java.util.ArrayList<>();
+        // Own first (Ahmed v209 photo: MENU dialog fits
+        // 8 rows, own was 9th/hidden, no scroll seen).
+        m.add("own"); // all types incl. Quran audio
         if (quran) m.add("favourite");
         if (!live) m.add("fromStart");
         m.add("repeat"); m.add("boost"); m.add("sleep");
@@ -7752,9 +8104,10 @@ final class StartLogic {
         return "exo";
     }
     static String playerTestTokenEngine(String token) {
-        if ("builtin".equals(token)) return "Built-in";
-        if ("ijk".equals(token)) return ENGINE_IJK;
-        if ("exo".equals(token)) return ENGINE_EXOPLAYER2;
+        if ("builtin".equals(token)
+                || "ijk".equals(token)
+                || "exo".equals(token))
+            return ENGINE_BUILTIN;
         return "";
     }
 
@@ -8115,48 +8468,36 @@ final class StartLogic {
         java.util.ArrayList<String[]> out =
                 new java.util.ArrayList<>();
         if (quran) {
-            out.add(new String[]{ENGINE_EXOPLAYER2,
-                    "ExoPlayer2, platform audio + FFmpeg fallback",
-                    "current", "auto", "auto",
-                    "platform", "auto", "on"});
             out.add(new String[]{"Built-in",
                     "Built-in, platform audio",
                     "current", "auto", "auto",
                     "platform", "auto", "on"});
-            if (ijkSupported(sdk)) {
-                out.add(new String[]{ENGINE_IJK,
-                        "IJK, FFmpeg audio (OpenSL)",
-                        "current", "auto", "auto",
-                        "opensl", "auto", "on"});
-                out.add(new String[]{ENGINE_IJK,
-                        "IJK, FFmpeg audio (AudioTrack)",
-                        "current", "auto", "auto",
-                        "audiotrack", "auto", "on"});
-            }
             return out;
         }
-        out.add(new String[]{ENGINE_EXOPLAYER2,
-                "ExoPlayer2, hardware video, platform audio + FFmpeg fallback",
+        // Built-in alone: Auto tries its material
+        // matrix, 5 options x 5 tries, first playing
+        // wins. FFmpeg = proxy FFmpeg audio, SW = HW
+        // exhaustion probe.
+        out.add(new String[]{"Built-in",
+                "Built-in, hardware video, transform audio",
                 "current", "auto", "hardware",
-                "platform", "auto", "on"});
-        out.add(new String[]{ENGINE_EXOPLAYER2,
-                "ExoPlayer2, software video, platform audio + FFmpeg fallback",
+                "ffmpeg", "auto", "on"});
+        out.add(new String[]{"Built-in",
+                "Built-in, software video (probe), transform audio",
                 "current", "auto", "software",
-                "platform", "auto", "on"});
+                "ffmpeg", "auto", "on"});
         out.add(new String[]{"Built-in",
                 "Built-in, hardware video, platform audio",
                 "current", "auto", "hardware",
                 "platform", "auto", "on"});
-        if (ijkSupported(sdk)) {
-            out.add(new String[]{ENGINE_IJK,
-                    "IJK, hardware video, FFmpeg audio",
-                    "current", "auto", "hardware",
-                    "ffmpeg", "auto", "on"});
-            out.add(new String[]{ENGINE_IJK,
-                    "IJK, software video, FFmpeg audio",
-                    "current", "auto", "software",
-                    "ffmpeg", "auto", "on"});
-        }
+        out.add(new String[]{"Built-in",
+                "Built-in, software video (probe), platform audio",
+                "current", "auto", "software",
+                "platform", "auto", "on"});
+        out.add(new String[]{"Built-in",
+                "Built-in, hardware video, transform audio, alternate form",
+                "current", "auto", "hardware",
+                "ffmpeg", "auto", "on"});
         return out;
     }
 
@@ -8288,16 +8629,14 @@ final class StartLogic {
      *  build time (Media3 never loads there). */
     static String playerTestEngine(String[] cfg, int kind,
             boolean quran, String normalEngine) {
-        String[] c = ptCfg(cfg);
-        String picked = playerTestTokenEngine(c[1]);
-        if (!picked.isEmpty()) return picked;
-        String audio = ptAudioValue(c);
-        if ("ffmpeg".equals(audio)
-                || "opensl".equals(audio)
-                || "audiotrack".equals(audio))
-            return ENGINE_IJK;
-        return playerTestIsTest(c) ? ENGINE_EXOPLAYER2
-                : normalEngine;
+        // Apply not applying (Ahmed photo v222:
+        // "Apply EgyMayor Player to Live, Movies,
+        // Series (current)" highlighted, fresh Live
+        // still started Built-in): this always
+        // returned Built-in, ignoring the caller's
+        // Apply section > all > default engine.
+        String e = normalizeEngine(normalEngine);
+        return e.isEmpty() ? ENGINE_EGYMAYOR : e;
     }
 
     /** Tri-state initial picks for surfaces that must
@@ -8608,6 +8947,832 @@ final class StartLogic {
         long target = durationMs - 8000;
         if (target < 0) target = durationMs / 2;
         return positionMs < target - 1000 ? target : -1;
+    }
+
+    // Built-in local proxy (Ahmed 2027-01-01: SW,
+    // FFmpeg and managed buffer with Built-in; Exo
+    // relabel rejected). MediaPlayer has no decoder,
+    // audio-renderer or buffer API, so the app feeds
+    // it from a localhost proxy: one upstream
+    // connection, managed ring buffer (cushion/manual
+    // Buffer real), FFmpeg audio decoded to AAC in
+    // the proxy, video untouched. Live TS/HLS only:
+    // VOD/Quran seek/resume stay direct. SW is a
+    // HW-exhaustion probe, never labelled proven.
+    static boolean builtinProxyEligible(boolean live,
+            boolean quran, String ext) {
+        if (!live || quran || ext == null) return false;
+        // .mpeg/.mpg live is TS bytes under another
+        // name: relay it, managed buffer + transform
+        // apply. Direct .mp4/.mkv live stays direct
+        // (not TS, relay would corrupt it).
+        return ".ts".equals(ext) || ".m3u8".equals(ext)
+                || ".mpeg".equals(ext) || ".mpg".equals(ext)
+                || ext.isEmpty();
+    }
+
+    /** Live proxy-first restored (buffer v0.9.197):
+     *  direct-first (v194) was a slow-motion diagnostic.
+     *  It exonerated the proxy hop (direct still slow
+     *  v194/v195) but removed the only buffer protection
+     *  Built-in has: no ring bank, no in-proxy upstream
+     *  reconnect, and the repeat-rebuffer hold requires
+     *  the proxy (builtinHoldStart), so on direct a
+     *  cushion grow changed nothing and every jitter
+     *  rebuffered (Ahmed v196: "Buffer alot"). Proxy
+     *  first again for eligible live, preview and
+     *  fullscreen: prebuffer + bank + hold + reconnect
+     *  on one connection, unpaced serve (v191) kept, so
+     *  the bank transfers to the player instead of
+     *  being slice-paced. Direct remains only where
+     *  the proxy is ineligible (ext) or VOD/Quran. */
+    static boolean builtinDirectFirst(boolean live,
+            boolean quran, String ext,
+            boolean transformNeeded, int manualBufferMs,
+            boolean directBad) {
+        return false;
+    }
+
+    // Built-in remux proxy (Ahmed 2027-01-01: play
+    // everything on any TV with Built-in alone).
+    // Direct stays first for VOD (original container,
+    // seek/resume proven); remux is the rescue that
+    // demuxes the file (MediaExtractor) or the DASH
+    // manifest (own MPD + fMP4 parser) and muxes TS
+    // into the same proxy/transform, so AC3/EAC3/
+    // DTS/Opus sound and MKV/DASH containers play
+    // where the platform decoder exists. DASH has no
+    // direct form at all, so .mpd starts on remux.
+    static final int REMUX_NONE = 0;
+    static final int REMUX_VOD = 1; // extractor demux
+    static final int REMUX_DASH = 2; // MPD + fMP4
+
+    /** Remux mode for an attempt. dashExt: the form
+     *  being opened is .mpd (direct link or declared
+     *  form). vodRescueArmed: silent-audio flip or
+     *  container/no-picture ladder armed the rescue
+     *  for this item. Quran never remuxes (audio
+     *  direct, no container problem). Live TS/HLS
+     *  keeps the live proxy, never remux. */
+    static int remuxMode(boolean live, boolean quran,
+            String ext, boolean vodRescueArmed) {
+        if (quran || ext == null) return REMUX_NONE;
+        if (".mpd".equals(ext)) return REMUX_DASH;
+        if (live) return REMUX_NONE;
+        if (!vodRescueArmed) return REMUX_NONE;
+        if (".ism".equals(ext)) return REMUX_NONE;
+        // .ts/.m3u8 VOD rescue also remuxes: TS via
+        // extractor demux, HLS via the proxy HLS
+        // producer from the start (offset-skipped),
+        // both with transform audio + managed bank.
+        return REMUX_VOD;
+    }
+
+    /** VOD silent-audio rescue may arm remux: picture
+     *  playing, audio track the box cannot decode,
+     *  rescue not yet spent this open, and the user
+     *  did not explicitly pick Platform audio (their
+     *  pick wins, same rule as the live flip). */
+    static boolean vodSilentRemuxWorth(boolean live,
+            boolean quran, boolean rescueDone,
+            int manualHoldAudioFfmpeg) {
+        // manualHold 0 = explicit Platform pick: their
+        // pick wins. -1 auto / 1 transform: remux.
+        return !live && !quran && !rescueDone
+                && manualHoldAudioFfmpeg != 0;
+    }
+
+    /** Container/no-picture ladder step may arm remux
+     *  once, after the proven-bad form escape: the
+     *  original container itself is what Built-in
+     *  cannot parse/decode, so another form/UA repeat
+     *  on it is the same dead material. */
+    static boolean vodContainerRemuxWorth(boolean live,
+            boolean quran, boolean rescueDone,
+            boolean containerBad, boolean noPicture) {
+        return !live && !quran && !rescueDone
+                && (containerBad || noPicture);
+    }
+
+    /** DASH representation pick: highest bandwidth at
+     *  or under the screen height cap (0 = no cap,
+     *  take highest); when every rendition is above
+     *  the cap take the lowest (a 4K-only manifest on
+     *  a 720p box still plays, decoder permitting).
+     *  Audio: highest bandwidth (audio is small).
+     *  Returns index into heights/bandwidths, -1 none. */
+    static int dashPickVideo(int[] heights,
+            long[] bandwidths, int maxHeight) {
+        if (heights == null || heights.length == 0)
+            return -1;
+        int best = -1;
+        long bestBw = -1;
+        int lowest = -1;
+        long lowestBw = Long.MAX_VALUE;
+        for (int i = 0; i < heights.length; i++) {
+            long bw = bandwidths != null
+                    && i < bandwidths.length
+                    ? bandwidths[i] : 0;
+            if (bw < lowestBw) {
+                lowestBw = bw;
+                lowest = i;
+            }
+            if (maxHeight > 0 && heights[i] > maxHeight)
+                continue;
+            if (bw > bestBw) {
+                bestBw = bw;
+                best = i;
+            }
+        }
+        return best >= 0 ? best : lowest;
+    }
+
+    static int dashPickAudio(long[] bandwidths) {
+        if (bandwidths == null
+                || bandwidths.length == 0)
+            return -1;
+        int best = 0;
+        for (int i = 1; i < bandwidths.length; i++)
+            if (bandwidths[i] > bandwidths[best])
+                best = i;
+        return best;
+    }
+
+    /** Remux session reuse: same upstream/UA/key AND
+     *  same mode AND same start offset. A seek changes
+     *  the offset, so it must never reuse the old
+     *  session (that replayed from the old position). */
+    static boolean remuxSessionReusable(int sessionMode,
+            int wantMode, long sessionOffsetMs,
+            long wantOffsetMs) {
+        return sessionMode == wantMode
+                && sessionMode != REMUX_NONE
+                && Math.abs(sessionOffsetMs
+                        - wantOffsetMs) < 1000;
+    }
+
+    /** Proxy ring byte cap from cushion: bitrate-aware
+     *  via targetBufferBytesFor, hard RAM ceiling so a
+     *  100s manual pick on a 4K channel cannot OOM a
+     *  cheap box. Floor keeps SD channels banked. */
+    static int builtinProxyByteCap(int cushionMs,
+            long streamBitrateBps) {
+        int cap = targetBufferBytesFor(
+                Math.max(6000, cushionMs),
+                streamBitrateBps, true, false);
+        if (cap < 4 * 1024 * 1024) cap = 4 * 1024 * 1024;
+        if (cap > 64 * 1024 * 1024) cap = 64 * 1024 * 1024;
+        return cap;
+    }
+
+    /** Serve-start bank: small, so channel start stays
+     *  fast; the rest of the cushion banks behind the
+     *  picture while the proxy paces serving. */
+    static int builtinProxyPrebufferMs(int cushionMs) {
+        // 0.8s bank max: serving is paced at stream
+        // rate, so this bank stays in the ring behind
+        // the picture instead of draining into the
+        // player in one localhost burst. Bigger only
+        // delays channel start.
+        return Math.max(400,
+                Math.min(800, cushionMs / 10));
+    }
+
+    /** Resume bank after the ring drains: half the
+     *  cushion clamped 3-15s (same shape as the old
+     *  Built-in resume hold, now real bytes). */
+    static int builtinProxyResumeMs(int cushionMs) {
+        return Math.max(3000,
+                Math.min(15000, cushionMs / 2));
+    }
+
+    /** Ahead from ring bytes + measured bitrate.
+     *  -1 unknown (no bitrate yet), never faked 0. */
+    static long builtinProxyAheadMs(long ringBytes,
+            long bitrateBps) {
+        if (ringBytes < 0 || bitrateBps <= 0) return -1;
+        return ringBytes * 8000L / bitrateBps;
+    }
+
+    /** TS audio stream_type -> FFmpeg mime to decode,
+     *  "" = pass through (AAC/MP3/platform or unknown).
+     *  0x81 AC3, 0x87 EAC3, 0x8a DTS, 0x03/0x04 MPEG
+     *  audio (MP2 in IPTV TS; mp2 decoder also parses
+     *  MP1/MP3 frames it is fed whole). */
+    static String builtinProxyAudioMime(int streamType) {
+        switch (streamType) {
+            case 0x81: return "audio/ac3";
+            case 0x87: return "audio/eac3";
+            case 0x8a: return "audio/vnd.dts";
+            case 0x03:
+            case 0x04: return "audio/mpeg-L2";
+            default: return "";
+        }
+    }
+
+    /** Validated audio frame length at d[off], 0 =
+     *  not a frame header here. The transform splitter
+     *  jumps by this length instead of scanning every
+     *  byte for sync: a raw sync scan matches sync
+     *  bytes inside compressed data (MP2 sync is only
+     *  11 bits, ~0.28 false syncs per 192kbps frame),
+     *  and every spurious fragment was another
+     *  blocking decode call on the producer thread --
+     *  a main reason the buffer never built with
+     *  Transform on. Header fields are validated
+     *  (sample-rate code, bitrate index, bsid) so
+     *  random data rarely passes. */
+    static int builtinProxyAudioFrameLength(
+            int streamType, byte[] d, int off, int len) {
+        if (d == null || off < 0 || len < 4
+                || off + 4 > d.length) return 0;
+        if (streamType == 0x81 || streamType == 0x87) {
+            if ((d[off] & 0xff) != 0x0b
+                    || (d[off + 1] & 0xff) != 0x77)
+                return 0;
+            if (len < 6) return 0;
+            int bsid = (d[off + 5] >> 3) & 0x1f;
+            if (bsid > 16) return 0;
+            if (bsid > 10) {
+                // EAC3: 11-bit frame size in words-1.
+                int words = (((d[off + 2] & 0x07) << 8)
+                        | (d[off + 3] & 0xff)) + 1;
+                int bytes = words * 2;
+                return bytes >= 64 && bytes <= 8192
+                        ? bytes : 0;
+            }
+            int fscod = (d[off + 4] >> 6) & 0x3;
+            int frmsizecod = d[off + 4] & 0x3f;
+            if (fscod == 3 || frmsizecod > 37) return 0;
+            int[] words48 = {64, 80, 96, 112, 128, 160,
+                    192, 224, 256, 320, 384, 448, 512,
+                    640, 768, 896, 1024, 1152, 1280};
+            int words = words48[frmsizecod / 2];
+            if (fscod == 2) words = words * 3 / 2;
+            else if (fscod == 1) {
+                double exact = words * 48000.0 / 44100.0;
+                words = (frmsizecod % 2 == 0)
+                        ? (int) Math.floor(exact)
+                        : (int) Math.ceil(exact);
+            }
+            return words * 2;
+        }
+        if (streamType == 0x8a) {
+            if (len < 8
+                    || (d[off] & 0xff) != 0x7f
+                    || (d[off + 1] & 0xff) != 0xfe
+                    || (d[off + 2] & 0xff) != 0x80
+                    || (d[off + 3] & 0xff) != 0x01)
+                return 0;
+            int fsize = ((d[off + 5] & 0x03) << 12)
+                    | ((d[off + 6] & 0xff) << 4)
+                    | ((d[off + 7] >> 4) & 0x0f);
+            int bytes = fsize + 1;
+            return bytes >= 64 && bytes <= 16384
+                    ? bytes : 0;
+        }
+        if (streamType == 0x11) {
+            // AAC LATM/LOAS: sync 0x2b7, 13-bit
+            // AudioMuxLengthBytes. Without this the
+            // whole PES queued as one sample and the
+            // LATM format was never published.
+            if (len < 3) return 0;
+            int sync = ((d[off] & 0xff) << 3)
+                    | ((d[off + 1] >> 5) & 7);
+            if (sync != 0x2b7) return 0;
+            int bytes = (((d[off + 1] & 0x1f) << 8)
+                    | (d[off + 2] & 0xff)) + 3;
+            return bytes >= 16 && bytes <= 8192
+                    ? bytes : 0;
+        }
+        if (streamType == 0x03 || streamType == 0x04) {
+            int h = ((d[off] & 0xff) << 24)
+                    | ((d[off + 1] & 0xff) << 16)
+                    | ((d[off + 2] & 0xff) << 8)
+                    | (d[off + 3] & 0xff);
+            if ((h >>> 21) != 0x7ff) return 0;
+            int version = (h >> 19) & 0x3; // 3=MPEG1
+            int layer = (h >> 17) & 0x3;   // 3=I 2=II 1=III
+            if (version == 1 || layer == 0) return 0;
+            int bitrateIdx = (h >> 12) & 0xf;
+            int rateIdx = (h >> 10) & 0x3;
+            int padding = (h >> 9) & 0x1;
+            if (bitrateIdx == 0 || bitrateIdx == 15
+                    || rateIdx == 3) return 0;
+            int[] rates = version == 3
+                    ? new int[]{44100, 48000, 32000}
+                    : version == 2
+                            ? new int[]{22050, 24000,
+                                    16000}
+                            : new int[]{11025, 12000,
+                                    8000};
+            int rate = rates[rateIdx];
+            int[] table;
+            if (version == 3) {
+                table = layer == 3
+                        ? new int[]{0, 32, 64, 96, 128,
+                                160, 192, 224, 256, 288,
+                                320, 352, 384, 416, 448}
+                        : layer == 2
+                                ? new int[]{0, 32, 48,
+                                        56, 64, 80, 96,
+                                        112, 128, 160,
+                                        192, 224, 256,
+                                        320, 384}
+                                : new int[]{0, 32, 40,
+                                        48, 56, 64, 80,
+                                        96, 112, 128,
+                                        160, 192, 224,
+                                        256, 320};
+            } else {
+                table = layer == 3
+                        ? new int[]{0, 32, 48, 56, 64,
+                                80, 96, 112, 128, 144,
+                                160, 176, 192, 224, 256}
+                        : new int[]{0, 8, 16, 24, 32,
+                                40, 48, 56, 64, 80, 96,
+                                112, 128, 144, 160};
+            }
+            int bitrate = table[bitrateIdx] * 1000;
+            int bytes;
+            if (layer == 3)
+                bytes = (12 * bitrate / rate + padding)
+                        * 4;
+            else if (layer == 1 && version != 3)
+                bytes = 72 * bitrate / rate + padding;
+            else
+                bytes = 144 * bitrate / rate + padding;
+            return bytes >= 32 && bytes <= 4096
+                    ? bytes : 0;
+        }
+        return 0;
+    }
+
+    /** Nominal frame duration for PTS advance inside
+     *  one PES (codec-reported PCM PTS is the truth
+     *  for muxing; this only seeds queued frames). */
+    static long builtinProxyAudioFrameUs(
+            int streamType) {
+        switch (streamType) {
+            case 0x81:
+            case 0x87: return 32000;
+            case 0x8a: return 10667;
+            case 0x11:
+            case 0x0f: return 21333;
+            default: return 24000;
+        }
+    }
+
+    /** Transform lag guard: audio queued in the codec
+     *  pipeline / encoder past ~0.75-1s. Only then may
+     *  the producer wait in small slices for the codec
+     *  to catch up (burst), so AAC is not muxed
+     *  seconds behind its video in TS order. At
+     *  realtime lag stays below this and the producer
+     *  never waits -- the old per-frame waits capped
+     *  it at/below realtime and the bank never built. */
+    static boolean builtinProxyTransformLagHigh(
+            int pendingFrames, long pendingPcmMs) {
+        return pendingFrames > 24
+                || pendingPcmMs > 1000;
+    }
+
+    /** Serving gate: hold the localhost socket (real
+     *  rebuffer, bank refills) only when the ring is
+     *  empty after start; release at resume bank or
+     *  after 8s held (no deadlock on a slow server).
+     *  Before first serve, prebuffer gate applies. */
+    static boolean builtinProxyServe(boolean started,
+            long aheadMs, int cushionMs, long heldMs) {
+        if (!started)
+            return aheadMs >= builtinProxyPrebufferMs(
+                    cushionMs) || heldMs >= 2500;
+        if (aheadMs > 0) return true;
+        return heldMs >= 8000;
+    }
+
+    /** Resume release after a drain. Drain-to-empty is
+     *  NORMAL on a realtime TS server (it sends at 1x,
+     *  so a 30s cushion can never bank), not a
+     *  rebuffer: holding serving for a 1.5s bank or
+     *  3s held starved the decoder in bursts -- voice
+     *  ok, picture slow (Ahmed v0.9.183 photo: ahead
+     *  0.3s, ahead<2s for 10.4s, rebuffers 0). Release
+     *  at a 0.5s bank or 1s held; the player's own
+     *  internal buffer rides on top of the ring bank,
+     *  and pacing below keeps delivery smooth so the
+     *  ring stops emptying in the first place. */
+    static boolean builtinProxyResumeReady(long aheadMs,
+            int cushionMs, long heldMs) {
+        // v0.9.188: serve no longer gates on this at
+        // all (started client serves as it arrives;
+        // the gate quantized delivery burst-silence,
+        // slow video sound ok). Kept as the pinned
+        // resume-bank shape for the player hold.
+        return aheadMs >= Math.min(250,
+                        builtinProxyResumeMs(cushionMs))
+                || heldMs >= 500;
+    }
+
+    /** Serve slice size: ~40ms of media, clamped
+     *  8-32KB. Ring chunks arrive as upstream reads
+     *  (64KB+, transform flushes bigger); writing one
+     *  whole then sleeping its full duration feeds
+     *  the decoder burst-gap-burst. Slices + pace per
+     *  slice feed it evenly. Unknown bitrate: 16KB. */
+    static int builtinProxyServeSliceBytes(long bitrateBps) {
+        if (bitrateBps <= 0) return 16384;
+        long slice = bitrateBps / 8L * 40L / 1000L;
+        if (slice < 8192) return 8192;
+        if (slice > 32768) return 32768;
+        return (int) slice;
+    }
+
+    /** NO serve pace at any bank level (v0.9.191).
+     *  Three pace revisions (1.0x, deadline 1.25x thin,
+     *  unpaced real bank) all still slow-motioned on
+     *  Ahmed's box while other apps played the same
+     *  channel fine: v190 ahead 1.7s, played 0:06 in
+     *  0:10 watch, rebuffer 0.3s, lagging 0. Slice
+     *  pace withholds bytes the decoder could already
+     *  hold and quantizes delivery; the bank belongs
+     *  in the player, not the ring. Player/socket flow
+     *  control is the only truthful pace: a full player
+     *  buffer blocks the localhost write, the rest
+     *  stays in the ring, and the producer cap pauses
+     *  upstream -- exactly how a direct connection
+     *  behaves in the apps that play smooth. Upstream
+     *  realtime arrival limits feed rate naturally;
+     *  bursts transfer to the player instead of being
+     *  metered out beside a hanging picture. */
+    static long builtinProxyPaceMs(int chunkBytes,
+            long bitrateBps, long aheadMs, int cushionMs,
+            boolean measured) {
+        return 0;
+    }
+
+    /** Deadline pacing: next serve deadline from the
+     *  previous one, so sleep overshoot and write time
+     *  are subtracted from the next sleep instead of
+     *  accumulating into a below-realtime feed (slow
+     *  motion, v0.9.188). Behind by >250ms (blocked
+     *  write, empty ring wait): re-anchor to now, no
+     *  burst debt. Caller sleeps deadline - now. */
+    static long builtinProxyPaceDeadline(long prevMs,
+            long nowMs, long paceMs) {
+        if (paceMs <= 0) return nowMs;
+        long base = prevMs > nowMs - 250 ? prevMs : nowMs;
+        return base + paceMs;
+    }
+
+    /** Proxy producer died before the first upstream
+     *  byte (HTTP 403 wrong form/UA, connect failure):
+     *  the attempt is already proven dead, so the
+     *  ladder must fire at the next tick, not at the
+     *  6s start timeout. MediaPlayer got a localhost
+     *  200 + EOF and sat silent (Ahmed v0.9.183 photo:
+     *  attempt 1 HLS HTTP 403 at +0:06, TS picture at
+     *  9.8s). Ready/rendered attempts are not this:
+     *  bytes delivered means the material proved
+     *  itself and in-proxy reconnect owns hiccups. */
+    /** VIDEO_TRACK_LAGGING (700) with a thin bank is
+     *  starvation, not decoder speed: voice ok,
+     *  picture slow, ahead 0.3s, rebuffers 0 (Ahmed
+     *  v0.9.183). The old gate discarded exactly
+     *  these events (ahead <2s), so nothing acted.
+     *  3 in 10s starved = hold resume and bank;
+     *  with a real bank the same count is the
+     *  decoder ladder (videoTrackLaggingBroken). */
+    static boolean builtinStarvedLagging(long aheadMs,
+            int count, long windowMs) {
+        return aheadMs >= 0 && aheadMs < 2000
+                && count >= 3 && windowMs <= 10000;
+    }
+
+    /** Sustained thin bank while playing. Thin ring
+     *  ALONE is not starvation: on a realtime TS
+     *  server the ring sits near 0 while the bank
+     *  lives in the player, playing smooth with
+     *  rebuffers 0 / lagging 0 -- yet this route
+     *  paused it every ~30s, hold never banked,
+     *  drift grew, slow/fast/buffering cycle
+     *  (Ahmed v0.9.186 photos). Require evidence
+     *  the picture actually starved: a lagging
+     *  event or a rebuffer this open. The lagging
+     *  route above stays the primary trigger. */
+    static boolean builtinStarvedLowAhead(long aheadMs,
+            long lowSinceMs, long nowMs,
+            boolean starvedEvidence) {
+        // v0.9.191: ring ahead is NOT player bank once
+        // serving is unpaced -- a near-empty ring means
+        // the bank transferred to the decoder, which is
+        // healthy. Pausing on ring-ahead alone was the
+        // hanging hold. Actual starvation evidence is
+        // the lagging route above / rebuffer holds.
+        return false;
+    }
+
+    /** Hold abort: pausing only helps if the bank
+     *  actually builds in the ring. 3s held with
+     *  <0.5s growth and still under target means
+     *  upstream is realtime/slower or serving drains
+     *  into the paused player: resume now instead
+     *  of the full 8s timeout, and the caller
+     *  suppresses repeat holds on this item --
+     *  repeating a hold that cannot bank is the
+     *  slow/fast cycle itself. */
+    static boolean builtinHoldNoGrowth(
+            long startAheadMs, long aheadMs,
+            int targetMs, long heldMs) {
+        return heldMs >= 3000 && targetMs > 0
+                && aheadMs >= 0 && aheadMs < targetMs
+                && aheadMs < Math.max(0, startAheadMs)
+                        + 500;
+    }
+
+    /** Failure verdicts name their signal and whether
+     *  it was running (Instinct lesson 2027-01-02: a
+     *  null/off counter read as zero declared playing
+     *  channels dead). A verdict on a signal that was
+     *  not running is no verdict at all. */
+    static boolean verdictAllowed(boolean signalRunning) {
+        return signalRunning;
+    }
+
+    static String decidedLine(String signal,
+            boolean running, String value) {
+        return "DECIDED signal=" + signal
+                + " running=" + running
+                + (value == null || value.isEmpty()
+                        ? "" : " " + value);
+    }
+
+    static boolean builtinProxyDeadBeforeFirstByte(
+            boolean producerDone, long upstreamBytes,
+            boolean readyOnce, boolean renderedFrame) {
+        return producerDone && upstreamBytes <= 0
+                && !readyOnce && !renderedFrame;
+    }
+
+    /** In-proxy upstream reconnect backoff by
+     *  consecutive failure count (1 = first failure):
+     *  0.5/1/2/2/2s = 5 reconnects, then -1 give up
+     *  and the normal retry ladder decides. Never
+     *  reconnect before the first upstream media
+     *  byte of the session: a 401/403/wrong-form
+     *  start must reach the ladder at once to change
+     *  material, not retry the same material inside
+     *  the proxy. Once bytes have delivered, the
+     *  material is proven and a drop is a hiccup to
+     *  ride. The caller also gates attempts to a
+     *  ~20s outage window and resets the count after
+     *  a connection that actually delivered (see
+     *  builtinProxyReconnectBudgetReset), so a drop
+     *  hours in reconnects but a server delivering
+     *  nothing cannot loop inside the proxy
+     *  forever. */
+    static long builtinProxyReconnectDelayMs(
+            long upstreamBytesDelivered,
+            int consecutiveFailures) {
+        if (upstreamBytesDelivered <= 0) return -1;
+        switch (consecutiveFailures) {
+            case 1: return 500;
+            case 2: return 1000;
+            case 3:
+            case 4:
+            case 5: return 2000;
+            default: return -1;
+        }
+    }
+
+    /** In-proxy reconnect budget reset: a connection
+     *  that delivered real media proves the material
+     *  again, however short it lived. The old rule
+     *  needed BOTH 10s+ AND 512KB+, so a flapping
+     *  server delivering a burst then closing every
+     *  few seconds burned all 5 reconnects while
+     *  media was flowing; the producer then died,
+     *  serve EOF'd the player and the ladder showed
+     *  a visible reconnect (stream ended +0:27,
+     *  restart +0:29, Ahmed v0.9.200, rebuffers 0).
+     *  Either proof resets: 512KB+ delivered, or a
+     *  10s+ connection that delivered anything. A
+     *  connection delivering nothing (refused, hang
+     *  to read timeout) never resets, so a dead
+     *  server still exhausts the budget and reaches
+     *  the ladder. Worked-before live rides inside
+     *  the proxy; the player never sees EOF. */
+    static boolean builtinProxyReconnectBudgetReset(
+            long connMs, long connBytes) {
+        // v211 restore v198 exact: BOTH proofs.
+        // v201 either-proof let burst-then-close
+        // servers reconnect inside the proxy
+        // forever (buffering/reconnecting alot,
+        // Ahmed 2027-01-02), never escaping to
+        // the form/UA ladder that found a stable
+        // material in the v198 photos.
+        return connMs >= 10000
+                && connBytes >= 512 * 1024;
+    }
+
+    /** Replacement localhost client on a reused
+     *  session (generation 2+): serve at once from a
+     *  non-empty ring, never reapply the fresh-start
+     *  prebuffer gate -- the bank already exists and
+     *  the player is restarting, not starting. A
+     *  first client, or an empty ring, keeps the
+     *  normal prebuffer gate. */
+    static boolean builtinProxyServeImmediately(
+            int clientGen, long ringBytes) {
+        return clientGen > 1 && ringBytes > 0;
+    }
+
+    /** Upstream backpressure hysteresis: pause reading
+     *  at cap, resume below 95%. The old 75% resume
+     *  parked the upstream reader for seconds per cycle
+     *  (byte-cap full 10.1s, v0.9.184): a realtime IPTV
+     *  server whose socket is not read drops/kicks the
+     *  one connection or queues a PTS gap, and the
+     *  player rebuffers beside a full ring. Short
+     *  pauses keep the upstream flowing; chunk-sized
+     *  overshoot cannot flap per packet (64KB chunks
+     *  vs a 5% band on a multi-MB cap). */
+    static boolean builtinProxyUpstreamPaused(
+            boolean paused, long ringBytes, int capBytes) {
+        if (capBytes <= 0) return false;
+        if (!paused) return ringBytes >= capBytes;
+        return ringBytes > capBytes * 95L / 100;
+    }
+
+    static String builtinProxyInfoLine(boolean active,
+            boolean ffmpegAudio, String audioCodec,
+            long aheadMs, long ringBytes, int capBytes,
+            int cushionMs) {
+        return builtinProxyInfoLine(active, ffmpegAudio,
+                audioCodec, aheadMs, ringBytes, capBytes,
+                cushionMs, 0);
+    }
+
+    static String builtinProxyInfoLine(boolean active,
+            boolean ffmpegAudio, String audioCodec,
+            long aheadMs, long ringBytes, int capBytes,
+            int cushionMs, int upstreamReconnects) {
+        if (!active) return "Built-in proxy off (direct)";
+        return "Built-in proxy on \u00b7 buffer "
+                + (aheadMs >= 0
+                        ? formatSeconds(aheadMs) : "\u2014")
+                + " ahead \u00b7 ring "
+                + formatMb(ringBytes) + " / "
+                + formatMb(capBytes)
+                + " \u00b7 cushion "
+                + formatSeconds(cushionMs)
+                + " \u00b7 audio "
+                + (ffmpegAudio
+                        ? "SW transform"
+                                + (audioCodec == null
+                                        || audioCodec.isEmpty()
+                                        ? "" : " " + audioCodec)
+                                + " \u2192 AAC"
+                        : "platform")
+                + (upstreamReconnects > 0
+                        ? " \u00b7 upstream reconnects "
+                                + upstreamReconnects
+                        : "");
+    }
+
+    /** CONNECTIONS live line (Info, Ahmed audit):
+     *  count is KNOWN provider connections only --
+     *  the stream holder (proxy session or direct
+     *  platform player) plus tracked in-flight panel
+     *  downloads (Api.PANEL_CONNS). Posters/auth are
+     *  not socket-tracked, so the line says "known"
+     *  and names the panel gate state instead of
+     *  faking a total. Fullscreen/preview/starting
+     *  name the surface holding the one stream;
+     *  they never add a second count beside the
+     *  proxy upstream that serves them. */
+    static String connectionsLabel(boolean fullscreen,
+            boolean preview, boolean starting,
+            boolean proxySession, boolean proxyUpstreamOpen,
+            boolean directPlayer, int panelInFlight,
+            boolean panelGateClosed) {
+        int panel = Math.max(0, panelInFlight);
+        int count = (proxySession || directPlayer ? 1 : 0)
+                + panel;
+        StringBuilder holders = new StringBuilder();
+        String surface = fullscreen
+                ? (starting ? "fullscreen starting"
+                        : "fullscreen")
+                : preview ? (starting ? "preview starting"
+                        : "preview")
+                : starting ? "stream starting" : "";
+        if (!surface.isEmpty()) {
+            holders.append(surface);
+            if (proxySession)
+                holders.append(proxyUpstreamOpen
+                        ? " (proxy upstream open)"
+                        : " (proxy session, between"
+                                + " upstream requests)");
+            else if (directPlayer)
+                holders.append(" (direct player)");
+            else holders.append(" (no upstream open)");
+        } else if (proxySession || directPlayer) {
+            holders.append(proxySession
+                    ? (proxyUpstreamOpen
+                            ? "proxy upstream open"
+                            : "proxy session, between"
+                                    + " upstream requests")
+                    : "direct player");
+        }
+        if (panel > 0) {
+            if (holders.length() > 0) holders.append(" + ");
+            holders.append("panel download x").append(panel);
+        }
+        if (holders.length() == 0)
+            holders.append("none known");
+        return "CONNECTIONS " + count + " known: " + holders
+                + " \u00b7 panel gate "
+                + (panelGateClosed ? "closed" : "open")
+                + (panel == 0 ? " \u00b7 panel downloads 0"
+                        : "");
+    }
+
+    /** One-photo summary near Info top: start total,
+     *  played, ahead (min while playing, when known),
+     *  rebuffers count/total, last HTTP code when
+     *  any. No channel/category name. -1 = unknown,
+     *  shown as a dash, never faked. */
+    static String infoSummaryLine(long startTotalMs,
+            long playedMs, long aheadMs, long minAheadMs,
+            int rebuffers, long rebufferTotalMs,
+            int httpCode) {
+        StringBuilder sb = new StringBuilder("Summary: start ");
+        sb.append(startTotalMs >= 0
+                ? formatSeconds(startTotalMs) : "\u2014");
+        sb.append(" \u00b7 played ").append(playedMs >= 0
+                ? playedTime(playedMs) : "\u2014");
+        sb.append(" \u00b7 ahead ").append(aheadMs >= 0
+                ? formatSeconds(aheadMs) : "\u2014");
+        if (minAheadMs >= 0)
+            sb.append(" (min ")
+                    .append(formatSeconds(minAheadMs))
+                    .append(")");
+        sb.append(" \u00b7 rebuffers ")
+                .append(Math.max(0, rebuffers))
+                .append(" (")
+                .append(formatSeconds(rebufferTotalMs))
+                .append(")");
+        if (httpCode > 0)
+            sb.append(" \u00b7 HTTP ").append(httpCode);
+        return sb.toString();
+    }
+
+    /** Transform honesty: the codec needed the
+     *  platform-decoder transform but this box ships
+     *  no decoder for it (PlatformPcmDecoder.available
+     *  was false at the decision site). Empty codec
+     *  = no line. dropped = remux dropped the audio
+     *  track; otherwise original audio passed
+     *  through untouched (TV may still decode it). */
+    static String transformMissingLabel(String codec,
+            boolean dropped) {
+        if (codec == null || codec.trim().isEmpty())
+            return "";
+        return "Transform: no platform decoder for "
+                + codec.trim() + " on this box"
+                + (dropped ? " (audio track dropped)"
+                        : " (original audio passed through)");
+    }
+
+    static String builtinSwProbeLabel(boolean requested,
+            int heldHwDecoders, boolean rendered) {
+        if (!requested) return "HW";
+        if (heldHwDecoders <= 0)
+            return "SW probe: no HW decoder held, "
+                    + "actual unreported";
+        return "SW probe: " + heldHwDecoders
+                + " HW decoder(s) held"
+                + (rendered ? ", picture rendered" : "")
+                + ", actual unreported by Built-in";
+    }
+
+    /** Transform producing silence: many frames fed to
+     *  the platform decoder, zero AAC frames muxed, over
+     *  a real time span (pipeline latency is a few
+     *  frames, never 40 frames / 3s). Rescue is Platform
+     *  audio (original codec passes through untouched),
+     *  once per item, never a flip loop. */
+    static boolean builtinTransformSilent(int framesIn,
+            int aacFrames, int pcmPeak, long elapsedMs) {
+        return framesIn >= 40 && elapsedMs >= 3000
+                && (aacFrames == 0 || pcmPeak == 0);
+    }
+
+    static boolean builtinProxyAudioType(int streamType) {
+        return streamType == 0x03 || streamType == 0x04
+                || streamType == 0x0f || streamType == 0x11
+                || streamType == 0x81 || streamType == 0x87
+                || streamType == 0x8a || streamType == 0x06;
     }
 
     /** Restored tab must be a real section (0 Live 1 Movies 2 Series). */
