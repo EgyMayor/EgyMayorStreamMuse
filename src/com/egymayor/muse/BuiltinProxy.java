@@ -212,6 +212,7 @@ final class BuiltinProxy {
          *  muxed from all-zero PCM are still silence. */
         volatile int transformPcmPeak;
         volatile long upstreamBytes;
+        volatile long upstreamOpenAtMs;
         volatile long startedAtMs;
         /** In-proxy reconnects this session (Info/log
          *  can show a hiccup was ridden, not hidden). */
@@ -800,8 +801,13 @@ final class BuiltinProxy {
                 HttpURLConnection c =
                         (HttpURLConnection) new URL(cur)
                                 .openConnection();
-                c.setConnectTimeout(10000);
-                c.setReadTimeout(15000);
+                // v239: connect10/read15 outlived
+                // start timeout, silent host burned
+                // attempts (HEVC LATM bytes0 http0).
+                c.setConnectTimeout(StartLogic
+                        .upstreamConnectTimeoutMs());
+                c.setReadTimeout(StartLogic
+                        .upstreamReadTimeoutMs());
                 c.setInstanceFollowRedirects(false);
                 if (!ua.isEmpty())
                     c.setRequestProperty("User-Agent", ua);
@@ -811,6 +817,8 @@ final class BuiltinProxy {
                 if (range != null)
                     c.setRequestProperty("Range", range);
                 upstreamConn = c;
+                upstreamOpenAtMs =
+                        System.currentTimeMillis();
                 int code = c.getResponseCode();
                 if (code != 301 && code != 302
                         && code != 303 && code != 307

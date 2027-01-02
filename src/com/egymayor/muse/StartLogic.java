@@ -6820,11 +6820,73 @@ final class StartLogic {
      *  drops. Escape only fed, no render, queue near
      *  empty, little banked, surface valid, 5s. */
     static boolean egyNoFrameEscape(int fedV, int rendered,
-            int queueV, long bufferedMs,
-            boolean surfaceValid, long elapsedMs) {
+            int decoded, int queueV, long bufferedMs,
+            boolean surfaceValid, long elapsedMs,
+            boolean hwProven) {
+        // v239 hang photo: SW c2.avc 1080p50 fed294
+        // rendered16 dropped124 queueV450. Rendered
+        // resets every session restart, so HW proven
+        // last session escaped on a slow first frame;
+        // frames decoded then late-dropped also read
+        // rendered0. Escape only true no-output:
+        // nothing decoded, HW never proven this item.
         return surfaceValid && fedV > 30 && rendered == 0
+                && decoded == 0 && !hwProven
                 && queueV < 30 && bufferedMs < 3000
                 && elapsedMs > 5000;
+    }
+    /** Stage advance verdict (v239): HW proven or
+     *  frames decoded = transient codec/surface
+     *  fail, retry same stage once; second
+     *  consecutive fail = true HW fail, advance.
+     *  SW 1080p50 cannot render realtime on H_BOX,
+     *  wrong escape = hang queue full. */
+    static boolean egyStageAdvance(int stage,
+            boolean hwProven, int decoded,
+            int stageFails) {
+        if (stage >= 2) return false;
+        if ((hwProven && stage == 0) || decoded > 0)
+            return stageFails >= 1;
+        return true;
+    }
+    /** Heal wrong SW escape (v239): HW proven,
+     *  not explicit SW, SW queue full + render
+     *  stall = revert HW once, never ping-pong. */
+    static boolean egyRevertHw(int stage,
+            boolean hwProven, boolean explicitSw,
+            int queueV, long stallMs, int reverts) {
+        return stage == 1 && hwProven && !explicitSw
+                && queueV >= 300 && stallMs > 3000
+                && reverts == 0;
+    }
+    /** Live-edge drop (v239): pending frame far
+     *  behind clock with banked queue = decoder
+     *  cannot keep up (SW 1080p50) or stall.
+     *  Drop queued to keyframe near edge, never
+     *  resync clock back into full queue, never
+     *  block demux/audio behind full video queue. */
+    static boolean egyLiveEdgeDrop(boolean live,
+            long pendingPtsUs, long posUs, int queueV) {
+        if (!live) return false;
+        long lateUs = posUs - pendingPtsUs;
+        return (queueV >= 30 && lateUs > 2000000)
+                || (queueV >= 100 && lateUs > 1000000);
+    }
+    /** Upstream timeouts (v239 HEVC LATM V0 A0
+     *  bytes0 http0 producerAlive total12.9):
+     *  connect10s/read15s outlived start timeout
+     *  6/4s, ladder killed connecting producer,
+     *  retry same silent host. Connect 4s/read 8s:
+     *  producerDone+cause reaches ladder fast,
+     *  form/UA retry sooner. Fast channels only
+     *  see failure path. */
+    static int upstreamConnectTimeoutMs() { return 4000; }
+    static int upstreamReadTimeoutMs() { return 8000; }
+    /** Zero-byte start verdict sooner: no byte,
+     *  no HTTP status = connect/DNS/silent drop,
+     *  not decoder. 5s first, 3.5s retries. */
+    static long egyZeroByteTimeoutMs(int attempt) {
+        return attempt <= 1 ? 5000 : 3500;
     }
     /** Start-timeout verdict: delivery proven (queue/
      *  bank) = no ladder escape, wait. */
@@ -6841,7 +6903,7 @@ final class StartLogic {
      *  render, never drop forever. */
     static boolean egyLateResync(boolean live, long lateUs,
             int consecLateDrops, long driftUs,
-            boolean audioPresent) {
+            boolean audioPresent, int queueV) {
         // v234 not smooth (Ahmed v232 LATM rendered913
         // dropped4 late4 max490 drift-420 corr83
         // rebase1 last-1396ms): single frame >1s late
@@ -6854,7 +6916,11 @@ final class StartLogic {
         // of media (drift < -500ms) or no audio clock.
         boolean clockAhead = !audioPresent
                 || driftUs < -500000;
-        return live && clockAhead
+        // v239: queue450 buffered9.1s resync clock
+        // back to old frame, SW still slow, late
+        // again, rebase loop hang. Banked queue =
+        // drop to live edge, resync only starved.
+        return live && clockAhead && queueV < 30
                 && (lateUs > 1000000
                 || consecLateDrops >= 30);
     }

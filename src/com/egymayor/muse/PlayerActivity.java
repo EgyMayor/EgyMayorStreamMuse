@@ -10329,6 +10329,24 @@ public class PlayerActivity extends Activity {
             } else if ("Error".equals(egy.state())
                     && !egyProof) {
                 egyWhy = egy.error();
+            } else if (!egyProof && live && !quran
+                    && dps != null
+                    && dps.upstreamBytes == 0
+                    && dps.lastUpstreamHttpStatus == 0
+                    && now - egyOpenAtMs > StartLogic
+                            .egyZeroByteTimeoutMs(
+                                    attemptsThisItem)) {
+                // v239 HEVC LATM V0 A0 bytes0 http0
+                // producerAlive: connect/DNS/silent
+                // drop, verdict sooner, form/UA retry
+                // inside counted policy.
+                egyWhy = "DECIDED signal=start-timeout"
+                        + " running=true surface=valid"
+                        + " rendered=0 pcmBytes="
+                        + egy.pcmBytes()
+                        + " upstreamBytes=0 http=0"
+                        + " producerAlive="
+                        + dps.producerAlive();
             } else if (!egyProof
                     && (surfaceReady || quran
                         || egy.noVideo())
@@ -11264,6 +11282,15 @@ public class PlayerActivity extends Activity {
                         + ps.producerDone
                         + " producerAlive "
                         + ps.producerAlive()
+                        + (ps.upstreamOpenAtMs > 0
+                                && ps.upstreamBytes == 0
+                                ? " openAge "
+                                        + ((System
+                                                .currentTimeMillis()
+                                                - ps.upstreamOpenAtMs)
+                                                / 1000)
+                                        + "s"
+                                : "")
                         + (ps.error.isEmpty() ? ""
                                 : " " + ps.error))
               .append("\nPreview stop: ")

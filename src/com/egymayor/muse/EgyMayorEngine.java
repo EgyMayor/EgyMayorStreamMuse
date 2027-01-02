@@ -113,6 +113,13 @@ public class EgyMayorEngine {
     // Video decoder order (Ahmed 2027-01-02):
     // 0 HW, 1 platform SW, 2 FFmpeg SW fallback.
     private volatile int videoStage;
+    // v239 decoder pin: HW rendered this item,
+    // decoded count, explicit SW, stage fails,
+    // HW reverts, last render wall, edge drops.
+    private volatile boolean hwProven, explicitSw;
+    private volatile int decodedV, stageFails;
+    private volatile int hwReverts, edgeDrops;
+    private volatile long lastRenderWallMs;
     private volatile boolean ffmpegAudioActive;
     private volatile int vNoKeyDrops;
     // Smooth-play measurement (v226): measured fps
@@ -340,6 +347,9 @@ public class EgyMayorEngine {
         this.live = live; this.quran = quran;
         this.speed = speed > 0 ? speed : 1f;
         this.wantSw = sw; this.normalize = normalize;
+        explicitSw = sw;
+        hwProven = false; stageFails = 0;
+        hwReverts = 0; edgeDrops = 0;
         videoStage = sw ? 1 : 0;
         this.cushionMs = cushionMs;
         this.displayHeightPx = Math.max(1, displayHeightPx);
@@ -453,6 +463,7 @@ public class EgyMayorEngine {
     public void setSw(boolean sw) {
         if (wantSw == sw && running
                 && videoStage == (sw ? 1 : 0)) return;
+        explicitSw = sw;
         wantSw = sw;
         videoStage = sw ? 1 : 0;
         decoderFellBack = false;
@@ -460,6 +471,19 @@ public class EgyMayorEngine {
     }
     private void advanceVideoStage(String why) {
         if (videoStage >= 2) return;
+        // v239: HW proven / decoded = transient,
+        // retry same stage once before SW escape.
+        if (!StartLogic.egyStageAdvance(videoStage,
+                hwProven, decodedV, stageFails)) {
+            stageFails++;
+            error = "DECIDED signal=decoder-stage"
+                    + " running=true hwProven="
+                    + hwProven + " decoded=" + decodedV
+                    + " retry same stage (" + why + ")";
+            restartAt(posMs());
+            return;
+        }
+        stageFails = 0;
         videoStage++;
         wantSw = videoStage >= 1;
         decoderFellBack = videoStage >= 2;
@@ -735,13 +759,31 @@ public class EgyMayorEngine {
                 && surface.isValid();
         if (!surfaceRunning && rendered == 0)
             fedSinceMs = now; // signal off: no verdict
+        // v239 heal wrong SW escape: HW proven,
+        // SW queue full, render stalled.
+        if (StartLogic.egyRevertHw(videoStage,
+                hwProven, explicitSw, ss.vq.size(),
+                lastRenderWallMs > 0
+                        ? now - lastRenderWallMs
+                        : (fedSinceMs > 0
+                                ? now - fedSinceMs : 0),
+                hwReverts)) {
+            hwReverts++;
+            videoStage = 0; wantSw = false;
+            decoderFellBack = false; stageFails = 0;
+            error = "DECIDED signal=decoder-stage"
+                    + " running=true SW queue full"
+                    + " stall, revert proven HW";
+            restartAt(posMs());
+            return;
+        }
         if (videoStage < 2 && fedSinceMs > 0
                 && !ss.noVideo
                 && StartLogic.egyNoFrameEscape(fedV,
-                        rendered, queueV,
+                        rendered, decodedV, queueV,
                         ss.bufferedUs() / 1000,
                         surfaceRunning,
-                        now - fedSinceMs)) {
+                        now - fedSinceMs, hwProven)) {
             // HW no frame -> platform SW -> FFmpeg SW.
             advanceVideoStage("DECIDED signal="
                     + "video-render running=true"
@@ -927,8 +969,11 @@ public class EgyMayorEngine {
                         ? " / " + fmt(durationMs) : "")
                 + " · " + speedLabel()
                 + " · in V" + inV + " A" + inA
-                + " fed " + fedV + " rendered " + rendered
+                + " fed " + fedV + " dec " + decodedV
+                + " rendered " + rendered
                 + " dropped " + dropped
+                + " edge " + edgeDrops
+                + (hwProven ? " hwPin" : "")
                 + " · queue V" + queueV + " A" + queueA
                 + "\nBuffered "
                 + (session == null ? "0.0"
@@ -1082,7 +1127,8 @@ public class EgyMayorEngine {
         lastTrackLatUs = -1;
         pcmPeak = 0; pcmBytes = 0; pcmDurUs = 0;
         audioFed = 0; audioFedSinceMs = 0;
-        inV = 0; inA = 0; fedV = 0;
+        inV = 0; inA = 0; fedV = 0; decodedV = 0;
+        lastRenderWallMs = 0;
         queueV = 0; queueA = 0;
         tracksV = 0; tracksA = 0;
         clockStarted = false;
@@ -1227,6 +1273,51 @@ displayHeightPx);
         if (rendered == 0) state = "Error";
     }
 
+    /** Drop queued samples before last keyframe
+     *  (v239 live-edge / queue-full). Bytes
+     *  recount: drain/re-offer bypasses offer
+     *  override accounting. */
+    private void trimToLastKey(SampleQueue q) {
+        java.util.ArrayList<Sample> all =
+                new java.util.ArrayList<>();
+        q.drainTo(all);
+        int keep = -1;
+        for (int i = all.size() - 1; i >= 0; i--)
+            if (all.get(i).key) { keep = i; break; }
+        long bytes = 0;
+        for (int i = Math.max(0, keep);
+                i < all.size(); i++) {
+            if (q.offer(all.get(i)))
+                bytes += all.get(i).data.length;
+        }
+        q.bytes = bytes;
+        int n = keep > 0 ? keep : 0;
+        if (n > 0) { dropped += n; edgeDrops += n; }
+    }
+    /** Consumer live-edge drop (v239): discard
+     *  pending + queued until keyframe near
+     *  clock. Returns kept sample or null. */
+    private Sample dropToLiveEdge(Session s,
+            Sample first) {
+        long posUs = posMs() * 1000;
+        Sample cur = first;
+        int n = 0;
+        while (cur != null) {
+            long pts = normPts(s, cur.ptsUs);
+            if (cur.key && pts >= posUs - 1000000)
+                break;
+            n++;
+            cur = s.vq.poll();
+        }
+        if (n > 0) {
+            dropped += n; edgeDrops += n;
+            error = "DECIDED signal=live-edge"
+                    + " running=true drop " + n
+                    + " queue " + s.vq.size();
+        }
+        return cur;
+    }
+
     /** Blocking put with byte cap: demux backpressure
      *  without unbounded memory; audio cap generous
      *  so audio never blocks video demux (buffer/
@@ -1236,6 +1327,25 @@ displayHeightPx);
         if (q == s.vq) noteVideoPts(normPts(s, sm.ptsUs));
         try {
             while (alive(s.gen)) {
+                // v239 live queue full (450/12MB)
+                // blocked demux thread, audio stopped
+                // too, hang. Trim queued to last
+                // keyframe; still full + non-key =
+                // drop incoming, keep demux flowing.
+                // VOD blocking kept (seek integrity).
+                if (live && q == s.vq
+                        && (q.remainingCapacity() == 0
+                                || q.bytes >= byteCap)) {
+                    trimToLastKey(q);
+                    if (q.remainingCapacity() == 0
+                            || q.bytes >= byteCap) {
+                        if (!sm.key) {
+                            dropped++; edgeDrops++;
+                            return true;
+                        }
+                        q.clear(); q.bytes = 0;
+                    }
+                }
                 if (q.bytes < byteCap
                         || q.isEmpty()) {
                     if (q.offer(sm, 100,
@@ -1300,8 +1410,9 @@ displayHeightPx);
             for (int hop = 0; ; hop++) {
                 c = (HttpURLConnection)
                         new URL(curUrl).openConnection();
-                c.setConnectTimeout(10000);
-                c.setReadTimeout(20000);
+                c.setConnectTimeout(StartLogic
+                        .upstreamConnectTimeoutMs());
+                c.setReadTimeout(15000);
                 c.setInstanceFollowRedirects(false);
                 if (!s.ownProxy) {
                     if (!ua.isEmpty())
@@ -2698,6 +2809,20 @@ displayHeightPx);
                             + " clock to video PTS";
                 }
                 if (pending == null) break;
+                // v239 live-edge: pending far late
+                // + banked queue, drop to keyframe,
+                // flush old pipeline, never hang.
+                if (clockStarted && rendered > 0
+                        && StartLogic.egyLiveEdgeDrop(
+                                live,
+                                normPts(s, pending.ptsUs),
+                                posMs() * 1000,
+                                vq.size())) {
+                    pending = dropToLiveEdge(s, pending);
+                    try { codec.flush(); }
+                    catch (Throwable ignored) { }
+                    if (pending == null) break;
+                }
                 if (StartLogic.syncFeedAheadOk(
                                 normPts(s, pending.ptsUs),
                                 posMs() * 1000,
@@ -2754,6 +2879,7 @@ displayHeightPx);
                         codec.releaseOutputBuffer(out, false);
                         continue;
                     }
+                    decodedV++;
                     if (!live && s.startPosMs > 0
                             && info.presentationTimeUs
                                     < s.startPosMs * 1000
@@ -2796,7 +2922,8 @@ displayHeightPx);
                                     consecLateDrops,
                                     lastDriftUs,
                                     track != null
-                                    && trackEncoding == 0)) {
+                                    && trackEncoding == 0,
+                                    vq.size())) {
                         // Stall/audio-death recovery:
                         // resync clock to frame (live
                         // edge) instead of dropping
@@ -2834,9 +2961,19 @@ displayHeightPx);
                         codec.releaseOutputBuffer(out,
                                 whenNs);
                         rendered++; consecLateDrops = 0;
+                        lastRenderWallMs = System
+                                .currentTimeMillis();
+                        stageFails = 0;
+                        if (videoStage == 0)
+                            hwProven = true;
                     } else {
                         codec.releaseOutputBuffer(out, true);
                         rendered++; consecLateDrops = 0;
+                        lastRenderWallMs = System
+                                .currentTimeMillis();
+                        stageFails = 0;
+                        if (videoStage == 0)
+                            hwProven = true;
                     }
                     if ((info.flags & MediaCodec
                             .BUFFER_FLAG_END_OF_STREAM) != 0) {
@@ -2948,6 +3085,14 @@ displayHeightPx);
                     }
                     continue;
                 }
+                if (clockStarted && rendered > 0
+                        && StartLogic.egyLiveEdgeDrop(
+                                live, normPts(s, sm.ptsUs),
+                                posMs() * 1000,
+                                s.vq.size())) {
+                    sm = dropToLiveEdge(s, sm);
+                    if (sm == null) continue;
+                }
                 s.noteOut(normPts(s, sm.ptsUs));
                 if (firstVideoPtsUs == Long.MIN_VALUE)
                     firstVideoPtsUs =
@@ -2958,6 +3103,7 @@ displayHeightPx);
                 fedV++;
                 int r = ff.decode(sm.data,
                         normPts(s, sm.ptsUs));
+                if (r == 1) decodedV++;
                 if (r == 1) renderFfmpegFrame(s, ff);
                 // Drain B-frame reorder output.
                 while (alive(g) && ff.drain() == 1)
@@ -3006,7 +3152,8 @@ displayHeightPx);
         if (rendered > 0 && StartLogic.egyLateResync(
                 live, lateUs, consecLateDrops,
                 lastDriftUs, track != null
-                && trackEncoding == 0)) {
+                && trackEncoding == 0,
+                s.vq.size())) {
             rebaseClock(ptsUs);
             lateUs = 0;
             consecLateDrops = 0;
@@ -3022,6 +3169,9 @@ displayHeightPx);
         }
         if (ff.render(surface)) {
             rendered++; consecLateDrops = 0;
+            lastRenderWallMs =
+                    System.currentTimeMillis();
+            stageFails = 0;
             everRendered = true;
             state = "Playing";
             noteSeekProof();
