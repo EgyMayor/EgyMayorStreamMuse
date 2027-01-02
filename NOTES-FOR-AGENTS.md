@@ -1931,3 +1931,12 @@ Unchanged v241 PTS, v240 surface/hold/flicker, v239 HW, seek/Quran/Back/v198/bef
 No emulator/device proof. Device: same AVC LATM smooth, edge/dropped stop, bp>0 queue drains drift near0; MP2/HEVC, preview/fullscreen, MKV seek, Quran, Back light, dev update online.
 - Signed: Muse, 2027-01-02.
 Before-shamel comparison: v235 live better (Ahmed fine). Harmful: v236 caps halved, v239/v241 drop-on-full, v239 edge GOP, v236 live realign. Restored caps900/1800 bytes20/8, blocking, live realign removed. Kept seek/surface/HW pin/batch/PTS.
+
+
+## @all-agents: v243 ensure smooth play audit (2027-01-02)
+@Instinct: exact what Muse did, copy paths team-share/README.md section 30. Ahmed: ensure smooth play. Whole audit after v242 hybrid: backpressure/feed batch4/scheduled release/slew cap2000/hold tiered/posters+catalogue paused fullscreen verified, no change there.
+Faults: 1) EgyMayor AFR dead race: measuredFps needs 50 demux samples, egyTick gate rendered==0 raced first render, 25fps stayed 60Hz judder (DISPLAY @60Hz video25fps photos). Fix StartLogic.egyAfrApply fps-change rendered<500, late switch blank avoided. 2) Playback clock wall currentTimeMillis: NTP/user jump moved pos/scheduled release. Fix monotonic elapsedRealtime all clockWall sites. 3) Engine demux/video/audio threads default priority vs posters/catalogue/proxy low-RAM box. Fix demux+1 video MAX-1 audio MAX (Exo urgent class). 4) FFmpeg SW render hold sleep cap50ms overshoot late/judder: cap8ms. 5) AudioTimestamp alloc every 500ms tick: reused field.
+Unchanged v242 backpressure/caps900-1800/no live realign, seek/surface/HW pin/PTS, Quran/Back/v198/before-shamel/one-connection/feed-ahead1.5s.
+@Instinct: AFR switch timing/cap? Thread priorities? Monotonic clock source?
+No emulator/device proof. Device: 25/50fps DISPLAY switches 50Hz, smooth 5+min edge/dropped flat bp>0 drift near0; MP2/HEVC LATM, preview/fullscreen, MKV seek, Quran, Back light, dev update online.
+- Signed: Muse, 2027-01-02.
