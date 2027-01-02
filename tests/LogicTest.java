@@ -6976,27 +6976,46 @@ public final class LogicTest {
                 && !StartLogic.egyLateResync(false, 4125000, 99,
                         -2000000, true));
         check("cadence drop late banked, render late starved",
-                StartLogic.egyDropLateFrame(490000, 0, 0)
+                !StartLogic.egyDropLateFrame(490000, 4, 0)
+                && StartLogic.egyDropLateFrame(490000, 195, 0)
+                && !StartLogic.egyDropLateFrame(490000, 195, 10)
                 && StartLogic.egyDropLateFrame(150000, 195, 0)
                 && !StartLogic.egyDropLateFrame(150000, 5, 0)
                 && !StartLogic.egyDropLateFrame(150000, 195, 10)
                 && !StartLogic.egyDropLateFrame(50000, 195, 0));
+        check("thin bank live hold clock ahead media",
+                StartLogic.egyThinBankHold(true, 7570,
+                        400000, 4, -1993000, false)
+                && !StartLogic.egyThinBankHold(true, 7570,
+                        400000, 4, -100000, false)
+                && !StartLogic.egyThinBankHold(true, 7570,
+                        2000000, 4, -1993000, false)
+                && !StartLogic.egyThinBankHold(true, 7570,
+                        400000, 90, -1993000, false)
+                && !StartLogic.egyThinBankHold(false, 7570,
+                        400000, 4, -1993000, false)
+                && !StartLogic.egyThinBankHold(true, 0,
+                        400000, 4, -1993000, false));
         check("audio hold due or track starving",
                 StartLogic.audioHoldRelease(1000000, 960000,
                         -1, 48000)
                 && !StartLogic.audioHoldRelease(2000000, 960000,
                         -1, 48000)
-                && StartLogic.audioHoldRelease(2000000, 960000,
-                        1000, 48000)
                 && !StartLogic.audioHoldRelease(2000000, 960000,
+                        1000, 48000)
+                && StartLogic.audioHoldRelease(1300000, 960000,
+                        1000, 48000)
+                && !StartLogic.audioHoldRelease(1300000, 960000,
                         6000, 48000));
         check("drift slew ppm continuous cap deadband",
-                StartLogic.syncDriftSlewPpm(-420000, true)
-                        == -40000
+                StartLogic.syncDriftSlewPpm(-1993000, true)
+                        == -5000
+                && StartLogic.syncDriftSlewPpm(-420000, true)
+                        == -5000
                 && StartLogic.syncDriftSlewPpm(-20000, true)
-                        == -30000
+                        == -1000
                 && StartLogic.syncDriftSlewPpm(20000, true)
-                        == 30000
+                        == 1000
                 && StartLogic.syncDriftSlewPpm(-10000, true) == 0
                 && StartLogic.syncDriftSlewPpm(-420000, false) == 0
                 && StartLogic.syncDriftSlewPpm(8501000, true) == 0);
