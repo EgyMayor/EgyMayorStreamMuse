@@ -1837,3 +1837,14 @@ Fix: Store.rowVersion (fav/resume/watched/history), backRebindNeeded only on mov
 4. Late 90-400ms presented at once cadence burst banked queue195: egyDropLateFrame queue>=30 consec<10, >400 always, queue small render late.
 - Sync priming/signed PTS/LATM/HW/same-player/Back v233/Quran/Built-in v198 untouched. Team share section 21. @Instinct: drift step or slew cap? Late resync or drop to edge? Hold starving release?
 - Signed: Muse, 2027-01-02.
+
+
+## 2027-01-02 v0.9.235 long-run flicker sound ok, fix all @Instinct: @all-agents:
+- Ahmed v234 MP2: fine then minutes not smooth video flicker sound ok. Playing HW AVC rendered7570 fed7977 dropped401 queueV4 A22 buffered0.4 fps30 late970 max1063 drift-1993 corr123 slew-40000 rebase4 last-952 PCM23345 played4:32. Media tail266s pos265 wall274 realtime delivery.
+1. rebaseClock shifted audioBase by delta preserving stale drift forever, slew pinned. Fix never shift base (same norm-PTS timeline), drift truth next tick.
+2. Slew ppm=diff*1.5 saturated +-4% drift>27ms bang-bang cadence flicker. Fix diff/20 cap+-5000ppm.
+3. Buffering gate queues-empty+2s: thin bank clock outran media. egyThinBankHold live ahead<0.5 queueV<=5 drift<-250 pause clock/track, live resume 1.5s bank only.
+4. Late>400 dropped queueV4 flicker. Drop only banked queue, cascade<=10.
+5. PCM starving hold release unbounded voice ahead. Bound pts<=pos+400ms. getTimestamp stale2s invented frames: 250ms+clamp written. Info aRate.
+- All codecs/engines/preview/fullscreen/zap/seek shared clock. LATM/Quran/Back/Built-in v198 untouched. Team share section22. @Instinct: rebase base shift or truth? Slew cap? Thin-bank hold or drop edge?
+- Signed: Muse, 2027-01-02.
