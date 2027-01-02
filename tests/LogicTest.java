@@ -6997,6 +6997,34 @@ public final class LogicTest {
                         400000, 4, -1993000, false)
                 && !StartLogic.egyThinBankHold(true, 0,
                         400000, 4, -1993000, false));
+        check("v238 starved hold + resume bank",
+                // Ahmed v236 photo: ahead0 queueV2
+                // drift-189 holds; thin alone no drift
+                // evidence never holds (v186).
+                StartLogic.egyThinBankHold(true, 706,
+                        0, 2, -189000, false)
+                && !StartLogic.egyThinBankHold(true,
+                        706, 0, 2, -50000, false)
+                && !StartLogic.egyThinBankHold(true,
+                        706, 300000, 2, -189000, false)
+                && StartLogic.egyLiveResumeBankMs(
+                        30000, 1) == 4000
+                && StartLogic.egyLiveResumeBankMs(
+                        30000, 5) == 4000
+                && StartLogic.egyLiveResumeBankMs(
+                        6000, 1) == 1500
+                && StartLogic.egyLiveResumeBankMs(
+                        12000, 1) == 2000
+                && !StartLogic.egyLiveResume(
+                        1500000, 4000, 2000, false)
+                && StartLogic.egyLiveResume(
+                        4100000, 4000, 2000, false)
+                && StartLogic.egyLiveResume(
+                        1300000, 4000, 8000, false)
+                && !StartLogic.egyLiveResume(
+                        1100000, 4000, 9000, false)
+                && StartLogic.egyLiveResume(
+                        0, 4000, 0, true));
         check("audio hold due or track starving",
                 StartLogic.audioHoldRelease(1000000, 960000,
                         -1, 48000)
