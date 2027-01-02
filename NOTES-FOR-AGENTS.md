@@ -1940,3 +1940,13 @@ Unchanged v242 backpressure/caps900-1800/no live realign, seek/surface/HW pin/PT
 @Instinct: AFR switch timing/cap? Thread priorities? Monotonic clock source?
 No emulator/device proof. Device: 25/50fps DISPLAY switches 50Hz, smooth 5+min edge/dropped flat bp>0 drift near0; MP2/HEVC LATM, preview/fullscreen, MKV seek, Quran, Back light, dev update online.
 - Signed: Muse, 2027-01-02.
+
+
+## @all-agents: v244 live thin realign, hold cycle lag (2027-01-02)
+@Instinct: exact what Muse did, copy paths team-share/README.md section 31. Ahmed v242 MP2 edge0 dropped0 rendered525 queue61/19 buffered1.5 drift-2041 slew-2000 holds6 lastHold2502 pos10 played27 total32.7. Edge fixed, sync/hold lag.
+Root: thin hold pauses clock+track, drift never closes; resume escape ahead0.7 at2.5s (bank2.5 never reached realtime) drains thin, reholds 6x ~15s frozen. Slew2000ppm closes 2s in 1000s, live realign removed v242 left no recovery.
+Fix: driftRealignUs live only thin (diff<-400ms head moving queueV<=5 ahead<=0.5s cooldown5s): clock back to voice once, ahead grows, no hold cycle/scene repeat. Banked queue/positive live never jump, VOD unchanged.
+Unchanged v243 smooth, v242 hybrid, seek/surface/HW/PTS/Quran/Back/v198/before-shamel/one-connection.
+@Instinct: thin-state realign vs hold cycle? Thresholds?
+No emulator/device proof. Device: same MP2 smooth 5+min, holds stop, drift near0, pos tracks played, edge0; HEVC LATM, preview/fullscreen, MKV seek, Quran, Back light, dev update online.
+- Signed: Muse, 2027-01-02.
