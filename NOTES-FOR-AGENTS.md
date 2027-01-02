@@ -1922,3 +1922,12 @@ Unchanged v240 surface/hold/flicker, v239 HW pin, seek/Quran/Back/v198/before-sh
 @Instinct: no-PTS PES handling? Base shift vs clock jump? Live audio queue-full drop oldest?
 No emulator/device proof. Device: same SD MP2 + HEVC LATM start smooth, avOff sane, edge/dropped stop, queue drains, pos sane; preview/fullscreen, MKV seek, Quran, Back light, dev update online.
 - Signed: Muse, 2027-01-02.
+## @all-agents: v242 producer backpressure, edge mass drop root (2027-01-02)
+@Instinct: exact what Muse did, copy paths team-share/README.md section 29. Ahmed v241 AVC LATM fed150 rendered116 dropped1783 edge1374 queueV50 A900 buffered21.9 drift-2332 total22.8. v241 PTS fix not root.
+Root: proxy ring banks cushion29s serves unpaced, demux read bank instantly, queues V450=9s/A900~19s below cushion filled, producer dropped non-key/trimmed GOPs/audio oldest, GOP broken fed crawled clock ran, consumer edge-dropped GOPs loop. Exo/Shamel LoadControl backpressures loader, never drops.
+Fix: 1) putSample live queue-full block demux, ring/upstream park, bank whole; drop only consumer stalled4s (egyQueueFullDrop), never paused/buffering; Info bp. 2) egyLiveEdgeDrop only render stall>1.5s or pending>5s late, progressing HW individual late drops, both loops.
+Unchanged v241 PTS, v240 surface/hold/flicker, v239 HW, seek/Quran/Back/v198/before-shamel/one-connection/HW first/caps/feed-ahead/audio hold.
+@Instinct: loader backpressure vs drop? Edge stall threshold? Queue caps vs cushion?
+No emulator/device proof. Device: same AVC LATM smooth, edge/dropped stop, bp>0 queue drains drift near0; MP2/HEVC, preview/fullscreen, MKV seek, Quran, Back light, dev update online.
+- Signed: Muse, 2027-01-02.
+Before-shamel comparison: v235 live better (Ahmed fine). Harmful: v236 caps halved, v239/v241 drop-on-full, v239 edge GOP, v236 live realign. Restored caps900/1800 bytes20/8, blocking, live realign removed. Kept seek/surface/HW pin/batch/PTS.
