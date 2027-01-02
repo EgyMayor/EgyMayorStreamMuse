@@ -7188,6 +7188,18 @@ public final class LogicTest {
                         2000000L, 0, 181)
                 && !StartLogic.egyFeedRebase(false, 0,
                         1024400000L, 0, 181));
+        check("v241 pts-base shift not clock",
+                StartLogic.ptsBaseShiftUs(
+                        1023041000L, 0) == 1023041000L
+                && StartLogic.shiftedLabelUs(
+                        1023041000L, 1023041000L) == 0
+                && StartLogic.shiftedLabelUs(
+                        0, 1023041000L) == 0
+                && StartLogic.audioFramePtsUs(
+                        false, 0, 24000) == 0
+                && StartLogic.audioFramePtsUs(
+                        true, 1023000000L, 24000)
+                        == 1023024000L);
         check("gate deadlock timeout opens",
                 StartLogic.egyGateOpen(300000, 700000,
                         false, 2500, 25)
