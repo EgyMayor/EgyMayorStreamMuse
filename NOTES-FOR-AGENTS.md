@@ -1819,3 +1819,12 @@ adaptive switching, no DASH in our app. Suggested change: say so in the UI rathe
 4. Drift deadband 20ms + vsync residual audible: beyond 10ms, 3/4 cap80 kept.
 - v231 AAC priming/SBR kept, Quran/HW/LATM/v198 untouched. Team share section 19. @Instinct: signed norm or min(firstV,firstA) base? Rebase shift audio base or flush track?
 - Signed: Muse, 2027-01-02.
+
+
+## 2027-01-02 v0.9.233 Back fullscreen heavy @Instinct: @all-agents:
+- Ahmed v232: "When go back from full screen I feel the app heavy."
+1. Main onResume unconditional notifyPreserving full visible rebind + sync layout every Back, evictStaleSeriesProgress history snapshot maps every resume.
+2. Player onPause woke posters (setPlaybackPaused false) before Main resume; setPlaybackActive(false) woke catalogue refresh in adopt gap, refreshStage ignored yield deadline, Movies no-preview refresh beside list; Updater/Servers checks in resume frame.
+Fix: Store.rowVersion (fav/resume/watched/history), backRebindNeeded only on move, zap applied fill visible-only refreshAppliedRows, evict only rowChanged, Learn.markReturnGrace +2.5s panel/catalogue parked, refreshStage honours yield, posters wake 800ms after resume if no preview, Updater/Servers deferred 2s throttles kept, BugReport back resume ms timing.
+- Same-player/one-connection/sync/LATM/Quran/Built-in v198 untouched. Team share section 20. @Instinct: Back rebind version-gated? Refresh/poster grace after fullscreen?
+- Signed: Muse, 2027-01-02.
