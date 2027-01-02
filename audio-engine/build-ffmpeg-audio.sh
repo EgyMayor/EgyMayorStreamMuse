@@ -25,14 +25,28 @@ JOBS="$(nproc 2>/dev/null || echo 4)"
 # Decoders FfmpegLibrary can request, plus mp1/mp2/mlp helpers.
 # All are native FFmpeg decoders under LGPL-2.1+ (no --enable-gpl,
 # no --enable-nonfree, no external libraries).
+# Audio decoders (EgyMayor FFmpeg audio) + video SW
+# fallback decoders (Ahmed 2027-01-02: HW first,
+# platform SW, then FFmpeg SW; never default).
 DECODERS=(aac ac3 eac3 dca truehd mlp mp3 mp2 mp1 vorbis opus flac alac
-          amrnb amrwb pcm_mulaw pcm_alaw)
+          amrnb amrwb pcm_mulaw pcm_alaw
+          h264 hevc vp8 vp9 av1 mpeg1video mpeg2video
+          mpeg4 vc1 wmv3 mjpeg theora)
+PARSERS=(h264 hevc vp9 av1 mpegvideo mpeg4video vc1 mjpeg
+         aac ac3 dca mpegaudio opus vorbis flac)
+# avformat demux (Ahmed 2027-01-02 rebuild core,
+# Shamel-like): containers only, input via Java
+# Range AVIO, no protocols/network in native.
+DEMUXERS=(matroska mov avi mpegts mpegps mp3 aac flac
+          ogg wav asf rm flv)
 COMMON="--target-os=android --enable-static --disable-shared --disable-doc
   --disable-programs --disable-everything --disable-avdevice
-  --disable-avformat --disable-swscale --disable-postproc --disable-avfilter
+  --enable-avformat --disable-swscale --disable-postproc --disable-avfilter
   --disable-symver --enable-swresample --extra-ldexeflags=-pie
   --disable-v4l2-m2m --disable-vulkan"
 for d in "${DECODERS[@]}"; do COMMON="${COMMON} --enable-decoder=${d}"; done
+for d in "${PARSERS[@]}"; do COMMON="${COMMON} --enable-parser=${d}"; done
+for d in "${DEMUXERS[@]}"; do COMMON="${COMMON} --enable-demuxer=${d}"; done
 
 build_abi() {
   local abi="$1" arch="$2" cpu="$3" triple="$4" extra_cflags="$5" extra_ldflags="$6"
@@ -59,9 +73,10 @@ build_abi() {
   fi
   "${TOOLCHAIN}/${triple}${ANDROID_ABI}-clang++" -shared -fPIC -O2 -static-libstdc++ \
     -std=c++11 -I"${FFMPEG_PATH}" \
-    "${AE}/jni/ffmpeg_jni.cc" \
+    "${AE}/jni/ffmpeg_jni.cc" "${AE}/jni/ffmpeg_video_jni.cc" \
+    "${AE}/jni/ffmpeg_demux_jni.cc" \
     -L"${FFMPEG_PATH}/android-libs/${abi}" \
-    -Wl,--start-group -lavcodec -lswresample -lavutil -Wl,--end-group \
+    -Wl,--start-group -lavformat -lavcodec -lswresample -lavutil -Wl,--end-group \
     -landroid -llog -lm -lz ${link_extra} \
     -Wl,-soname,libffmpegJNI.so \
     -o "${AE}/jniLibs/${abi}/libffmpegJNI.so"
