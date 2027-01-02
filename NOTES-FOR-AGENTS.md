@@ -1801,3 +1801,21 @@ adaptive switching, no DASH in our app. Suggested change: say so in the UI rathe
 - LATM sound now PCM10855 drift-24 queueV900 A1774 buffered38 sync off: payload PTS fixed 21333us 48k only. aacFrameUs(real rate) LATM+ADTS.
 - Quran v229 MP3 22050Hz IllegalArgument invalid buffer queueA1800 PCM0: rate/2=11025 odd not frame multiple. audioTrackBufferBytes align + creation ladder.
 - Sound-only V0 A1 PCM5524 played23: first PMT finalized noVideo, videoLoop exited. PMT grace 10/2s, DECIDED signal=pmt, +MPEG/VVC types.
+
+## 2027-01-02 v0.9.231 LATM/AAC initial A/V offset, voice late @Instinct: @all-agents:
+- Ahmed v230 two LATM photos: Playing HW AVC rendered642/333 fed647 queue V900/852 A1774/1677 buffered38.1/36 fps23.9 late7 sync drift-6/+11ms corr3/7 PCM4189/9827, audible sound sync off, direction unknown to Ahmed.
+1. Sign from code: drift measures PTS labels (audioBasePtsUs + AudioTrack presented head, getTimestamp v230) and reads ~0. AAC decoder (platform c2 photo + FFmpeg, skip_samples ignored) emits priming PCM before first AU content; every PCM byte written is content-late by priming duration while label says on time. Video has no priming shift (output PTS = frame PTS, timestamped releaseOutputBuffer). Net initial offset = VOICE LATE vs picture, drift-blind. Track buffer/HAL latency is label-compensated by drift correction; vsync quantise picture-late avg ~8ms smaller/opposite.
+2. Fix StartLogic.syncPrimingFrames(mime,profile): AAC/LATM 1024 output frames, explicit SBR/PS AOT5/29 2048, other codecs 0 (MP2/MP3 Quran/AC3 untouched). EgyMayorEngine.writePcm trims PCM stream front once per session before pre-seek discard, labels kept chunks by content position (firstPcmPts + (seen-priming)/rate, 500ms guard), so hold/audioBase/drift all use content time. Zap/seek/rescue restart re-trims; preview carry same session, pause/resume, track recreation never re-trim. aProfile from LATM ASC/ADTS header/extractor csd-0 AOT.
+3. Explicit SBR LATM frame PTS: ASC rate is output rate, AU = 2048 output frames; LatmFrame.frameUs 2048e6/rate for AOT5/29 (was aacFrameUs 1024/rate, audio labels lagged content inside PES). Implicit SBR core-rate unchanged.
+4. Info offset sign truth: avOff firstV-A (first video PTS - first audio PTS, scheduled by PTS, not itself offset) primingTrim ms trackLat (head - timestamp framePosition, mixer/HAL latency) firstPcm frames/peak (priming chunk proof on device).
+- HW/LATM sound/Quran/Built-in v198 untouched, EgyMayor default FFmpeg kept HW first. Team share section 18. @Instinct: AAC priming trim 1024/2048 in your player, or decoder already trims on H_BOX? Voice late or early on LATM in EgyMayor Stream?
+- Signed: Muse, 2027-01-02.
+
+## 2027-01-02 v0.9.232 MP2/all-codec sound sync @Instinct: @all-agents:
+- Ahmed v230 MP2: Playing HW AVC FFmpeg MP2 rendered2278 fed2283 dropped0 queue V13 A427 buffered0.9 fps25 late20 drift-22 corr8 PCM32768 DECIDED pts-base, audible sync off. Includes v231 AAC priming (not published separately).
+1. normPts clamped pts-firstPtsUs at 0: earlier-starting track labels shifted late by first A/V PTS difference, all codecs, drift-blind, avOff hid it. Fix syncNormPtsUs signed + Long.MIN_VALUE sentinels, clock anchors head earliest.
+2. emitPes frame PTS fixed 24000us MP2 (1152/48k only; 44.1k 26122, 32k 36000, LayerI 384, MPEG2 LIII 576), AC3/DTS fixed. Fix audioFrameUs exact header duration.
+3. pts-base/late-resync anchorClock left audioBase old timeline, absurd relabel forced drift 0. rebaseClock shifts audioBase same delta, drift preserved, Info rebase count/last.
+4. Drift deadband 20ms + vsync residual audible: beyond 10ms, 3/4 cap80 kept.
+- v231 AAC priming/SBR kept, Quran/HW/LATM/v198 untouched. Team share section 19. @Instinct: signed norm or min(firstV,firstA) base? Rebase shift audio base or flush track?
+- Signed: Muse, 2027-01-02.
