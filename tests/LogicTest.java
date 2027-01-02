@@ -6931,25 +6931,26 @@ public final class LogicTest {
                         30000, 120000, 30000, 30000) == 30000);
 
 
-        check("own MKV demux tracks/cues/lacing/score",
-                mkvDemuxOk()
-                && MkvDemux.trackScore("ara", false, 6,
+        check("avformat demux track score/lang",
+                FfmpegDemux.trackScore("ara", false, 6,
                         "ar")
-                        > MkvDemux.trackScore("eng",
+                        > FfmpegDemux.trackScore("eng",
                                 true, 2, "ar")
-                && MkvDemux.normLang("ara").equals("ar"));
+                && FfmpegDemux.normLang("ara").equals("ar"));
         check("AC3/EAC3/DTS passthrough encoding map",
-                MkvDemux.passthroughEncoding(
+                FfmpegDemux.passthroughEncoding(
                         "audio/ac3") == 5
-                && MkvDemux.passthroughEncoding(
+                && FfmpegDemux.passthroughEncoding(
                         "audio/eac3") == 6
-                && MkvDemux.passthroughEncoding(
+                && FfmpegDemux.passthroughEncoding(
                         "audio/vnd.dts") == 7
-                && MkvDemux.passthroughEncoding(
+                && FfmpegDemux.passthroughEncoding(
                         "audio/mp4a-latm") == 0
-                && MkvDemux.passthroughEncoding(
+                && FfmpegDemux.passthroughEncoding(
                         null) == 0);
 
+        check("avformat codec map + NAL convert",
+                avformatMapOk());
         check("no SW escape queue full/banked, timeout verdict guard",
                 !StartLogic.egyNoFrameEscape(150, 0, 561,
                         22100, true, 9000)
@@ -7019,6 +7020,59 @@ public final class LogicTest {
                 && StartLogic.syncDriftSlewPpm(-10000, true) == 0
                 && StartLogic.syncDriftSlewPpm(-420000, false) == 0
                 && StartLogic.syncDriftSlewPpm(8501000, true) == 0);
+        check("v236 drift realign audio master",
+                StartLogic.driftRealignUs(-1750000,
+                        true, 36600000, 60000)
+                        == -1750000
+                && StartLogic.driftRealignUs(-1750000,
+                        true, 400000, 60000) == 0
+                && StartLogic.driftRealignUs(-1750000,
+                        false, 36600000, 60000) == 0
+                && StartLogic.driftRealignUs(-300000,
+                        true, 36600000, 60000) == 0
+                && StartLogic.driftRealignUs(900000,
+                        true, 0, 60000) == 900000
+                && StartLogic.driftRealignUs(-1750000,
+                        true, 36600000, 1000) == 0
+                && StartLogic.driftRealignUs(-4000000,
+                        true, 36600000, 60000) == 0);
+        check("v236 pre-seek audio drop",
+                StartLogic.seekDropPreTarget(
+                        400000000L, 409000)
+                && !StartLogic.seekDropPreTarget(
+                        408900000L, 409000)
+                && !StartLogic.seekDropPreTarget(
+                        409000000L, 409000)
+                && !StartLogic.seekDropPreTarget(
+                        0, 0));
+        check("v236 builtin seek remux fallback",
+                StartLogic.builtinSeekRemuxFallback(
+                        false, false, false, false)
+                && !StartLogic
+                        .builtinSeekRemuxFallback(
+                                true, false, false,
+                                false)
+                && !StartLogic
+                        .builtinSeekRemuxFallback(
+                                false, true, false,
+                                false)
+                && !StartLogic
+                        .builtinSeekRemuxFallback(
+                                false, false, true,
+                                false)
+                && !StartLogic
+                        .builtinSeekRemuxFallback(
+                                false, false, false,
+                                true));
+        check("v236 switch position capture",
+                StartLogic.switchPosMs(409000, 0,
+                        100000) == 409000
+                && StartLogic.switchPosMs(0, 409000,
+                        100000) == 409000
+                && StartLogic.switchPosMs(0, 0,
+                        100000) == 100000
+                && StartLogic.switchPosMs(0, 0, 0)
+                        == 0);
         check("sound-only PTS base rebase",
                 StartLogic.egyFeedRebase(true, 0,
                         1024400000L, 0, 181)
@@ -7134,189 +7188,30 @@ public final class LogicTest {
                 && !f3.error.isEmpty();
     }
 
-    // ---- synthetic Matroska for MkvDemux ----
-    private static byte[] ebmlSize(long size) {
-        // 4-byte vint size, marker bit set.
-        long v = size | 0x10000000L;
-        return new byte[]{(byte) (v >> 24),
-                (byte) (v >> 16), (byte) (v >> 8),
-                (byte) v};
+    private static boolean avformatMapOk() {
+        FfmpegDemux.Track v = new FfmpegDemux.Track();
+        v.type = 0; v.codec = "h264";
+        v.extradata = new byte[]{1, 100, 0, 40,
+                (byte) 0xff};
+        FfmpegDemux.mapCodec(v);
+        byte[] annex = FfmpegDemux.convertSample(v,
+                new byte[]{0, 0, 0, 2, 0x65, 1,
+                        0, 0, 0, 1, 0x41});
+        FfmpegDemux.Track a = new FfmpegDemux.Track();
+        a.type = 1; a.codec = "aac";
+        a.extradata = new byte[]{0x11, (byte) 0x90};
+        FfmpegDemux.mapCodec(a);
+        FfmpegDemux.Track d = new FfmpegDemux.Track();
+        d.type = 1; d.codec = "dts";
+        FfmpegDemux.mapCodec(d);
+        return "video/avc".equals(v.mime)
+                && v.nalLenSize == 4
+                && annex.length == 11
+                && annex[4] == 0x65
+                && "audio/mp4a-latm".equals(a.mime)
+                && a.csd0 != null && a.csd0.length == 2
+                && "audio/vnd.dts".equals(d.mime);
     }
-    private static byte[] ebml(byte[] id, byte[] body) {
-        return concat(id, ebmlSize(body.length), body);
-    }
-    private static byte[] ebmlUint(byte[] id, long v,
-            int bytes) {
-        byte[] b = new byte[bytes];
-        for (int i = bytes - 1; i >= 0; i--) {
-            b[i] = (byte) v;
-            v >>= 8;
-        }
-        return ebml(id, b);
-    }
-    private static byte[] ebmlStr(byte[] id, String v) {
-        return ebml(id, v.getBytes(
-                StandardCharsets.UTF_8));
-    }
-    private static boolean mkvDemuxOk() {
-        try {
-            byte[] info = ebml(
-                    new byte[]{0x15, 0x49, (byte) 0xA9,
-                            0x66},
-                    concat(ebmlUint(
-                            new byte[]{0x2A, (byte) 0xD7,
-                                    (byte) 0xB1},
-                            1000000, 3),
-                            ebml(new byte[]{0x44,
-                                    (byte) 0x89},
-                                    java.nio.ByteBuffer
-                                            .allocate(8)
-                                            .putDouble(60000)
-                                            .array())));
-            // avcC: SPS 67 64 00 1f, PPS 68 ee
-            byte[] avcC = new byte[]{1, 0x64, 0, 0x1f,
-                    (byte) 0xff, (byte) 0xe1, 0, 4,
-                    0x67, 0x64, 0, 0x1f, 1, 0, 2,
-                    0x68, (byte) 0xee};
-            byte[] vTrack = ebml(new byte[]{(byte) 0xAE},
-                    concat(
-                    ebmlUint(new byte[]{(byte) 0xD7},
-                            1, 1),
-                    ebmlUint(new byte[]{(byte) 0x83},
-                            1, 1),
-                    ebmlStr(new byte[]{(byte) 0x86},
-                            "V_MPEG4/ISO/AVC"),
-                    ebml(new byte[]{0x63, (byte) 0xA2},
-                            avcC),
-                    ebml(new byte[]{(byte) 0xE0},
-                            concat(ebmlUint(
-                                    new byte[]{(byte) 0xB0},
-                                    1920, 2),
-                                    ebmlUint(
-                                    new byte[]{(byte) 0xBA},
-                                    1080, 2)))));
-            byte[] aTrack = ebml(new byte[]{(byte) 0xAE},
-                    concat(
-                    ebmlUint(new byte[]{(byte) 0xD7},
-                            2, 1),
-                    ebmlUint(new byte[]{(byte) 0x83},
-                            2, 1),
-                    ebmlStr(new byte[]{(byte) 0x86},
-                            "A_AC3"),
-                    ebmlStr(new byte[]{0x22, (byte) 0xB5,
-                            0x6C}, "ara"),
-                    ebml(new byte[]{(byte) 0xE1},
-                            concat(ebml(new byte[]{
-                                    (byte) 0xB5},
-                                    java.nio.ByteBuffer
-                                            .allocate(8)
-                                            .putDouble(48000)
-                                            .array()),
-                                    ebmlUint(new byte[]{
-                                            (byte) 0x9F},
-                                            6, 1)))));
-            byte[] tracks = ebml(
-                    new byte[]{0x16, 0x54, (byte) 0xAE,
-                            0x6B},
-                    concat(vTrack, aTrack));
-            // SimpleBlock video: track1 rel0 key,
-            // length-prefixed NAL 65 aa bb
-            byte[] vBlock = ebml(
-                    new byte[]{(byte) 0xA3},
-                    new byte[]{(byte) 0x81, 0, 0,
-                            (byte) 0x80, 0, 0, 0, 3,
-                            0x65, (byte) 0xaa,
-                            (byte) 0xbb});
-            // SimpleBlock audio laced Xiph 2 frames
-            // sizes 3,2 rel 24
-            byte[] aBlock = ebml(
-                    new byte[]{(byte) 0xA3},
-                    new byte[]{(byte) 0x82, 0, 24, 0x02,
-                            1, 3, 0x0b, 0x77, 0x01,
-                            0x02, 0x03});
-            byte[] cluster = ebml(
-                    new byte[]{0x1F, 0x43, (byte) 0xB6,
-                            0x75},
-                    concat(ebmlUint(
-                            new byte[]{(byte) 0xE7},
-                            1000, 2), vBlock, aBlock));
-            // Cues before cluster, fixed-width position
-            // patched after sizes known.
-            byte[] cuePoint = ebml(new byte[]{(byte) 0xBB},
-                    concat(ebmlUint(
-                            new byte[]{(byte) 0xB3},
-                            1000, 2),
-                            ebml(new byte[]{(byte) 0xB7},
-                                    concat(ebmlUint(
-                                            new byte[]{
-                                                    (byte) 0xF7},
-                                            1, 1),
-                                            ebmlUint(
-                                            new byte[]{
-                                                    (byte) 0xF1},
-                                            0, 4)))));
-            byte[] cues = ebml(
-                    new byte[]{0x1C, 0x53, (byte) 0xBB,
-                            0x6B}, cuePoint);
-            long clusterRel = (long) info.length
-                    + tracks.length + cues.length;
-            // Patch cue cluster position (last 4 bytes
-            // of cues element body value).
-            for (int i = 0; i < 4; i++)
-                cues[cues.length - 4 + i] =
-                        (byte) (clusterRel
-                                >> (24 - 8 * i));
-            byte[] segment = ebml(
-                    new byte[]{0x18, 0x53, (byte) 0x80,
-                            0x67},
-                    concat(info, tracks, cues,
-                            cluster));
-            byte[] file = concat(ebml(
-                    new byte[]{0x1A, 0x45, (byte) 0xDF,
-                            (byte) 0xA3}, new byte[0]),
-                    segment);
-            MkvDemux mkv = new MkvDemux(
-                    MkvDemux.byteSource(file).open());
-            if (!mkv.parseHeader()) return false;
-            if (mkv.tracks.size() != 2) return false;
-            if (!"audio/ac3".equals(
-                    mkv.tracks.get(1).mime))
-                return false;
-            if (mkv.durationMs() != 60000) return false;
-            final java.util.List<String> got =
-                    new java.util.ArrayList<>();
-            int n = mkv.stream(1000,
-                    new MkvDemux.Sink() {
-                public boolean alive() { return true; }
-                public void tracks(
-                        java.util.List<MkvDemux.Track> t,
-                        long d) { }
-                public boolean sample(
-                        MkvDemux.Track t, byte[] data,
-                        long ptsUs, boolean key) {
-                    got.add(t.number + "@" + ptsUs
-                            + ":" + data.length + ":"
-                            + (data.length > 4
-                                    ? data[4] & 0xff
-                                    : -1));
-                    return true;
-                }
-            });
-            // video annexB 7 bytes pts 1s, audio
-            // 2 laced frames pts 1.024s step 32ms
-            return n == 3 && got.size() == 3
-                    && got.get(0).equals(
-                            "1@1000000:7:101")
-                    && got.get(1).startsWith(
-                            "2@1024000:3:")
-                    && got.get(2).startsWith(
-                            "2@1056000:2:");
-        } catch (Throwable t) {
-            System.out.println("  mkv err " + t);
-            return false;
-        }
-    }
-
     private static String hex(byte[] data) {
         StringBuilder sb = new StringBuilder();
         for (byte b : data) sb.append(String.format("%02x", b));
