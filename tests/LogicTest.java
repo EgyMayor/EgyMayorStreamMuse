@@ -2619,7 +2619,9 @@ public final class LogicTest {
                 && StartLogic.syncDriftCorrectionUs(
                         -60000, true) == -45000
                 && StartLogic.syncDriftCorrectionUs(
-                        -20000, true) == 0
+                        -20000, true) == -15000
+                && StartLogic.syncDriftCorrectionUs(
+                        -10000, true) == 0
                 && StartLogic.syncDriftCorrectionUs(
                         -138000, false) == 0
                 && StartLogic.syncDriftCorrectionUs(
@@ -2630,6 +2632,66 @@ public final class LogicTest {
                         false) == 120
                 && StartLogic.syncPrerollMs(true,
                         true) == 0
+                // v231 AAC priming trim: LATM/AAC
+                // 1024 frames, SBR/PS 2048, other
+                // codecs (MP2/Quran MP3/AC3) 0.
+                && StartLogic.syncPrimingFrames(
+                        "audio/mp4a-latm", 2) == 1024
+                && StartLogic.syncPrimingFrames(
+                        "audio/mp4a-latm", 5) == 2048
+                && StartLogic.syncPrimingFrames(
+                        "audio/aac", 29) == 2048
+                && StartLogic.syncPrimingFrames(
+                        "audio/mpeg-L2", -1) == 0
+                && StartLogic.syncPrimingFrames(
+                        "audio/mpeg", -1) == 0
+                && StartLogic.syncPrimingFrames(
+                        "audio/ac3", -1) == 0
+                && StartLogic.syncPrimingFrames(
+                        null, 2) == 0
+                // v232 signed norm PTS: earlier
+                // track keeps negative label, no
+                // clamp shift (all codecs).
+                && StartLogic.syncNormPtsUs(
+                        1000000, 800000) == -200000
+                && StartLogic.syncNormPtsUs(
+                        1000000, 1000000) == 0
+                && StartLogic.syncNormPtsUs(
+                        800000, 1000000) == 200000
+                // v232 exact frame PTS: MP2 1152
+                // samples at 44.1k/32k/48k, Layer I
+                // 384, MPEG2 Layer III 576, AC3
+                // 1536/44.1k, DTS 512/48k.
+                && StartLogic.audioFrameUs(0x03,
+                        new byte[]{(byte) 0xff,
+                                (byte) 0xfd, 0x50, 0},
+                        0) == 26122
+                && StartLogic.audioFrameUs(0x03,
+                        new byte[]{(byte) 0xff,
+                                (byte) 0xfd, 0x58, 0},
+                        0) == 36000
+                && StartLogic.audioFrameUs(0x03,
+                        new byte[]{(byte) 0xff,
+                                (byte) 0xfd, 0x54, 0},
+                        0) == 24000
+                && StartLogic.audioFrameUs(0x03,
+                        new byte[]{(byte) 0xff,
+                                (byte) 0xfe, 0x54, 0},
+                        0) == 8000
+                && StartLogic.audioFrameUs(0x03,
+                        new byte[]{(byte) 0xff,
+                                (byte) 0xf3, 0x50, 0},
+                        0) == 26122
+                && StartLogic.audioFrameUs(0x81,
+                        new byte[]{0x0b, 0x77, 0, 0,
+                                0x40, 0x40}, 0) == 34829
+                && StartLogic.audioFrameUs(0x8a,
+                        new byte[]{0x7f, (byte) 0xfe,
+                                (byte) 0x80, 0x01, 0,
+                                0x3c, 0, 0, 0x34, 0},
+                        0) == 10666
+                && StartLogic.audioFrameUs(0x03,
+                        new byte[]{0, 0, 0, 0}, 0) == 0
                 && StartLogic.syncFeedAheadOk(
                         10000000, 9000000, true)
                 && !StartLogic.syncFeedAheadOk(
