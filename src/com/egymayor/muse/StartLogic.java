@@ -9388,6 +9388,7 @@ final class StartLogic {
      *  (DVB/IPTV); multi-stream named error. */
     static final class LatmFrame {
         byte[] asc; int sampleRate, channels, profile;
+        long frameUs;
         byte[][] payloads = new byte[0][];
         boolean config; String error = "";
     }
@@ -9481,6 +9482,19 @@ final class StartLogic {
             }
             f.asc = asc; f.sampleRate = rate;
             f.channels = ch; f.profile = prof;
+            // Explicit SBR/PS (AOT 5/29): ASC rate is
+            // the OUTPUT rate and one AU decodes to
+            // 2048 output frames, so payload PTS
+            // advance is 2048/rate, not 1024/rate
+            // (v231 sync: half-rate PTS advance made
+            // audio labels lag content inside a PES).
+            // Implicit SBR (AOT 2, core rate in ASC)
+            // already gives 1024/core = 2048/output.
+            f.frameUs = rate > 0
+                    ? (prof == 5 || prof == 29
+                            ? 2048000000L : 1024000000L)
+                            / rate
+                    : 21333;
             f.payloads = out.toArray(new byte[0][]);
             return f;
         }
@@ -9868,7 +9882,8 @@ final class StartLogic {
      *  threshold was 150ms. v230 photo MP2 drift
      *  -87ms corr3 at played 0:03: half-error/40ms
      *  floor converged too slowly, residual audible.
-     *  Correct beyond 20ms, 3/4 error, cap 80ms per
+     *  Correct beyond 10ms (v232: 20ms deadband left
+     *  residual + vsync ~8ms audible), 3/4 error, cap 80ms per
      *  500ms tick (-87 -> -65 -> ~-22 -> ~-5 in
      *  ~1.5s), only
      *  while the AudioTrack head actually advances
@@ -9879,7 +9894,7 @@ final class StartLogic {
             boolean headMoving) {
         if (!headMoving) return 0;
         long a = Math.abs(diffUs);
-        if (a <= 20000 || a >= 3000000) return 0;
+        if (a <= 10000 || a >= 3000000) return 0;
         long corr = diffUs * 3 / 4;
         return Math.max(-80000, Math.min(80000, corr));
     }
@@ -9894,6 +9909,135 @@ final class StartLogic {
             boolean noVideo) {
         if (noVideo) return 0;
         return live ? 120 : 250;
+    }
+
+    /** AAC decoder priming frames to trim at session
+     *  start (v231 LATM sync, Ahmed v230 photos
+     *  drift -6/+11ms corr3/7 rendered642/333 yet
+     *  audible sync off): drift measures PTS labels
+     *  (audioBase + presented head) and reads ~0,
+     *  but the AAC decoder (platform c2 and FFmpeg
+     *  alike, skip_samples ignored) emits priming
+     *  PCM before the first AU content. Every PCM
+     *  byte written is therefore content-late by
+     *  the priming duration while its label says
+     *  on time: voice LATE vs picture, invisible
+     *  to drift correction. Sign from code: audio
+     *  content delay only adds (priming + track
+     *  buffer, label-compensated), video content
+     *  has no priming shift (output PTS = frame
+     *  PTS, timestamped release), so net initial
+     *  offset is voice late, not early. Trim one
+     *  AAC frame of priming (1024 output frames,
+     *  2048 for explicit SBR/PS AOT 5/29) from the
+     *  PCM stream front each session (start/seek/
+     *  zap/rescue restart; preview carry same
+     *  session never re-trims). Other codecs 0:
+     *  MP2/MP3/AC3/Quran untouched. */
+    static int syncPrimingFrames(String mime,
+            int profile) {
+        if (mime == null) return 0;
+        String m = mime.trim().toLowerCase(
+                java.util.Locale.US);
+        if (!m.equals("audio/mp4a-latm")
+                && !m.equals("audio/aac")
+                && !m.equals("audio/aacp")
+                && !m.equals("audio/x-aac"))
+            return 0;
+        return profile == 5 || profile == 29
+                ? 2048 : 1024;
+    }
+
+
+    /** Normalized PTS (v232 MP2 sync, Ahmed v230
+     *  rendered2278 drift-22 corr8 audible off):
+     *  normPts clamped pts-firstPtsUs at 0. First
+     *  noted sample sets the base; the other track
+     *  commonly starts earlier content (audio PES
+     *  before first video frame or reverse), and
+     *  clamping shifted every label of the earlier
+     *  track late by the first A/V PTS difference
+     *  (tens to hundreds of ms, all codecs, drift
+     *  labels read ~0 because hold/base/schedule
+     *  all used clamped labels, avOff Info hid it
+     *  by showing clamped first PTS). Keep the
+     *  signed difference: earlier track labels go
+     *  negative, clock anchors at head (earliest),
+     *  both tracks present on one PTS timeline. */
+    static long syncNormPtsUs(long firstPtsUs,
+            long ptsUs) {
+        return ptsUs - firstPtsUs;
+    }
+
+    /** Exact audio frame duration from header
+     *  (v232): emitPes advanced PES-internal PTS
+     *  by fixed builtinProxyAudioFrameUs (MP2
+     *  24000us = 1152/48k only; 44.1k frame is
+     *  26122us, 32k 36000us, Layer I 384 samples,
+     *  MPEG2 Layer III 576; AC3 1536/rate not
+     *  fixed 32000; DTS (nblks+1)*32 samples).
+     *  Labels lagged content inside every PES at
+     *  non-48k rates, hold/drift chased wrong PTS.
+     *  0 = unknown header, caller falls back. */
+    static long audioFrameUs(int streamType,
+            byte[] d, int off) {
+        if (d == null || off < 0 || off + 4 > d.length)
+            return 0;
+        if (streamType == 0x03 || streamType == 0x04) {
+            int h = ((d[off] & 0xff) << 24)
+                    | ((d[off + 1] & 0xff) << 16)
+                    | ((d[off + 2] & 0xff) << 8)
+                    | (d[off + 3] & 0xff);
+            if ((h >>> 21) != 0x7ff) return 0;
+            int version = (h >> 19) & 0x3;
+            int layer = (h >> 17) & 0x3;
+            int rateIdx = (h >> 10) & 0x3;
+            if (version == 1 || layer == 0
+                    || rateIdx == 3) return 0;
+            int[] rates = version == 3
+                    ? new int[]{44100, 48000, 32000}
+                    : version == 2
+                            ? new int[]{22050, 24000,
+                                    16000}
+                            : new int[]{11025, 12000,
+                                    8000};
+            int samples = layer == 3 ? 384
+                    : layer == 1 && version != 3
+                            ? 576 : 1152;
+            return samples * 1000000L / rates[rateIdx];
+        }
+        if (streamType == 0x81 || streamType == 0x87) {
+            if ((d[off] & 0xff) != 0x0b
+                    || (d[off + 1] & 0xff) != 0x77
+                    || off + 6 > d.length) return 0;
+            int fscod = (d[off + 4] >> 6) & 0x3;
+            if (fscod == 3) return 0;
+            int[] rates = {48000, 44100, 32000};
+            int bsid = (d[off + 5] >> 3) & 0x1f;
+            int samples = 1536;
+            if (bsid > 10) {
+                // E-AC3 numblkscod bits 5-4 of
+                // byte 4: 1/2/3/6 blocks of 256.
+                int[] blocks = {1, 2, 3, 6};
+                samples = 256 * blocks[
+                        (d[off + 4] >> 4) & 0x3];
+            }
+            return samples * 1000000L / rates[fscod];
+        }
+        if (streamType == 0x8a) {
+            if (off + 10 > d.length) return 0;
+            int sfreq = (d[off + 8] >> 2) & 0x0f;
+            int[] rates = {0, 8000, 16000, 32000, 0,
+                    0, 11025, 22050, 44100, 0, 0,
+                    12000, 24000, 48000, 96000,
+                    192000};
+            int rate = rates[sfreq];
+            if (rate <= 0) return 0;
+            int nblks = ((d[off + 4] & 0x01) << 6)
+                    | ((d[off + 5] >> 2) & 0x3f);
+            return (nblks + 1) * 32L * 1000000L / rate;
+        }
+        return 0;
     }
 
     /** Codec feed pacing (v228): demux ran 30s

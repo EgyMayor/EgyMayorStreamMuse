@@ -72,7 +72,8 @@ public class EgyMayorEngine {
     private volatile String sessionUrl = "";
     private volatile long audioPtsUs;
     private volatile boolean buffering;
-    private volatile long audioBasePtsUs = -1;
+    private volatile long audioBasePtsUs =
+            Long.MIN_VALUE;
     private volatile int chosenAudio = -1, chosenText = -2;
     private volatile String[] audioLabels = new String[0];
     private volatile String[] textLabels = new String[0];
@@ -123,6 +124,21 @@ public class EgyMayorEngine {
     private volatile int audioRecoveries;
     private volatile int syncCorrections;
     private volatile int trackBufferBytes;
+    // A/V initial-offset truth (v231): drift reads
+    // labels ~0 while AAC priming shifts content.
+    private volatile int aProfile = -1;
+    private volatile int primingTotalFrames = -1;
+    private volatile long pcmFramesSeen;
+    private volatile long firstPcmPtsUs = -1;
+    private volatile int firstPcmFrames = -1;
+    private volatile int firstPcmPeak = -1;
+    private volatile long firstVideoPtsUs =
+            Long.MIN_VALUE;
+    private volatile long firstAudioPtsUs =
+            Long.MIN_VALUE;
+    private volatile long lastRebaseDeltaUs;
+    private volatile int rebaseCount;
+    private volatile long lastTrackLatUs = -1;
     public long pcmBytes() { return pcmBytes; }
     public boolean noVideo() {
         Session ss = session;
@@ -213,13 +229,15 @@ public class EgyMayorEngine {
         final SampleQueue vq = new SampleQueue(900);
         final SampleQueue aq = new SampleQueue(1800);
         final SampleQueue tq = new SampleQueue(120);
-        volatile long headPtsUs = -1, tailPtsUs = -1;
-        volatile long consumedPtsUs = -1;
+        volatile long headPtsUs = Long.MIN_VALUE;
+        volatile long tailPtsUs = Long.MIN_VALUE;
+        volatile long consumedPtsUs = Long.MIN_VALUE;
         volatile long lastInMs = System.currentTimeMillis();
         volatile boolean gateOpen;
         void noteIn(long ptsUs) {
             lastInMs = System.currentTimeMillis();
-            if (headPtsUs < 0) headPtsUs = ptsUs;
+            if (headPtsUs == Long.MIN_VALUE)
+                headPtsUs = ptsUs;
             if (ptsUs > tailPtsUs) tailPtsUs = ptsUs;
         }
         void noteOut(long ptsUs) {
@@ -232,11 +250,12 @@ public class EgyMayorEngine {
             // buffering resumed instantly/flapped).
             long from = Math.max(headPtsUs,
                     consumedPtsUs);
-            return from < 0 || tailPtsUs < from
+            return from == Long.MIN_VALUE
+                    || tailPtsUs < from
                     ? 0 : tailPtsUs - from;
         }
         long aheadUs(long posUs) {
-            return tailPtsUs < 0 ? 0
+            return tailPtsUs == Long.MIN_VALUE ? 0
                     : Math.max(0, tailPtsUs - posUs);
         }
         volatile MediaFormat vFormat, aFormat;
@@ -468,7 +487,8 @@ public class EgyMayorEngine {
         AudioTrack t = track;
         // Passthrough head position is not PCM frames;
         // never drift-correct the clock from it.
-        if (t == null || audioBasePtsUs < 0
+        if (t == null
+                || audioBasePtsUs == Long.MIN_VALUE
                 || trackRate <= 0
                 || trackEncoding != 0) return -1;
         try {
@@ -485,6 +505,15 @@ public class EgyMayorEngine {
                         new android.media.AudioTimestamp();
                 if (t.getTimestamp(ts)
                         && ts.nanoTime > 0) {
+                    // Output latency truth: frames
+                    // handed to mixer (head) minus
+                    // frames presented (timestamp).
+                    try {
+                        lastTrackLatUs = Math.max(0,
+                                t.getPlaybackHeadPosition()
+                                        - ts.framePosition)
+                                * 1000000L / trackRate;
+                    } catch (Throwable ignored) { }
                     long elapsedNs = System.nanoTime()
                             - ts.nanoTime;
                     if (elapsedNs >= 0
@@ -644,6 +673,24 @@ public class EgyMayorEngine {
         clockWallMs = System.currentTimeMillis();
         clockStarted = true;
     }
+    /** Clock jump (pts-base / late resync, v232):
+     *  anchorClock alone left audioBasePtsUs on
+     *  the old timeline; drift then read -jump,
+     *  absurd>=3s relabelled base to wall-head
+     *  (diff forced 0, track-latency compensation
+     *  discarded) or correction dragged clock
+     *  back toward audio, undoing the resync.
+     *  Shift audio base by the same delta: drift
+     *  diff preserved, correction keeps aligning
+     *  presented labels, Info rebase delta truth. */
+    private void rebaseClock(long posUs) {
+        long delta = posUs - posMs() * 1000;
+        anchorClock(posUs);
+        if (audioBasePtsUs != Long.MIN_VALUE)
+            audioBasePtsUs += delta;
+        lastRebaseDeltaUs = delta;
+        rebaseCount++;
+    }
     /** First clock anchor with preroll (v228):
      *  decoder pipeline fills while audio holds,
      *  first picture and voice due together. */
@@ -658,7 +705,8 @@ public class EgyMayorEngine {
      *  write PCM with no clock, hold skipped,
      *  voice audible before picture due). */
     private void openGate(Session s) {
-        if (!clockStarted && s.headPtsUs >= 0)
+        if (!clockStarted
+                && s.headPtsUs != Long.MIN_VALUE)
             anchorClockStart(s, live ? s.headPtsUs
                     : Math.max(s.headPtsUs,
                             s.startPosMs * 1000));
@@ -772,6 +820,42 @@ public class EgyMayorEngine {
                         ? "-"
                         : (lastDriftUs / 1000) + "ms")
                 + " corr " + syncCorrections
+                // A/V offset sign truth (v231):
+                // firstV-A = first video PTS minus
+                // first audio PTS (positive: picture
+                // PTS starts after voice PTS, both
+                // scheduled by PTS so not itself an
+                // offset); primingTrim = AAC priming
+                // removed (voice was late by this,
+                // drift-blind); trackLat = mixer/HAL
+                // buffer latency (drift-compensated
+                // label); firstPcm frames/peak prove
+                // priming chunk on device.
+                + " avOff firstV-A "
+                + (firstVideoPtsUs == Long.MIN_VALUE
+                        || firstAudioPtsUs
+                                == Long.MIN_VALUE ? "-"
+                        : ((firstVideoPtsUs
+                                - firstAudioPtsUs)
+                                / 1000) + "ms")
+                + " rebase "
+                + (rebaseCount == 0 ? "0"
+                        : rebaseCount + "x last"
+                                + (lastRebaseDeltaUs
+                                        / 1000) + "ms")
+                + " primingTrim "
+                + (primingTotalFrames <= 0
+                        || trackRate <= 0 ? "0ms"
+                        : (primingTotalFrames * 1000
+                                / trackRate) + "ms")
+                + " trackLat "
+                + (lastTrackLatUs < 0 ? "-"
+                        : (lastTrackLatUs / 1000)
+                                + "ms")
+                + " firstPcm "
+                + (firstPcmFrames < 0 ? "-"
+                        : firstPcmFrames + "fr peak"
+                                + firstPcmPeak)
                 + " trackBuf "
                 + (trackRate > 0 && trackCh > 0
                         ? trackBufferBytes * 1000
@@ -828,13 +912,21 @@ public class EgyMayorEngine {
         lastSchedPtsUs = -1; lastAudioHead = -1;
         audioRecoveries = 0; syncCorrections = 0;
         trackBufferBytes = 0;
+        aProfile = -1; primingTotalFrames = -1;
+        pcmFramesSeen = 0; firstPcmPtsUs = -1;
+        firstPcmFrames = -1; firstPcmPeak = -1;
+        firstVideoPtsUs = Long.MIN_VALUE;
+        firstAudioPtsUs = Long.MIN_VALUE;
+        lastRebaseDeltaUs = 0; rebaseCount = 0;
+        lastTrackLatUs = -1;
         pcmPeak = 0; pcmBytes = 0; pcmDurUs = 0;
         audioFed = 0; audioFedSinceMs = 0;
         inV = 0; inA = 0; fedV = 0;
         queueV = 0; queueA = 0;
         tracksV = 0; tracksA = 0;
         clockStarted = false;
-        buffering = false; audioBasePtsUs = -1;
+        buffering = false;
+        audioBasePtsUs = Long.MIN_VALUE;
         fedSinceMs = 0;
         cueText = "";
         final Session s = new Session(++gen, sessionUrl,
@@ -1419,8 +1511,10 @@ displayHeightPx);
                                 8000, 7350};
                         int sr = srIdx < rates.length
                                 ? rates[srIdx] : 48000;
-                        if (alive(s.gen))
+                        if (alive(s.gen)) {
                             aMime = "audio/mp4a-latm";
+                            aProfile = profile;
+                        }
                         s.aFormat = MediaFormat
                                 .createAudioFormat(aMime, sr,
                                         Math.max(1, ch));
@@ -1506,8 +1600,13 @@ displayHeightPx);
                             s.noteIn(normPts(s, p));
                             putSample(s, aq, sm,
                                     AQ_BYTES);
-                            p += StartLogic.aacFrameUs(
-                                    lf.sampleRate);
+                            if (alive(s.gen))
+                                aProfile = lf.profile;
+                            p += lf.frameUs > 0
+                                    ? lf.frameUs
+                                    : StartLogic
+                                            .aacFrameUs(
+                                            lf.sampleRate);
                         }
                     }
                     i += len;
@@ -1532,7 +1631,9 @@ displayHeightPx);
                     s.noteIn(normPts(s, p));
                 putSample(s, aq, sm, AQ_BYTES);
                 any = true;
-                p += StartLogic
+                long fus = StartLogic.audioFrameUs(
+                        type, data, i);
+                p += fus > 0 ? fus : StartLogic
                         .builtinProxyAudioFrameUs(type);
                 i += len;
             }
@@ -2225,7 +2326,14 @@ displayHeightPx);
             if (ptsUs <= 0) return 0;
             if (s.firstPtsUs == Long.MIN_VALUE)
                 s.firstPtsUs = ptsUs;
-            return Math.max(0, ptsUs - s.firstPtsUs);
+            // Signed (v232): clamping at 0 shifted
+            // the earlier-starting track late by
+            // the first A/V PTS difference, all
+            // codecs, drift-blind (labels clamped
+            // everywhere). Earlier track = negative
+            // labels, clock anchors at head.
+            return StartLogic.syncNormPtsUs(
+                    s.firstPtsUs, ptsUs);
         }
         return Math.max(0, ptsUs);
     }
@@ -2303,9 +2411,13 @@ displayHeightPx);
                 if (pending == null) {
                     pending = vq.poll(5,
                             TimeUnit.MILLISECONDS);
-                    if (pending != null)
+                    if (pending != null) {
                         s.noteOut(normPts(s,
                                 pending.ptsUs));
+                        if (firstVideoPtsUs == Long.MIN_VALUE)
+                            firstVideoPtsUs = normPts(s,
+                                    pending.ptsUs);
+                    }
                 }
                 if (pending != null && clockStarted
                         && StartLogic.egyFeedRebase(live,
@@ -2313,7 +2425,7 @@ displayHeightPx);
                                 normPts(s, pending.ptsUs),
                                 posMs() * 1000,
                                 vq.size())) {
-                    anchorClock(normPts(s,
+                    rebaseClock(normPts(s,
                             pending.ptsUs));
                     error = "DECIDED signal=pts-base"
                             + " running=true rebase"
@@ -2416,7 +2528,7 @@ displayHeightPx);
                         // resync clock to frame (live
                         // edge) instead of dropping
                         // hundreds of frames in cascade.
-                        anchorClock(schedPtsUs);
+                        rebaseClock(schedPtsUs);
                         lateUs = 0;
                         error = "DECIDED signal="
                                 + "video-render running=true"
@@ -2557,6 +2669,9 @@ displayHeightPx);
                     continue;
                 }
                 s.noteOut(normPts(s, sm.ptsUs));
+                if (firstVideoPtsUs == Long.MIN_VALUE)
+                    firstVideoPtsUs =
+                            normPts(s, sm.ptsUs);
                 if (fedV == 0)
                     fedSinceMs = System
                             .currentTimeMillis();
@@ -2589,7 +2704,7 @@ displayHeightPx);
         if (!clockStarted) anchorClockStart(s, ptsUs);
         if (StartLogic.egyFeedRebase(live, rendered,
                 ptsUs, posMs() * 1000, s.vq.size())) {
-            anchorClock(ptsUs);
+            rebaseClock(ptsUs);
             error = "DECIDED signal=pts-base"
                     + " running=true rebase clock"
                     + " to video PTS";
@@ -2610,7 +2725,7 @@ displayHeightPx);
         long lateUs = posMs() * 1000 - ptsUs;
         if (rendered > 0 && StartLogic.egyLateResync(
                 live, lateUs, consecLateDrops)) {
-            anchorClock(ptsUs);
+            rebaseClock(ptsUs);
             lateUs = 0;
             consecLateDrops = 0;
             error = "DECIDED signal=video-render"
@@ -2646,6 +2761,14 @@ displayHeightPx);
             }
             String am = af.getString(MediaFormat.KEY_MIME);
             if (am == null) am = aMime;
+            // Extractor/MKV AAC: AOT from csd-0 ASC
+            // first 5 bits (SBR/PS priming size).
+            if (aProfile < 0 && af.containsKey("csd-0")) {
+                ByteBuffer cb = af.getByteBuffer("csd-0");
+                if (cb != null && cb.remaining() > 0)
+                    aProfile = (cb.duplicate().get(0)
+                            & 0xff) >> 3;
+            }
             byte[][] csds = new byte[3][];
             for (int i = 0; i < 3; i++)
                 if (af.containsKey("csd-" + i)) {
@@ -2743,6 +2866,9 @@ displayHeightPx);
                         TimeUnit.MILLISECONDS);
                 if (sm != null) {
                     s.noteOut(normPts(s, sm.ptsUs));
+                    if (firstAudioPtsUs == Long.MIN_VALUE)
+                        firstAudioPtsUs =
+                                normPts(s, sm.ptsUs);
                     if (s.noVideo)
                         ensureClock(s, sm.ptsUs);
                     audioPtsUs = normPts(s, sm.ptsUs);
@@ -3013,6 +3139,84 @@ displayHeightPx);
         if (!alive(g)) return;
         if (pcm.data.length == 0 || pcm.sampleRate <= 0)
             return;
+        // AAC priming trim (v231, StartLogic
+        // syncPrimingFrames): decoder emits priming
+        // PCM before first AU content, voice content
+        // late by priming while drift labels read
+        // ~0 (Ahmed v230 drift -6/+11 audible off).
+        // Trim on the PCM stream front, before
+        // pre-seek discard (discarded chunks still
+        // carry the shift), once per session: zap/
+        // seek/rescue restart re-trims, preview
+        // carry same session never re-trims, pause/
+        // resume/track recreation never re-trims.
+        {
+            int frameBytes0 = 2
+                    * Math.max(1, pcm.channels);
+            int frames0 = pcm.data.length / frameBytes0;
+            if (firstPcmFrames < 0) {
+                firstPcmFrames = frames0;
+                firstPcmPtsUs = pcm.ptsUs;
+                int pk = 0;
+                for (int i = 0; i + 1 < pcm.data.length;
+                        i += 2) {
+                    int a = Math.abs(sample16(
+                            pcm.data, i));
+                    if (a > pk) pk = a;
+                }
+                firstPcmPeak = pk;
+            }
+            if (primingTotalFrames < 0)
+                primingTotalFrames = StartLogic
+                        .syncPrimingFrames(aMime,
+                                aProfile);
+            if (primingTotalFrames > 0) {
+                long seenBefore = pcmFramesSeen;
+                pcmFramesSeen += frames0;
+                long trimLeft = primingTotalFrames
+                        - seenBefore;
+                if (trimLeft > 0) {
+                    int trim = (int) Math.min(
+                            trimLeft, frames0);
+                    if (trim >= frames0) return;
+                    byte[] kept = new byte[
+                            pcm.data.length
+                                    - trim * frameBytes0];
+                    System.arraycopy(pcm.data,
+                            trim * frameBytes0, kept, 0,
+                            kept.length);
+                    // Kept content label: stream
+                    // position minus priming shift.
+                    long adjPts = firstPcmPtsUs
+                            + (seenBefore + trim
+                                    - primingTotalFrames)
+                                    * 1000000L
+                                    / pcm.sampleRate;
+                    pcm = new PlatformPcmDecoder.Pcm(
+                            kept, pcm.sampleRate,
+                            pcm.channels, adjPts);
+                } else {
+                    // Every later chunk: codec label
+                    // is content + priming shift, so
+                    // label by content position or the
+                    // hold re-delays voice by priming
+                    // after one buffer underrun.
+                    long adjPts = firstPcmPtsUs
+                            + (seenBefore
+                                    - primingTotalFrames)
+                                    * 1000000L
+                                    / pcm.sampleRate;
+                    if (Math.abs(adjPts - pcm.ptsUs)
+                            < 500000
+                            && adjPts != pcm.ptsUs)
+                        pcm = new PlatformPcmDecoder
+                                .Pcm(pcm.data,
+                                        pcm.sampleRate,
+                                        pcm.channels,
+                                        adjPts);
+                }
+            } else pcmFramesSeen += frames0;
+        }
         Session ss = session;
         if (!live && ss != null && ss.startPosMs > 0
                 && pcm.ptsUs < ss.startPosMs * 1000
