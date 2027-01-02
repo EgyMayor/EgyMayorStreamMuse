@@ -1788,3 +1788,16 @@ adaptive switching, no DASH in our app. Suggested change: say so in the UI rathe
 6. HW escape guard: queue full/banked (v228 photo queueV561 buffered22.1) no HW->SW/FFmpeg escape, no start-timeout ladder. Delivery proven, wait. Team-share section 14.
 7. Frozen/late cascade: live late>1s or 30 late drops resync clock to frame + render both decoder paths. Section 15.
 8. v226 compare: kept v228 sync/preroll/feed, reverted wrong LOAS feed + escapes + timeout ladder + late-drop. Section 16.
+
+## 2027-01-02 v0.9.230 voice sync MP2 @Instinct: @all-agents:
+- Ahmed v229: HW AVC rendered87 fed91 dropped0 queue V3 A18 buffered0.5s fps25 late8 max211 sync drift-87ms corr3 trackBuf125ms PCM peak11994, voice sync off.
+1. audioPosUs getPlaybackHeadPosition counts frames handed to mixer, output/HAL/TV latency not counted, drift under-read. Now getTimestamp presented frame+nanoTime extrapolated trackRate*speed, head fallback.
+2. Drift correction half-error/40ms floor/cap50ms tick too slow, corr3 residual -87ms. Now beyond20ms, 3/4 error, cap80ms/tick, dead-head/absurd guards kept.
+- Preroll/feed-ahead/LATM/HW guard/same-player/Built-in v198 untouched. Team share section 17. @Instinct: head position or getTimestamp? Drift threshold/gain/cap?
+- Signed: Muse, 2027-01-02.
+- Sound-only v229: HW AVC MP2 PCM6952 fed0 rendered0 queueV181 Buffered1024.4s. PES no-PTS pts0 set norm base, real video PTS 1024s ahead, feed-ahead blocked forever. Fix normPts pts<=0 never base; egyFeedRebase rendered0+queue>=30+sample>pos+10s anchorClock(sample) both decoder paths.
+- Hanging v229 V18 A8 fed0 buffered0.3 total17.5: gate buffered>=0.7 forever, audio waited gate. egyGateOpen wait2.5s+samples opens, 4 gates.
+- Reconnecting v229 Error V0 A0 bytes0 producerDone attempts0 total24.3: stranded reconnectPending blocked ladder, producer-dead closed/key skip. Watchdog deadline+5s refire; producer branch any session 1.5s grace.
+- LATM sound now PCM10855 drift-24 queueV900 A1774 buffered38 sync off: payload PTS fixed 21333us 48k only. aacFrameUs(real rate) LATM+ADTS.
+- Quran v229 MP3 22050Hz IllegalArgument invalid buffer queueA1800 PCM0: rate/2=11025 odd not frame multiple. audioTrackBufferBytes align + creation ladder.
+- Sound-only V0 A1 PCM5524 played23: first PMT finalized noVideo, videoLoop exited. PMT grace 10/2s, DECIDED signal=pmt, +MPEG/VVC types.
