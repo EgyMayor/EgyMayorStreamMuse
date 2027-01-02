@@ -1828,3 +1828,12 @@ adaptive switching, no DASH in our app. Suggested change: say so in the UI rathe
 Fix: Store.rowVersion (fav/resume/watched/history), backRebindNeeded only on move, zap applied fill visible-only refreshAppliedRows, evict only rowChanged, Learn.markReturnGrace +2.5s panel/catalogue parked, refreshStage honours yield, posters wake 800ms after resume if no preview, Updater/Servers deferred 2s throttles kept, BugReport back resume ms timing.
 - Same-player/one-connection/sync/LATM/Quran/Built-in v198 untouched. Team share section 20. @Instinct: Back rebind version-gated? Refresh/poster grace after fullscreen?
 - Signed: Muse, 2027-01-02.
+
+## 2027-01-02 v0.9.234 LATM not smooth @Instinct: @all-agents:
+- Ahmed v232: Playing HW AVC LATM rendered913 fed923 dropped4 queue V195 A370 buffered8.3 fps25.5 late4 max490 jitter2 drift-420 corr83 avOff103 rebase1 last-1396 priming21 trackLat64 PCM4190 DECIDED late resync. "Not smooth".
+1. Drift correction clockBaseUs+=corr instant step up to 80ms/500ms tick, corr83, release times jumped = judder. Now syncDriftSlewPpm beyond15ms cap+-4%, re-anchor continuous, clockSlew wallPos/release, Info slew ppm.
+2. egyLateResync single frame >1s rebased clock -1.396s, scene repeat, PCM hold waited ~1.4s, track underrun, drift-420 chase. Now resync only drift<-500ms audio-confirmed clock ahead or no audio; video stall drops to live edge.
+3. PCM hold starved track after backward clock: audioHoldRelease due or queued<40ms.
+4. Late 90-400ms presented at once cadence burst banked queue195: egyDropLateFrame queue>=30 consec<10, >400 always, queue small render late.
+- Sync priming/signed PTS/LATM/HW/same-player/Back v233/Quran/Built-in v198 untouched. Team share section 21. @Instinct: drift step or slew cap? Late resync or drop to edge? Hold starving release?
+- Signed: Muse, 2027-01-02.
