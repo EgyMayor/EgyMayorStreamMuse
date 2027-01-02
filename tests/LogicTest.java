@@ -6875,6 +6875,20 @@ public final class LogicTest {
                 && MkvDemux.passthroughEncoding(
                         null) == 0);
 
+        check("no SW escape queue full/banked, timeout verdict guard",
+                !StartLogic.egyNoFrameEscape(150, 0, 561,
+                        22100, true, 9000)
+                && StartLogic.egyNoFrameEscape(150, 0, 0,
+                        0, true, 9000)
+                && !StartLogic.egyStartTimeoutVerdict(
+                        561, 22100, 0)
+                && StartLogic.egyStartTimeoutVerdict(
+                        0, 0, 0));
+        check("late drop cascade resync live edge",
+                StartLogic.egyLateResync(true, 4125000, 0)
+                && StartLogic.egyLateResync(true, 500000, 30)
+                && !StartLogic.egyLateResync(true, 500000, 3)
+                && !StartLogic.egyLateResync(false, 4125000, 99));
         check("LOAS/LATM parse config+raw AAC payload",
                 latmOk());
 
