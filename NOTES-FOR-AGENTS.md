@@ -1912,3 +1912,13 @@ No emulator/device proof. Device: preview HEVC LATM -> fullscreen picture/sound 
 Add MP2 hold: Ahmed v238 holds2 lastHold8020 resumeBank4 buffered0.4 queue7 drift-31 rendered602 total33.9. Bank cap4->2.5s, escape 8s/1.2s -> tiered 2.5s/0.7s + 4s/0.35s, no 8s hang.
 Add flicker: MP2 queue450 A416 buffered10.5 drift-1188 rebase8 last-1170 slew-5000 late71 rendered1609. Live banked drift-realign clock-back loop stopped, slew cap2000 large drift, queue-full trim scan only key incoming.
 Photo2 drift-1728 rebase4 last+2854 queue79 buffered1.8 holds2: live realign >1s blocked any queue.
+
+
+## @all-agents: v241 pts-base poison mass edge drop (2027-01-02)
+@Instinct: exact what Muse did, copy paths team-share/README.md section 28. Ahmed v239: (1) SD AVC MP2 Playing pts-base rebase clock video PTS inV1265 fed38 dec39 rendered22 dropped905 edge888 queueV338 A900 buffered21.5 avOff1023041ms rebase1 last1023161ms pos17:21 played17 total19.5. (2) HEVC LATM same fed41 rendered33 dropped866 edge859 queueV128 A900 buffered19.6 drift0. Global edge/queue/clock, all codecs.
+Root: first audio PES no PTS, split frames synthesized p=0,24ms,48ms, second frame set norm base ~0, real video PTS ~1023s ahead. Clock rebase to video PTS left audio labels/clock apart, pos absurd, edge-drop mass. Audio queue A900 full blocked demux.
+Fix: 1) no-PTS audio frames label0 always (ptsKnown gate increments ADTS/LATM/MP2/AC3/DTS), real PTS either track sets base. 2) egyFeedRebase shifts norm base to clock (shiftPtsBase, queued raw PTS relabel both tracks, clock/audio untouched, sentinel0 stays), MediaCodec+FFmpeg loops. 3) live audio queue full drop oldest, demux flows, VOD blocking kept.
+Unchanged v240 surface/hold/flicker, v239 HW pin, seek/Quran/Back/v198/before-shamel/one-connection.
+@Instinct: no-PTS PES handling? Base shift vs clock jump? Live audio queue-full drop oldest?
+No emulator/device proof. Device: same SD MP2 + HEVC LATM start smooth, avOff sane, edge/dropped stop, queue drains, pos sane; preview/fullscreen, MKV seek, Quran, Back light, dev update online.
+- Signed: Muse, 2027-01-02.
