@@ -77,6 +77,12 @@ public class EgyMayorEngine {
     private volatile String sessionUrl = "";
     private volatile long audioPtsUs;
     private volatile boolean buffering;
+    // v238 live hold truth: count, current hold
+    // start, last hold duration (Info + resume
+    // bank/escape in loadControlTick).
+    private volatile int holdCount;
+    private volatile long bufferingSinceMs;
+    private volatile long lastHoldMs = -1;
     private volatile long audioBasePtsUs =
             Long.MIN_VALUE;
     private volatile int chosenAudio = -1, chosenText = -2;
@@ -348,6 +354,8 @@ public class EgyMayorEngine {
         silentTried.clear();
         everRendered = false;
         reconnects = 0;
+        holdCount = 0; lastHoldMs = -1;
+        bufferingSinceMs = 0;
         chosenAudio = -1; chosenText = -2;
         audioLabels = new String[0];
         textLabels = new String[0];
@@ -679,24 +687,39 @@ public class EgyMayorEngine {
                             ss.vq.size(), lastDriftUs,
                             ss.demuxDone)) {
                 buffering = true;
+                holdCount++;
+                bufferingSinceMs = now;
                 clockBaseUs = posMs() * 1000;
                 state = "Buffering";
                 if (track != null) try { track.pause(); }
                         catch (Throwable ignored) { }
                 notifyGui();
             }
-        } else if (ss.demuxDone
-                || aheadUs > 1500000
-                || (!live && now - ss.lastInMs < 500
-                    && aheadUs > 700000)) {
-            // Live resume only on 1.5s real bank
-            // (v235): 700ms shortcut resumed thin,
-            // clock outran media again, flicker
-            // loop. While held tail advances 1x,
-            // ahead banks ~1s/s. VOD shortcut kept.
+        } else if (live
+                ? StartLogic.egyLiveResume(aheadUs,
+                        StartLogic.egyLiveResumeBankMs(
+                                cushionMs, holdCount),
+                        bufferingSinceMs > 0
+                                ? now - bufferingSinceMs
+                                : 0,
+                        ss.demuxDone)
+                : ss.demuxDone || aheadUs > 1500000
+                        || (now - ss.lastInMs < 500
+                                && aheadUs > 700000)) {
+            // Live resume on real bank (v238):
+            // fixed 1.5s (v235) drained back to
+            // live edge, buffer-then-slow cycle,
+            // cushion 30s ignored. Bank = cushion/6
+            // capped 4s, repeat holds raise, 8s
+            // escape on 1.2s if delivery slow.
+            // While held tail advances at delivery
+            // rate, ahead banks. VOD shortcut kept.
             // Resume only on real ahead (tail-pos),
             // never stale buffered span: no flap.
             buffering = false;
+            if (bufferingSinceMs > 0)
+                lastHoldMs = now - bufferingSinceMs;
+            bufferingSinceMs = 0;
             anchorClock(clockBaseUs);
             state = "Playing";
             if (track != null) try { track.play(); }
@@ -977,6 +1000,15 @@ public class EgyMayorEngine {
                         : "")
                 + " · Buffer cushion "
                 + (cushionMs / 1000) + "s"
+                + " holds " + holdCount
+                + " lastHold "
+                + (lastHoldMs < 0 ? "-"
+                        : lastHoldMs + "ms")
+                + " resumeBank "
+                + (StartLogic.egyLiveResumeBankMs(
+                        cushionMs,
+                        Math.max(1, holdCount))
+                        / 1000f) + "s"
                 + (trackEncoding != 0
                         ? " · passthrough bytes "
                         : " · PCM peak " + pcmPeak
@@ -2631,9 +2663,20 @@ displayHeightPx);
                 // Feed every sample the codec accepts;
                 // retain (never drop) when input busy:
                 // dropping a keyframe blacked v213.
+                // v238 batch feed: one sample per loop
+                // with poll5+input5+output5ms blocking
+                // capped feed ~66fps best, HW pipeline
+                // starved at 50fps live (queueV2,
+                // late281, fps73.9 burst catch-up).
+                // Feed up to 4 while inputs free, then
+                // drain output; feed-ahead unchanged.
+                for (int batch = 0; batch < 4;
+                        batch++) {
                 if (pending == null) {
-                    pending = vq.poll(5,
-                            TimeUnit.MILLISECONDS);
+                    pending = batch == 0
+                            ? vq.poll(5,
+                                    TimeUnit.MILLISECONDS)
+                            : vq.poll();
                     if (pending != null) {
                         s.noteOut(normPts(s,
                                 pending.ptsUs));
@@ -2654,12 +2697,13 @@ displayHeightPx);
                             + " running=true rebase"
                             + " clock to video PTS";
                 }
-                if (pending != null
-                        && StartLogic.syncFeedAheadOk(
+                if (pending == null) break;
+                if (StartLogic.syncFeedAheadOk(
                                 normPts(s, pending.ptsUs),
                                 posMs() * 1000,
                                 clockStarted)) {
-                    int in = codec.dequeueInputBuffer(5000);
+                    int in = codec.dequeueInputBuffer(
+                            batch == 0 ? 5000 : 0);
                     if (in >= 0) {
                         ByteBuffer ib =
                                 codec.getInputBuffer(in);
@@ -2682,9 +2726,11 @@ displayHeightPx);
                             fedV++;
                         }
                         pending = null;
-                    }
-                } else if (s.demuxDone && vq.isEmpty()
-                        && !eos) {
+                    } else break;
+                } else break;
+                }
+                if (pending == null && s.demuxDone
+                        && vq.isEmpty() && !eos) {
                     int in = codec.dequeueInputBuffer(5000);
                     if (in >= 0) {
                         codec.queueInputBuffer(in, 0, 0, 0,

@@ -10127,9 +10127,54 @@ final class StartLogic {
     static boolean egyThinBankHold(boolean live,
             int rendered, long aheadUs, int queueV,
             long driftUs, boolean demuxDone) {
-        return live && rendered > 0 && !demuxDone
-                && aheadUs >= 0 && aheadUs < 500000
-                && queueV <= 5 && driftUs < -250000;
+        if (!live || rendered <= 0 || demuxDone
+                || aheadUs < 0 || queueV > 5)
+            return false;
+        if (aheadUs < 500000 && driftUs < -250000)
+            return true;
+        // v238 (Ahmed v236 live MP2 started good,
+        // then buffer, then slow: queue V2 A0
+        // buffered 0.0s late281 max10170 drift
+        // -189 slew-5000): starved evidence with
+        // drift -189 never held, clock crawled at
+        // live edge, bank never rebuilt, slow
+        // forever. Empty bank + near-empty queue +
+        // clock ahead of voice 120ms+ is starvation
+        // proof, not thin-alone (v186 lesson kept:
+        // drift evidence required).
+        return aheadUs < 200000 && queueV <= 3
+                && driftUs < -120000;
+    }
+
+    /** Live hold resume bank (v238): fixed 1.5s
+     *  resume (v235) drained straight back to
+     *  live edge on realtime delivery, slow/
+     *  buffer cycle, cushion setting 30s ignored.
+     *  Same resume bank as Built-in rebuffer
+     *  (cushion/6, repeat holds raise), capped
+     *  4s: demux queue caps (V450/12MB) bound
+     *  tail-ahead, a 5-6s bank can be unreachable
+     *  at high bitrate and trap the hold. Floor
+     *  1.5s keeps small-cushion behaviour. */
+    static int egyLiveResumeBankMs(int cushionMs,
+            int holds) {
+        int bank = rebufferResumeMs(cushionMs,
+                Math.max(1, holds));
+        return Math.max(1500, Math.min(4000, bank));
+    }
+
+    /** Live hold resume (v238): real bank, or
+     *  escape a long hold on a smaller bank when
+     *  delivery is below realtime (ahead grows
+     *  only at delivery rate while held; never
+     *  sit Buffering forever). */
+    static boolean egyLiveResume(long aheadUs,
+            int bankMs, long holdMs,
+            boolean demuxDone) {
+        return demuxDone
+                || aheadUs > bankMs * 1000L
+                || (holdMs >= 8000
+                        && aheadUs > 1200000);
     }
 
     /** Clock preroll at gate (v228): clock anchored
