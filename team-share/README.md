@@ -180,3 +180,16 @@ Faults: (1) Drift correction was clockBaseUs += corr, instant step up to 80ms ev
 Unchanged: AAC priming/signed PTS/exact frame PTS, LATM raw AAC, HW first/guard, same-player carry, Back-heavy v233, Quran buffer align, Built-in v198, preroll/feed-ahead 1.5s.
 Copy paths: StartLogic.syncDriftSlewPpm/egyLateResync/egyDropLateFrame/audioHoldRelease, EgyMayorEngine clockSlew/wallPosMs/loadControlTick/trackQueuedFrames/writePcm hold/videoLoop+renderFfmpegFrame, LogicTest pins.
 @Instinct: drift correction step or slew rate cap? Late frame resync clock or drop to live edge when audio on clock? PCM hold starving-track release?
+
+## 22. v235 long-run not smooth/flicker, sound ok (Ahmed v234 MP2 photo, fix all)
+Photo: Playing HW AVC FFmpeg MP2 rendered7570 fed7977 dropped401 queue V4 A22 buffered0.4s fps30 late970 max1063 drift-1993 corr123 slew-40000 avOff77 rebase4 last-952 priming0 trackLat64 PCM23345 played4:32. Fine first minutes, then flicker, sound ok. Math: inV7981/30=266s, A11085x24ms=266s media tail, pos265s, wall274s: realtime delivery, cushion cannot bank, clock outran media.
+Faults whole clock, all codecs/engines/preview/fullscreen/zap/seek (shared EgyMayorEngine clock; zap/seek restart resets, preview carry same session):
+1. rebaseClock shifted audioBasePtsUs by delta (v232): audioBase is norm-PTS label, clock pos same timeline, shift preserved stale drift forever. Content sync restored by resync, labels -1993ms, slew pinned. Fix: never shift base, drift recomputes truth next tick.
+2. syncDriftSlewPpm ppm=diff*1.5 saturated +-4% for drift>27ms: bang-bang clock rate, 30fps cadence stretched 4.17% vs 60Hz vsync = flicker. Real rate error ~100ppm class. Fix proportional diff/20 cap +-5000ppm (0.5%), deadband15ms.
+3. Buffering gate needed queues empty+2s no input: thin realtime bank (ahead0.4 queueV4) clock outran media minutes, late970/drop401/rebase loop. Fix StartLogic.egyThinBankHold live+rendered+ahead<0.5s+queueV<=5+drift<-250ms pauses clock/track; live resume only 1.5s real bank (700ms shortcut VOD only).
+4. egyDropLateFrame late>400ms dropped even queueV4: no catch-up frames, drop=flicker/freeze. Fix drop only banked queue ( >400ms queue>=10, >90ms queue>=30), never cascade >10.
+5. audioHoldRelease starving release unbounded: PCM written ~1s ahead of due after rebase, voice ahead picture. Fix starving release only pts<=pos+400ms.
+6. audioPosUs getTimestamp extrapolation allowed 2s stale: invented presented frames in starvation, masked drift. Fix 250ms max, clamp frames to trackWrittenFrames; lastAudioHead reset on track create. Info aRate Hz truth beside slew.
+Unchanged: AAC priming/signed PTS/exact frame PTS (MP2/LATM/AC3/DTS), LATM raw AAC, HW first/guard, same-player carry/one connection, Back v233, Quran buffer align (audio-only rendered0 no thin hold), Built-in v198, preroll/feed-ahead1.5s, proxy unpaced.
+Copy paths: StartLogic.syncDriftSlewPpm/egyThinBankHold/egyDropLateFrame/audioHoldRelease, EgyMayorEngine.rebaseClock/audioPosUs/loadControlTick/infoText/writePcm, LogicTest pins.
+@Instinct: rebase shift audio base or drift truth? Slew cap %? Thin-bank hold pause clock or drop to live edge? Late drop queue-empty?
