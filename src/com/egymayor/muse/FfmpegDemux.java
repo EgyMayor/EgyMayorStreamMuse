@@ -42,15 +42,29 @@ final class FfmpegDemux {
         private long pos, size = -1;
         private String finalUrl;
         volatile boolean closed;
+        // v237 read-ahead: AVIO reads were one
+        // socket read + one alloc each, and every
+        // index seek reopened HTTP. 512KB buffer
+        // serves in-buffer seeks, forward hops
+        // skip-read on the same connection.
+        private final byte[] buf =
+                new byte[512 * 1024];
+        private long bufStart = -1;
+        private int bufLen;
 
         Reader(String url, String ua, String referer,
                 String finalHint) {
+            this(url, ua, referer, finalHint, -1);
+        }
+        Reader(String url, String ua, String referer,
+                String finalHint, long sizeHint) {
             this.url = url;
             this.ua = ua;
             this.referer = referer;
             this.finalUrl = finalHint != null
                     && !finalHint.isEmpty()
                     ? finalHint : url;
+            if (sizeHint > 0) size = sizeHint;
         }
         String finalUrl() { return finalUrl; }
         public long size() { return size; }
@@ -58,6 +72,7 @@ final class FfmpegDemux {
         private void openAt(long p) throws IOException {
             closeConn();
             pos = p;
+            bufStart = -1; bufLen = 0;
             URL cur = new URL(finalUrl);
             int code = -1;
             for (int hop = 0; ; hop++) {
@@ -73,6 +88,10 @@ final class FfmpegDemux {
                         && !referer.isEmpty())
                     conn.setRequestProperty(
                             "Referer", referer);
+                // Range over gzip is broken/slow;
+                // identity keeps byte offsets true.
+                conn.setRequestProperty(
+                        "Accept-Encoding", "identity");
                 if (p > 0) conn.setRequestProperty(
                         "Range", "bytes=" + p + "-");
                 code = conn.getResponseCode();
@@ -120,15 +139,46 @@ final class FfmpegDemux {
         public int read(ByteBuffer bb, int want) {
             if (closed) return -2;
             try {
+                if (bufStart >= 0 && pos >= bufStart
+                        && pos < bufStart + bufLen) {
+                    int off = (int) (pos - bufStart);
+                    int n = Math.min(want,
+                            bufLen - off);
+                    bb.put(buf, off, n);
+                    pos += n;
+                    return n;
+                }
                 if (in == null) openAt(pos);
-                byte[] tmp = new byte[want];
-                int n = in.read(tmp, 0, want);
-                if (n < 0) return -1;
-                bb.put(tmp, 0, n);
+                bufStart = pos;
+                bufLen = in.read(buf, 0, buf.length);
+                if (bufLen < 0) {
+                    bufStart = -1; bufLen = 0;
+                    return -1;
+                }
+                int n = Math.min(want, bufLen);
+                bb.put(buf, 0, n);
                 pos += n;
                 return n;
             } catch (Throwable t) {
-                return closed ? -2 : -2;
+                return -2;
+            }
+        }
+        private void skipForward(long target)
+                throws IOException {
+            while (pos < target) {
+                if (bufStart >= 0 && pos >= bufStart
+                        && pos < bufStart + bufLen) {
+                    long avail = bufStart + bufLen
+                            - pos;
+                    pos += Math.min(avail,
+                            target - pos);
+                    continue;
+                }
+                if (in == null) openAt(pos);
+                bufStart = pos;
+                bufLen = in.read(buf, 0, buf.length);
+                if (bufLen < 0)
+                    throw new IOException("eof");
             }
         }
         public long seek(long offset, int whence) {
@@ -144,6 +194,20 @@ final class FfmpegDemux {
             if (target == pos && in != null)
                 return pos;
             try {
+                int act = StartLogic.readerSeekAction(
+                        pos, target,
+                        bufStart < 0 ? -1 : bufStart,
+                        bufStart < 0 ? -1
+                                : bufStart + bufLen,
+                        in != null);
+                if (act == 0) {
+                    pos = target;
+                    return pos;
+                }
+                if (act == 1) {
+                    skipForward(target);
+                    return pos;
+                }
                 openAt(target);
                 return pos;
             } catch (Throwable t) {
@@ -155,6 +219,7 @@ final class FfmpegDemux {
                     catch (Throwable ignored) { }
             if (conn != null) conn.disconnect();
             in = null; conn = null;
+            bufStart = -1; bufLen = 0;
         }
         void close() {
             closed = true;
@@ -186,11 +251,22 @@ final class FfmpegDemux {
     static FfmpegDemux open(String url, String ua,
             String referer, String finalHint)
             throws IOException {
+        return open(url, ua, referer, finalHint,
+                false, -1);
+    }
+    // v237 fast seek reopen: same item already
+    // probed once, skip find_stream_info +
+    // 1MB/2s probe (extra Range opens) and
+    // reuse final URL + file size.
+    static FfmpegDemux open(String url, String ua,
+            String referer, String finalHint,
+            boolean fast, long sizeHint)
+            throws IOException {
         if (!loadLib())
             throw new IOException("ffmpeg unavailable");
         Reader r = new Reader(url, ua, referer,
-                finalHint);
-        long ctx = nativeOpen(r);
+                finalHint, sizeHint);
+        long ctx = nativeOpen(r, fast);
         if (ctx == 0) {
             r.close();
             throw new IOException("avformat open failed");
@@ -198,6 +274,21 @@ final class FfmpegDemux {
         return new FfmpegDemux(r, ctx);
     }
     Reader reader() { return reader; }
+    // v237 fast-open guard: header-only tracks
+    // must carry size/rate or reopen slow.
+    static boolean tracksComplete(
+            java.util.List<Track> ts) {
+        boolean any = false;
+        for (Track t : ts) {
+            if (t.mime.isEmpty()) continue;
+            any = true;
+            if (t.type == 0 && (t.width <= 0
+                    || t.height <= 0)) return false;
+            if (t.type == 1 && t.sampleRate <= 0)
+                return false;
+        }
+        return any;
+    }
     long durationMs() {
         return ctx == 0 ? 0 : nativeDurationMs(ctx);
     }
@@ -236,7 +327,9 @@ final class FfmpegDemux {
         reader.close();
     }
 
+    private List<Track> tracksCache;
     List<Track> tracks() {
+        if (tracksCache != null) return tracksCache;
         List<Track> out = new ArrayList<>();
         if (ctx == 0) return out;
         String raw = nativeTracks(ctx);
@@ -261,6 +354,7 @@ final class FfmpegDemux {
             mapCodec(t);
             out.add(t);
         }
+        tracksCache = out;
         return out;
     }
 
@@ -424,7 +518,8 @@ final class FfmpegDemux {
         return 0;
     }
 
-    private static native long nativeOpen(Reader r);
+    private static native long nativeOpen(Reader r,
+            boolean fast);
     private static native String nativeTracks(long ctx);
     private static native byte[] nativeExtradata(
             long ctx, int idx);

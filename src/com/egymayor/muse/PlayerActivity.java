@@ -9347,7 +9347,7 @@ public class PlayerActivity extends Activity {
         updateInfoLine();
     }
 
-    /** Layered seek: presses accumulate, one seek 400ms after
+    /** Layered seek: presses accumulate, one seek 120ms after
      *  the last press, floating label shows the running total. */
     private void skipSeek(long deltaMs) {
         if (live) return;
@@ -9361,7 +9361,8 @@ public class PlayerActivity extends Activity {
             seekLabel.setVisibility(View.VISIBLE);
         }
         ui.removeCallbacks(seekExec);
-        ui.postDelayed(seekExec, 400);
+        ui.postDelayed(seekExec,
+                StartLogic.seekDebounceMs());
     }
 
     /**
