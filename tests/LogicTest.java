@@ -7135,7 +7135,7 @@ public final class LogicTest {
                         true, 10500000, 60000, true, 7) == 0
                 && StartLogic.driftRealignUs(-800000,
                         true, 1800000, 60000, true, 7)
-                        == -800000
+                        == 0
                 && StartLogic.driftRealignUs(-1728000,
                         true, 1800000, 60000, true, 79) == 0
                 && StartLogic.driftRealignUs(2854000,
@@ -7200,6 +7200,25 @@ public final class LogicTest {
                 && StartLogic.audioFramePtsUs(
                         true, 1023000000L, 24000)
                         == 1023024000L);
+        check("v242 backpressure not drop + edge stall guard",
+                !StartLogic.egyQueueFullDrop(true, false,
+                        false, 3999)
+                && StartLogic.egyQueueFullDrop(true, false,
+                        false, 4000)
+                && !StartLogic.egyQueueFullDrop(true, true,
+                        false, 60000)
+                && !StartLogic.egyQueueFullDrop(true, false,
+                        true, 60000)
+                && !StartLogic.egyQueueFullDrop(false, false,
+                        false, 60000)
+                && !StartLogic.egyLiveEdgeDrop(true,
+                        0, 1500000, 100, 100)
+                && StartLogic.egyLiveEdgeDrop(true,
+                        0, 1500000, 100, 2000)
+                && StartLogic.egyLiveEdgeDrop(true,
+                        0, 6000000, 100, 100)
+                && !StartLogic.egyLiveEdgeDrop(true,
+                        0, 900000, 100, 99999));
         check("gate deadlock timeout opens",
                 StartLogic.egyGateOpen(300000, 700000,
                         false, 2500, 25)
