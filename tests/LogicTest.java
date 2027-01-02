@@ -6959,11 +6959,47 @@ public final class LogicTest {
                         561, 22100, 0)
                 && StartLogic.egyStartTimeoutVerdict(
                         0, 0, 0));
-        check("late drop cascade resync live edge",
-                StartLogic.egyLateResync(true, 4125000, 0)
-                && StartLogic.egyLateResync(true, 500000, 30)
-                && !StartLogic.egyLateResync(true, 500000, 3)
-                && !StartLogic.egyLateResync(false, 4125000, 99));
+        check("late resync only audio-confirmed clock ahead",
+                // v234 photo: late1396 drift-420 audio
+                // present = video stall, drop to edge,
+                // never rebase clock back.
+                !StartLogic.egyLateResync(true, 1396000, 0,
+                        -420000, true)
+                && StartLogic.egyLateResync(true, 4125000, 0,
+                        -2000000, true)
+                && StartLogic.egyLateResync(true, 500000, 30,
+                        -900000, true)
+                && StartLogic.egyLateResync(true, 4125000, 0,
+                        0, false)
+                && !StartLogic.egyLateResync(true, 500000, 3,
+                        -900000, true)
+                && !StartLogic.egyLateResync(false, 4125000, 99,
+                        -2000000, true));
+        check("cadence drop late banked, render late starved",
+                StartLogic.egyDropLateFrame(490000, 0, 0)
+                && StartLogic.egyDropLateFrame(150000, 195, 0)
+                && !StartLogic.egyDropLateFrame(150000, 5, 0)
+                && !StartLogic.egyDropLateFrame(150000, 195, 10)
+                && !StartLogic.egyDropLateFrame(50000, 195, 0));
+        check("audio hold due or track starving",
+                StartLogic.audioHoldRelease(1000000, 960000,
+                        -1, 48000)
+                && !StartLogic.audioHoldRelease(2000000, 960000,
+                        -1, 48000)
+                && StartLogic.audioHoldRelease(2000000, 960000,
+                        1000, 48000)
+                && !StartLogic.audioHoldRelease(2000000, 960000,
+                        6000, 48000));
+        check("drift slew ppm continuous cap deadband",
+                StartLogic.syncDriftSlewPpm(-420000, true)
+                        == -40000
+                && StartLogic.syncDriftSlewPpm(-20000, true)
+                        == -30000
+                && StartLogic.syncDriftSlewPpm(20000, true)
+                        == 30000
+                && StartLogic.syncDriftSlewPpm(-10000, true) == 0
+                && StartLogic.syncDriftSlewPpm(-420000, false) == 0
+                && StartLogic.syncDriftSlewPpm(8501000, true) == 0);
         check("sound-only PTS base rebase",
                 StartLogic.egyFeedRebase(true, 0,
                         1024400000L, 0, 181)
