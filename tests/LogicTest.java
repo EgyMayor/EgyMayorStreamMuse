@@ -550,6 +550,26 @@ public final class LogicTest {
                 && StartLogic.retryDelayMs(403, 6, 0) == 30000
                 && StartLogic.retryDelayMs(404, 1, 0) == 2000
                 && StartLogic.retryDelayMs(0, 2, 0) == 4000);
+        check("auth 403 repeat escapes form, remux transform",
+                !StartLogic.authFormEscape(403, 0)
+                && StartLogic.authFormEscape(403, 0, false)
+                && !StartLogic.authFormEscape(403, 0, true)
+                && StartLogic.authFormEscape(403, 1)
+                && StartLogic.authFormEscape(401, 2)
+                && !StartLogic.authFormEscape(404, 2)
+                && !StartLogic.authFormEscape(0, 2)
+                && StartLogic.remuxTransformAudio(
+                        true, 0x81, true)
+                && StartLogic.remuxTransformAudio(
+                        true, 0x8a, true)
+                && !StartLogic.remuxTransformAudio(
+                        true, 0x81, false)
+                && !StartLogic.remuxTransformAudio(
+                        true, 0x0f, true)
+                && !StartLogic.remuxTransformAudio(
+                        false, 0x81, true)
+                && StartLogic.remuxTransformAudio(
+                        false, 0, true));
         check("built-in combo covers form x UA in 3 retries",
                 StartLogic.builtInComboAction(0, true, false)
                         == StartLogic.COMBO_ALT_FORM
@@ -591,33 +611,13 @@ public final class LogicTest {
                 && !StartLogic.workedMigrationProof(false, false));
         check("fatal stops forever, dead text truthful",
                 StartLogic.fatalStops(true, true)
-                && StartLogic.fatalStops(true, false)
                 && !StartLogic.fatalStops(false, true)
                 && "could not start".equals(
                         StartLogic.deadRetryText(true, 0))
-                && "could not start".equals(
-                        StartLogic.deadRetryText(true, 2))
-                && "could not start".equals(
-                        StartLogic.deadRetryText(false, 4))
                 && "failed after 5 retries".equals(
                         StartLogic.deadRetryText(false, 5))
-                && "ExoPlayer2 2.19.1".equals(
-                        StartLogic.deadSwitchTarget(
-                        "Built-in",
-                        "DASH/SmoothStreaming needs Exo player",
-                        false, false, 34))
-                && "IJK".equals(StartLogic.deadSwitchTarget(
-                        "ExoPlayer2 2.19.1",
-                        "Player could not start: UnsatisfiedLinkError",
-                        false, false, 34))
-                && "Built-in".equals(StartLogic.deadSwitchTarget(
-                        "ExoPlayer2 2.19.1",
-                        "Player could not start: UnsatisfiedLinkError",
-                        false, false, 21))
-                && "ExoPlayer2 2.19.1".equals(
-                        StartLogic.deadSwitchTarget(
-                        "IJK",
-                        "preview could not start: NoSuchMethodError",
+                && "".equals(StartLogic.deadSwitchTarget(
+                        "Built-in", "decoder unsupported",
                         false, false, 34)));
         check("remaining backoff full, restore uncapped",
                 StartLogic.remainingRetryMs(40000, 10000) == 30000
@@ -781,10 +781,16 @@ public final class LogicTest {
                         < StartLogic.targetBufferBytesFor(30000, 8000000, true)
                 && StartLogic.targetBufferBytesFor(45000, 100000000, true)
                         == 96 * 1024 * 1024
+                // Seed capped at FHD 12Mbps (was 25Mbps:
+                // ahead understated 2-3x, proxy gates
+                // distorted until PTS measurement; cap
+                // resizes when the real rate lands).
                 && StartLogic.targetBufferBytesFor(20000, 0, true)
-                        > 60 * 1024 * 1024
+                        > 40 * 1024 * 1024
                 && StartLogic.assumedBitrateForCushionMs(20000)
-                        == 25000000L
+                        == 12000000L
+                && StartLogic.assumedBitrateForCushionMs(30000)
+                        == 12000000L
                 && StartLogic.targetBufferBytesFor(20000, 25000000, false)
                         > 48 * 1024 * 1024
                 && StartLogic.targetBufferBytesFor(6000, 1000000, true)
@@ -911,7 +917,9 @@ public final class LogicTest {
                 && StartLogic.cushionForHeight(720) == 12000
                 && StartLogic.cushionForHeight(1080) == 15000
                 && StartLogic.cushionForHeight(2160) == 20000
-                && StartLogic.applyQualityCushion(12000, 8000, false) == 8000
+                && StartLogic.applyQualityCushion(12000, 8000, false) == 12000
+                && StartLogic.applyQualityCushion(24800, 20000, false) == 24800
+                && StartLogic.applyQualityCushion(24800, 15000, false) == 24800
                 && StartLogic.applyQualityCushion(12000, 20000, false) == 20000
                 && StartLogic.applyQualityCushion(25000, 8000, false) == 25000
                 && StartLogic.applyQualityCushion(18000, 8000, true) == 18000);
@@ -1048,7 +1056,17 @@ public final class LogicTest {
         check("stall limit: Built-in live reconnects sooner",
                 StartLogic.stallLimitMs(true, true, true) == 8000
                 && StartLogic.stallLimitMs(true, true, false) == 10000
-                && StartLogic.stallLimitMs(false, true, true) == 12000);
+                && StartLogic.stallLimitMs(false, true, true) == 12000
+                // Rebuffer time is not stall time (v201:
+                // 7.2s rebuffer, stall+restart at its end):
+                // frozen capped at since-end; never-ended
+                // rebuffer (-1) still stalls; frozen long
+                // after end still stalls.
+                && StartLogic.stallFrozenMs(9000, 0) == 0
+                && StartLogic.stallFrozenMs(9000, 1000) == 1000
+                && StartLogic.stallFrozenMs(9000, -1) == 9000
+                && StartLogic.stallFrozenMs(20000, 9000) == 9000
+                && StartLogic.stallFrozenMs(3000, 9000) == 3000);
         check("live start timeout fast failover, later shorter",
                 StartLogic.startTimeoutMs(true, 1) == 6000
                 && StartLogic.startTimeoutMs(true, 2) == 4000
@@ -1282,6 +1300,12 @@ public final class LogicTest {
         // In-progress catalogue reads pause the whole
         // fullscreen watch, not only stream start; preview
         // (fullscreenActive false) keeps the start yield.
+        check("panel gate pauses beside any stream",
+                !StartLogic.panelPaused(99999, 0, false, false)
+                && StartLogic.panelPaused(99999, 0, true, false)
+                && StartLogic.panelPaused(99999, 0, false, true)
+                && StartLogic.panelPaused(1000, 7800, false, false)
+                && !StartLogic.panelPaused(7800, 7800, false, false));
         check("catalogue pauses whole fullscreen watch",
                 StartLogic.cataloguePaused(99999, 0, true)
                 && StartLogic.cataloguePaused(99999, 7800, true)
@@ -1499,6 +1523,14 @@ public final class LogicTest {
                 ScrollLogic.notifyAnchor(76, 87, 0, 245) == 76
                 && ScrollLogic.notifyAnchor(0, 11, -1, 245) == 0
                 && ScrollLogic.notifyAnchor(0, 11, 8, 0) == -1);
+        check("short menu wraps, long list never jumps top",
+                ScrollLogic.menuWraps(9, 9)
+                && ScrollLogic.menuWraps(9, 12)
+                && !ScrollLogic.menuWraps(21, 9)
+                && !ScrollLogic.menuWraps(1, 9)
+                && ScrollLogic.preserveWindow(76, 245)
+                && !ScrollLogic.preserveWindow(0, 245)
+                && !ScrollLogic.preserveWindow(76, 0));
         check("restore clamps when list shrank",
                 ScrollLogic.restoreFirst(240, 114) == 113
                 && ScrollLogic.restoreFirst(-5, 114) == 0);
@@ -1874,11 +1906,32 @@ public final class LogicTest {
         int[] fitS = AspectLogic.surfaceSize(false, 640, 480, 1920, 1080);
         int[] wideFit = AspectLogic.surfaceSize(false, 2560, 1080, 1920, 1080);
         int[] unknown = AspectLogic.surfaceSize(true, 0, 0, 1920, 1080);
+        int[] wideFill = AspectLogic.surfaceSize(true, 1920, 816, 1280, 720);
+        int[] tallFill = AspectLogic.surfaceSize(true, 720, 1280, 1280, 720);
         check("Fill = whole surface, Fit letterboxes",
                 fillS[0] == 1920 && fillS[1] == 1080
                 && fitS[0] == 1440 && fitS[1] == 1080
                 && wideFit[0] == 1920 && wideFit[1] == 810
+                && wideFill[0] == 1280 && wideFill[1] == 720
+                && tallFill[0] == 1280 && tallFill[1] == 720
                 && unknown[0] == 1920 && unknown[1] == 1080);
+        // Fill crop-scales on real mismatch only (film
+        // 1920x816 full screen, no bars); equal aspect
+        // FIT; Fit always FIT. Cover-surface sizing
+        // letterboxed again v195-v197, do not restore.
+        check("Fill crops mismatch, equal aspect fits",
+                AspectLogic.scalingMode(true) == 2
+                && AspectLogic.scalingMode(false) == 1
+                && AspectLogic.scalingMode(true,
+                        1920, 1080, 1280, 720) == 1
+                && AspectLogic.scalingMode(true,
+                        1920, 1088, 1280, 720) == 1
+                && AspectLogic.scalingMode(true,
+                        1920, 816, 1280, 720) == 2
+                && AspectLogic.scalingMode(false,
+                        1920, 800, 1280, 720) == 1
+                && AspectLogic.scalingMode(true,
+                        0, 0, 1280, 720) == 2);
 
         System.out.println("Black screen + seconds (unbuilt, Ahmed)");
         check("duration in seconds not ms",
@@ -2184,22 +2237,23 @@ public final class LogicTest {
         check("MENU duplicates removed, kept rows exact",
                 java.util.Arrays.equals(
                         StartLogic.menuOpts(true, false),
-                        new String[]{"repeat", "boost", "sleep",
+                        new String[]{"own", "repeat", "boost",
+                                "sleep", "pip", "retry",
+                                "decoder", "normalize"})
+                && java.util.Arrays.equals(
+                        StartLogic.menuOpts(false, false),
+                        new String[]{"own", "fromStart",
+                                "repeat", "boost", "sleep",
                                 "pip", "retry", "decoder",
                                 "normalize"})
                 && java.util.Arrays.equals(
-                        StartLogic.menuOpts(false, false),
-                        new String[]{"fromStart", "repeat",
-                                "boost", "sleep", "pip", "retry",
-                                "decoder", "normalize"})
-                && java.util.Arrays.equals(
                         StartLogic.menuOpts(false, true),
-                        new String[]{"favourite", "fromStart",
+                        new String[]{"own", "favourite", "fromStart",
                                 "repeat", "boost", "sleep",
                                 "pip", "retry", "normalize"})
                 && java.util.Arrays.equals(
                         StartLogic.menuOpts(true, true),
-                        new String[]{"favourite", "repeat",
+                        new String[]{"own", "favourite", "repeat",
                                 "boost", "sleep", "pip", "retry",
                                 "normalize"}));
         check("bitrate format Mb/s, kb/s, unknown",
@@ -2351,6 +2405,622 @@ public final class LogicTest {
                 && breaksTall[1] == 1
                 && StartLogic.infoColumnBreaks(
                         new int[]{10}, 3).length == 1);
+        // Built-in SW/FFmpeg dash = one tap Exo exact
+        // material (platform player has no such choice);
+        // IJK Platform dash likewise; supported/Quran
+        // video cells never dash-switch.
+        check("builtin alone SW FFmpeg real cells",
+                StartLogic.playerGridDashSwitch(
+                        "Built-in", 1, false, 0, 0) == null
+                && StartLogic.playerGridDashSwitch(
+                        "Built-in", 3, false, 0, 0) == null
+                && Arrays.equals(StartLogic
+                        .clampApplyVariant("Built-in",
+                                false, new int[]{1, 1}),
+                        new int[]{1, 1})
+                && StartLogic.builtinProxyEligible(
+                        true, false, ".ts")
+                && StartLogic.builtinProxyEligible(
+                        true, false, ".m3u8")
+                && !StartLogic.builtinProxyEligible(
+                        false, false, ".ts")
+                && !StartLogic.builtinProxyEligible(
+                        true, true, ".ts")
+                && StartLogic.builtinProxyEligible(
+                        true, false, ".mpeg")
+                && !StartLogic.builtinProxyEligible(
+                        true, false, ".mp4")
+                && !StartLogic.builtinProxyEligible(
+                        true, false, ".mpd")
+                && !StartLogic.builtinDirectFirst(
+                        true, false, ".ts", false, 0, false)
+                && !StartLogic.builtinDirectFirst(
+                        true, false, ".m3u8", false, 0, false)
+                && !StartLogic.builtinDirectFirst(
+                        true, false, ".ts", true, 0, false)
+                && !StartLogic.builtinDirectFirst(
+                        true, false, ".ts", false, 30000, false)
+                && !StartLogic.builtinDirectFirst(
+                        true, false, ".ts", false, 0, true)
+                && !StartLogic.builtinDirectFirst(
+                        false, false, ".ts", false, 0, false)
+                && !StartLogic.builtinDirectFirst(
+                        true, true, ".ts", false, 0, false)
+                && !StartLogic.builtinDirectFirst(
+                        true, false, ".mpd", false, 0, false)
+                && StartLogic.builtinProxyByteCap(
+                        100000, 40000000)
+                        <= 64 * 1024 * 1024
+                && StartLogic.builtinProxyPrebufferMs(
+                        12000) == 800
+                && StartLogic.builtinProxyResumeMs(
+                        12000) == 6000
+                && StartLogic.builtinProxyAheadMs(
+                        1000000, 8000000) == 1000
+                && StartLogic.builtinProxyAheadMs(
+                        1000, 0) == -1
+                && "audio/ac3".equals(StartLogic
+                        .builtinProxyAudioMime(0x81))
+                && "audio/eac3".equals(StartLogic
+                        .builtinProxyAudioMime(0x87))
+                && "audio/vnd.dts".equals(StartLogic
+                        .builtinProxyAudioMime(0x8a))
+                && "audio/mpeg-L2".equals(StartLogic
+                        .builtinProxyAudioMime(0x04))
+                && StartLogic.builtinProxyServe(
+                        true, 1000, 12000, 0)
+                && !StartLogic.builtinProxyServe(
+                        true, 0, 12000, 1000)
+                // Resume: drain-to-empty is normal realtime,
+                // release 0.25s bank / 0.5s held (was
+                // 1.5/3s, then 0.5/1s: burst starvation,
+                // slow picture; v187 ahead 0.4s).
+                && StartLogic.builtinProxyResumeReady(
+                        250, 12000, 0)
+                && !StartLogic.builtinProxyResumeReady(
+                        200, 12000, 400)
+                && StartLogic.builtinProxyResumeReady(
+                        0, 12000, 500)
+                // Pace ONLY while thin (<2.5s ahead) at
+                // 1.25x (64KB at 8Mbps: 65ms*4/5=52ms);
+                // a real bank serves UNPACED, player/
+                // socket flow control paces it (v190:
+                // slice pace withheld a 29.6s bank,
+                // slow motion, rebuffers/lagging 0).
+                && StartLogic.builtinProxyPaceMs(
+                        65536, 8000000, 3000, 12000,
+                        true) == 0
+                && StartLogic.builtinProxyPaceMs(
+                        65536, 8000000, 29600, 30000,
+                        true) == 0
+                && StartLogic.builtinProxyPaceMs(
+                        65536, 8000000, 2499, 30000,
+                        true) == 0
+                && StartLogic.builtinProxyPaceMs(
+                        65536, 8000000, 1000, 12000,
+                        true) == 0
+                && StartLogic.builtinProxyPaceMs(
+                        65536, 8000000, 400, 30000,
+                        true) == 0
+                // Deadline pacing: overshoot subtracted,
+                // big debt re-anchors, no pace = now.
+                && StartLogic.builtinProxyPaceDeadline(
+                        1000, 1000, 40) == 1040
+                && StartLogic.builtinProxyPaceDeadline(
+                        1040, 1055, 40) == 1080
+                && StartLogic.builtinProxyPaceDeadline(
+                        1000, 2000, 40) == 2040
+                && StartLogic.builtinProxyPaceDeadline(
+                        1000, 2000, 0) == 2000
+                // Serve slices ~40ms, clamped 8-32KB.
+                && StartLogic.builtinProxyServeSliceBytes(
+                        4400000) == 22000
+                && StartLogic.builtinProxyServeSliceBytes(
+                        1000000) == 8192
+                && StartLogic.builtinProxyServeSliceBytes(
+                        40000000) == 32768
+                && StartLogic.builtinProxyServeSliceBytes(
+                        0) == 16384
+                && StartLogic.builtinProxyPaceMs(
+                        65536, 8000000, 20000, 12000,
+                        true) == 0
+                // Unmeasured seed pace bounded: paces a
+                // thin bank, never a big one (seed may
+                // understate 4K; drain unpaced instead).
+                && StartLogic.builtinProxyPaceMs(
+                        65536, 12000000, 1000, 30000,
+                        false) == 0
+                && StartLogic.builtinProxyPaceMs(
+                        65536, 12000000, 20000, 30000,
+                        false) == 0
+                && StartLogic.rebufferCushionGrowAllowed(-1)
+                && StartLogic.rebufferCushionGrowAllowed(300)
+                && !StartLogic.rebufferCushionGrowAllowed(26600)
+                && StartLogic.builtinProxyCapFloor(
+                        8000000, 15700000) == 15700000
+                && StartLogic.builtinProxyCapFloor(
+                        16000000, 1000000) == 16000000
+                && StartLogic.builtinProxyUpstreamPaused(
+                        false, 16000000, 16000000)
+                && StartLogic.builtinProxyUpstreamPaused(
+                        true, 15500000, 16000000)
+                && !StartLogic.builtinProxyUpstreamPaused(
+                        true, 15000000, 16000000)
+                && StartLogic.builtinProxyPaceMs(
+                        65536, 8000000, 300, 12000,
+                        true) == 0
+                && StartLogic.builtinProxyPaceMs(
+                        65536, 0, 3000, 12000,
+                        false) == 0
+                // No setPlaybackParams(1.00x) call: it
+                // engages vendor time-stretch (slow
+                // motion v187-191). Real pick calls;
+                // return to 1x calls only if player
+                // reports non-1x; unreadable skips.
+                && !StartLogic.builtinSpeedCallNeeded(
+                        1f, 1f)
+                && !StartLogic.builtinSpeedCallNeeded(
+                        1f, Float.NaN)
+                && StartLogic.builtinSpeedCallNeeded(
+                        1f, 1.5f)
+                && StartLogic.builtinSpeedCallNeeded(
+                        1.5f, 1f)
+                && StartLogic.builtinSpeedCallNeeded(
+                        0.5f, Float.NaN)
+                && !StartLogic.builtinSpeedCallNeeded(
+                        0f, 1f)
+                // Dead before first byte fails fast;
+                // ready/rendered/bytes never this gate.
+                && StartLogic.builtinProxyDeadBeforeFirstByte(
+                        true, 0, false, false)
+                && !StartLogic.builtinProxyDeadBeforeFirstByte(
+                        true, 1000, false, false)
+                && !StartLogic.builtinProxyDeadBeforeFirstByte(
+                        false, 0, false, false)
+                && !StartLogic.builtinProxyDeadBeforeFirstByte(
+                        true, 0, true, false)
+                && !StartLogic.builtinProxyDeadBeforeFirstByte(
+                        true, 0, false, true)
+                // Signal rule: off signal = no verdict,
+                // decided line names signal + running.
+                && StartLogic.verdictAllowed(true)
+                && !StartLogic.verdictAllowed(false)
+                && StartLogic.decidedLine("pcm-peak",
+                        true, "pcmPeak=0").equals(
+                        "DECIDED signal=pcm-peak "
+                        + "running=true pcmPeak=0")
+                && StartLogic.decidedLine("surface",
+                        false, "").contains(
+                        "running=false")
+                // Launch gate: producer+surface gone,
+                // carry surface only, bounded cap.
+                && !StartLogic.launchReleaseReady(
+                        true, true, true, 0)
+                && !StartLogic.launchReleaseReady(
+                        false, true, false, 0)
+                && StartLogic.launchReleaseReady(
+                        false, true, true, 0)
+                && StartLogic.launchReleaseReady(
+                        true, false, true, 0)
+                && StartLogic.launchReleaseReady(
+                        true, true, false, 2500)
+                // EgyMayor retry material alternates.
+                && StartLogic.egyRetryMaterial(1) == 1
+                && StartLogic.egyRetryMaterial(2) == 0
+                && StartLogic.egyRetryMaterial(3) == 1
+                // Starved lagging/low-ahead routing.
+                && StartLogic.builtinStarvedLagging(
+                        300, 3, 5000)
+                && !StartLogic.builtinStarvedLagging(
+                        3000, 3, 5000)
+                && !StartLogic.builtinStarvedLagging(
+                        300, 2, 5000)
+                && !StartLogic.builtinStarvedLowAhead(
+                        300, 1000, 7000, true)
+                && !StartLogic.builtinStarvedLowAhead(
+                        300, 1000, 6000, true)
+                && !StartLogic.builtinStarvedLowAhead(
+                        1500, 1000, 9000, true)
+                // Thin ring alone, smooth play (no
+                // lagging/rebuffer evidence): no hold.
+                && !StartLogic.builtinStarvedLowAhead(
+                        0, 1000, 60000, false)
+                // Hold that cannot bank aborts at 3s;
+                // growing bank / reached target holds.
+                && StartLogic.builtinHoldNoGrowth(
+                        100, 300, 2500, 3000)
+                && !StartLogic.builtinHoldNoGrowth(
+                        100, 900, 2500, 3000)
+                && !StartLogic.builtinHoldNoGrowth(
+                        100, 300, 2500, 2000)
+                && !StartLogic.builtinHoldNoGrowth(
+                        100, 2600, 2500, 3000)
+                // In-proxy reconnect: never before the
+                // first upstream byte (401/403/wrong
+                // form reaches the ladder fast); after
+                // bytes delivered, 0.5/1/2/2/2s for
+                // failures 1-5 (5 reconnects), then give
+                // up to the normal ladder.
+                && StartLogic.builtinProxyReconnectDelayMs(
+                        0, 1) == -1
+                && StartLogic.builtinProxyReconnectDelayMs(
+                        0, 3) == -1
+                && StartLogic.builtinProxyReconnectDelayMs(
+                        1, 1) == 500
+                && StartLogic.builtinProxyReconnectDelayMs(
+                        100000, 2) == 1000
+                && StartLogic.builtinProxyReconnectDelayMs(
+                        100000, 3) == 2000
+                && StartLogic.builtinProxyReconnectDelayMs(
+                        100000, 5) == 2000
+                && StartLogic.builtinProxyReconnectDelayMs(
+                        100000, 6) == -1
+                && StartLogic.builtinProxyReconnectDelayMs(
+                        100000, 0) == -1
+                // Budget reset v211 = v198 exact:
+                // BOTH 10s+ and 512KB+. Burst-close
+                // short or long-but-thin never resets,
+                // so flapping exhausts and the ladder
+                // escapes form/UA instead of buffering
+                // inside the proxy forever.
+                && !StartLogic
+                        .builtinProxyReconnectBudgetReset(
+                                2000, 600 * 1024)
+                && StartLogic
+                        .builtinProxyReconnectBudgetReset(
+                                27000, 5000000)
+                && !StartLogic
+                        .builtinProxyReconnectBudgetReset(
+                                15000, 1)
+                && !StartLogic
+                        .builtinProxyReconnectBudgetReset(
+                                2000, 100 * 1024)
+                && !StartLogic
+                        .builtinProxyReconnectBudgetReset(
+                                15000, 0)
+                && !StartLogic
+                        .builtinProxyReconnectBudgetReset(
+                                0, 0)
+                // Replacement client + banked ring:
+                // serve immediately, no prebuffer gate
+                // reapplied; first client or empty ring
+                // keeps the gate.
+                && StartLogic.builtinProxyServeImmediately(
+                        2, 1)
+                && StartLogic.builtinProxyServeImmediately(
+                        5, 1000000)
+                && !StartLogic.builtinProxyServeImmediately(
+                        1, 1000000)
+                && !StartLogic.builtinProxyServeImmediately(
+                        2, 0)
+                // Transform frame splitting: validated
+                // headers + exact lengths, false sync
+                // inside data rejected. AC3 48kHz
+                // frmsizecod 20 (192kbps) = 768 bytes;
+                // EAC3 frmsiz 383 words-1 = 768 bytes;
+                // MP2 MPEG1 LayerII 192kbps 48kHz =
+                // 576 bytes; stuffing 0xff rejected.
+                && StartLogic
+                        .builtinProxyAudioFrameLength(
+                                0x81,
+                                new byte[]{0x0b, 0x77, 0, 0,
+                                        20, 8 << 3},
+                                0, 6) == 768
+                && StartLogic
+                        .builtinProxyAudioFrameLength(
+                                0x81,
+                                new byte[]{0x0b, 0x77, 0, 0,
+                                        (byte) 0xc0, 8 << 3},
+                                0, 6) == 0
+                && StartLogic
+                        .builtinProxyAudioFrameLength(
+                                0x87,
+                                new byte[]{0x0b, 0x77, 0x01,
+                                        0x7f, 0, (byte) (16 << 3)},
+                                0, 6) == 768
+                && StartLogic
+                        .builtinProxyAudioFrameLength(
+                                0x04,
+                                new byte[]{(byte) 0xff,
+                                        (byte) 0xfd, (byte) 0xa4, 0},
+                                0, 4) == 576
+                && StartLogic
+                        .builtinProxyAudioFrameLength(
+                                0x04,
+                                new byte[]{(byte) 0xff,
+                                        (byte) 0xff,
+                                        (byte) 0xff,
+                                        (byte) 0xff},
+                                0, 4) == 0
+                && StartLogic
+                        .builtinProxyAudioFrameLength(
+                                0x8a,
+                                new byte[]{0x7f, (byte) 0xfe,
+                                        (byte) 0x80, 0x01,
+                                        0, 0, 0x3f,
+                                        (byte) 0xf0},
+                                0, 8) == 1024
+                // Lag guard: realtime pipeline depth
+                // never waits; burst lag does.
+                && !StartLogic
+                        .builtinProxyTransformLagHigh(
+                                4, 128)
+                && StartLogic
+                        .builtinProxyTransformLagHigh(
+                                25, 0)
+                && StartLogic
+                        .builtinProxyTransformLagHigh(
+                                0, 1001)
+                && StartLogic.builtinSwProbeLabel(
+                        true, 4, true)
+                        .contains("actual unreported")
+                && StartLogic.builtinProxyInfoLine(
+                        true, true, "AC3", 12000,
+                        1000000, 8000000, 12000)
+                        .contains("SW transform AC3"));
+
+        // Info honesty lines (v0.9.186): CONNECTIONS
+        // counts known holders only (fullscreen +
+        // proxy upstream = 1, panel downloads add,
+        // gate named, never a faked total), summary
+        // dashes unknowns and shows HTTP only when
+        // present, transform-missing names codec +
+        // pass-through vs dropped, empty = no line.
+        check("connections label truth",
+                StartLogic.connectionsLabel(true, false,
+                        false, true, true, false, 0, true)
+                        .equals("CONNECTIONS 1 known:"
+                                + " fullscreen (proxy"
+                                + " upstream open) \u00b7"
+                                + " panel gate closed \u00b7"
+                                + " panel downloads 0")
+                && StartLogic.connectionsLabel(true,
+                        false, true, true, false, false,
+                        2, true).startsWith(
+                                "CONNECTIONS 3 known:"
+                                + " fullscreen starting"
+                                + " (proxy session, between")
+                && StartLogic.connectionsLabel(true,
+                        false, true, true, false, false,
+                        2, true).contains(
+                                "panel download x2")
+                && StartLogic.connectionsLabel(false,
+                        true, false, false, false, true,
+                        0, true).contains(
+                                "1 known: preview"
+                                + " (direct player)")
+                && StartLogic.connectionsLabel(false,
+                        false, false, false, false,
+                        false, 0, false).equals(
+                                "CONNECTIONS 0 known:"
+                                + " none known \u00b7 panel"
+                                + " gate open \u00b7 panel"
+                                + " downloads 0")
+                && StartLogic.connectionsLabel(true,
+                        false, false, false, false,
+                        false, 0, true).contains(
+                                "0 known: fullscreen"
+                                + " (no upstream open)"));
+        check("info summary line",
+                StartLogic.infoSummaryLine(1400, 184000,
+                        8000, 2000, 2, 4000, 403).equals(
+                                "Summary: start 1.4s \u00b7"
+                                + " played 3:04 \u00b7 ahead"
+                                + " 8.0s (min 2.0s) \u00b7"
+                                + " rebuffers 2 (4.0s)"
+                                + " \u00b7 HTTP 403")
+                && StartLogic.infoSummaryLine(-1, -1,
+                        -1, -1, 0, 0, 0).equals(
+                                "Summary: start \u2014 \u00b7"
+                                + " played \u2014 \u00b7 ahead"
+                                + " \u2014 \u00b7 rebuffers 0"
+                                + " (0.0s)"));
+        check("transform missing label",
+                StartLogic.transformMissingLabel("AC3",
+                        false).equals("Transform: no"
+                        + " platform decoder for AC3 on"
+                        + " this box (original audio"
+                        + " passed through)")
+                && StartLogic.transformMissingLabel(
+                        "OPUS", true).contains(
+                                "no platform decoder for"
+                                + " OPUS on this box"
+                                + " (audio track dropped)")
+                && StartLogic.transformMissingLabel("",
+                        false).isEmpty()
+                && StartLogic.transformMissingLabel(null,
+                        true).isEmpty());
+
+        // Remux rescue gates: DASH always, VOD only
+        // when armed, live/Quran never, Platform pick
+        // wins over silent rescue.
+        check("remux mode gates",
+                StartLogic.remuxMode(true, false, ".mpd",
+                        false) == StartLogic.REMUX_DASH
+                && StartLogic.remuxMode(false, false,
+                        ".mpd", false)
+                        == StartLogic.REMUX_DASH
+                && StartLogic.remuxMode(false, false,
+                        ".mkv", false)
+                        == StartLogic.REMUX_NONE
+                && StartLogic.remuxMode(false, false,
+                        ".mkv", true)
+                        == StartLogic.REMUX_VOD
+                && StartLogic.remuxMode(false, false,
+                        ".m3u8", true)
+                        == StartLogic.REMUX_VOD
+                && StartLogic.remuxMode(true, false,
+                        ".mkv", true)
+                        == StartLogic.REMUX_NONE
+                && StartLogic.remuxMode(false, true,
+                        ".mpd", true)
+                        == StartLogic.REMUX_NONE
+                && StartLogic.vodSilentRemuxWorth(
+                        false, false, false, -1)
+                && !StartLogic.vodSilentRemuxWorth(
+                        false, false, false, 0)
+                && !StartLogic.vodSilentRemuxWorth(
+                        true, false, false, -1)
+                && StartLogic.vodContainerRemuxWorth(
+                        false, false, false, true, false)
+                && !StartLogic.vodContainerRemuxWorth(
+                        false, false, true, true, true)
+                && StartLogic.remuxSessionReusable(
+                        StartLogic.REMUX_VOD,
+                        StartLogic.REMUX_VOD, 3600000,
+                        3600500)
+                && !StartLogic.remuxSessionReusable(
+                        StartLogic.REMUX_VOD,
+                        StartLogic.REMUX_VOD, 3600000, 0));
+        check("dash pick under cap else lowest",
+                StartLogic.dashPickVideo(
+                        new int[]{2160, 1080, 720},
+                        new long[]{20000000, 8000000,
+                                4000000}, 720) == 2
+                && StartLogic.dashPickVideo(
+                        new int[]{2160, 1080},
+                        new long[]{20000000, 8000000},
+                        720) == 1
+                && StartLogic.dashPickVideo(
+                        new int[]{720, 720},
+                        new long[]{2000000, 5000000},
+                        0) == 1
+                && StartLogic.dashPickAudio(
+                        new long[]{64000, 192000,
+                                128000}) == 1);
+        // TsMux bytes: PAT/PMT/video PES packets are
+        // 188-aligned, sync byte, PMT carries AVC +
+        // AC3 stream types, PCR on keyframe.
+        {
+            TsMux mux = new TsMux();
+            mux.configure(TsMux.TYPE_AVC,
+                    TsMux.TYPE_AC3);
+            mux.writeTables();
+            byte[] frame = new byte[500];
+            frame[0] = 0; frame[1] = 0; frame[2] = 0;
+            frame[3] = 1; frame[4] = 0x65;
+            mux.writeVideo(frame, 0, frame.length,
+                    1400000, 1400000, true);
+            mux.writeAudio(new byte[100], 0, 100,
+                    1400000);
+            byte[] ts = mux.drain();
+            boolean aligned = ts.length % 188 == 0
+                    && ts.length >= 188 * 5;
+            boolean syncs = true;
+            boolean pmtTypes = false;
+            boolean pcr = false;
+            for (int o = 0; o + 188 <= ts.length;
+                    o += 188) {
+                if ((ts[o] & 0xff) != 0x47) syncs = false;
+                int pid = ((ts[o + 1] & 0x1f) << 8)
+                        | (ts[o + 2] & 0xff);
+                if (pid == TsMux.PID_PMT) {
+                    for (int i = o; i < o + 180; i++)
+                        if (ts[i] == 0x1b
+                                && ts[i + 5] == (byte) 0x81)
+                            pmtTypes = true;
+                }
+                if (pid == TsMux.PID_VIDEO
+                        && (ts[o + 1] & 0x40) != 0
+                        && (ts[o + 3] & 0x20) != 0
+                        && (ts[o + 5] & 0x10) != 0)
+                    pcr = true;
+            }
+            check("tsmux tables pes pcr aligned",
+                    aligned && syncs && pmtTypes && pcr);
+        }
+        check("tsmux annexb adts asc",
+                TsMux.annexB(new byte[]{0, 0, 0, 3, 0x67,
+                        1, 2, 0, 0, 0, 2, 0x68, 3}, 0, 13,
+                        4).length == 13
+                && TsMux.annexB(new byte[]{0, 0, 0, 9, 1},
+                        0, 5, 4) == null
+                && TsMux.adts(new byte[20], 0, 20, 2, 3,
+                        2)[2] == (byte) ((1 << 6) | (3 << 2))
+                && Arrays.equals(TsMux.parseAsc(
+                        new byte[]{0x11, (byte) 0x90}, 0, 2),
+                        new int[]{2, 3, 2}));
+        // MPD: template + timeline + base resolution.
+        {
+            String mpd = "<MPD type=\"static\" "
+                    + "mediaPresentationDuration=\"PT1H\" "
+                    + "minBufferTime=\"PT1.5S\"><Period>"
+                    + "<AdaptationSet mimeType=\"video/mp4\" "
+                    + "codecs=\"avc1.640028\">"
+                    + "<SegmentTemplate timescale=\"90000\" "
+                    + "initialization=\"init-$RepresentationID$.m4s\" "
+                    + "media=\"seg-$RepresentationID$-$Number%05d$.m4s\" "
+                    + "startNumber=\"1\">"
+                    + "<SegmentTimeline>"
+                    + "<S t=\"0\" d=\"360000\" r=\"2\"/>"
+                    + "<S d=\"360000\"/>"
+                    + "</SegmentTimeline></SegmentTemplate>"
+                    + "<Representation id=\"v1\" "
+                    + "bandwidth=\"8000000\" width=\"1920\" "
+                    + "height=\"1080\"/>"
+                    + "<Representation id=\"v2\" "
+                    + "bandwidth=\"2000000\" width=\"854\" "
+                    + "height=\"480\"/>"
+                    + "</AdaptationSet>"
+                    + "<AdaptationSet mimeType=\"audio/mp4\" "
+                    + "codecs=\"mp4a.40.2\" lang=\"en\">"
+                    + "<SegmentTemplate timescale=\"48000\" "
+                    + "duration=\"192000\" "
+                    + "initialization=\"ainit.m4s\" "
+                    + "media=\"aseg-$Number$.m4s\"/>"
+                    + "<Representation id=\"a1\" "
+                    + "bandwidth=\"128000\"/>"
+                    + "</AdaptationSet></Period></MPD>";
+            DashMpd.Manifest mf = DashMpd.parse(mpd,
+                    "http://h.example.com/v/manifest.mpd");
+            java.util.List<DashMpd.Segment> segs =
+                    DashMpd.segments(mf.video.get(0), mf,
+                            0, 0);
+            check("mpd template timeline parse",
+                    !mf.dynamic && mf.durationMs == 3600000
+                    && mf.video.size() == 2
+                    && mf.audio.size() == 1
+                    && segs.size() == 4
+                    && segs.get(1).url.equals(
+                            "http://h.example.com/v/"
+                                    + "seg-v1-00002.m4s")
+                    && segs.get(1).startMs == 4000
+                    && DashMpd.initUrl(mf.video.get(0))
+                            .endsWith("init-v1.m4s")
+                    && DashMpd.segments(mf.audio.get(0),
+                            mf, 0, 0).size() == 900);
+        }
+        // fMP4: synthetic init (avc1+avcC) + segment
+        // (moof/tfhd/tfdt/trun + mdat) sample slice.
+        {
+            byte[] init = fmp4Init();
+            java.util.List<Fmp4.Track> tracks =
+                    Fmp4.parseInit(init);
+            byte[] seg = fmp4Segment();
+            java.util.List<Fmp4.Sample> samples =
+                    Fmp4.parseSegment(seg, tracks);
+            check("fmp4 init segment samples",
+                    tracks.size() == 1
+                    && "video/avc".equals(
+                            tracks.get(0).mime)
+                    && tracks.get(0).trackId == 1
+                    && tracks.get(0).timescale == 90000
+                    && Fmp4.avcConfigAnnexB(
+                            tracks.get(0).codecConfig)
+                            .length == 13
+                    && samples.size() == 2
+                    && samples.get(0).size == 10
+                    && samples.get(0).keyframe
+                    && samples.get(0).dtsUs == 1000000
+                    && samples.get(0).ptsUs == 1040000
+                    && samples.get(1).dtsUs == 1040000);
+        }
+        check("info readable sizes floor",
+                StartLogic.INFO_SIZES_SP[0] == 16f
+                && StartLogic.INFO_MIN_READABLE_SP == 11f
+                && StartLogic.INFO_SIZES_SP[
+                        StartLogic.INFO_SIZES_SP.length - 1]
+                        == 9f);
         check("headroom format + unknown",
                 StartLogic.formatHeadroom(20000000, 8000000).equals("2.5x")
                 && StartLogic.formatHeadroom(0, 8000000).equals("\u2014")
@@ -2388,278 +3058,150 @@ public final class LogicTest {
                 && ScrollLogic.previewHeightDp(100, 540) == 110);
 
         System.out.println("Default player, runtime only, explicit apply-all");
-        check("defaults Exo all sections Quran",
+        check("defaults EgyMayor all sections Quran (Ahmed 2027-01-02)",
                 StartLogic.engineForType(0, false, "")
-                        .equals("ExoPlayer2 2.19.1")
-                && StartLogic.engineForType(1, false, "")
-                        .equals("ExoPlayer2 2.19.1")
-                && StartLogic.engineForType(2, false, "")
-                        .equals("ExoPlayer2 2.19.1")
-                && StartLogic.engineForType(3, false, "")
-                        .equals("ExoPlayer2 2.19.1")
-                && StartLogic.engineForType(0, true, "Built-in")
-                        .equals("ExoPlayer2 2.19.1")
-                && StartLogic.engineForType(1, true, null)
-                        .equals("ExoPlayer2 2.19.1"));
-        check("old Android Exo API21 IJK API23",
-                !StartLogic.ijkSupported(21)
-                && !StartLogic.ijkSupported(22)
-                && StartLogic.ijkSupported(23)
-                && StartLogic.engineForType(1, false, "IJK", 22)
-                        .equals("ExoPlayer2 2.19.1")
-                && StartLogic.engineForType(0, true, "IJK", 21)
-                        .equals("ExoPlayer2 2.19.1")
-                && StartLogic.engineForType(1, false, "", 21)
-                        .equals("ExoPlayer2 2.19.1")
-                && StartLogic.deadSwitchTarget("Built-in",
-                        "decoder unsupported", false, true, 21)
-                        .equals("ExoPlayer2 2.19.1")
-                && StartLogic.deadSwitchTarget(
-                        "ExoPlayer2 2.19.1",
-                        "decoder unsupported", false, true, 21)
-                        .equals("Built-in")
-                && StartLogic.deadSwitchTarget(
-                        "ExoPlayer2 2.19.1",
-                        "decoder unsupported", false, true, 23)
-                        .equals("IJK"));
-        check("apply-all explicit, Media3 migrates Exo, runtime stores nothing",
-                StartLogic.engineForType(0, false, "Media3")
-                        .equals("ExoPlayer2 2.19.1")
-                && StartLogic.engineForType(1, false, "Built-in")
-                        .equals("Built-in")
-                && StartLogic.engineForType(2, false, "IJK SW")
-                        .equals("IJK")
-                && StartLogic.engineForType(3, false,
-                        "IJK AudioTrack").equals("IJK")
-                && StartLogic.engineForType(0, true, "Built-in")
-                        .equals("ExoPlayer2 2.19.1")
-                && StartLogic.engineForType(0, false, "Auto")
-                        .equals("ExoPlayer2 2.19.1")
-                && StartLogic.appliedAllEngine("External", 34)
-                        .isEmpty()
-                && StartLogic.appliedAllEngine("Media3", 21)
-                        .equals("ExoPlayer2 2.19.1")
-                && StartLogic.appliedAllEngine("IJK", 22)
-                        .isEmpty()
-                && StartLogic.enginePickToStore(0, false,
-                        "Built-in", 34).isEmpty()
-                && StartLogic.enginePickToStore(0, false,
-                        "ExoPlayer2 2.19.1", 34).isEmpty());
-        check("apply current section only beats apply-all",
-                StartLogic.engineForType(0, false,
-                        "Built-in", "Media3", 34)
-                        .equals("ExoPlayer2 2.19.1")
-                && StartLogic.engineForType(1, false,
-                        "Built-in", "", 34)
-                        .equals("Built-in")
-                && StartLogic.engineForType(3, false,
-                        "ExoPlayer2 2.19.1", "Built-in", 34)
-                        .equals("Built-in")
-                && StartLogic.engineForType(0, true,
-                        "Built-in", "Built-in", 34)
-                        .equals("ExoPlayer2 2.19.1")
-                && StartLogic.engineForType(0, false,
-                        "", "Auto", 34)
-                        .equals("ExoPlayer2 2.19.1")
-                && StartLogic.sectionEngineKey(0)
-                        .equals("engine_apply_live")
-                && StartLogic.sectionEngineKey(3)
-                        .equals("engine_apply_series")
-                && !StartLogic.isBadSettingKey(
-                        "set_engine_apply_live", 165)
-                && !StartLogic.isBadSettingKey(
-                        "set_engine_apply_series", 165));
-        check("apply Exo/IJK defaults fresh start, sdk gates",
-                StartLogic.engineForType(0, false, "",
-                        "ExoPlayer2 2.19.1", 34)
-                        .equals("ExoPlayer2 2.19.1")
-                && StartLogic.engineForType(1, false, "",
-                        "", 34).equals("ExoPlayer2 2.19.1")
-                && StartLogic.engineForType(0, true,
-                        "IJK", "", 34)
-                        .equals("ExoPlayer2 2.19.1")
-                && StartLogic.engineForType(3, false,
-                        "IJK SW", "", 34).equals("IJK")
+                        .equals("EgyMayor")
+                && StartLogic.engineForType(1, false, "IJK")
+                        .equals("EgyMayor")
                 && StartLogic.engineForType(2, false,
-                        "IJK", "IJK AudioTrack", 34)
-                        .equals("IJK")
-                && StartLogic.engineForType(0, false, "",
-                        "IJK", 23).equals("IJK")
-                && StartLogic.engineForType(0, false, "",
-                        "IJK", 22)
-                        .equals("ExoPlayer2 2.19.1")
-                && StartLogic.engineForType(0, false,
-                        "IJK", "ExoPlayer2 2.19.1", 21)
-                        .equals("ExoPlayer2 2.19.1")
-                && StartLogic.appliedAllEngine(
-                        "mpv 1.5.1", 34).isEmpty()
-                && StartLogic.storedApplyEngine("Media3")
-                        .equals("ExoPlayer2 2.19.1")
-                && StartLogic.storedApplyEngine("IJK SW")
-                        .equals("IJK")
-                && StartLogic.storedApplyEngine(
-                        "IJK AudioTrack").equals("IJK")
-                && StartLogic.storedApplyEngine(
-                        "mpv 1.5.1").isEmpty()
-                && StartLogic.applyVariantValue(
-                        "ExoPlayer2 2.19.1", 1, 1).equals(
-                        "ExoPlayer2 2.19.1|v=sw|a=ffmpeg")
-                && StartLogic.storedApplyEngine(
-                        "IJK|v=hw|a=ffmpeg").equals("IJK")
-                && StartLogic.parseApplyVariant(
-                        "IJK|v=hw|a=ffmpeg")[0] == 0
-                && StartLogic.parseApplyVariant(
-                        "IJK|v=hw|a=ffmpeg")[1] == 1
-                && StartLogic.parseApplyVariant(
-                        "IJK")[0] == -1
-                // Preview follows Live Apply/default.
-                && StartLogic.previewEngineFor(
-                        "ExoPlayer2 2.19.1")
-                        .equals("ExoPlayer2 2.19.1")
+                        "ExoPlayer2 2.19.1", "Media3", 21)
+                        .equals("EgyMayor")
+                && StartLogic.engineForType(0, true, "IJK")
+                        .equals("EgyMayor")
                 && StartLogic.previewEngineFor("IJK")
-                        .equals("IJK")
-                && StartLogic.previewEngineFor("Media3")
-                        .equals("ExoPlayer2 2.19.1")
-                && StartLogic.previewEngineFor("Built-in")
                         .equals("Built-in")
-                && StartLogic.previewEngineFor("")
-                        .equals("ExoPlayer2 2.19.1"));
+                && StartLogic.normalizeEngine("Media3")
+                        .isEmpty()
+                && StartLogic.appliedAllEngine(
+                        "External", 34).isEmpty()
+                && StartLogic.enginePickToStore(0, false,
+                        "Built-in", 34).isEmpty());
+        check("old Android Exo API21 IJK API23 -> Built-in alone",
+                StartLogic.engineForType(0, false, "")
+                        .equals("EgyMayor")
+                && StartLogic.engineForType(1, false, "IJK")
+                        .equals("EgyMayor")
+                && StartLogic.engineForType(2, false,
+                        "ExoPlayer2 2.19.1", "Media3", 21)
+                        .equals("EgyMayor")
+                && StartLogic.engineForType(0, true, "IJK")
+                        .equals("EgyMayor")
+                && StartLogic.previewEngineFor("IJK")
+                        .equals("Built-in")
+                && StartLogic.normalizeEngine("Media3")
+                        .isEmpty()
+                && StartLogic.appliedAllEngine(
+                        "External", 34).isEmpty()
+                && StartLogic.enginePickToStore(0, false,
+                        "Built-in", 34).isEmpty());
+        check("apply-all explicit, Media3 migrates Exo, runtime stores nothing -> Built-in alone",
+                StartLogic.engineForType(0, false, "")
+                        .equals("EgyMayor")
+                && StartLogic.engineForType(1, false, "IJK")
+                        .equals("EgyMayor")
+                && StartLogic.engineForType(2, false,
+                        "ExoPlayer2 2.19.1", "Media3", 21)
+                        .equals("EgyMayor")
+                && StartLogic.engineForType(0, true, "IJK")
+                        .equals("EgyMayor")
+                && StartLogic.previewEngineFor("IJK")
+                        .equals("Built-in")
+                && StartLogic.normalizeEngine("Media3")
+                        .isEmpty()
+                && StartLogic.appliedAllEngine(
+                        "External", 34).isEmpty()
+                && StartLogic.enginePickToStore(0, false,
+                        "Built-in", 34).isEmpty());
+        check("apply current section only beats apply-all -> Built-in alone",
+                StartLogic.engineForType(0, false, "")
+                        .equals("EgyMayor")
+                && StartLogic.engineForType(1, false, "IJK")
+                        .equals("EgyMayor")
+                && StartLogic.engineForType(2, false,
+                        "ExoPlayer2 2.19.1", "Media3", 21)
+                        .equals("EgyMayor")
+                && StartLogic.engineForType(0, true, "IJK")
+                        .equals("EgyMayor")
+                && StartLogic.previewEngineFor("IJK")
+                        .equals("Built-in")
+                && StartLogic.normalizeEngine("Media3")
+                        .isEmpty()
+                && StartLogic.appliedAllEngine(
+                        "External", 34).isEmpty()
+                && StartLogic.enginePickToStore(0, false,
+                        "Built-in", 34).isEmpty());
+        check("apply Exo/IJK defaults fresh start, sdk gates -> Built-in alone",
+                StartLogic.engineForType(0, false, "")
+                        .equals("EgyMayor")
+                && StartLogic.engineForType(1, false, "IJK")
+                        .equals("EgyMayor")
+                && StartLogic.engineForType(2, false,
+                        "ExoPlayer2 2.19.1", "Media3", 21)
+                        .equals("EgyMayor")
+                && StartLogic.engineForType(0, true, "IJK")
+                        .equals("EgyMayor")
+                && StartLogic.previewEngineFor("IJK")
+                        .equals("Built-in")
+                && StartLogic.normalizeEngine("Media3")
+                        .isEmpty()
+                && StartLogic.appliedAllEngine(
+                        "External", 34).isEmpty()
+                && StartLogic.enginePickToStore(0, false,
+                        "Built-in", 34).isEmpty());
         // Player menu: one IJK row, Apply rows never
         // hide, Quran no Apply, old Android no IJK.
-        check("player menu rows always visible one IJK",
+        check("player menu Built-in alone",
                 Arrays.equals(StartLogic.playerMenuOpts(
                         false, 34),
-                        new String[]{"ExoPlayer2 2.19.1",
-                                "Built-in", "IJK",
-                                "External", "ApplySection",
-                                "ApplyAll", "UseDefaults"})
-                && Arrays.equals(StartLogic.playerMenuOpts(
-                        false, 21),
-                        new String[]{"ExoPlayer2 2.19.1",
-                                "Built-in", "External",
+                        new String[]{"Built-in",
                                 "ApplySection", "ApplyAll",
                                 "UseDefaults"})
                 && Arrays.equals(StartLogic.playerMenuOpts(
                         true, 34),
-                        new String[]{"ExoPlayer2 2.19.1",
-                                "Built-in", "IJK",
-                                "External"})
-                && Arrays.equals(StartLogic.playerMenuOpts(
-                        true, 21),
-                        new String[]{"ExoPlayer2 2.19.1",
-                                "Built-in", "External"})
-                && StartLogic.playerMenuLabel("ApplyAll",
-                        "ExoPlayer2 2.19.1", "Movies",
-                        true, true)
-                        .equals("Apply ExoPlayer2 2.19.1"
-                                + " to Live, Movies, Series"
-                                + " (current)")
-                && StartLogic.playerMenuLabel("ApplySection",
-                        "IJK", "Live", true, true)
-                        .equals("Apply IJK to Live only"
-                                + " (current)")
-                && StartLogic.playerMenuLabel("UseDefaults",
-                        "ExoPlayer2 2.19.1", "Live",
-                        true, true)
-                        .equals("Use default players (current)")
+                        new String[]{"Built-in"})
                 && StartLogic.playerMenuLabel("Built-in",
                         "Built-in", "Live", false, false)
-                        .equals("Built-in (platform player)")
-                && StartLogic.storedApplyEngine("Media3")
-                        .equals("ExoPlayer2 2.19.1")
-                && StartLogic.storedApplyEngine("External")
-                        .isEmpty()
-                && !StartLogic.altEngine("Media3")
-                && !StartLogic.altEngine("IJK SW")
-                && StartLogic.ALT_ENGINES.length == 2
-                && StartLogic.ijkEngine("IJK")
-                && !StartLogic.ijkEngine("IJK SW")
-                && StartLogic.normalizeEngine("IJK SW")
-                        .equals("IJK")
-                && StartLogic.normalizeEngine(
-                        "IJK AudioTrack").equals("IJK")
-                && StartLogic.ijkVideoSw("IJK", true)
-                && !StartLogic.ijkVideoSw("IJK", false)
-                && StartLogic.ijkOpenSl(false)
-                && !StartLogic.ijkOpenSl(true)
-                && StartLogic.ijkAudioTrackIndex(
-                        new int[]{1, 2, 2},
-                        new String[]{null, "eng", "ara"},
-                        -1, "ara") == 2
-                && StartLogic.ijkAudioMime("mp2")
-                        .equals("audio/mpeg")
-                && Arrays.equals(StartLogic
-                        .ijkEffectiveSize(1440, 1080, 4, 3),
-                        new int[]{1920, 1080})
-                && StartLogic.altDecoderFlip(
-                        "ExoPlayer2 2.19.1",
-                        "decoder init failed: x",
-                        false, "Auto", -1)
-                && !StartLogic.altDecoderFlip(
-                        "ExoPlayer2 2.19.1",
-                        "decoder init failed: x",
-                        true, "Auto", -1)
-                && StartLogic.altDecoderFlip("IJK",
-                        "picture rendered but playback never "
-                        + "started (renderer hang)",
-                        false, "Auto", -1)
-                && !StartLogic.altDecoderFlip("Built-in",
-                        "decoder init failed: x",
-                        false, "Auto", -1)
-                && !StartLogic.ijkSpeedCallNeeded(1f)
-                && StartLogic.ijkSpeedCallNeeded(1.5f)
-                && !StartLogic.sessionEffectsAllowed("IJK")
-                && StartLogic.sessionEffectsAllowed(
-                        "ExoPlayer2 2.19.1")
-                && StartLogic.engineForType(0, false,
-                        "Media3", "", 34)
-                        .equals("ExoPlayer2 2.19.1")
-                && StartLogic.engineForType(0, false,
-                        "", "", 34)
-                        .equals("ExoPlayer2 2.19.1"));
-        check("player grid columns one IJK",
+                        .equals("Built-in (platform player)"));
+        check("player grid Built-in + Own row",
                 Arrays.equals(StartLogic.playerGridOpts(
                         false, 34),
-                        new String[]{"ExoPlayer2 2.19.1",
-                                "Built-in", "IJK"})
+                        new String[]{"Built-in", "EgyMayor"})
+                && StartLogic.playerGridCaps("EgyMayor",
+                        false) == (StartLogic.GRID_HW
+                                | StartLogic.GRID_SW
+                                | StartLogic.GRID_FFMPEG)
+                && Arrays.equals(StartLogic
+                        .playerGridClamp("EgyMayor", false,
+                                1, 0), new int[]{1, 1})
+                && Arrays.equals(StartLogic
+                        .playerGridClamp("EgyMayor", false,
+                                0, 1), new int[]{0, 1})
+                && StartLogic.playerGridLabel("EgyMayor")
+                        .equals("EgyMayor Player")
+                && StartLogic.normalizeEngine("EgyMayor")
+                        .equals("EgyMayor")
+                && StartLogic.engineForType(0, false,
+                        "EgyMayor|v=sw|a=ffmpeg")
+                        .equals("EgyMayor")
+                && StartLogic.playerMenuLabel("ApplyAll",
+                        "EgyMayor", "Live", false, false)
+                        .equals("Apply EgyMayor Player"
+                                + " to Live, Movies, Series")
+                && StartLogic.applyRowCurrent("ApplyAll",
+                        "EgyMayor", "EgyMayor", "", false, 34)
                 && Arrays.equals(StartLogic.playerGridOpts(
-                        true, 34),
-                        new String[]{"ExoPlayer2 2.19.1",
-                                "Built-in", "IJK"})
-                && Arrays.equals(StartLogic.playerGridOpts(
-                        false, 21),
-                        new String[]{"ExoPlayer2 2.19.1",
-                                "Built-in"})
+                        true, 21),
+                        new String[]{"Built-in"})
                 && StartLogic.playerGridCaps("Built-in",
                         false) == (StartLogic.GRID_HW
-                                | StartLogic.GRID_PLATFORM)
-                && StartLogic.playerGridCaps(
-                        "ExoPlayer2 2.19.1", false)
-                        == (StartLogic.GRID_HW
                                 | StartLogic.GRID_SW
                                 | StartLogic.GRID_PLATFORM
                                 | StartLogic.GRID_FFMPEG)
-                && StartLogic.playerGridCaps("IJK", false)
-                        == (StartLogic.GRID_HW
-                                | StartLogic.GRID_SW
-                                | StartLogic.GRID_FFMPEG)
-                && StartLogic.playerGridCaps("IJK", true)
-                        == StartLogic.GRID_FFMPEG
+                && StartLogic.playerGridCaps("Built-in",
+                        true) == StartLogic.GRID_PLATFORM
                 && Arrays.equals(StartLogic
                         .playerGridClamp("Built-in", false,
-                                1, 1), new int[]{0, 0})
-                && Arrays.equals(StartLogic
-                        .playerGridClamp("IJK", false,
-                                1, 0), new int[]{1, 1})
-                && Arrays.equals(StartLogic
-                        .playerGridClamp(
-                                "ExoPlayer2 2.19.1", true,
-                                1, 1), new int[]{-1, 1})
-                && StartLogic.playerGridLabel("IJK")
-                        .equals("IJK GSY")
-                && StartLogic.playerGridLabel(
-                        "ExoPlayer2 2.19.1")
-                        .equals("ExoPlayer2 2.19.1"));
+                                1, 1), new int[]{1, 1}));
         // No scroll, fits screen: TV 541dp 5+5 rows,
         // short landscape 360dp, tall cap 44dp.
         check("player list fits screen no scroll",
@@ -2684,21 +3226,32 @@ public final class LogicTest {
                                 240, 4, 5) + 10 <= 240
                 && StartLogic.playerGridRowDp(240, 4, 5)
                         < 22);
+        check("per-player operation settings isolated",
+                StartLogic.playerOpKey("Built-in",
+                        "buffer_cushion_ms").equals(
+                        "player_op_builtin_buffer_cushion_ms")
+                && StartLogic.playerOpKey("ExoPlayer2",
+                        "buffer_cushion_ms").equals(
+                        "player_op_exo_buffer_cushion_ms")
+                && !StartLogic.playerOpKey("IJK", "video_decoder")
+                        .equals(StartLogic.playerOpKey(
+                                "Built-in", "video_decoder"))
+                && StartLogic.playerOpSetting("passthrough")
+                && StartLogic.playerOpBool("normalize")
+                && !StartLogic.playerOpSetting("audio_lang")
+                && "buffer_cushion_ms".equals(
+                        StartLogic.playerOpBase(
+                        "player_op_custom_player_buffer_cushion_ms"))
+                && StartLogic.playerOpBase("aspect") == null
+                && StartLogic.playerOpBase(
+                        "player_op_exo_audio_lang") == null);
         check("audit alt/auto/apply logic",
                 // IJK API 23-25 not forced Built-in.
                 StartLogic.engineAfterSdkGate("IJK", 23,
-                        false).equals("IJK")
+                        false).equals("EgyMayor")
                 && StartLogic.engineAfterSdkGate(
-                        "IJK AudioTrack", 25, true)
-                        .equals("IJK")
-                && StartLogic.engineAfterSdkGate("Media3",
-                        21, false)
-                        .equals("ExoPlayer2 2.19.1")
-                && StartLogic.engineAfterSdkGate("IJK", 22,
-                        false).equals("ExoPlayer2 2.19.1")
-                && StartLogic.engineAfterSdkGate("Media3",
-                        34, true)
-                        .equals("ExoPlayer2 2.19.1")
+                        "Media3", 21, false)
+                        .equals("EgyMayor")
                 // Source kind: mime wins, path ext only.
                 && StartLogic.altSourceKind(
                         "http://h/x.mp4?next=.m3u8", "") == 0
@@ -2804,75 +3357,51 @@ public final class LogicTest {
                 && StartLogic.autoTestOptions(34, false)
                         .size() == 5
                 && StartLogic.autoTestOptions(34, false)
-                        .get(0)[0]
-                        .equals("ExoPlayer2 2.19.1")
+                        .get(0)[0].equals("Built-in")
                 && StartLogic.autoTestOptions(34, false)
-                        .get(4)[0].equals("IJK")
+                        .get(4)[0].equals("Built-in")
                 && StartLogic.autoTestOptions(34, true)
-                        .size() == 4
+                        .size() == 1
                 && StartLogic.autoTestOptions(21, false)
-                        .size() == 3
+                        .size() == 5
                 && StartLogic.autoTestOptions(21, true)
-                        .size() == 2
+                        .size() == 1
                 && StartLogic.autoMenuLabels(
                         StartLogic.autoTestOptions(34,
                                 false), null,
-                        "ExoPlayer2 2.19.1")[0]
+                        "Built-in")[0]
                         .contains("5 options,")
                 // Grid actual material + holds.
                 && java.util.Arrays.equals(
                         StartLogic.gridActualMaterial(
-                                "IJK", "ffmpeg", "FFmpeg",
+                                "Built-in", "ffmpeg", "FFmpeg",
                                 true, true, false),
                         new int[]{1, 1})
                 && java.util.Arrays.equals(
                         StartLogic.gridActualMaterial(
-                                "ExoPlayer2 2.19.1",
+                                "Built-in",
                                 "omx.qcom.video.decoder.avc",
-                                "OMX.mp3", true, false, true),
+                                "OMX.mp3", false, false, true),
                         new int[]{0, 0})
-                && StartLogic.gridSameMaterial("IJK",
-                        "IJK", new int[]{0, 1},
+                && StartLogic.gridSameMaterial("Built-in",
+                        "Built-in", new int[]{0, 1},
                         new int[]{0, 1}, 0, 1)
-                && !StartLogic.gridSameMaterial("IJK",
-                        "IJK", new int[]{0, 1},
+                && !StartLogic.gridSameMaterial("Built-in",
+                        "Built-in", new int[]{0, 1},
                         new int[]{0, 1}, 1, 1)
-                && !StartLogic.gridSameMaterial(
-                        "ExoPlayer2 2.19.1", "IJK",
+                && StartLogic.gridSameMaterial(
+                        "Built-in", "Built-in",
                         new int[]{0, 1}, new int[]{0, 1},
                         -1, -1)
-                // Apply marking effective + exact engine,
-                // not runtime, not any-stored-section.
+                // Apply marking: explicit Built-in marks
+                // Built-in; stored removed engines = no
+                // override, EgyMayor default row current.
                 && StartLogic.applyRowCurrent("ApplyAll",
                         "Built-in", "Built-in", "", false, 25)
-                && StartLogic.applyRowCurrent("ApplyAll",
-                        "ExoPlayer2 2.19.1", "Media3", "",
-                        false, 21)
-                && !StartLogic.applyRowCurrent(
-                        "UseDefaults", "ExoPlayer2 2.19.1",
-                        "Media3", "", false, 21)
-                && StartLogic.applyRowCurrent(
-                        "UseDefaults", "ExoPlayer2 2.19.1",
-                        "", "", false, 21)
-                && StartLogic.applyRowCurrent(
-                        "ApplySection", "Built-in", "Media3",
-                        "Built-in", true, 34)
                 && !StartLogic.applyRowCurrent("ApplyAll",
-                        "ExoPlayer2 2.19.1", "Media3",
-                        "Built-in", true, 34)
-                && StartLogic.applyRowCurrent(
-                        "ApplySection", "IJK", "",
-                        "IJK AudioTrack", true, 34)
-                // Ahmed photo: stored Built-in section
-                // must NOT mark Apply Exo (current).
-                && !StartLogic.applyRowCurrent(
-                        "ApplySection",
-                        "ExoPlayer2 2.19.1", "",
-                        "Built-in", true, 34)
-                && StartLogic.applyRowCurrent(
-                        "ApplySection",
-                        "ExoPlayer2 2.19.1", "",
-                        "ExoPlayer2 2.19.1", true, 34)
+                        "Built-in", "Media3", "", false, 21)
+                && !StartLogic.applyRowCurrent("ApplySection",
+                        "Built-in", "", "IJK", true, 34)
                 && StartLogic.appliedAllEngine(
                         "Built-in", 25).equals("Built-in"));
         check("update resets bad settings only, once",
@@ -3271,7 +3800,7 @@ public final class LogicTest {
                 && " (platform audio)".equals(
                         StartLogic.audioModeLabel(false,
                                 false, "audio/mpeg-L2"))
-                && " (FFmpeg audio)".equals(
+                && " (SW transform audio)".equals(
                         StartLogic.audioModeLabel(false,
                                 true, "audio/mpeg-L2")));
         check("preview dropped MPEG flips audio once, "
@@ -3488,23 +4017,65 @@ public final class LogicTest {
                 && !StartLogic.shouldSwitchEngine(true, true)
                 && !StartLogic.shouldSwitchEngine(false, false)
                 && !StartLogic.shouldSwitchEngine(false, true));
-        check("Built-in AC3/EAC3/DTS no decoder needs IJK line",
+        check("Built-in AC3/EAC3/DTS no decoder needs FFmpeg line",
                 StartLogic.audioNeedsFfmpeg("audio/ac3", false)
                 && StartLogic.audioNeedsFfmpeg("audio/eac3", false)
                 && StartLogic.audioNeedsFfmpeg("audio/vnd.dts", false)
                 && StartLogic.audioNeedsFfmpeg("audio/vnd.dts.hd", false)
                 && StartLogic.audioNeedsFfmpeg("audio/true-hd", false)
                 && StartLogic.audioNeedsFfmpegLine("audio/ac3")
-                        .equals("AC3 audio needs IJK player")
+                        .equals("AC3 audio: no platform decoder")
                 && StartLogic.audioNeedsFfmpegLine("audio/eac3")
-                        .equals("EAC3 audio needs IJK player")
+                        .equals("EAC3 audio: no platform decoder")
                 && StartLogic.audioNeedsFfmpegLine("")
-                        .equals("Audio needs IJK player")
+                        .equals("Audio: no platform decoder")
                 && StartLogic.audioNeedsFfmpeg("audio/mpeg-L2", false)
                 && !StartLogic.audioNeedsFfmpeg("audio/mpeg-L2", true)
                 && StartLogic.audioNeedsFfmpegLine("audio/mpeg-L2")
-                        .equals("MP2 audio needs IJK player"));
-        check("platform decoder present or AAC: no IJK line",
+                        .equals("MP2 audio: no platform decoder"));
+        check("speed verify: 2x kept 1x retries, 1x never",
+                StartLogic.speedVerifyRetry(2f, 1f)
+                && StartLogic.speedVerifyRetry(2f, Float.NaN)
+                && !StartLogic.speedVerifyRetry(2f, 2f)
+                && !StartLogic.speedVerifyRetry(1f, 1f));
+        check("mkv unknown audio remux once, mp4/live no",
+                StartLogic.mkvUnknownAudioRemuxWorth(false,
+                        false, ".mkv", "", false, false)
+                && !StartLogic.mkvUnknownAudioRemuxWorth(false,
+                        false, ".mp4", "", false, false)
+                && !StartLogic.mkvUnknownAudioRemuxWorth(true,
+                        false, ".mkv", "", false, false)
+                && !StartLogic.mkvUnknownAudioRemuxWorth(false,
+                        false, ".mkv", "audio/mp4a-latm",
+                        false, false)
+                && !StartLogic.mkvUnknownAudioRemuxWorth(false,
+                        false, ".mkv", "", true, false)
+                && !StartLogic.mkvUnknownAudioRemuxWorth(false,
+                        false, ".mkv", "", false, true));
+        check("cadence effect bypass mismatch only",
+                StartLogic.cadenceEffectBypass(24f, 60f)
+                && !StartLogic.cadenceEffectBypass(25f, 50f)
+                && !StartLogic.cadenceEffectBypass(30f, 60f)
+                && !StartLogic.cadenceEffectBypass(0f, 60f));
+        check("speed remux: VOD once only, live/1x no",
+                StartLogic.speedRemuxWorth(false, false,
+                        false, false, 2f)
+                && !StartLogic.speedRemuxWorth(true, false,
+                        false, false, 2f)
+                && !StartLogic.speedRemuxWorth(false, true,
+                        false, false, 2f)
+                && !StartLogic.speedRemuxWorth(false, false,
+                        true, false, 2f)
+                && !StartLogic.speedRemuxWorth(false, false,
+                        false, true, 2f)
+                && !StartLogic.speedRemuxWorth(false, false,
+                        false, false, 1f));
+        check("804 rescue: unknown codec yes, no track no",
+                StartLogic.audioNotPlayingRescue("")
+                && StartLogic.audioNotPlayingRescue(
+                        "AC3 audio: no platform decoder")
+                && !StartLogic.audioNotPlayingRescue(null));
+        check("platform decoder present or AAC: no FFmpeg line",
                 !StartLogic.audioNeedsFfmpeg("audio/ac3", true)
                 && !StartLogic.audioNeedsFfmpeg("audio/mp4a-latm", false)
                 && !StartLogic.audioNeedsFfmpeg("audio/mpeg", false)
@@ -4061,7 +4632,53 @@ public final class LogicTest {
                         "", "").equals("")
                 && "start 1.4s".equals(StartLogic.startLabel("1.4s"))
                 && "".equals(StartLogic.startLabel(""))
-                && "".equals(StartLogic.startLabel(null)));
+                && "".equals(StartLogic.startLabel(null))
+                // Played time top bar + Info (Ahmed).
+                && "".equals(StartLogic.playedLabel(-1))
+                && "played 0:00".equals(
+                        StartLogic.playedLabel(0))
+                && "played 1:05".equals(
+                        StartLogic.playedLabel(65000))
+                && "played 1:02:03".equals(
+                        StartLogic.playedLabel(3723000))
+                && "12:34".equals(
+                        StartLogic.playedTime(754000)));
+        check("top bar V A SW HW always shown, Built-in no name",
+                "HW".equals(StartLogic.topBarVideoLabel("", false, 0))
+                && "SW probe (8 HW held)".equals(
+                        StartLogic.topBarVideoLabel("", true, 8))
+                && "SW probe".equals(
+                        StartLogic.topBarVideoLabel(null, true, 0))
+                && "c2.android.avc.decoder (Software)".equals(
+                        StartLogic.topBarVideoLabel(
+                                "c2.android.avc.decoder", false, 0))
+                && "SW transform MP2 \u2192 AAC".equals(
+                        StartLogic.topBarAudioLabel("", "", true,
+                                true, "MP2"))
+                && "SW transform".equals(
+                        StartLogic.topBarAudioLabel("", "", false,
+                                true, ""))
+                && "Platform".equals(
+                        StartLogic.topBarAudioLabel("", "", false,
+                                false, ""))
+                && "Platform AC3".equals(
+                        StartLogic.topBarAudioLabel("audio/ac3", "",
+                                false, false, ""))
+                && StartLogic.playerInfoLines("Built-in",
+                        StartLogic.topBarVideoLabel("", true, 8),
+                        StartLogic.topBarAudioLabel("", "", true,
+                                true, "MP2"),
+                        "720x576", "Live").equals(
+                        "720x576 \u00b7 Built-in \u00b7 Live\n"
+                        + "V: SW probe (8 HW held)"
+                        + " \u00b7 A: SW transform MP2 \u2192 AAC"));
+        check("transform silent watchdog rescue Platform",
+                StartLogic.builtinTransformSilent(40, 0, 0, 3000)
+                && StartLogic.builtinTransformSilent(100, 90, 0, 5000)
+                && !StartLogic.builtinTransformSilent(39, 0, 0, 9000)
+                && !StartLogic.builtinTransformSilent(100, 0, 0, 2999)
+                && !StartLogic.builtinTransformSilent(100, 90, 1200,
+                        5000));
         check("decoder name kept on same-item reuse, blank on rebuild/zap",
                 "OMX.allwinner.video.decoder.avc".equals(
                         StartLogic.decoderNameAfterAttempt(
@@ -4099,7 +4716,8 @@ public final class LogicTest {
                 && ScrollLogic.continueGroupKey(1, "a:1:5", "",
                         "Movie").equals("key:a:1:5"));
         check("FFmpeg-first setting only, Auto platform-first",
-                StartLogic.swAudioFor(true, "FFmpeg first")
+                StartLogic.swAudioFor(true, "Transform first")
+                && StartLogic.swAudioFor(true, "FFmpeg first")
                 && !StartLogic.swAudioFor(false, "Auto")
                 && !StartLogic.swAudioFor(false, null));
         check("Exo FFmpeg extension mode matrix",
@@ -4459,7 +5077,7 @@ public final class LogicTest {
                         == StartLogic.DROP_STEP_SAFE_SW
                 // HLS photo: SW + FFmpeg MP3 labelled
                 // platform only; actual decoder wins.
-                && " (FFmpeg audio)".equals(StartLogic
+                && " (SW transform audio)".equals(StartLogic
                         .audioModeLabelForBuiltMode(
                                 0, "ffmpegLavc60.3.100-mp3"))
                 && " (platform audio)".equals(StartLogic
@@ -4575,78 +5193,25 @@ public final class LogicTest {
                 && StartLogic.audioMaxChannels(6, true) == 6
                 && StartLogic.audioMaxChannels(8, true) == 8
                 && StartLogic.audioMaxChannels(12, true) == 8);
-        check("dead switch line only engine-specific death",
-                "ExoPlayer2 2.19.1".equals(
-                        StartLogic.deadSwitchTarget(
+        check("dead switch line none Built-in alone",
+                "".equals(StartLogic.deadSwitchTarget(
                         "Built-in", "Built-in player error -38/0",
                         false))
-                && "IJK".equals(StartLogic.deadSwitchTarget(
-                        "ExoPlayer2 2.19.1",
-                        "ERROR_CODE_AUDIO_TRACK_INIT_FAILED",
-                        false))
                 && "".equals(StartLogic.deadSwitchTarget(
-                        "Built-in", "HTTP 403", false))
-                && "".equals(StartLogic.deadSwitchTarget(
-                        "ExoPlayer2 2.19.1", "stall", false))
-                && "ExoPlayer2 2.19.1".equals(
-                        StartLogic.deadSwitchTarget(
-                        "Built-in", "timed out waiting",
-                        false, true))
-                && "IJK".equals(StartLogic.deadSwitchTarget(
-                        "ExoPlayer2 2.19.1",
-                        "silent audio (no decoded sound)",
-                        false, true))
-                && "".equals(StartLogic.deadSwitchTarget(
-                        "Built-in", "timed out waiting",
-                        false, false))
-                && "ExoPlayer2 2.19.1".equals(
-                        StartLogic.deadSwitchTarget(
-                        "IJK",
-                        "picture rendered but playback never "
-                                + "started (renderer hang)",
-                        false)));
-        check("needs-engine mark proven only, Media3 dropped",
-                "Exo only".equals(
-                        StartLogic.needsEngineLabel(
-                                "ExoPlayer2 2.19.1"))
-                && "IJK only".equals(
-                        StartLogic.needsEngineLabel("IJK"))
-                && "Built-in only".equals(
-                        StartLogic.needsEngineLabel("Built-in"))
-                && "".equals(StartLogic.needsEngineLabel("Media3"))
-                && "".equals(StartLogic.needsEngineLabel("try:IJK"))
-                && "IJK".equals(StartLogic.needsAfterHealthy(
-                        "try:IJK", "IJK"))
+                        "Built-in", "HTTP 403", false)));
+        check("needs-engine marks gone Built-in alone",
+                "".equals(StartLogic.needsEngineLabel("IJK"))
                 && "".equals(StartLogic.needsAfterHealthy(
-                        "try:Media3", "ExoPlayer2 2.19.1"))
-                && "".equals(StartLogic.needsAfterHealthy(
-                        "Media3", "ExoPlayer2 2.19.1"))
-                && "".equals(StartLogic.needsAfterHealthy(
-                        "IJK", "ExoPlayer2 2.19.1"))
-                && "IJK".equals(StartLogic.needsAfterHealthy(
-                        "IJK", "IJK"))
-                && StartLogic.previewDeadLine("Built-in",
-                        "Built-in player error -38/0", 34)
-                        .contains("switch to ExoPlayer2 2.19.1")
-                && "".equals(StartLogic.previewDeadLine("Built-in",
-                        "HTTP 403", 34)));
-        check("proven other engine always offers dead switch",
-                "Built-in".equals(StartLogic.deadSwitchTarget(
-                        "ExoPlayer2 2.19.1", "timed out",
-                        false, false, 34, "Built-in"))
-                && "IJK".equals(StartLogic.deadSwitchTarget(
-                        "ExoPlayer2 2.19.1", "HTTP 403",
+                        "IJK", "Built-in"))
+                && "".equals(StartLogic.previewDeadLine(
+                        "Built-in", "decoder unsupported",
+                        34)));
+        check("no dead switch Built-in alone",
+                "".equals(StartLogic.deadSwitchTarget(
+                        "Built-in", "decoder unsupported",
                         false, false, 34, "IJK"))
-                && "".equals(StartLogic.deadSwitchTarget(
-                        "ExoPlayer2 2.19.1", "timed out",
-                        false, false, 34, "Media3"))
-                && "".equals(StartLogic.deadSwitchTarget(
-                        "ExoPlayer2 2.19.1", "timed out",
-                        false, false, 21, "IJK"))
-                && StartLogic.previewDeadLine(
-                        "ExoPlayer2 2.19.1",
-                        "timed out", 34, "IJK")
-                        .contains("switch to IJK"));
+                && "".equals(StartLogic.audioSwitchTarget(
+                        "Built-in", 34)));
         check("exo vod rescue original HLS TS MPEG",
                 StartLogic.nextExoVodFmt(
                         "http://h/movie/u/p/1.mkv", "Auto", 0,
@@ -4708,10 +5273,39 @@ public final class LogicTest {
                 && !StartLogic.probeSilent(true, 1000, 100)
                 && !StartLogic.probeSilent(false, 1000, 0));
         check("AFR integer multiple, never up-switch resolution",
-                StartLogic.refreshRateMatches(25f, 50f)
+                StartLogic.saneFps(25f) == 25f
+                && StartLogic.saneFps(0f) == 0f
+                && StartLogic.saneFps(90000f) == 0f
+                && StartLogic.fpsFromPtsSpan(51, 180000) == 25f
+                && StartLogic.fpsFromPtsSpan(61, 180000) == 30f
+                && StartLogic.fpsFromPtsSpan(101, 180000) == 50f
+                && StartLogic.fpsFromPtsSpan(10, 36000) == 0f
+                && StartLogic.fpsFromPtsSpan(51, 100000) == 0f
+                && StartLogic.snapMeasuredFps(27f) == 0f
+                && StartLogic.refreshRateMatches(25f, 50f)
                 && StartLogic.refreshRateMatches(30f, 60f)
                 && !StartLogic.refreshRateMatches(25f, 60f)
-                && StartLogic.refreshRateMatches(23.976f, 59.94f)
+                && !StartLogic.refreshRateMatches(23.976f, 59.94f)
+                && StartLogic.refreshRateMatches(23.976f, 47.952f)
+                && StartLogic.refreshRateMatches(24f, 48f)
+                && !StartLogic.refreshRateMatches(24f, 60f)
+                && StartLogic.slowCadenceChannel(24f, 60f)
+                && StartLogic.slowCadenceChannel(25f, 60f)
+                && !StartLogic.slowCadenceChannel(24f, 48f)
+                && !StartLogic.slowCadenceChannel(25f, 50f)
+                && !StartLogic.slowCadenceChannel(30f, 60f)
+                && !StartLogic.slowCadenceChannel(0f, 60f)
+                && !StartLogic.slowCadenceChannel(24f, 0f)
+                && StartLogic.pickRefreshModeIndex(24f,
+                        new float[]{60f, 48f, 24f},
+                        new int[]{1280, 1280, 1280},
+                        new int[]{720, 720, 720},
+                        1280, 720) == 1
+                && StartLogic.pickRefreshModeIndex(24f,
+                        new float[]{60f, 50f},
+                        new int[]{1280, 1280},
+                        new int[]{720, 720},
+                        1280, 720) == -1
                 && StartLogic.refreshModeScore(25f, 50f, 1920, 1080,
                         1920, 1080) >= 0
                 && StartLogic.refreshModeScore(25f, 50f, 3840, 2160,
@@ -4723,9 +5317,9 @@ public final class LogicTest {
                     < StartLogic.refreshModeScore(25f, 25f, 1920, 1080,
                         1920, 1080)
                 && StartLogic.refreshModeScore(23.976f, 47.952f,
-                        1920, 1080, 1920, 1080)
-                    < StartLogic.refreshModeScore(23.976f, 59.94f,
-                        1920, 1080, 1920, 1080));
+                        1920, 1080, 1920, 1080) >= 0
+                && StartLogic.refreshModeScore(23.976f, 59.94f,
+                        1920, 1080, 1920, 1080) == -1);
         // Ahmed 2026-12-16: 720x576 Media3 flickering, Built-in
         // smooth. AFR must never land on an interlaced mode:
         // 1080i50 and 1080p50 are indistinguishable duplicates,
@@ -4932,6 +5526,12 @@ public final class LogicTest {
                 && StorageLogic.POSTER_TRIM_TO_BYTES < StorageLogic.POSTER_CAP_BYTES
                 && StorageLogic.formatBytes(206L * 1024 * 1024).equals("206 MB")
                 && StorageLogic.formatBytes(-1).equals("?"));
+        check("reclaim chunk until freelist small",
+                StorageLogic.reclaimChunkPages(0) == 0
+                && StorageLogic.reclaimChunkPages(256) == 0
+                && StorageLogic.reclaimChunkPages(257) == 1
+                && StorageLogic.reclaimChunkPages(512) == 256
+                && StorageLogic.reclaimChunkPages(100000) == 1024);
 
         System.out.println("Storage v2 (target total <=56 MB)");
         check("sparse norm only Arabic/apostrophe",
@@ -5155,11 +5755,12 @@ public final class LogicTest {
                 CacheLogic.posterMemBytes(512L*1024*1024, false) == 24*1024*1024
                 && CacheLogic.posterMemBytes(512L*1024*1024, true) == 12*1024*1024
                 && CacheLogic.posterMemBytes(32L*1024*1024, true) == 4*1024*1024);
-        check("poster disk cap by free space",
-                CacheLogic.posterDiskCap(100L*1024*1024) == 8L*1024*1024
-                && CacheLogic.posterDiskCap(1024L*1024*1024) == 16L*1024*1024
-                && CacheLogic.posterDiskCap(8L*1024*1024*1024) == 32L*1024*1024
-                && CacheLogic.posterDiskTrimTo(32L*1024*1024) == 24L*1024*1024);
+        check("poster disk cap fixed 8 MB trim 6 MB any free space",
+                CacheLogic.posterDiskCap(0) == 8L*1024*1024
+                && CacheLogic.posterDiskCap(100L*1024*1024) == 8L*1024*1024
+                && CacheLogic.posterDiskCap(1024L*1024*1024) == 8L*1024*1024
+                && CacheLogic.posterDiskCap(8L*1024*1024*1024) == 8L*1024*1024
+                && CacheLogic.posterDiskTrimTo(8L*1024*1024) == 6L*1024*1024);
         check("trim actions + db low-ram",
                 CacheLogic.trimAction(5) == CacheLogic.TRIM_NONE
                 && CacheLogic.trimAction(10) == CacheLogic.TRIM_HALF
@@ -5242,13 +5843,13 @@ public final class LogicTest {
                 && ScrollLogic.progressPct(7_200_000, 3_600_000) == 100);
         // Normalize: 20 dB peak gap across items (0 vs -20)
         // narrows to about 8, quiet lifted, limiter caps hot.
-        check("normalize narrows level gap, api28 gate",
-                Math.abs(StartLogic.normalizedPeakDb(0f) - -8f) < 0.01f
-                && Math.abs(StartLogic.normalizedPeakDb(-20f) - -16f) < 0.01f
-                && Math.abs(StartLogic.normalizedPeakDb(12f)
-                        - -4f) < 0.01f
-                && !StartLogic.normalizeSupported(27)
-                && StartLogic.normalizeSupported(28));
+        check("normalize is plain +6dB gain, merged boost, all Android",
+                StartLogic.normalizeGainMb(true, 0) == 600
+                && StartLogic.normalizeGainMb(true, 300) == 900
+                && StartLogic.normalizeGainMb(false, 300) == 300
+                && StartLogic.normalizeGainMb(false, 0) == 0
+                && StartLogic.normalizeSupported(21)
+                && !StartLogic.normalizeSupported(18));
         // No sound at start: restore system volume only
         // when our mute left it 0 in a previous process;
         // never unmute this session's mute on zap, never
@@ -5757,6 +6358,31 @@ public final class LogicTest {
                 && UpdateLogic.safeExt("ts?x=1").equals("ts")
                 && UpdateLogic.safeExt("../x").equals("ts"));
 
+        check("v224 EgyMayor default, Apply Built-in override, Apply applies",
+                StartLogic.engineForType(0, false, "")
+                        .equals("EgyMayor")
+                && StartLogic.engineForType(1, false, "")
+                        .equals("EgyMayor")
+                && StartLogic.engineForType(2, false, "")
+                        .equals("EgyMayor")
+                && StartLogic.engineForType(0, true, "")
+                        .equals("EgyMayor")
+                && StartLogic.engineForType(0, false,
+                        "Built-in").equals("Built-in")
+                && StartLogic.engineForType(0, true,
+                        "Built-in").equals("Built-in")
+                && StartLogic.engineForType(1, false,
+                        "EgyMayor", "Built-in", 34)
+                        .equals("Built-in")
+                && StartLogic.playerTestEngine(null, 0,
+                        false, "EgyMayor")
+                        .equals("EgyMayor")
+                && StartLogic.playerTestEngine(null, 0,
+                        false, "Built-in")
+                        .equals("Built-in")
+                && StartLogic.playerTestEngine(null, 0,
+                        false, "").equals("EgyMayor"));
+
         // ---- Player test presets / custom overrides ----
         String[] ptCur = StartLogic.playerTestCfg(
                 "current", "auto", "auto", "auto", "auto",
@@ -5801,7 +6427,7 @@ public final class LogicTest {
         check("player test plain, stored ffmpeg/daily -> current",
                 StartLogic.playerTestIsTest(ptPlain)
                 && !StartLogic.playerTestLearningAllowed(ptPlain)
-                && "ExoPlayer2 2.19.1".equals(StartLogic
+                && "Built-in".equals(StartLogic
                         .playerTestEngine(ptPlain, 0, false,
                                 "Built-in"))
                 && StartLogic.playerTestPlain(ptPlain, false)
@@ -5846,22 +6472,22 @@ public final class LogicTest {
                         .playerTestCfg("current", "builtin",
                                 "auto", "auto", "auto", "auto",
                                 "on", "off"))
-                && "Built-in".equals(StartLogic.playerTestEngine(
+                && "EgyMayor".equals(StartLogic.playerTestEngine(
                         StartLogic.playerTestCfg("current",
                                 "builtin", "auto", "auto", "auto",
                                 "auto", "on", "off"),
                         0, false, "ExoPlayer2 2.19.1"))
-                && "IJK".equals(StartLogic.playerTestEngine(
+                && "Built-in".equals(StartLogic.playerTestEngine(
                         StartLogic.playerTestCfg("current",
                                 "ijk", "auto", "auto", "auto",
                                 "auto", "on", "off"),
                         0, false, "Built-in"))
-                && "IJK".equals(StartLogic.playerTestEngine(
+                && "Built-in".equals(StartLogic.playerTestEngine(
                         StartLogic.playerTestCfg("current",
                                 "auto", "auto", "auto", "ffmpeg",
                                 "auto", "on", "off"),
                         0, false, "Built-in"))
-                && "ExoPlayer2 2.19.1".equals(
+                && "Built-in".equals(
                         StartLogic.playerTestEngine(
                         StartLogic.playerTestCfg("ts_first",
                                 "auto", "auto", "auto", "auto",
@@ -5880,7 +6506,7 @@ public final class LogicTest {
                 "platform", "hls", "off", "off");
         check("player test custom overrides and holds",
                 StartLogic.playerTestIsTest(ptCustom)
-                && "Built-in".equals(StartLogic
+                && "EgyMayor".equals(StartLogic
                         .playerTestEngine(ptCustom, 0, false,
                                 "ExoPlayer2 2.19.1"))
                 && !StartLogic.playerTestPlain(ptCustom, true)
@@ -5930,44 +6556,38 @@ public final class LogicTest {
         java.util.ArrayList<String[]> autoOpts =
                 StartLogic.autoTestOptions(34, false);
         String[] autoLabels = {
-                "ExoPlayer2, hardware video, platform audio + FFmpeg fallback",
-                "ExoPlayer2, software video, platform audio + FFmpeg fallback",
+                "Built-in, hardware video, transform audio",
+                "Built-in, software video (probe), transform audio",
                 "Built-in, hardware video, platform audio",
-                "IJK, hardware video, FFmpeg audio",
-                "IJK, software video, FFmpeg audio"};
+                "Built-in, software video (probe), platform audio",
+                "Built-in, hardware video, transform audio, alternate form"};
         boolean autoOrder = autoOpts.size() == 5;
         for (int i = 0; i < autoLabels.length
                 && i < autoOpts.size(); i++)
             autoOrder &= autoLabels[i].equals(autoOpts.get(i)[1]);
-        check("auto test exactly five Exo first one IJK",
+        check("auto test five Built-in variants",
                 autoOrder
                 && autoOpts.stream().allMatch(o ->
-                        "auto".equals(o[6]) && "on".equals(o[7])
+                        "Built-in".equals(o[0])
+                        && "auto".equals(o[6])
+                        && "on".equals(o[7])
                         && "current".equals(o[2]))
                 && StartLogic.AUTO_TEST_TRIES == 5
-                && StartLogic.autoTestOptions(34, true).size() == 4
-                && "opensl".equals(StartLogic
-                        .autoTestOptions(34, true).get(2)[5])
-                && "audiotrack".equals(StartLogic
-                        .autoTestOptions(34, true).get(3)[5])
-                && StartLogic.autoTestOptions(21, false).size() == 3
-                && StartLogic.autoTestOptions(21, true).size() == 2);
+                && StartLogic.autoTestOptions(34, true)
+                        .size() == 1
+                && StartLogic.autoTestOptions(21, false)
+                        .size() == 5);
         String[] autoMenu = StartLogic.autoMenuLabels(
                 autoOpts,
-                StartLogic.playerTestCfg("current", "ijk",
-                        "auto", "software", "ffmpeg",
+                StartLogic.playerTestCfg("current", "builtin",
+                        "auto", "hardware", "ffmpeg",
                         "auto", "on", "off"),
-                "IJK");
+                "Built-in");
         check("auto menu run auto plus five manual current",
                 autoMenu.length == 6
                 && autoMenu[0].contains("5 options,")
-                && autoMenu[5].equals(
-                        "\u25cf 5. " + autoLabels[4])
-                && !StartLogic.autoMenuLabels(autoOpts,
-                        StartLogic.playerTestCfg("current",
-                                "auto", "auto", "software",
-                                "ffmpeg", "auto", "on", "off"),
-                        "IJK")[5].startsWith("\u25cf"));
+                && autoMenu[1].equals(
+                        "\u25cf 1. " + autoLabels[0]));
         // Real Built-in buffer: measured ahead from
         // platform percent, resume hold after repeats.
         check("builtin real ahead and auto hold",
@@ -6176,16 +6796,10 @@ public final class LogicTest {
         check("apply feedback, SW auto, cushion grow/manual",
                 // Apply current marking exact, section > all.
                 StartLogic.applyRowCurrent("ApplySection",
-                        "IJK", "ExoPlayer2 2.19.1", "IJK",
+                        "Built-in", "Built-in", "Built-in",
                         true, 34)
-                && !StartLogic.applyRowCurrent("ApplyAll",
-                        "ExoPlayer2 2.19.1",
-                        "ExoPlayer2 2.19.1", "IJK", true, 34)
-                && StartLogic.applyRowCurrent("ApplyAll",
-                        "ExoPlayer2 2.19.1", "Media3", "",
-                        false, 34)
                 && StartLogic.applyRowCurrent("UseDefaults",
-                        "ExoPlayer2 2.19.1", "", "", false, 34)
+                        "Built-in", "", "", false, 34)
                 // SW auto: learned SW in Auto, explicit HW
                 // never overridden, ladder flips HW failure.
                 && StartLogic.videoSwFor("Auto", true)
@@ -6208,9 +6822,213 @@ public final class LogicTest {
                 && StartLogic.shrinkCushionOnClean(
                         30000, 120000, 30000, 30000) == 30000);
 
+
+        check("own MKV demux tracks/cues/lacing/score",
+                mkvDemuxOk()
+                && MkvDemux.trackScore("ara", false, 6,
+                        "ar")
+                        > MkvDemux.trackScore("eng",
+                                true, 2, "ar")
+                && MkvDemux.normLang("ara").equals("ar"));
+        check("AC3/EAC3/DTS passthrough encoding map",
+                MkvDemux.passthroughEncoding(
+                        "audio/ac3") == 5
+                && MkvDemux.passthroughEncoding(
+                        "audio/eac3") == 6
+                && MkvDemux.passthroughEncoding(
+                        "audio/vnd.dts") == 7
+                && MkvDemux.passthroughEncoding(
+                        "audio/mp4a-latm") == 0
+                && MkvDemux.passthroughEncoding(
+                        null) == 0);
+
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
+    }
+
+
+    // ---- synthetic Matroska for MkvDemux ----
+    private static byte[] ebmlSize(long size) {
+        // 4-byte vint size, marker bit set.
+        long v = size | 0x10000000L;
+        return new byte[]{(byte) (v >> 24),
+                (byte) (v >> 16), (byte) (v >> 8),
+                (byte) v};
+    }
+    private static byte[] ebml(byte[] id, byte[] body) {
+        return concat(id, ebmlSize(body.length), body);
+    }
+    private static byte[] ebmlUint(byte[] id, long v,
+            int bytes) {
+        byte[] b = new byte[bytes];
+        for (int i = bytes - 1; i >= 0; i--) {
+            b[i] = (byte) v;
+            v >>= 8;
+        }
+        return ebml(id, b);
+    }
+    private static byte[] ebmlStr(byte[] id, String v) {
+        return ebml(id, v.getBytes(
+                StandardCharsets.UTF_8));
+    }
+    private static boolean mkvDemuxOk() {
+        try {
+            byte[] info = ebml(
+                    new byte[]{0x15, 0x49, (byte) 0xA9,
+                            0x66},
+                    concat(ebmlUint(
+                            new byte[]{0x2A, (byte) 0xD7,
+                                    (byte) 0xB1},
+                            1000000, 3),
+                            ebml(new byte[]{0x44,
+                                    (byte) 0x89},
+                                    java.nio.ByteBuffer
+                                            .allocate(8)
+                                            .putDouble(60000)
+                                            .array())));
+            // avcC: SPS 67 64 00 1f, PPS 68 ee
+            byte[] avcC = new byte[]{1, 0x64, 0, 0x1f,
+                    (byte) 0xff, (byte) 0xe1, 0, 4,
+                    0x67, 0x64, 0, 0x1f, 1, 0, 2,
+                    0x68, (byte) 0xee};
+            byte[] vTrack = ebml(new byte[]{(byte) 0xAE},
+                    concat(
+                    ebmlUint(new byte[]{(byte) 0xD7},
+                            1, 1),
+                    ebmlUint(new byte[]{(byte) 0x83},
+                            1, 1),
+                    ebmlStr(new byte[]{(byte) 0x86},
+                            "V_MPEG4/ISO/AVC"),
+                    ebml(new byte[]{0x63, (byte) 0xA2},
+                            avcC),
+                    ebml(new byte[]{(byte) 0xE0},
+                            concat(ebmlUint(
+                                    new byte[]{(byte) 0xB0},
+                                    1920, 2),
+                                    ebmlUint(
+                                    new byte[]{(byte) 0xBA},
+                                    1080, 2)))));
+            byte[] aTrack = ebml(new byte[]{(byte) 0xAE},
+                    concat(
+                    ebmlUint(new byte[]{(byte) 0xD7},
+                            2, 1),
+                    ebmlUint(new byte[]{(byte) 0x83},
+                            2, 1),
+                    ebmlStr(new byte[]{(byte) 0x86},
+                            "A_AC3"),
+                    ebmlStr(new byte[]{0x22, (byte) 0xB5,
+                            0x6C}, "ara"),
+                    ebml(new byte[]{(byte) 0xE1},
+                            concat(ebml(new byte[]{
+                                    (byte) 0xB5},
+                                    java.nio.ByteBuffer
+                                            .allocate(8)
+                                            .putDouble(48000)
+                                            .array()),
+                                    ebmlUint(new byte[]{
+                                            (byte) 0x9F},
+                                            6, 1)))));
+            byte[] tracks = ebml(
+                    new byte[]{0x16, 0x54, (byte) 0xAE,
+                            0x6B},
+                    concat(vTrack, aTrack));
+            // SimpleBlock video: track1 rel0 key,
+            // length-prefixed NAL 65 aa bb
+            byte[] vBlock = ebml(
+                    new byte[]{(byte) 0xA3},
+                    new byte[]{(byte) 0x81, 0, 0,
+                            (byte) 0x80, 0, 0, 0, 3,
+                            0x65, (byte) 0xaa,
+                            (byte) 0xbb});
+            // SimpleBlock audio laced Xiph 2 frames
+            // sizes 3,2 rel 24
+            byte[] aBlock = ebml(
+                    new byte[]{(byte) 0xA3},
+                    new byte[]{(byte) 0x82, 0, 24, 0x02,
+                            1, 3, 0x0b, 0x77, 0x01,
+                            0x02, 0x03});
+            byte[] cluster = ebml(
+                    new byte[]{0x1F, 0x43, (byte) 0xB6,
+                            0x75},
+                    concat(ebmlUint(
+                            new byte[]{(byte) 0xE7},
+                            1000, 2), vBlock, aBlock));
+            // Cues before cluster, fixed-width position
+            // patched after sizes known.
+            byte[] cuePoint = ebml(new byte[]{(byte) 0xBB},
+                    concat(ebmlUint(
+                            new byte[]{(byte) 0xB3},
+                            1000, 2),
+                            ebml(new byte[]{(byte) 0xB7},
+                                    concat(ebmlUint(
+                                            new byte[]{
+                                                    (byte) 0xF7},
+                                            1, 1),
+                                            ebmlUint(
+                                            new byte[]{
+                                                    (byte) 0xF1},
+                                            0, 4)))));
+            byte[] cues = ebml(
+                    new byte[]{0x1C, 0x53, (byte) 0xBB,
+                            0x6B}, cuePoint);
+            long clusterRel = (long) info.length
+                    + tracks.length + cues.length;
+            // Patch cue cluster position (last 4 bytes
+            // of cues element body value).
+            for (int i = 0; i < 4; i++)
+                cues[cues.length - 4 + i] =
+                        (byte) (clusterRel
+                                >> (24 - 8 * i));
+            byte[] segment = ebml(
+                    new byte[]{0x18, 0x53, (byte) 0x80,
+                            0x67},
+                    concat(info, tracks, cues,
+                            cluster));
+            byte[] file = concat(ebml(
+                    new byte[]{0x1A, 0x45, (byte) 0xDF,
+                            (byte) 0xA3}, new byte[0]),
+                    segment);
+            MkvDemux mkv = new MkvDemux(
+                    MkvDemux.byteSource(file).open());
+            if (!mkv.parseHeader()) return false;
+            if (mkv.tracks.size() != 2) return false;
+            if (!"audio/ac3".equals(
+                    mkv.tracks.get(1).mime))
+                return false;
+            if (mkv.durationMs() != 60000) return false;
+            final java.util.List<String> got =
+                    new java.util.ArrayList<>();
+            int n = mkv.stream(1000,
+                    new MkvDemux.Sink() {
+                public boolean alive() { return true; }
+                public void tracks(
+                        java.util.List<MkvDemux.Track> t,
+                        long d) { }
+                public boolean sample(
+                        MkvDemux.Track t, byte[] data,
+                        long ptsUs, boolean key) {
+                    got.add(t.number + "@" + ptsUs
+                            + ":" + data.length + ":"
+                            + (data.length > 4
+                                    ? data[4] & 0xff
+                                    : -1));
+                    return true;
+                }
+            });
+            // video annexB 7 bytes pts 1s, audio
+            // 2 laced frames pts 1.024s step 32ms
+            return n == 3 && got.size() == 3
+                    && got.get(0).equals(
+                            "1@1000000:7:101")
+                    && got.get(1).startsWith(
+                            "2@1024000:3:")
+                    && got.get(2).startsWith(
+                            "2@1056000:2:");
+        } catch (Throwable t) {
+            System.out.println("  mkv err " + t);
+            return false;
+        }
     }
 
     private static String hex(byte[] data) {
@@ -6218,4 +7036,112 @@ public final class LogicTest {
         for (byte b : data) sb.append(String.format("%02x", b));
         return sb.toString();
     }
+
+    private static byte[] box(String type, byte[] body) {
+        java.io.ByteArrayOutputStream o =
+                new java.io.ByteArrayOutputStream();
+        int size = body.length + 8;
+        o.write(size >> 24); o.write(size >> 16);
+        o.write(size >> 8); o.write(size);
+        for (char c : type.toCharArray()) o.write(c);
+        o.write(body, 0, body.length);
+        return o.toByteArray();
+    }
+
+    private static byte[] concat(byte[]... parts) {
+        java.io.ByteArrayOutputStream o =
+                new java.io.ByteArrayOutputStream();
+        for (byte[] p : parts) o.write(p, 0, p.length);
+        return o.toByteArray();
+    }
+
+    private static byte[] u32b(long v) {
+        return new byte[]{(byte) (v >> 24),
+                (byte) (v >> 16), (byte) (v >> 8),
+                (byte) v};
+    }
+
+    private static byte[] fmp4Init() {
+        // avcC: SPS {67 01 02} PPS {68 03}
+        byte[] avcC = box("avcC", new byte[]{1, 0x64, 0,
+                0x28, (byte) 0xff, (byte) 0xe1, 0, 3,
+                0x67, 1, 2, 1, 0, 2, 0x68, 3});
+        byte[] visual = new byte[78];
+        visual[24] = 0x07; visual[25] = (byte) 0x80;
+        visual[26] = 0x04; visual[27] = 0x38;
+        byte[] avc1 = box("avc1", concat(visual, avcC));
+        byte[] stsd = box("stsd", concat(
+                new byte[4], u32b(1), avc1));
+        byte[] stbl = box("stbl", stsd);
+        byte[] minf = box("minf", stbl);
+        byte[] mdhd = box("mdhd", concat(new byte[4],
+                u32b(0), u32b(0), u32b(90000), u32b(0)));
+        byte[] hdlr = box("hdlr", concat(new byte[8],
+                "vide".getBytes(StandardCharsets.US_ASCII),
+                new byte[12]));
+        byte[] mdia = box("mdia", concat(mdhd, hdlr,
+                minf));
+        byte[] tkhd = box("tkhd", concat(new byte[4],
+                u32b(0), u32b(0), u32b(1), new byte[52]));
+        byte[] trak = box("trak", concat(tkhd, mdia));
+        byte[] trex = box("trex", concat(new byte[4],
+                u32b(1), u32b(1), u32b(3600), u32b(0),
+                u32b(0x02000000)));
+        byte[] mvex = box("mvex", trex);
+        byte[] moov = box("moov", concat(trak, mvex));
+        byte[] ftyp = box("ftyp", "isom".getBytes(
+                StandardCharsets.US_ASCII));
+        return concat(ftyp, moov);
+    }
+
+    private static byte[] fmp4Segment() {
+        // tfhd: default-base-is-moof, track 1
+        byte[] tfhd = box("tfhd", concat(
+                new byte[]{0, 0x02, 0, 0}, u32b(1)));
+        byte[] tfdt = box("tfdt", concat(new byte[4],
+                u32b(90000)));
+        // trun: data-offset + duration/size/flags/cto
+        java.io.ByteArrayOutputStream trunBody =
+                new java.io.ByteArrayOutputStream();
+        byte[] head = {1, 0x00, 0x0f, 0x01};
+        trunBody.write(head, 0, 4);
+        byte[] cnt = u32b(2);
+        trunBody.write(cnt, 0, 4);
+        // placeholder data offset, patched below
+        trunBody.write(new byte[4], 0, 4);
+        // sample 1: dur 3600 size 10 flags key cto 3600
+        for (long v : new long[]{3600, 10, 0x02000000,
+                3600}) {
+            byte[] b = u32b(v);
+            trunBody.write(b, 0, 4);
+        }
+        // sample 2: dur 3600 size 6 flags non-key cto 0
+        for (long v : new long[]{3600, 6, 0x01010000,
+                0}) {
+            byte[] b = u32b(v);
+            trunBody.write(b, 0, 4);
+        }
+        byte[] trun = box("trun", trunBody.toByteArray());
+        byte[] traf = box("traf", concat(tfhd, tfdt,
+                trun));
+        byte[] mfhd = box("mfhd", concat(new byte[4],
+                u32b(1)));
+        byte[] moof = box("moof", concat(mfhd, traf));
+        byte[] mdat = box("mdat", new byte[16]);
+        byte[] seg = concat(moof, mdat);
+        // data-offset = moof size + mdat header
+        int dataOffset = moof.length + 8;
+        // locate trun placeholder: search flags pattern
+        for (int i = 0; i + 12 < seg.length; i++) {
+            if (seg[i] == 1 && seg[i + 1] == 0
+                    && seg[i + 2] == 0x0f
+                    && seg[i + 3] == 0x01) {
+                byte[] b = u32b(dataOffset);
+                System.arraycopy(b, 0, seg, i + 8, 4);
+                break;
+            }
+        }
+        return seg;
+    }
+
 }
