@@ -6840,9 +6840,53 @@ final class StartLogic {
      *  sound plays. Live: resync clock to frame and
      *  render, never drop forever. */
     static boolean egyLateResync(boolean live, long lateUs,
-            int consecLateDrops) {
-        return live && (lateUs > 1000000
+            int consecLateDrops, long driftUs,
+            boolean audioPresent) {
+        // v234 not smooth (Ahmed v232 LATM rendered913
+        // dropped4 late4 max490 drift-420 corr83
+        // rebase1 last-1396ms): single frame >1s late
+        // rebased clock back 1.396s, scene repeated,
+        // audio hold gate then waited ~1.4s for PTS
+        // due, track underran, drift chased -420ms.
+        // Video-only stall (audio on clock) must drop
+        // late frames to live edge, never jump clock.
+        // Resync only when audio confirms clock ahead
+        // of media (drift < -500ms) or no audio clock.
+        boolean clockAhead = !audioPresent
+                || driftUs < -500000;
+        return live && clockAhead
+                && (lateUs > 1000000
                 || consecLateDrops >= 30);
+    }
+
+    /** Cadence drop (v234): frame late 90-400ms was
+     *  presented at once, next frame on time, interval
+     *  compressed then stretched = judder with banked
+     *  queue V195. Drop late frame only when banked
+     *  queue proves catch-up frames behind it and
+     *  drops are not already cascading; >400ms
+     *  always drop (existing). Queue small = render
+     *  late, picture moves, never freeze. */
+    static boolean egyDropLateFrame(long lateUs,
+            int queueV, int consecLateDrops) {
+        if (lateUs > 400000) return true;
+        return lateUs > 90000 && queueV >= 30
+                && consecLateDrops < 10;
+    }
+
+    /** PCM hold release (v234): hold until due
+     *  (pts <= pos+40ms), but never starve the
+     *  track: backward clock move/rebase made pts
+     *  ~1.4s ahead of pos, gate held, track buffer
+     *  drained to silence, drift -420ms chase.
+     *  Queued frames <40ms = write now, FIFO
+     *  presentation continues, slew re-aligns.
+     *  queuedFrames<0 = no track yet, due only. */
+    static boolean audioHoldRelease(long ptsUs,
+            long posUs, long queuedFrames, int rate) {
+        if (ptsUs <= posUs + 40000) return true;
+        return rate > 0 && queuedFrames >= 0
+                && queuedFrames < rate / 25;
     }
 
     /** Sound-only PTS-base block (Ahmed v229: HW AVC
@@ -9915,6 +9959,24 @@ final class StartLogic {
         if (a <= 10000 || a >= 3000000) return 0;
         long corr = diffUs * 3 / 4;
         return Math.max(-80000, Math.min(80000, corr));
+    }
+
+    /** Drift slew ppm (v234 not smooth, corr83):
+     *  correction was clockBaseUs += corr, an instant
+     *  step up to 80ms every 500ms tick; scheduled
+     *  release times jumped tick to tick = judder
+     *  even with fps25.5 jitter2ms PTS truth.
+     *  Slew clock rate instead, continuous position:
+     *  beyond 15ms, rate = 3/4 diff per tick capped
+     *  +-4% (40000ppm), dead/absurd head 0. */
+    static int syncDriftSlewPpm(long diffUs,
+            boolean headMoving) {
+        if (!headMoving) return 0;
+        long a = Math.abs(diffUs);
+        if (a <= 15000 || a >= 3000000) return 0;
+        long ppm = diffUs * 3 / 2;
+        return (int) Math.max(-40000,
+                Math.min(40000, ppm));
     }
 
     /** Clock preroll at gate (v228): clock anchored

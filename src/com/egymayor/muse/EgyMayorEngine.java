@@ -58,6 +58,11 @@ public class EgyMayorEngine {
     private volatile boolean wantSw;
     private volatile long startPosMs, durationMs;
     private volatile long clockBaseUs, clockWallMs;
+    // Drift slew factor (v234): continuous clock
+    // rate correction, never a position step.
+    private volatile double clockSlew = 1.0;
+    private volatile int clockSlewPpm;
+    private volatile long trackWrittenFrames;
     private volatile boolean clockStarted;
     private volatile String state = "Loading", error = "";
     private volatile String vCodec = "-", aCodec = "-",
@@ -468,7 +473,8 @@ public class EgyMayorEngine {
         long us = clockBaseUs;
         if (!paused && !buffering)
             us += (long) ((System.currentTimeMillis()
-                    - clockWallMs) * 1000 * speed);
+                    - clockWallMs) * 1000 * speed
+                    * clockSlew);
         // Preroll: clockWallMs in the future, pos
         // before base so video schedules ahead and
         // audio holds until due (v228 sync).
@@ -593,12 +599,19 @@ public class EgyMayorEngine {
             boolean headMoving = head > lastAudioHead
                     && lastAudioHead >= 0;
             if (head >= 0) lastAudioHead = head;
-            long corr = aUs >= 0
-                    ? StartLogic.syncDriftCorrectionUs(
+            int slewPpm = aUs >= 0
+                    ? StartLogic.syncDriftSlewPpm(
                             diff, headMoving) : 0;
-            if (corr != 0) {
-                clockBaseUs += corr;
-                syncCorrections++;
+            if (slewPpm != 0) syncCorrections++;
+            if (slewPpm != clockSlewPpm) {
+                // Re-anchor at current position first:
+                // changing rate over elapsed time would
+                // jump pos retroactively (v234 step
+                // judder, corr83 steps up to 80ms).
+                clockBaseUs = posMs() * 1000;
+                clockWallMs = now;
+                clockSlewPpm = slewPpm;
+                clockSlew = 1.0 + slewPpm / 1000000.0;
             }
         }
         long aheadUs = ss.aheadUs(posMs() * 1000);
@@ -671,6 +684,8 @@ public class EgyMayorEngine {
     private void anchorClock(long posUs) {
         clockBaseUs = posUs;
         clockWallMs = System.currentTimeMillis();
+        clockSlew = 1.0;
+        clockSlewPpm = 0;
         clockStarted = true;
     }
     /** Clock jump (pts-base / late resync, v232):
@@ -820,6 +835,7 @@ public class EgyMayorEngine {
                         ? "-"
                         : (lastDriftUs / 1000) + "ms")
                 + " corr " + syncCorrections
+                + " slew " + clockSlewPpm + "ppm"
                 // A/V offset sign truth (v231):
                 // firstV-A = first video PTS minus
                 // first audio PTS (positive: picture
@@ -2523,7 +2539,10 @@ displayHeightPx);
                     if (rendered > 0
                             && StartLogic.egyLateResync(
                                     live, lateUs,
-                                    consecLateDrops)) {
+                                    consecLateDrops,
+                                    lastDriftUs,
+                                    track != null
+                                    && trackEncoding == 0)) {
                         // Stall/audio-death recovery:
                         // resync clock to frame (live
                         // edge) instead of dropping
@@ -2540,7 +2559,10 @@ displayHeightPx);
                         // Surface swap preview/fullscreen:
                         // drop frame, never fail decoder.
                         codec.releaseOutputBuffer(out, false);
-                    } else if (lateUs > 400000) {
+                    } else if (StartLogic
+                            .egyDropLateFrame(lateUs,
+                                    queueV,
+                                    consecLateDrops)) {
                         dropped++; consecLateDrops++;
                         codec.releaseOutputBuffer(out, false);
                     } else if (lateUs < -5000) {
@@ -2552,8 +2574,9 @@ displayHeightPx);
                         // early: vsync phase jumped frame
                         // to frame (judder, dropped 0).
                         long whenNs = System.nanoTime()
-                                + (long) (-lateUs
-                                        * 1000 / speed);
+                                + (long) (-lateUs * 1000
+                                        / (speed
+                                        * clockSlew));
                         codec.releaseOutputBuffer(out,
                                 whenNs);
                         rendered++; consecLateDrops = 0;
@@ -2724,7 +2747,9 @@ displayHeightPx);
         }
         long lateUs = posMs() * 1000 - ptsUs;
         if (rendered > 0 && StartLogic.egyLateResync(
-                live, lateUs, consecLateDrops)) {
+                live, lateUs, consecLateDrops,
+                lastDriftUs, track != null
+                && trackEncoding == 0)) {
             rebaseClock(ptsUs);
             lateUs = 0;
             consecLateDrops = 0;
@@ -2732,7 +2757,9 @@ displayHeightPx);
                     + " running=true late resync clock";
         }
         noteRender(ptsUs, lateUs);
-        if (lateUs > 400000 && rendered > 0) {
+        if (rendered > 0 && StartLogic
+                .egyDropLateFrame(lateUs, s.vq.size(),
+                        consecLateDrops)) {
             dropped++; consecLateDrops++;
             return;
         }
@@ -3134,6 +3161,17 @@ displayHeightPx);
             if (alive(g)) queueA = s.aq.size();
         }
     }
+    private long trackQueuedFrames() {
+        AudioTrack t = track;
+        if (t == null || trackEncoding != 0
+                || trackRate <= 0) return -1;
+        try {
+            long head = t.getPlaybackHeadPosition()
+                    & 0xffffffffL;
+            return Math.max(0,
+                    trackWrittenFrames - head);
+        } catch (Throwable ignored) { return -1; }
+    }
     private void writePcm(int g,
             PlatformPcmDecoder.Pcm pcm) {
         if (!alive(g)) return;
@@ -3227,8 +3265,10 @@ displayHeightPx);
         // master pos jumped picture ahead of voice).
         while (alive(g) && !buffering && !paused
                 && (!clockStarted
-                    || pcm.ptsUs > posMs() * 1000
-                            + 40000)) {
+                    || !StartLogic.audioHoldRelease(
+                            pcm.ptsUs, posMs() * 1000,
+                            trackQueuedFrames(),
+                            trackRate))) {
             try { Thread.sleep(10); }
             catch (Throwable ignored) { return; }
         }
@@ -3348,6 +3388,7 @@ displayHeightPx);
             }
             trackRate = pcm.sampleRate;
             trackCh = ch;
+            trackWrittenFrames = 0;
             audioBasePtsUs = pcm.ptsUs;
             applyTrackRate();
             try { track.setVolume(muted ? 0f : 1f); }
@@ -3456,8 +3497,10 @@ displayHeightPx);
                 releaseTrack();
                 return;
             }
-            if (w > 0) pcmBytes += w;
-            else if (w < 0) {
+            if (w > 0) {
+                pcmBytes += w;
+                trackWrittenFrames += w / frameBytes;
+            } else if (w < 0) {
                 audioRecoveries++;
                 error = "audio track write error " + w
                         + " DECIDED signal=audiotrack"
@@ -3476,6 +3519,7 @@ displayHeightPx);
             catch (Throwable ignored) { }
             try { track.release(); } catch (Throwable ignored) { }
             track = null;
+            trackWrittenFrames = 0;
             trackRate = 0; trackCh = 0;
             trackEncoding = 0;
         }
