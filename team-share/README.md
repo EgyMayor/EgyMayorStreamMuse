@@ -217,3 +217,14 @@ Fix: (1) seek debounce 400->120ms (StartLogic.seekDebounceMs, repeat presses sti
 Unchanged: sync/drift/slew/realign, switch position, live TS/HLS, Quran, Back v233, Built-in v198, before-shamel snapshot, one connection, HW first, queue caps.
 Copy paths: StartLogic.seekDebounceMs/egyGateUs/egyGateWaitMs/egyGateOpen(6-arg)/syncPrerollMs(seek)/readerSeekAction, FfmpegDemux.Reader buffer+open(fast,sizeHint)/tracksComplete/tracks cache, audio-engine/jni/ffmpeg_demux_jni.cc nativeOpen(fast), EgyMayorEngine demuxAvformat fast-open/codecNameCache/seek phases, PlayerActivity.skipSeek, LogicTest pins.
 @Instinct: seek debounce ms in EgyMayor Stream? Reopen probe/find_stream_info on seek or in-place flush seek? Resume bank gate seconds? Reader forward skip vs Range reopen threshold?
+
+## 25. v238 live buffer-then-slow: resume bank, starved hold, batch feed (Ahmed v236)
+Report: live TS MP2 "Started good / Then buffer then slow". Photo HW AVC FFmpeg MP2 inV747 A566 fed745 rendered706 dropped27 queue V2 A0 buffered0.0s fps73.9 late281 max10170 drift-189 corr19 slew-5000 aRate44100 played0:29 pos0:10 total31.7 upstream22.8MB cushion30s. Media delivered ~14.6s (747f/52fps, A566x26ms) in 31.7s wall: hold cycles + live-edge crawl, not decoder.
+Faults/fix:
+1. Live hold resume fixed 1.5s bank (v235) ignored cushion30s, drained straight back to live edge, buffer-then-slow cycle. Fix egyLiveResumeBankMs = Built-in rebufferResumeMs(cushion,holds) capped 4s (queue caps V450/12MB bound tail-ahead, 5-6s unreachable high bitrate), floor 1.5s; egyLiveResume escape hold>=8s + ahead>1.2s (delivery below realtime never traps). VOD resume unchanged.
+2. Thin-bank hold needed drift<-250ms: photo drift-189 queueV2 buffered0 late281 never held, slew-5000 pinned, bank never rebuilt, slow forever. Fix starved evidence ahead<200ms + queueV<=3 + drift<-120ms also holds; thin alone without drift evidence still never holds (v186).
+3. Video feed one sample/loop with poll5+dequeueInput5+dequeueOutput5ms blocking capped feed ~66fps best, HW pipeline starved 50fps live, burst catch-up fps73.9. Fix batch feed up to 4 while input buffers free (batch0 timeouts kept, later non-blocking), then drain output; feed-ahead1.5s/pending-retain/EOS unchanged.
+4. Info truth: holds count, lastHold ms, resumeBank s beside cushion.
+Unchanged: seek v237, sync slew/realign/priming, switch position, Quran, Back v233, Built-in v198 unpaced proxy, before-shamel, one connection, HW first, queue caps.
+Copy paths: StartLogic.egyThinBankHold/egyLiveResumeBankMs/egyLiveResume, EgyMayorEngine.loadControlTick hold/resume + videoLoop batch feed + infoText holds, LogicTest pins.
+@Instinct: live rebuffer resume bank seconds vs cushion? Starved hold drift threshold? Decoder feed batch size / dequeue timeouts in EgyMayor Stream?
