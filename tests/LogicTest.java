@@ -7153,6 +7153,26 @@ public final class LogicTest {
                         true, 1800000, 60000, true, 7) == 0
                 && StartLogic.syncDriftSlewPpm(-1188000, true)
                         == -2000);
+        check("v244 live thin realign no hold cycle",
+                // Ahmed v242 MP2 drift-2041 holds6
+                // last2502 pos10 played27: thin live
+                // realigns to voice, banked/positive
+                // never, VOD unchanged.
+                StartLogic.driftRealignUs(-2041000,
+                        true, 400000, 60000, true, 4)
+                        == -2041000
+                && StartLogic.driftRealignUs(-2041000,
+                        true, 1500000, 60000, true, 61)
+                        == 0
+                && StartLogic.driftRealignUs(-2041000,
+                        true, 400000, 60000, true, 61)
+                        == 0
+                && StartLogic.driftRealignUs(900000,
+                        true, 400000, 60000, true, 4)
+                        == 0
+                && StartLogic.driftRealignUs(-2041000,
+                        true, 400000, 1000, true, 4)
+                        == 0);
         check("v236 pre-seek audio drop",
                 StartLogic.seekDropPreTarget(
                         400000000L, 409000)
