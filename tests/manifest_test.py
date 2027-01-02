@@ -8,7 +8,7 @@ the release flow noticing. This test pins the current,
 deliberate values. Changing one is allowed -- but it must be
 a deliberate change here too, in the same commit.
 
-NOTE version pin: 0.9.178 / 198. Every release bump must
+NOTE version pin: 0.9.198 / 217. Every release bump must
 update EXPECTED_VERSION_* below (build.sh test gate runs
 this before building, so a forgotten bump fails loudly
 instead of shipping a duplicate versionCode).
@@ -32,8 +32,8 @@ import xml.etree.ElementTree as ET
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 A = "{http://schemas.android.com/apk/res/android}"
 
-EXPECTED_VERSION_CODE = "198"
-EXPECTED_VERSION_NAME = "0.9.178"
+EXPECTED_VERSION_CODE = "246"
+EXPECTED_VERSION_NAME = "0.9.226"
 EXPECTED_PERMISSIONS = {
     "android.permission.INTERNET",
     "android.permission.ACCESS_NETWORK_STATE",
@@ -142,6 +142,19 @@ def main():
           and prov.get(f"{A}authorities")
           == "com.egymayor.muse.files")
 
+    # Every manifest component is instantiated by name: R8 must
+    # keep each exact class or startActivity fails on device
+    # (v209-v211 EgyMayor Player: OwnPlayerActivity renamed).
+    proguard = (ROOT / "proguard-rules.pro").read_text(
+        encoding="utf-8")
+    for tag in ("activity", "receiver", "service", "provider"):
+        for el in app.findall(tag):
+            nm = el.get(f"{A}name") or ""
+            fq = ("com.egymayor.muse" + nm
+                  if nm.startswith(".") else nm)
+            check(f"R8 keep {fq}",
+                  f"-keep class {fq} " in proguard)
+
     check("no other activities/receivers/services/providers",
           len(app.findall("activity")) == 2
           and len(app.findall("receiver")) == 2
@@ -155,7 +168,8 @@ def main():
         defaults = []
         for name, text in src.items():
             defaults += re.findall(
-                    r'settingBool\("' + setting + r'",\s*(true|false)\)',
+                    r'(?:player)?[Ss]ettingBool\((?:\s*"Built-in",)?\s*"'
+                    + setting + r'",\s*(true|false)\)',
                     text)
         check(f'"{setting}" defaults Off at every call site',
               len(defaults) > 0 and all(d == "false"
@@ -275,6 +289,35 @@ def main():
           "https://raw.githubusercontent.com/EgyMayor/"
           "EgyMayorStreamMuse/refs/heads/main/version.json")
 
+    # ---- size review pins (Ahmed 2027-01-01): unused
+    # database AAR out, locale filter, R8 optimize on,
+    # launcher/banner xxxhdpi only (downscaled below) ----
+    build_txt = (ROOT / "build.sh").read_text(
+        encoding="utf-8")
+    gradle_txt = (ROOT / "app/build.gradle").read_text(
+        encoding="utf-8")
+    check("dormant players removed (no fetch/libs/deps)",
+          not (ROOT / "fetch-alt-players.sh").exists()
+          and "fetch-alt-players" not in build_txt
+          and "exoplayer-" not in build_txt
+          and "gsy" not in build_txt
+          and "guava.jar" not in build_txt
+          and "exoplayer" not in gradle_txt
+          and "gsy" not in gradle_txt
+          and "guava" not in gradle_txt.lower())
+    check("aapt2 locale filter en,ar",
+          "-c en,ar" in build_txt)
+    check("R8 optimize on (no -dontoptimize)",
+          not any(l.strip() == "-dontoptimize"
+                  for l in (ROOT / "proguard-rules.pro")
+                  .read_text(encoding="utf-8")
+                  .splitlines()))
+    check("icons/banner xxxhdpi only",
+          (ROOT / "res/mipmap-xxxhdpi"
+              / "ic_launcher.png").is_file()
+          and not (ROOT / "res/mipmap-mdpi").exists()
+          and not (ROOT / "res/drawable-xhdpi").exists())
+
     # ---- signer pin agrees build.sh <-> Updater ----
     build_sh = (ROOT / "build.sh").read_text(encoding="utf-8")
     pin_build = re.search(r'SIGNER_SHA256="([0-9a-f]{64})"',
@@ -288,8 +331,9 @@ def main():
     check("build.sh APK name derives from manifest version",
           'APK="EgyMayorStreamMuse-v$VERSION.apk"' in build_sh
           and "EgyMayorStreamMuse-v0.9." not in build_sh)
-    check("build.sh does not dex listenablefuture stub",
-          "libs/listenablefuture.jar" not in build_sh)
+    check("build.sh dexes no library jars",
+          "libs/extracted" not in build_sh
+          and ".aar" not in build_sh)
 
     print(f"\n{passed} passed, {failed} failed")
     return 1 if failed else 0
