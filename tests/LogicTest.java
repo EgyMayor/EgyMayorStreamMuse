@@ -2647,6 +2647,16 @@ public final class LogicTest {
                         "audio/mpeg", -1) == 0
                 && StartLogic.syncPrimingFrames(
                         "audio/ac3", -1) == 0
+                // v233 Back heaviness: rebind only on
+                // row-version move/fav, grace extends
+                // never shrinks existing yield.
+                && !StartLogic.backRebindNeeded(7, 7, false)
+                && StartLogic.backRebindNeeded(8, 7, false)
+                && StartLogic.backRebindNeeded(7, 7, true)
+                && StartLogic.returnGraceDeadlineMs(
+                        1000, 0) == 3500
+                && StartLogic.returnGraceDeadlineMs(
+                        1000, 9000) == 9000
                 && StartLogic.syncPrimingFrames(
                         null, 2) == 0
                 // v232 signed norm PTS: earlier
