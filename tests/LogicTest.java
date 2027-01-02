@@ -2609,14 +2609,17 @@ public final class LogicTest {
                 && StartLogic.egyRetryMaterial(2) == 0
                 && StartLogic.egyRetryMaterial(3) == 1
                 // A/V sync: -138ms drift corrects,
-                // <=40ms jitter ignored, dead head and
+                // <=20ms jitter ignored, dead head and
                 // absurd stale signal never correct.
+                // v230 photo -87ms corr3: 3/4 error.
                 && StartLogic.syncDriftCorrectionUs(
-                        -138000, true) == -50000
+                        -138000, true) == -80000
                 && StartLogic.syncDriftCorrectionUs(
-                        -60000, true) == -30000
+                        -87000, true) == -65250
                 && StartLogic.syncDriftCorrectionUs(
-                        -40000, true) == 0
+                        -60000, true) == -45000
+                && StartLogic.syncDriftCorrectionUs(
+                        -20000, true) == 0
                 && StartLogic.syncDriftCorrectionUs(
                         -138000, false) == 0
                 && StartLogic.syncDriftCorrectionUs(
@@ -6889,6 +6892,36 @@ public final class LogicTest {
                 && StartLogic.egyLateResync(true, 500000, 30)
                 && !StartLogic.egyLateResync(true, 500000, 3)
                 && !StartLogic.egyLateResync(false, 4125000, 99));
+        check("sound-only PTS base rebase",
+                StartLogic.egyFeedRebase(true, 0,
+                        1024400000L, 0, 181)
+                && !StartLogic.egyFeedRebase(true, 5,
+                        1024400000L, 0, 181)
+                && !StartLogic.egyFeedRebase(true, 0,
+                        2000000L, 0, 181)
+                && !StartLogic.egyFeedRebase(false, 0,
+                        1024400000L, 0, 181));
+        check("gate deadlock timeout opens",
+                StartLogic.egyGateOpen(300000, 700000,
+                        false, 2500, 25)
+                && !StartLogic.egyGateOpen(300000,
+                        700000, false, 1000, 25)
+                && !StartLogic.egyGateOpen(300000,
+                        700000, false, 9000, 0)
+                && StartLogic.egyGateOpen(800000,
+                        700000, false, 0, 25));
+        check("AAC frame duration by rate",
+                StartLogic.aacFrameUs(48000) == 21333
+                && StartLogic.aacFrameUs(44100)
+                        == 23219
+                && StartLogic.aacFrameUs(0) == 21333);
+        check("AudioTrack buffer frame aligned",
+                StartLogic.audioTrackBufferBytes(
+                        22050, 2, 4096) == 11028
+                && StartLogic.audioTrackBufferBytes(
+                        48000, 2, 8192) == 24000
+                && StartLogic.audioTrackBufferBytes(
+                        8000, 1, -2) == 4096);
         check("LOAS/LATM parse config+raw AAC payload",
                 latmOk());
 
