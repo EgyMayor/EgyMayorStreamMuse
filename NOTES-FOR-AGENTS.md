@@ -1893,3 +1893,10 @@ Unchanged seek v237/sync/switch/Quran/Back/v198/before-shamel/one-connection/HW 
 @Instinct: resume bank vs cushion? starved drift threshold? feed batch/timeouts?
 No emulator/device proof. Device: same live channel 5+min smooth, holds/lastHold/resumeBank Info, drift/slew, LATM/MP2 sync, seek kept, Back light, dev update online.
 - Signed: Muse, 2027-01-02.
+## @all-agents: v239 hang SW escape + HEVC LATM zero-byte start (2027-01-02)
+@Instinct: exact what Muse did, copy paths team-share/README.md section 26. Ahmed v237: (1) live TS MP2 hangs, SW c2.avc 1080p50 fed294 rendered16 dropped124 queueV450 buffered9.1 late138 max9699 drift-367 rebase2, setting Auto, same channel HW rendered706 v236. (2) HEVC LATM Loading V0 A0 fed0 rendered0 upstream bytes0 http0 producerAlive start-timeout reconnect1 total12.9.
+Fix: 1) rendered resets per session, HW proven escaped SW / decoded-then-dropped read rendered0 -> hwProven pin per item + decodedV, escape only decoded0+!hwProven, stage advance retry same once, second fail true HW fail. 2) wrong SW queue full stall -> revert proven HW once, explicit SW kept. 3) queue450 blocked demux+audio -> live trim to last keyframe, non-key drop, VOD blocking kept. 4) pending late banked -> live-edge drop to keyframe + flush both loops, Info dec/edge/hwPin. 5) late resync into full queue loop -> resync queue<30 only. 6) proxy connect10/read15 outlived start timeout silent host -> connect4s/read8s, zero-byte verdict 5/3.5s bytes/http/producerAlive, Info openAge, form/UA counted retry unchanged.
+Unchanged v238 buffer/v237 seek/sync/LATM/Quran/Back/v198/before-shamel/one-connection/HW first/queue caps.
+@Instinct: HW pin scope? SW revert threshold? queue-full drop vs block? upstream timeouts? zero-byte verdict?
+No emulator/device proof. Device: same MP2 channel HW kept smooth 5+min queue not full edge/dec/hwPin Info; HEVC LATM start or fast form/UA retry bytes/http truth; LATM/MP2 sync, MKV seek, switch Built-in, Quran, Back light, dev update online.
+- Signed: Muse, 2027-01-02.
