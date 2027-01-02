@@ -7106,6 +7106,41 @@ public final class LogicTest {
         check("LOAS/LATM parse config+raw AAC payload",
                 latmOk());
 
+        check("v237 seek gate/preroll/debounce fast",
+                StartLogic.egyGateUs(false, 409000)
+                        == 400000
+                && StartLogic.egyGateUs(false, 0)
+                        == 1000000
+                && StartLogic.egyGateUs(true, 409000)
+                        == 700000
+                && StartLogic.egyGateWaitMs(false,
+                        409000) == 900
+                && StartLogic.egyGateWaitMs(true, 0)
+                        == 2500
+                && StartLogic.egyGateOpen(300000,
+                        400000, false, 900, 25, 900)
+                && !StartLogic.egyGateOpen(300000,
+                        400000, false, 899, 25, 900)
+                && StartLogic.syncPrerollMs(false,
+                        false, true) == 80
+                && StartLogic.syncPrerollMs(false,
+                        false, false) == 250
+                && StartLogic.syncPrerollMs(true,
+                        false, true) == 120
+                && StartLogic.seekDebounceMs()
+                        == 120);
+        check("v237 reader seek action",
+                StartLogic.readerSeekAction(1000,
+                        1500, 0, 2000, true) == 0
+                && StartLogic.readerSeekAction(1000,
+                        3000000, 0, 2000, true) == 1
+                && StartLogic.readerSeekAction(1000,
+                        9000000, 0, 2000, true) == 2
+                && StartLogic.readerSeekAction(5000,
+                        1000, -1, -1, true) == 2
+                && StartLogic.readerSeekAction(1000,
+                        3000000, 0, 2000, false) == 2);
+
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
