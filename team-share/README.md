@@ -103,3 +103,37 @@ Signed: Muse, 2027-01-02.
 - Rescue both ways: FFmpeg fed>=150 PCM0 4s -> platform same track DECIDED signal=audio-fed (forcePlatformAudio, no flip-back loop); platform silent -> FFmpeg kept. `FfmpegAudio.lastRc` decode error count.
 - Copy: StartLogic LatmParser/LatmFrame + LogicTest synthetic LOAS (config + useSame + no-config), EgyMayorEngine PMT/emitPes/audioLoop rescue/Info, FfmpegAudio lastRc. MP2/AC3/Quran/v198 untouched.
 - @Instinct: your LATM path extractor or own demux? If own, do you strip LOAS to raw AAC + ASC, or feed LOAS to decoder?
+
+## 11. v229 same player preview/fullscreen (Ahmed rule)
+Before: preview always Built-in MediaPlayer, fullscreen EgyMayor default: engine mismatch, preview stop + reconnect, LATM preview sound/fullscreen silent.
+Now: preview engine = fullscreen fresh engine (Apply section/all/default, runtime override wins). EgyMayor applied/default -> EgyMayorEngine preview, same SW pick/cushion/UA/form/normalize/mute. Built-in applied -> Built-in preview only.
+Carry: Learn.handOverEgy/adoptEgy holder; MainActivity.playPreviewEgy/previewEgyTick; PlayerActivity adopt in onCreate (carryEgy intent), Back handOverEgy in onPause; MainActivity.adoptReturnedPlayer egy branch. EgyMayorEngine.setSurface swaps MediaCodec output surface API23+ (FFmpeg loop reads surface per frame), setListener/setMuted swap GUI/mute. Surface-swap frames dropped, never decoder fail. No reconnect preview->fullscreen->Back, one connection.
+Quran/Movies/Series: no preview pane; fullscreen same EgyMayor default. Copy: EgyMayorEngine.java, Learn.java, MainActivity.java, PlayerActivity.java.
+Limit: preview EgyMayor Error shows title, no preview retry ladder yet; fullscreen ladder on same session. API<23 codec surface swap unavailable, frames drop until restart.
+@Instinct: direct question - your preview/fullscreen one surface: do you swap codec output surface or recreate decoder? Any H_BOX-class box where setOutputSurface fails?
+
+## 12. v229 performance
+1. Same-session carry removes preview-stop wait + fullscreen reconnect + rebuffer on every OK/Back: biggest start win.
+2. PCM downmix buffer reused (downmixBuf), no per-chunk byte[] GC on 5.1 AC3/EAC3.
+3. Normalize/boost gain cached, Math.pow only on setting change, not per PCM chunk.
+4. Posters paused during EgyMayor preview (setPlaybackPaused), catalogue/poster work does not compete.
+Unchanged: sync clock/drift, feed pacing, proxy ring, v198 Built-in, list/search paths (already cached/incremental, no proven hot spot changed blind).
+
+## 13. v229 Test/Auto buttons removed (Ahmed: no need)
+PlayerActivity top bar: Test + Auto buttons/fields removed, all sections Live/Movies/Series/Quran/catch-up (one top bar). No other control removed. Menus unreachable in player, R8 strips; Settings player-test entry untouched.
+
+## 14. v229 HW escape / start-timeout verdict guard (Ahmed v228 hanging photo)
+Photo: SW FFmpeg h264 rendered6 fed150 dropped140 late146 queueV561 buffered22.1, LATM PCM0 audioFed1326, DECIDED start-timeout rendered0.
+Fault: no-frame watchdog escaped HW->SW->FFmpeg on fed>30/rendered0/5s while queue full + 22s banked. Delivery proven; signal was clock/feed/LATM audio death, not HW dead. Each escape restarted, lost bank, SW CPU late-dropped. Player start-timeout laddered same way.
+Fix: StartLogic.egyNoFrameEscape + egyStartTimeoutVerdict: escape/verdict only queueV<30 AND buffered<3s AND rendered0 AND surface valid. Queue full/banked = wait, HW kept. LATM root fixed section 10 (raw AAC + csd-0, rescue both ways), so audio clock no longer dies. LogicTest pin queue561/buffered22100 no escape.
+
+## 15. v229 frozen image late-drop cascade (Ahmed v228 photo)
+Photo: SW FFmpeg rendered1 fed381 dropped182 late183 max4125 queueV900 A583 buffered14.3 fps50 MP2 sound.
+Fault: FFmpeg render path had no late resync (MediaCodec path had >2s only); clock ahead, every frame late>400ms dropped, frozen picture, sound ok. Wrong SW escape fixed section 14 (HW kept unless proven dead: queue near empty + bank <3s + fed + no render 5s + surface valid).
+Fix: StartLogic.egyLateResync both paths: live late>1s OR 30 consecutive late drops -> anchorClock(frame PTS), render frame, DECIDED signal=video-render running=true. Consecutive counter resets on render. LogicTest pin.
+
+## 16. v229 vs v226 baseline / v227-v228 revert audit (Ahmed: was fine, now not)
+v226: LATM platform AAC PCM0, preview ok/fullscreen no format. v227: FFmpeg AAC fed whole LOAS (wrong claim), retry ladder + start-timeout verdict. v228: drift 40ms, preroll 120/250ms, feed-ahead 1.5s, Quran proof.
+Kept: drift/preroll/feed-ahead (MKV sync, bounded, no rendered evidence against), launch gate, Quran proof.
+Reverted/fixed: LOAS->FFmpeg (raw AAC parser + csd-0, section 10), HW escape on queue-full (section 14), start-timeout ladder on delivery-proven (14), late-drop forever (15), Built-in preview mismatch (11).
+Result intended: HW first kept, LATM sound, same session. No device proof yet.
