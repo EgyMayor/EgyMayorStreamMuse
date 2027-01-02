@@ -12233,10 +12233,12 @@ public class PlayerActivity extends Activity {
                                 reconnectDeadlineMs,
                                 System.currentTimeMillis());
             Learn.setPlaybackActive(false);
-            // Stream-start yield not cleared here: Back may
-            // hand a still-preparing player to preview, and
-            // the deadline is bounded (10s cap / 3s tail).
-            Posters.setPlaybackPaused(false);
+            // Back: catalogue/probes stay parked through the
+            // return grace; posters stay playback-paused
+            // until Main decides (preview alive or not).
+            // Waking both here, before Main onResume, made
+            // the list return heavy (Ahmed v232).
+            if (isFinishing()) Learn.markReturnGrace();
         }
         savePos();
         if (egyActive && egy != null) {

@@ -70,6 +70,11 @@ final class Store {
     // player refreshes Favourites count/rows on Back,
     // instead of showing the removed item until refresh.
     private static volatile int favVersion;
+    // Bumped on any row-content mutation (fav/resume/watched/
+    // history): Main onResume rebinds visible rows only when
+    // it moved, instead of every Back from fullscreen.
+    private static volatile int rowVersion;
+    int rowVersion() { return rowVersion; }
     final Set<String> favs = FAVS;
     final Set<String> watched = WATCHED;
 
@@ -188,7 +193,7 @@ final class Store {
     boolean toggleFav(String key) {
         boolean now = !favs.contains(key);
         if (now) favs.add(key); else favs.remove(key);
-        favVersion++;
+        favVersion++; rowVersion++;
         saveSet("favs", favs);
         return now;
     }
@@ -200,7 +205,7 @@ final class Store {
         boolean changed = favourite
                 ? favs.add(key) : favs.remove(key);
         if (!changed) return;
-        favVersion++;
+        favVersion++; rowVersion++;
         saveSet("favs", favs);
     }
 
@@ -259,6 +264,7 @@ final class Store {
         e.apply();
         RESUME_CACHE.put(key, new long[]{storedPos,
                 dur > 0 ? dur : resumeEntry(key)[1]});
+        rowVersion++;
         // Watched mark only, no pos_ removal (markWatched
         // removes it — that is for true end-of-media). After
         // the editor above, as before.
@@ -295,6 +301,7 @@ final class Store {
      *  old 90%-of-known-duration rule left watched count at 0). */
     void markWatched(String key) {
         if (key == null || key.isEmpty()) return;
+        rowVersion++;
         if (watched.add(key)) saveSet("watched", watched);
         if (sp.contains("pos_" + key))
             sp.edit().remove("pos_" + key).apply();
@@ -677,6 +684,7 @@ final class Store {
         Hist h = new Hist();
         h.key = key; h.name = name; h.kind = kind; h.at = System.currentTimeMillis();
         list.add(0, h);
+        rowVersion++;
         saveHistory(list);
     }
 
@@ -743,11 +751,13 @@ final class Store {
         }
         e.apply();
         saveSet("watched", watched);
+        rowVersion++;
         return removed;
     }
 
     void mergeFavsWatched(java.util.Set<String> f, java.util.Set<String> w) {
         if (favs.addAll(f)) favVersion++;
+        rowVersion++;
         watched.addAll(w);
         saveSet("favs", favs); saveSet("watched", watched);
     }
@@ -794,9 +804,11 @@ final class Store {
         }
         watched.clear();
         saveSet("watched", watched);
+        rowVersion++;
     }
     void clearFavs() {
         if (!favs.isEmpty()) favVersion++;
+        rowVersion++;
         favs.clear(); saveSet("favs", favs);
     }
 
@@ -977,6 +989,10 @@ final class Store {
                 || k.startsWith("urlspeed_") || k.startsWith("ui_")
                 || k.startsWith("lock_")) return false;
         if (BACKUP_SETTINGS.contains(k)) return true;
+        // Per-player operation settings travel namespaced, so
+        // restoring one player's tuning never overwrites
+        // another player's.
+        if (StartLogic.playerOpBase(k) != null) return true;
         // Per-tab view/grid size: view_0..2, grid_cols_0..2;
         // per-section player: engine_apply_live/movie/series.
         return k.matches("(view|grid_cols)_[0-9]+")
@@ -997,7 +1013,12 @@ final class Store {
         for (java.util.Map.Entry<String, Object> e : in.entrySet()) {
             if (!backupSetting(e.getKey())) continue;
             Object v = e.getValue();
-            if ("buffer_cushion_ms".equals(e.getKey())) {
+            String ikey = e.getKey();
+            // Old backup, bare operation key: it was Built-in's.
+            if (StartLogic.playerOpSetting(ikey))
+                ikey = StartLogic.playerOpKey("Built-in", ikey);
+            if ("buffer_cushion_ms".equals(
+                    StartLogic.playerOpBase(ikey))) {
                 // Typed: boolean stored here crashed every
                 // reader (getString ClassCast); 45000.0
                 // silently became Auto. Accept number or
@@ -1015,8 +1036,12 @@ final class Store {
                 }
                 int canon = StartLogic.bufferSettingMs(
                         ms > 0 ? String.valueOf(ms) : "");
-                ed.putString("set_buffer_cushion_ms",
+                ed.putString("set_" + ikey,
                         canon > 0 ? String.valueOf(canon) : "");
+                if (ikey.equals(StartLogic.playerOpKey(
+                        "Built-in", "buffer_cushion_ms")))
+                    ed.putString("set_buffer_cushion_ms",
+                            canon > 0 ? String.valueOf(canon) : "");
                 continue;
             }
             // Store in the key's real type or not at all: a
@@ -1024,14 +1049,28 @@ final class Store {
             // key, "yes"/map/list for a boolean key) is
             // skipped, keeping the current good value,
             // instead of poisoning prefs for every reader.
-            if (BOOLEAN_SETTINGS.contains(e.getKey())) {
+            if (BOOLEAN_SETTINGS.contains(e.getKey())
+                    || StartLogic.playerOpBool(
+                            StartLogic.playerOpBase(ikey))) {
                 Boolean b = coerceBoolSetting(v);
-                if (b != null)
-                    ed.putBoolean("set_" + e.getKey(), b);
+                if (b != null) {
+                    ed.putBoolean("set_" + ikey, b);
+                    String base = StartLogic.playerOpBase(ikey);
+                    if (base != null && ikey.equals(
+                            StartLogic.playerOpKey(
+                                    "Built-in", base)))
+                        ed.putBoolean("set_" + base, b);
+                }
             } else {
                 String s = coerceStringSetting(v);
-                if (s != null)
-                    ed.putString("set_" + e.getKey(), s);
+                if (s != null) {
+                    ed.putString("set_" + ikey, s);
+                    String base = StartLogic.playerOpBase(ikey);
+                    if (base != null && ikey.equals(
+                            StartLogic.playerOpKey(
+                                    "Built-in", base)))
+                        ed.putString("set_" + base, s);
+                }
             }
         }
         ed.apply();
@@ -1039,6 +1078,50 @@ final class Store {
 
     boolean settingBool(String k, boolean def) {
         return safeBoolPref("set_" + k, def);
+    }
+
+    // Per-player operation settings: each engine reads/writes
+    // only its own namespace (StartLogic.playerOpKey), so a
+    // future player's buffer/decoder/audio tuning cannot
+    // corrupt Built-in's, or the reverse. Legacy bare keys are
+    // Built-in's alone: read as its migration fallback, kept
+    // mirrored on Built-in writes for downgrade, never read
+    // or written for any other engine.
+    String playerSetting(String engine, String k, String def) {
+        if (!StartLogic.playerOpSetting(k)) return setting(k, def);
+        String key = StartLogic.playerOpKey(engine, k);
+        if (sp.contains("set_" + key)) return setting(key, def);
+        if ("builtin".equals(StartLogic.playerOpSlug(engine)))
+            return setting(k, def);
+        return def;
+    }
+    void setPlayerSetting(String engine, String k, String v) {
+        if (!StartLogic.playerOpSetting(k)) {
+            setSetting(k, v); return;
+        }
+        setSetting(StartLogic.playerOpKey(engine, k), v);
+        if ("builtin".equals(StartLogic.playerOpSlug(engine)))
+            setSetting(k, v);
+    }
+    boolean playerSettingBool(String engine, String k,
+            boolean def) {
+        if (!StartLogic.playerOpSetting(k))
+            return settingBool(k, def);
+        String key = StartLogic.playerOpKey(engine, k);
+        if (sp.contains("set_" + key))
+            return settingBool(key, def);
+        if ("builtin".equals(StartLogic.playerOpSlug(engine)))
+            return settingBool(k, def);
+        return def;
+    }
+    void setPlayerSettingBool(String engine, String k,
+            boolean v) {
+        if (!StartLogic.playerOpSetting(k)) {
+            setSettingBool(k, v); return;
+        }
+        setSettingBool(StartLogic.playerOpKey(engine, k), v);
+        if ("builtin".equals(StartLogic.playerOpSlug(engine)))
+            setSettingBool(k, v);
     }
     void setSettingBool(String k, boolean v) {
         String key = "set_" + k;

@@ -983,6 +983,17 @@ final class Learn {
     static long streamStartYieldUntilMs() {
         return streamStartYieldUntilMs;
     }
+    /** Back fullscreen->list: keep catalogue/probes parked
+     *  a short grace while the list + preview settle, so
+     *  refresh does not wake in the Player-onPause ->
+     *  Main-adopt gap (or beside a Movies list with no
+     *  preview) and make the return feel heavy. */
+    static void markReturnGrace() {
+        streamStartYieldUntilMs = StartLogic
+                .returnGraceDeadlineMs(
+                        System.currentTimeMillis(),
+                        streamStartYieldUntilMs);
+    }
     /** Stream abandoned/dead: background work resumes now,
      *  not after the prepare cap. */
     static void clearStreamStartYield() {

@@ -7312,6 +7312,24 @@ final class StartLogic {
                 || cataloguePaused(nowMs, yieldUntilMs);
     }
 
+    // Back fullscreen->list heaviness (Ahmed v232): onResume
+    // rebound every visible row + woke posters/refresh/update
+    // checks in the same frame the list reappeared.
+    static final int RETURN_GRACE_MS = 2_500;
+    static final int RESUME_DEFER_MS = 2_000;
+    static long returnGraceDeadlineMs(long nowMs,
+            long existingUntilMs) {
+        return Math.max(existingUntilMs,
+                nowMs + RETURN_GRACE_MS);
+    }
+    /** Full visible rebind only when row content changed
+     *  (fav/resume/watched/history version moved). Applied
+     *  fill alone repaints visible rows, no notify. */
+    static boolean backRebindNeeded(int rowVersion,
+            int lastRowVersion, boolean favChanged) {
+        return favChanged || rowVersion != lastRowVersion;
+    }
+
     /** Built-in buffer is platform-owned: the 30.0s cushion
      *  in Info is learned for Media3, Built-in cannot bank
      *  it, so growing it on every rebuffer changed nothing

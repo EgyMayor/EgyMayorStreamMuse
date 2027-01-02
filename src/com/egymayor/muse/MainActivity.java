@@ -138,6 +138,7 @@ public class MainActivity extends Activity {
     }
     private int cachedFavCount, cachedContCount;
     private int lastFavVersion = -1; // player star sync
+    private int lastRowVersion = -1; // Back rebind gate
     // Categories cache per (accounts|tab|allMode): shown instantly on
     // tab/account switch, then refreshed in background.
     private final java.util.Map<String, List<Cat>> catsCache =
@@ -389,6 +390,7 @@ public class MainActivity extends Activity {
         previewMuted = store.settingBool(
                 "preview_muted", false);
         lastFavVersion = store.favVersion();
+        lastRowVersion = store.rowVersion();
         Ui.applyTheme(store.setting("theme_colour", "Red"));
         db = new Db(this);
         Posters.init(this);
@@ -6268,6 +6270,9 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        long resumeT0 = System.nanoTime();
+        boolean wasPlayerReturn = expectPlayerReturn;
+        String appliedBefore = appliedItemKey();
         lastBackAt = 0; // player round-trip never arms exit
         BugReport.setContext(tab==0?"Live":tab==1?"Movies"
                 :tab==2?"Series":"Quran", "catalogue shown",
@@ -6340,8 +6345,21 @@ public class MainActivity extends Activity {
                 && (previewAlive()
                     || !previewScheduledKey.isEmpty()))
             Ui.requestAudioFocus(this);
-        Posters.setPaused(false);
-        evictStaleSeriesProgress();
+        // Posters wake after the return frame, not in it:
+        // pending fetches/decodes beside preview adopt +
+        // list layout made Back feel heavy (Ahmed v232).
+        ui.postDelayed(() -> {
+            Posters.setPaused(false);
+            if (!previewAlive()
+                    && previewScheduledKey.isEmpty())
+                Posters.setPlaybackPaused(false);
+        }, 800);
+        boolean rowChanged = StartLogic.backRebindNeeded(
+                store.rowVersion(), lastRowVersion, false);
+        lastRowVersion = store.rowVersion();
+        // History/resume snapshot diff only when a row
+        // input actually changed in the player.
+        if (rowChanged) evictStaleSeriesProgress();
         if (screen == SCR_HOME) {
             // Favourite/resume/continue may have changed in player.
             // Star toggled there: Favourites count + rows must
@@ -6359,25 +6377,38 @@ public class MainActivity extends Activity {
                         : search.getText().toString().trim();
                 if (q.isEmpty()) refreshKeyItems();
                 else doSearch(q);
-            } else if (isGrid())
-                notifyPreserving(itemGrid, gridAdapterInst);
-            else notifyPreserving(itemList, itemAdapterInst);
+            } else if (StartLogic.backRebindNeeded(
+                    store.rowVersion(), lastRowVersion,
+                    favChanged) || rowChanged) {
+                if (isGrid())
+                    notifyPreserving(itemGrid, gridAdapterInst);
+                else notifyPreserving(itemList, itemAdapterInst);
+            } else if (!appliedBefore.equals(appliedItemKey()))
+                // Zap return: applied fill only, visible rows,
+                // no notify/full rebind/poster reload.
+                refreshAppliedRows();
             refreshStatusLine(null, progressSummary());
         } else if (screen == SCR_QURAN && quranStatus != null) {
             // "Opening…" never stays after returning from player.
             setTextIfChanged(quranStatus, quranStatusText());
         }
         Updater.onResume(this); // restore blocking update box if needed
-        new Updater(this).resumeCheck(); // re-check if last check >15 min old
-        // Servers.checkRemote has no throttle of its own: a
-        // network fetch on EVERY resume (each return from the
-        // player) competed with preview. 15 min is plenty for
-        // a server-list update; first resume still checks.
-        long nowMs = System.currentTimeMillis();
-        if (nowMs - lastServersCheckAt > 15 * 60_000L) {
-            lastServersCheckAt = nowMs;
-            Servers.checkRemote(this);
-        }
+        // Update/server network checks deferred past the
+        // return frame (throttles unchanged: >15 min).
+        ui.postDelayed(() -> {
+            if (isFinishing()) return;
+            new Updater(this).resumeCheck();
+            long nowMs = System.currentTimeMillis();
+            if (nowMs - lastServersCheckAt > 15 * 60_000L) {
+                lastServersCheckAt = nowMs;
+                Servers.checkRemote(this);
+            }
+        }, StartLogic.RESUME_DEFER_MS);
+        if (wasPlayerReturn) BugReport.note(
+                "back resume ms=" + (System.nanoTime()
+                        - resumeT0) / 1_000_000
+                + " rowChanged=" + rowChanged
+                + " previewAlive=" + previewAlive());
         // Back from player: Android default focus lands on the
         // first tab (Live) even when Movies is selected, so Live
         // looked selected/focused. Restore focus to where the
@@ -10037,6 +10068,8 @@ public class MainActivity extends Activity {
         // refresh; Live was the one stage exempt). No cache
         // yet: channels are needed now, proceed.
         while (Learn.playbackActive()
+                || System.currentTimeMillis()
+                    < Learn.streamStartYieldUntilMs()
                 || (Learn.previewActive()
                     && (kind > 0 || db.hasData(a.id)))) {
             try { Thread.sleep(1000); }
