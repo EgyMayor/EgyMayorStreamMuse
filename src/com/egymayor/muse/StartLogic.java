@@ -10262,7 +10262,27 @@ final class StartLogic {
         // loops v238-v240 despite guards. Revert
         // live whole: slew/hold/edge own live, VOD
         // MKV realign kept.
-        if (live) return 0;
+        // v244 (Ahmed v242 MP2 edge0 dropped0
+        // rendered525 queue61/19 buffered1.5
+        // drift-2041 slew-2000 holds6 last2502
+        // pos10 played27 total32.7): edge fixed,
+        // hold cycle is the lag. Thin hold pauses
+        // clock AND track, so drift never closes;
+        // resume escape ahead0.7 (lastHold2502 =
+        // tier, bank2.5 never reached on realtime
+        // delivery) drains thin, reholds: 6 holds
+        // ~15s frozen, pos10 in played27. Slew
+        // cap2000ppm closes 2s in 1000s. Audio-
+        // master realign ONLY thin live (queue<=5
+        // ahead<=0.5s, the hold-trigger state):
+        // clock back to presented voice once,
+        // ahead grows by |diff|, no hold cycle,
+        // picture freezes while voice catches, no
+        // scene repeat. Banked queue (v238 flicker
+        // queue450/79) never jumps; positive drift
+        // live never jumps (would skip scene).
+        if (live) return diffUs < 0 && queueV <= 5
+                && aheadUs <= 500000 ? diffUs : 0;
         if (diffUs < 0 && aheadUs <= 700000)
             return 0;
         return diffUs;
