@@ -1039,6 +1039,7 @@ public class MainActivity extends Activity {
     private boolean previewLagFlipDone;
     private int previewListFocusId;
     private android.media.MediaPlayer previewMp;
+    private EgyMayorEngine previewEgy; // same player as fullscreen
     private String previewKey = "";
     private String previewUrl = ""; // actual URL the preview is playing
     private Item previewItem;
@@ -2124,7 +2125,9 @@ public class MainActivity extends Activity {
      *  restarted, when focus returns to the channel). */
     private boolean previewAlive() {
         if (previewRetryPending) return true;
-        return previewMp != null && previewMpLive;
+        return (previewMp != null && previewMpLive)
+                || (previewEgy != null
+                        && !previewEgy.isStopped());
     }
 
     /** Preview surface actually usable now: callback flag,
@@ -3234,6 +3237,45 @@ public class MainActivity extends Activity {
         // Continuous watch: drift already accumulated is
         // not a reason to restart on Back; cooldown from now.
         previewLastLiveEdgeAtMs = System.currentTimeMillis();
+        if (Learn.hasCarryEgy(it.key())) {
+            stopPreview(true);
+            EgyMayorEngine back = Learn.adoptEgy(it.key());
+            if (back == null) return false;
+            previewEgy = back;
+            previewItem = it;
+            previewKey = key;
+            previewClickKey = key;
+            previewEngine = StartLogic.ENGINE_EGYMAYOR;
+            previewEngineOverrideKey = key;
+            previewEngineOverride =
+                    StartLogic.ENGINE_EGYMAYOR;
+            previewRendered = back.rendered() > 0;
+            previewReady = previewRendered;
+            previewReadyOnce = previewRendered;
+            if (previewRendered) hidePreviewStaleCover();
+            else showPreviewStaleCover();
+            back.setListener(
+                    () -> ui.post(this::previewEgyTick));
+            back.setMuted(previewMutedEffective());
+            if (back.isPaused()) back.togglePause();
+            if (previewSurface != null) {
+                android.view.Surface sf = previewSurface
+                        .getHolder().getSurface();
+                if (sf != null && sf.isValid())
+                    back.setSurface(sf);
+            }
+            Learn.setPreviewActive(true);
+            Posters.setPlaybackPaused(true);
+            if (previewTitle != null) previewTitle.setText(
+                    it.name + "  \u00b7  preview"
+                    + (previewMutedEffective()
+                            ? " (muted)" : "")
+                    + "  \u00b7  press again for fullscreen");
+            updatePreviewColumn();
+            ui.removeCallbacks(previewEgyTickRun);
+            ui.postDelayed(previewEgyTickRun, 500);
+            return true;
+        }
         if (Learn.hasCarryMp(it.key())) {
             String carriedUrl = Learn.carryUrl();
             boolean carriedPrepared = Learn.carryMpPrepared();
@@ -4330,6 +4372,88 @@ public class MainActivity extends Activity {
         return proxy.localUrl();
     }
 
+    /** EgyMayor preview: SAME engine/settings/material
+     *  as fullscreen (decoder SW pick, cushion, UA,
+     *  form, normalize, boost, mute). Session carries
+     *  preview->fullscreen->Back, surface swap only. */
+    private void playPreviewEgy(Item it, String url, String ua) {
+        if (previewMp != null) stopPreviewMp(true);
+        Posters.setPlaybackPaused(true);
+        Learn.setPreviewActive(true);
+        previewRendered = false;
+        showPreviewStaleCover();
+        previewUrl = url;
+        previewKey = it.key();
+        previewItem = it;
+        if (previewEgy == null)
+            previewEgy = new EgyMayorEngine(
+                    () -> ui.post(this::previewEgyTick));
+        else previewEgy.setListener(
+                () -> ui.post(this::previewEgyTick));
+        int egyCushion = StartLogic.effectiveCushionMs(
+                StartLogic.bufferSettingMs(store
+                        .playerSetting("EgyMayor Player",
+                                "buffer_cushion_ms", "")),
+                previewCushionMs);
+        previewEgy.setBoostDb(0);
+        previewEgy.setLanguages(
+                store.setting("audio_lang", "ar"),
+                store.setting("text_lang", "ar"));
+        previewEgy.setMuted(previewMutedEffective());
+        previewEgy.start(url, ua,
+                StartLogic.refererFor(url), it.name,
+                true, false, 0, 1f, previewVideoSw,
+                store.playerSettingBool("EgyMayor Player",
+                        "normalize",
+                        store.playerSettingBool("Built-in",
+                                "normalize", false)),
+                egyCushion,
+                getResources().getDisplayMetrics()
+                        .heightPixels,
+                previewSurface != null
+                        ? previewSurface.getHolder()
+                                .getSurface() : null);
+        previewAttempt++;
+        updatePreviewChip();
+        ui.removeCallbacks(previewEgyTickRun);
+        ui.postDelayed(previewEgyTickRun, 500);
+    }
+    private final Runnable previewEgyTickRun = () -> {
+        previewEgyTick();
+        if (previewEgy != null && screen == SCR_HOME
+                && tab == 0)
+            ui.postDelayed(MainActivity.this.previewEgyTickRun, 500);
+    };
+    private void previewEgyTick() {
+        EgyMayorEngine e = previewEgy;
+        if (e == null || previewItem == null) return;
+        if (e.videoW() > 0) {
+            previewVideoW = e.videoW();
+            previewVideoH = e.videoH();
+        }
+        if (e.rendered() > 0 && !previewRendered) {
+            previewRendered = true;
+            previewReady = true;
+            previewReadyOnce = true;
+            previewRenderedAtMs =
+                    System.currentTimeMillis();
+            previewEverRenderedKey = previewItem.key();
+            hidePreviewStaleCover();
+            learnPreviewSuccess(previewEngine);
+            applyPreviewAspect();
+        }
+        if ("Error".equals(e.state())
+                && !previewRendered) {
+            previewLastError = e.error();
+            if (previewTitle != null)
+                setTextIfChanged(previewTitle,
+                        previewItem.name
+                        + "  \u00b7  preview failed"
+                        + "  \u00b7  OK for fullscreen");
+        }
+        updatePreviewChip();
+    }
+
     private void playPreviewUrl(Item it) {
         playPreviewUrl(it, url0(it), allowedFormats(it.acctId));
     }
@@ -4389,7 +4513,16 @@ public class MainActivity extends Activity {
             // Held test material reverted before the
             // address/engine are computed from it.
             enforcePreviewTestHolds(raw);
-            String engine = Learn.ENGINE_BUILTIN;
+            // Same player preview/fullscreen (Ahmed):
+            // preview engine = fullscreen fresh engine
+            // (Apply section/all/default, override wins).
+            // Built-in preview only when Built-in applied.
+            String engine = it.key().equals(
+                    previewEngineOverrideKey)
+                    && !previewEngineOverride.isEmpty()
+                    ? previewEngineOverride
+                    : StartLogic.playerTestEngine(ptCfg(), 0,
+                            false, engineForKind(0, false));
             previewEngine = engine;
             String allowed = allowedIn;
             String url = StartLogic.liveVariant(raw,
@@ -4449,6 +4582,13 @@ public class MainActivity extends Activity {
                                 previewCushionMs,
                                 previewSafePlayer,
                                 Learn.manualBufferMs(store));
+            }
+            if (StartLogic.ENGINE_EGYMAYOR.equals(engine)) {
+                playPreviewEgy(it, url, ua);
+                return;
+            }
+            if (previewEgy != null) {
+                previewEgy.stop(); previewEgy = null;
             }
             Posters.setPlaybackPaused(true); // stream first
             Learn.setPreviewActive(true);
@@ -5888,7 +6028,7 @@ public class MainActivity extends Activity {
         // No-op guard: this runs on every search keystroke; with
         // nothing previewing/scheduled it must not touch the
         // player, title or column (native stop can block).
-        if (previewMp == null
+        if (previewMp == null && previewEgy == null
                 && previewKey.isEmpty()
                 && previewScheduledKey.isEmpty() && !release)
             return;
@@ -5936,6 +6076,14 @@ public class MainActivity extends Activity {
         previewReadyOnce = false;
         previewStartedAtMs = 0; previewStartPosMs = 0;
         previewZapKey = ""; previewZapOpenAtNano = 0;
+        ui.removeCallbacks(previewEgyTickRun);
+        if (previewEgy != null
+                && Learn.carryKey() == null) {
+            previewEgy.stop(); previewEgy = null;
+        } else if (previewEgy != null
+                && !Learn.hasCarryEgy(previewKey)) {
+            previewEgy.stop(); previewEgy = null;
+        }
         stopPreviewMp(release);
         // Proxy session survives only a handback of the
         // same channel; any other stop closes upstream.
@@ -7134,6 +7282,8 @@ public class MainActivity extends Activity {
                         try { previewMp.setSurface(
                                 h.getSurface()); }
                         catch (Exception ignored) { }
+                    if (previewEgy != null)
+                        previewEgy.setSurface(h.getSurface());
                     // Frame must prove on this surface, but
                     // only a rendered/carried frame may be
                     // sampled: before either, the surface
@@ -7574,6 +7724,8 @@ public class MainActivity extends Activity {
                 catch (Exception ignored) { }
                 applyPreviewMpSpeed(previewMp);
             }
+            if (previewEgy != null)
+                previewEgy.setMuted(previewMuted);
             previewMute.setText(previewMuted ? "Unmute" : "Mute");
             // Title must not keep saying (muted) after
             // unmuting (it was set at preview start).
@@ -13741,7 +13893,25 @@ public class MainActivity extends Activity {
                 && bankSess != null && !bankSess.closed
                 && it.key().equals(bankSess.key)
                 && it.key().equals(previewKey);
-        if (carryEngineMatches
+        if (previewEgy != null
+                && it.key().equals(previewKey)
+                && StartLogic.ENGINE_EGYMAYOR.equals(
+                        freshEngine)) {
+            // Same session into fullscreen: surface
+            // swap only, no reconnect/engine mismatch.
+            Learn.handOverEgy(previewEgy, it.key(),
+                    previewUrl, previewRendered);
+            i.putExtra("carryKey", it.key());
+            i.putExtra("carryEgy", true);
+            previewEgy = null;
+            previewKey = "";
+            previewUrl = "";
+            ui.removeCallbacks(previewStart);
+            ui.removeCallbacks(previewTimeout);
+            ui.removeCallbacks(previewEgyTickRun);
+            previewRetryPending = false; previewRetryGen++;
+            previewRetryDeadlineMs = 0;
+        } else if (carryEngineMatches
                 && (bankingCarry
                 || StartLogic.carryPreviewToFullscreen(
                 previewMp != null, previewKey, it.key()))) {
@@ -13846,7 +14016,7 @@ public class MainActivity extends Activity {
             ui.removeCallbacks(previewTimeout);
             previewRetryPending = false; previewRetryGen++;
             previewRetryDeadlineMs = 0;
-        } else if (previewMp != null
+        } else if (previewMp != null || previewEgy != null
                 || previewRetryPending) {
             // Mismatch (applied alt) also cancels a
             // retry-pending preview timer, or it would

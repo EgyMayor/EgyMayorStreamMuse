@@ -6811,6 +6811,39 @@ final class StartLogic {
      * even tried. Live first attempt gets the most patience (cold
      * DNS/TLS), later attempts less (connection already warm).
      */
+    /** HW no-frame escape verdict (Ahmed v228 photo:
+     *  SW FFmpeg rendered6 fed150 dropped140 queueV561
+     *  buffered22.1, LATM PCM0): queue full + banked
+     *  seconds prove delivery; signal is clock/feed/
+     *  audio-death, NOT HW decoder dead. Escaping HW
+     *  to SW/FFmpeg restarted, lost bank, CPU late
+     *  drops. Escape only fed, no render, queue near
+     *  empty, little banked, surface valid, 5s. */
+    static boolean egyNoFrameEscape(int fedV, int rendered,
+            int queueV, long bufferedMs,
+            boolean surfaceValid, long elapsedMs) {
+        return surfaceValid && fedV > 30 && rendered == 0
+                && queueV < 30 && bufferedMs < 3000
+                && elapsedMs > 5000;
+    }
+    /** Start-timeout verdict: delivery proven (queue/
+     *  bank) = no ladder escape, wait. */
+    static boolean egyStartTimeoutVerdict(int queueV,
+            long bufferedMs, int rendered) {
+        return rendered == 0 && queueV < 30
+                && bufferedMs < 3000;
+    }
+    /** Late-drop cascade recover (Ahmed v228 frozen:
+     *  rendered1 fed381 dropped182 late183 max4125
+     *  queueV900 buffered14.3): clock ahead of frames,
+     *  every frame late-dropped, picture frozen while
+     *  sound plays. Live: resync clock to frame and
+     *  render, never drop forever. */
+    static boolean egyLateResync(boolean live, long lateUs,
+            int consecLateDrops) {
+        return live && (lateUs > 1000000
+                || consecLateDrops >= 30);
+    }
     static long startTimeoutMs(boolean live, int attempt) {
         return startTimeoutMs(live, attempt, false, false);
     }

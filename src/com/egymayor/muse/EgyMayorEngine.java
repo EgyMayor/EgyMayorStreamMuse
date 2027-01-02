@@ -39,7 +39,12 @@ public class EgyMayorEngine {
     public interface Listener {
         void onEgyState();
     }
-    private final Listener listener;
+    private volatile Listener listener;
+    private volatile boolean muted;
+    private byte[] downmixBuf; // reused, no per-chunk GC
+    private int gainCacheKey = -1, gainCache256 = 256;
+    private volatile int consecLateDrops;
+    private volatile MediaCodec videoCodec;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private Surface surface;
     private int displayHeightPx = 720;
@@ -312,11 +317,30 @@ public class EgyMayorEngine {
         state = "Stopped";
     }
 
+    /** Same session, new surface (Ahmed: preview and
+     *  fullscreen follow same player). MediaCodec
+     *  output surface swaps in place API23+; FFmpeg
+     *  loop reads surface per frame. No reconnect,
+     *  no decoder restart. */
     public void setSurface(Surface s) {
         surface = s;
+        MediaCodec c = videoCodec;
+        if (c != null && s != null && s.isValid()
+                && android.os.Build.VERSION.SDK_INT >= 23)
+            try { c.setOutputSurface(s); }
+            catch (Throwable ignored) { }
         if (!stopped && !running && s != null
                 && s.isValid()) scheduleStart();
     }
+    public void setListener(Listener l) { listener = l; }
+    public void setMuted(boolean m) {
+        muted = m;
+        AudioTrack t = track;
+        if (t != null) try { t.setVolume(m ? 0f : 1f); }
+        catch (Throwable ignored) { }
+    }
+    public boolean isStopped() { return stopped; }
+    public String sessionUrl() { return url; }
 
     private final Runnable tick = new Runnable() {
         public void run() {
@@ -339,6 +363,8 @@ public class EgyMayorEngine {
     public int videoW() { return videoW; }
     public int videoH() { return videoH; }
     public int rendered() { return rendered; }
+    public int queueV() { return queueV; }
+    public int fedV() { return fedV; }
     public boolean wantSw() { return wantSw; }
     public String cueText() { return cueText; }
     public String vCodec() { return vCodec; }
@@ -555,10 +581,13 @@ public class EgyMayorEngine {
                 && surface.isValid();
         if (!surfaceRunning && rendered == 0)
             fedSinceMs = now; // signal off: no verdict
-        if (videoStage < 2 && fedV > 30
-                && rendered == 0 && fedSinceMs > 0
-                && now - fedSinceMs > 5000
-                && !ss.noVideo && surfaceRunning) {
+        if (videoStage < 2 && fedSinceMs > 0
+                && !ss.noVideo
+                && StartLogic.egyNoFrameEscape(fedV,
+                        rendered, queueV,
+                        ss.bufferedUs() / 1000,
+                        surfaceRunning,
+                        now - fedSinceMs)) {
             // HW no frame -> platform SW -> FFmpeg SW.
             advanceVideoStage("DECIDED signal="
                     + "video-render running=true"
@@ -2177,6 +2206,7 @@ displayHeightPx);
                 throw first;
             }
             if (!alive(g)) return;
+            videoCodec = codec;
             codec.start();
             // LoadControl buffer-for-playback: small
             // gate (fast start), demuxDone opens at once.
@@ -2290,8 +2320,10 @@ displayHeightPx);
                     lastSchedPtsUs =
                             info.presentationTimeUs;
                     long lateUs = posUs - schedPtsUs;
-                    if (live && lateUs > 2000000
-                            && rendered > 0) {
+                    if (rendered > 0
+                            && StartLogic.egyLateResync(
+                                    live, lateUs,
+                                    consecLateDrops)) {
                         // Stall/audio-death recovery:
                         // resync clock to frame (live
                         // edge) instead of dropping
@@ -2303,8 +2335,13 @@ displayHeightPx);
                                 + " late resync clock";
                     }
                     noteRender(schedPtsUs, lateUs);
-                    if (lateUs > 400000) {
-                        dropped++;
+                    Surface sfNow = surface;
+                    if (sfNow == null || !sfNow.isValid()) {
+                        // Surface swap preview/fullscreen:
+                        // drop frame, never fail decoder.
+                        codec.releaseOutputBuffer(out, false);
+                    } else if (lateUs > 400000) {
+                        dropped++; consecLateDrops++;
                         codec.releaseOutputBuffer(out, false);
                     } else if (lateUs < -5000) {
                         // Schedule presentation at the
@@ -2319,10 +2356,10 @@ displayHeightPx);
                                         * 1000 / speed);
                         codec.releaseOutputBuffer(out,
                                 whenNs);
-                        rendered++;
+                        rendered++; consecLateDrops = 0;
                     } else {
                         codec.releaseOutputBuffer(out, true);
-                        rendered++;
+                        rendered++; consecLateDrops = 0;
                     }
                     if ((info.flags & MediaCodec
                             .BUFFER_FLAG_END_OF_STREAM) != 0) {
@@ -2353,6 +2390,7 @@ displayHeightPx);
                     + (t.getMessage() == null ? ""
                             : ": " + t.getMessage()));
         } finally {
+            if (videoCodec == codec) videoCodec = null;
             if (codec != null) {
                 try { codec.stop(); } catch (Throwable ignored) { }
                 try { codec.release(); }
@@ -2472,13 +2510,21 @@ displayHeightPx);
             } catch (Throwable ignored) { break; }
         }
         long lateUs = posMs() * 1000 - ptsUs;
+        if (rendered > 0 && StartLogic.egyLateResync(
+                live, lateUs, consecLateDrops)) {
+            anchorClock(ptsUs);
+            lateUs = 0;
+            consecLateDrops = 0;
+            error = "DECIDED signal=video-render"
+                    + " running=true late resync clock";
+        }
         noteRender(ptsUs, lateUs);
         if (lateUs > 400000 && rendered > 0) {
-            dropped++;
+            dropped++; consecLateDrops++;
             return;
         }
         if (ff.render(surface)) {
-            rendered++;
+            rendered++; consecLateDrops = 0;
             everRendered = true;
             state = "Playing";
         } else dropped++;
@@ -2972,18 +3018,22 @@ displayHeightPx);
             trackCh = ch;
             audioBasePtsUs = pcm.ptsUs;
             applyTrackRate();
-            try { track.setVolume(1f); }
+            try { track.setVolume(muted ? 0f : 1f); }
             catch (Throwable ignored) { }
             if (!paused) track.play();
         }
         byte[] data = pcm.data;
+        int dataLen = data.length;
         if (pcm.channels > 2) {
             // Proper downmix: L/R + centre (dialogue)
             // + surrounds, never first-2-only (centre
             // loss = no voices on 5.1).
             int nch = pcm.channels;
             int frames = data.length / (2 * nch);
-            byte[] stereo = new byte[frames * 4];
+            if (downmixBuf == null
+                    || downmixBuf.length < frames * 4)
+                downmixBuf = new byte[frames * 4];
+            byte[] stereo = downmixBuf;
             for (int f = 0; f < frames; f++) {
                 int base = f * 2 * nch;
                 // No per-frame allocation: int[] here
@@ -3008,16 +3058,22 @@ displayHeightPx);
                 stereo[f * 4 + 3] = (byte) (r >> 8);
             }
             data = stereo;
+            dataLen = frames * 4;
         }
         // One PCM pass: peak + gain together (two
         // passes per buffer competed with video on
         // the low-RAM box). Gain in place, no clone.
         {
-            int gain256 = ((normalize ? 512 : 256)
-                    * (boostDb == 0 ? 256
-                    : (int) Math.round(256 * Math.pow(
-                            10, boostDb / 20.0))) / 256);
-            for (int i = 0; i + 1 < data.length; i += 2) {
+            int gk = (normalize ? 100 : 0) + boostDb;
+            if (gk != gainCacheKey) {
+                gainCacheKey = gk;
+                gainCache256 = ((normalize ? 512 : 256)
+                        * (boostDb == 0 ? 256
+                        : (int) Math.round(256 * Math.pow(
+                                10, boostDb / 20.0))) / 256);
+            }
+            int gain256 = gainCache256;
+            for (int i = 0; i + 1 < dataLen; i += 2) {
                 int raw = sample16(data, i);
                 int a = Math.abs(raw);
                 if (a > pcmPeak) pcmPeak = a;
@@ -3040,8 +3096,8 @@ displayHeightPx);
                     t.play();
             } catch (Throwable ignored) { }
             int frameBytes = Math.max(2, trackCh * 2);
-            int len = data.length
-                    - data.length % frameBytes;
+            int len = dataLen
+                    - dataLen % frameBytes;
             if (len <= 0) return;
             int w = 0;
             try {

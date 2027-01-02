@@ -185,7 +185,7 @@ public class PlayerActivity extends Activity {
     private View dimView, volFade, brightFade, edgeL, edgeR;
     private EdgeSlider volumeBar, brightnessBar;
     private Button engineBtn, boostBtn, speedBtn, playBtn, aspectBtn;
-    private Button bufferBtn, favBtn, testBtn, autoBtn;
+    private Button bufferBtn, favBtn;
     private long seekAccumMs;
     // User seek in flight (any input, both engines): watchdog
     // stall patience + no rebuffer-grow + fast resume apply
@@ -717,6 +717,13 @@ public class PlayerActivity extends Activity {
             carryFatalState = carriedFatal;
             carryRestartState = carriedRestart;
             carryRetryRemainMs = carriedRetryRemain;
+            // Same EgyMayor session from preview:
+            // adopt before any releaseCarry can stop it.
+            EgyMayorEngine carriedEgy = carryKey != null
+                    && carryKey.equals(keys.get(idx))
+                    && getIntent().getBooleanExtra(
+                            "carryEgy", false)
+                    ? Learn.adoptEgy(carryKey) : null;
             android.media.MediaPlayer carriedMp =
                     carryKey != null && carryKey.equals(keys.get(idx))
                     ? Learn.adoptMp(carryKey) : null;
@@ -777,9 +784,32 @@ public class PlayerActivity extends Activity {
                 Learn.releaseCarry();
                 carriedMp = null;
             }
-            if (carriedMp == null)
+            if (carriedMp == null && carriedEgy == null)
                 Learn.releaseCarry();
-            if (carriedMp != null)
+            if (carriedEgy != null) {
+                // Surface swap only: same connection,
+                // decoder, audio, buffer, form, UA.
+                egy = carriedEgy;
+                egyActive = true;
+                egySw = egy.wantSw();
+                engine = StartLogic.ENGINE_EGYMAYOR;
+                egy.setListener(() -> ui.post(() -> {
+                    if (egyActive) egyTick();
+                }));
+                egy.setMuted(false);
+                if (egy.isPaused()) egy.togglePause();
+                readyOnce = egy.rendered() > 0;
+                renderedFrame = readyOnce;
+                if (readyOnce) hideStaleCover();
+                if (surfaceReady && surface != null)
+                    egy.setSurface(surface.getHolder()
+                            .getSurface());
+                setPlayerTitle((idx + 1) + ". "
+                        + names.get(idx));
+                updateEngineBtn();
+                updateSeekRow();
+                armWatchdog();
+            } else if (carriedMp != null)
                 adoptCarriedMp(carriedMp, carriedUrl,
                         carriedMpPrepared, carriedMpLive,
                         carriedRendered, carriedReadyOnce,
@@ -2048,38 +2078,9 @@ public class PlayerActivity extends Activity {
         engLp.leftMargin = Ui.dp(this,
                 StartLogic.topBarButtonGapDp(topBarWidthDp()));
         topBar.addView(engineBtn, engLp);
-        // Test beside Player (Ahmed): opens the Player
-        // test picker directly, all sections. Player
-        // change stays separate in the Player menu.
-        testBtn = Ui.button(this, StartLogic.TEST_LABEL);
-        testBtn.setContentDescription("Player test");
-        testBtn.setOnClickListener(v -> playerTestMenu());
-        compactTopButton(testBtn);
-        LinearLayout.LayoutParams testLp =
-                new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Ui.dp(this, 32));
-        testLp.leftMargin = Ui.dp(this,
-                StartLogic.topBarButtonGapDp(topBarWidthDp()));
-        topBar.addView(testBtn, testLp);
-        // Auto beside Test (Ahmed): separate button,
-        // opens the 5 options to switch manually, plus
-        // Run auto. Same Ui.button + compact sizing as
-        // Test, so mouse click, touch tap and remote
-        // D-pad/OK all work, hover never selects, label
-        // never ellipsises; the title column takes the
-        // leftover width.
-        autoBtn = Ui.button(this, StartLogic.AUTO_LABEL);
-        autoBtn.setContentDescription("Auto options");
-        autoBtn.setOnClickListener(v -> autoMenu());
-        compactTopButton(autoBtn);
-        LinearLayout.LayoutParams autoLp =
-                new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Ui.dp(this, 32));
-        autoLp.leftMargin = Ui.dp(this,
-                StartLogic.topBarButtonGapDp(topBarWidthDp()));
-        topBar.addView(autoBtn, autoLp);
+        // Test/Auto buttons removed (Ahmed 2027-01-02:
+        // no need). No other top-bar control removed;
+        // menus unreachable, R8 strips them.
         root.addView(topBar, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
@@ -10261,12 +10262,24 @@ public class PlayerActivity extends Activity {
                     && now - egyOpenAtMs > StartLogic
                             .startTimeoutMs(live,
                                     attemptsThisItem,
-                                    quran, isCatchup())) {
+                                    quran, isCatchup())
+                    && StartLogic.egyStartTimeoutVerdict(
+                            egy.queueV(), egy.bufferedMs(),
+                            egy.rendered())) {
                 egyWhy = "DECIDED signal=start-timeout"
                         + " running=true surface=valid"
                         + " rendered=0 pcmBytes="
                         + egy.pcmBytes();
             }
+            if (!egyProof && egyWhy == null
+                    && now - egyOpenAtMs > StartLogic
+                            .startTimeoutMs(live,
+                                    attemptsThisItem,
+                                    quran, isCatchup())
+                    && !StartLogic.egyStartTimeoutVerdict(
+                            egy.queueV(), egy.bufferedMs(),
+                            egy.rendered()))
+                egyOpenAtMs = now; // delivery proven, wait
             if (egyWhy != null && !egyWhy.isEmpty()) {
                 lastErrorHint = " " + egyWhy;
                 trace("egy error: " + egyWhy);
@@ -12217,11 +12230,20 @@ public class PlayerActivity extends Activity {
         }
         savePos();
         if (egyActive && egy != null) {
-            // Back/background: engine stops, no preview
-            // hand-back (preview is Built-in); suppress
-            // return so preview restarts clean, one
-            // connection, never beside the engine.
-            if (isFinishing()) {
+            if (isFinishing() && live && !quran
+                    && keys != null && idx >= 0
+                    && idx < keys.size()) {
+                // Back: same session to preview, no
+                // reconnect (Ahmed same player rule).
+                savePos();
+                Learn.handOverEgy(egy, keys.get(idx),
+                        currentUrl(),
+                        egy.rendered() > 0);
+                Learn.setReturnKey(keys.get(idx));
+                handedBack = true;
+                egy = null;
+                egyActive = false;
+            } else if (isFinishing()) {
                 suppressHandBack = true;
                 stopEgyMayor();
             } else if (!inPip() && !egy.isPaused()) {

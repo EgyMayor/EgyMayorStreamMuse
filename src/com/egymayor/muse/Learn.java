@@ -1052,6 +1052,7 @@ final class Learn {
     // handing over a new player releases any previous un-adopted one.
     private static String carryEngine = "";
     private static android.media.MediaPlayer carryMp;
+    private static EgyMayorEngine carryEgy; // same session preview/fullscreen
     private static boolean carryMpPrepared; // onPrepared fired
     // Built-in carry is actually preparing/playing, not a
     // reset/error/dead player left by preview retry backoff:
@@ -1285,7 +1286,7 @@ final class Learn {
     static synchronized void handOverMp(
             android.media.MediaPlayer player, String key, String url,
             boolean prepared, boolean live, boolean rendered) {
-        if (carryMp != player) releaseCarryLocked();
+        if (carryMp != player || carryEgy != null) releaseCarryLocked();
         carryMp = player;
         carryMpPrepared = prepared;
         carryMpLive = live;
@@ -1636,6 +1637,33 @@ final class Learn {
         return carryMpPrepared;
     }
 
+    /** EgyMayor same-session hand-over (Ahmed: preview
+     *  and fullscreen follow same player). One holder,
+     *  one connection; surface swaps, never reconnect. */
+    static synchronized void handOverEgy(
+            EgyMayorEngine e, String key, String url,
+            boolean rendered) {
+        if (carryEgy != e || carryMp != null)
+            releaseCarryLocked();
+        carryEgy = e;
+        carryRendered = rendered;
+        resetCarryMetaLocked();
+        carryKey = key == null ? "" : key;
+        carryUrl = url == null ? "" : url;
+        carryEngine = StartLogic.ENGINE_EGYMAYOR;
+    }
+    static synchronized boolean hasCarryEgy(String key) {
+        return carryEgy != null && key != null
+                && key.equals(carryKey);
+    }
+    static synchronized EgyMayorEngine adoptEgy(String key) {
+        if (!hasCarryEgy(key)) return null;
+        EgyMayorEngine e = carryEgy;
+        carryEgy = null; carryRendered = false;
+        carryKey = ""; carryUrl = ""; carryEngine = "";
+        resetCarryMetaLocked();
+        return e;
+    }
     static synchronized boolean hasCarryMp(String key) {
         return carryMp != null && key != null && key.equals(carryKey);
     }
@@ -1670,6 +1698,11 @@ final class Learn {
     static synchronized void releaseCarry() { releaseCarryLocked(); }
 
     private static void releaseCarryLocked() {
+        if (carryEgy != null) {
+            try { carryEgy.stop(); } catch (Throwable ignored) { }
+            BuiltinProxy.closeCurrentIf(carryKey);
+            carryEgy = null;
+        }
         if (carryMp != null) {
             Ui.parkBuiltIn(carryMp);
             // Rejected/leaked carry must not hold the one
