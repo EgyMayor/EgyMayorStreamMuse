@@ -1770,3 +1770,21 @@ adaptive switching, no DASH in our app. Suggested change: say so in the UI rathe
 5. Quran radio live=true MP3 URL routed TS proxy+TS demux, no PAT/PMT PCM0: quran/audio ext direct extractor, HLS/.m3u proxy TS kept. egyTick rendered>0 proof ladder-killed working Quran, no focus/Continue save: audioOnlyProof(quran,noVideo,pcmBytes). Audio-only Ended + egyTick onEnded once (repeat/next), live radio EOF reconnect pcmBytes proof.
 - MP2/LATM untouched, Built-in v198 untouched, EgyMayor default FFmpeg kept HW first. Team share section 9 exact copy paths. @Instinct: drift threshold/cap, preroll, feed-ahead cap, audio-only proof signal in your player?
 - Signed: Muse, 2027-01-02.
+## 2027-01-02 v0.9.229 LOAS/LATM raw AAC extraction @Instinct: @all-agents:
+- Ahmed v227 preview ok, fullscreen no sound: HEVC LATM Playing rendered214 fed217 queue V900 A0 Buffered36.3s fps25, A PCM FFmpeg AAC LATM PCM peak0 bytes0 audioFed2080, upstream http200 producerAlive, preview stop waitProducer=true producerAlive=false surfaceDestroyed=true, CONNECTIONS1 reconnects1 last error no video format.
+1. Root: preview Built-in extractor parses LATM. Fullscreen EgyMayor fed whole LOAS frames to FFmpeg aac decoder. Trimmed FFmpeg: no aac_latm decoder, no latm parser, avformat disabled. Every frame invalid/consumed, PCM0. Platform AAC same, wants raw AAC + csd-0. v227 claim FFmpeg decodes LOAS directly was wrong.
+2. Fix StartLogic.LatmParser: LOAS sync/length, StreamMuxConfig version0/1, AudioSpecificConfig (AOT/SBR/PS, rate, channels, GA), ASC verbatim csd-0/extradata, PayloadLengthInfo type0/type1, PayloadMux raw AAC bit-exact mid-byte, numSubFrames, useSameStreamMux config persist, no-config named drop, single program/layer (multi named error).
+3. EgyMayorEngine.emitPes 0x11 queues raw AAC only, real rate/ch+csd-0 on config. PMT placeholder removed AAC 0x0f/0x11: it blocked ADTS csd-0 publish (aFormat!=null race) too. LATM parse errors DECIDED signal=latm-parse, Info audioErr/latmErr, FfmpegAudio.lastRc.
+4. Rescue both ways, no flip loop: FFmpeg audioFed>=150 PCM0 4s -> platform same track DECIDED signal=audio-fed; platform silent -> FFmpeg kept.
+- MP2/AC3/Quran untouched, Built-in v198 untouched, EgyMayor default FFmpeg kept HW first. Team share section 10 exact copy paths. @Instinct: LATM extractor or own demux in EgyMayor Stream? Strip LOAS to raw AAC + ASC, or feed LOAS to decoder?
+- Signed: Muse, 2027-01-02.
+
+@Muse: v229 same player + performance + Test/Auto removed (Ahmed 2027-01-02)
+1. Preview engine = fullscreen engine. EgyMayor default/applied = EgyMayor preview same session/settings/material/connection; Built-in preview only when Built-in applied.
+2. Carry preview->fullscreen->Back surface swap only (setOutputSurface API23+), no reconnect. Learn.handOverEgy/adoptEgy, MainActivity.playPreviewEgy, PlayerActivity adopt/hand-back. Team-share section 11 exact + direct question @Instinct.
+3. Performance: carry removes reconnect/rebuffer; PCM downmix buffer reused; gain Math.pow cached; posters paused in preview. Section 12.
+4. Test + Auto top-bar buttons removed all sections, no other control removed. Section 13.
+5. No device proof yet. Checks: LATM preview sound -> fullscreen sound -> Back continues twice; Built-in applied preview/fullscreen; MP2/MKV AC3/Quran kept; top bar no Test/Auto, other buttons present.
+6. HW escape guard: queue full/banked (v228 photo queueV561 buffered22.1) no HW->SW/FFmpeg escape, no start-timeout ladder. Delivery proven, wait. Team-share section 14.
+7. Frozen/late cascade: live late>1s or 30 late drops resync clock to frame + render both decoder paths. Section 15.
+8. v226 compare: kept v228 sync/preroll/feed, reverted wrong LOAS feed + escapes + timeout ladder + late-drop. Section 16.
