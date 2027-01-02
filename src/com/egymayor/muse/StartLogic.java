@@ -6869,9 +6869,16 @@ final class StartLogic {
      *  late, picture moves, never freeze. */
     static boolean egyDropLateFrame(long lateUs,
             int queueV, int consecLateDrops) {
-        if (lateUs > 400000) return true;
-        return lateUs > 90000 && queueV >= 30
-                && consecLateDrops < 10;
+        // v235: late>400ms dropped even queueV4
+        // (Ahmed dropped401 flicker): no catch-up
+        // frames behind, dropping only freezes/
+        // flickers, next frame late too. Drop only
+        // with banked queue proving catch-up, and
+        // never cascade past 10 (resync/hold owns
+        // recovery, render one to move picture).
+        if (consecLateDrops >= 10) return false;
+        if (lateUs > 400000) return queueV >= 10;
+        return lateUs > 90000 && queueV >= 30;
     }
 
     /** PCM hold release (v234): hold until due
@@ -6885,7 +6892,15 @@ final class StartLogic {
     static boolean audioHoldRelease(long ptsUs,
             long posUs, long queuedFrames, int rate) {
         if (ptsUs <= posUs + 40000) return true;
-        return rate > 0 && queuedFrames >= 0
+        // v235 bound: starving release wrote PCM
+        // ~1s ahead of due after rebase, voice
+        // content ahead of picture, drift label
+        // chased it. Release starving only within
+        // 400ms of due; farther = hold, clock/
+        // rebase truth re-aligns (brief gap beats
+        // permanent sync offset).
+        return ptsUs <= posUs + 400000
+                && rate > 0 && queuedFrames >= 0
                 && queuedFrames < rate / 25;
     }
 
@@ -9971,12 +9986,42 @@ final class StartLogic {
      *  +-4% (40000ppm), dead/absurd head 0. */
     static int syncDriftSlewPpm(long diffUs,
             boolean headMoving) {
+        // v235 long-run flicker (Ahmed v234 MP2
+        // played4:32 rendered7570 dropped401 late970
+        // drift-1993 corr123 slew-40000 rebase4):
+        // ppm=diff*1.5 saturated +-4% for any drift
+        // over 27ms = bang-bang clock rate, 30fps
+        // cadence stretched 4.17% vs 60Hz vsync,
+        // flicker while sound ok. Real sample/PTS
+        // rate error is ~100ppm class; large drift
+        // is stall/base, fixed by rebase/thin-bank
+        // hold, never rate. Proportional, cap
+        // +-0.5%: diff/20 (100ms->5000ppm cap,
+        // 20ms->1000ppm, ~20s time constant).
         if (!headMoving) return 0;
         long a = Math.abs(diffUs);
         if (a <= 15000 || a >= 3000000) return 0;
-        long ppm = diffUs * 3 / 2;
-        return (int) Math.max(-40000,
-                Math.min(40000, ppm));
+        long ppm = diffUs / 20;
+        return (int) Math.max(-5000,
+                Math.min(5000, ppm));
+    }
+
+    /** Thin-bank live hold (v235): realtime server
+     *  delivers ~1x, cushion cannot bank, ahead
+     *  0.4s queueV4; old buffering gate needed
+     *  queues empty + 2s no input, so wall clock
+     *  outran media for minutes, frames late/
+     *  dropped401, drift-1993, rebase loop.
+     *  Clock ahead of media proven (drift<-250ms)
+     *  + thin ahead + near-empty video queue =
+     *  pause clock/track, bank to resume gate,
+     *  all codecs/engines (shared clock). */
+    static boolean egyThinBankHold(boolean live,
+            int rendered, long aheadUs, int queueV,
+            long driftUs, boolean demuxDone) {
+        return live && rendered > 0 && !demuxDone
+                && aheadUs >= 0 && aheadUs < 500000
+                && queueV <= 5 && driftUs < -250000;
     }
 
     /** Clock preroll at gate (v228): clock anchored

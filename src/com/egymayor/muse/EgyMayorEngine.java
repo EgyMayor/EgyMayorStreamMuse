@@ -522,11 +522,19 @@ public class EgyMayorEngine {
                     } catch (Throwable ignored) { }
                     long elapsedNs = System.nanoTime()
                             - ts.nanoTime;
+                    // v235: 2s stale timestamp invented
+                    // presented frames during starvation,
+                    // masking drift. 250ms max, clamp to
+                    // frames actually written.
                     if (elapsedNs >= 0
-                            && elapsedNs < 2000000000L) {
+                            && elapsedNs < 250000000L) {
                         double frames = ts.framePosition
                                 + elapsedNs / 1e9
                                         * trackRate * speed;
+                        if (trackWrittenFrames > 0
+                                && frames
+                                        > trackWrittenFrames)
+                            frames = trackWrittenFrames;
                         return audioBasePtsUs
                                 + (long) (frames * 1000000.0
                                         / trackRate);
@@ -616,11 +624,15 @@ public class EgyMayorEngine {
         }
         long aheadUs = ss.aheadUs(posMs() * 1000);
         if (!buffering) {
-            if (!ss.demuxDone && ss.vq.isEmpty()
+            if ((!ss.demuxDone && ss.vq.isEmpty()
                     && ss.aq.isEmpty()
                     && aheadUs < 200000
                     && now - ss.lastInMs > 2000
-                    && rendered > 0) {
+                    && rendered > 0)
+                    || StartLogic.egyThinBankHold(live,
+                            rendered, aheadUs,
+                            ss.vq.size(), lastDriftUs,
+                            ss.demuxDone)) {
                 buffering = true;
                 clockBaseUs = posMs() * 1000;
                 state = "Buffering";
@@ -630,8 +642,13 @@ public class EgyMayorEngine {
             }
         } else if (ss.demuxDone
                 || aheadUs > 1500000
-                || (now - ss.lastInMs < 500
+                || (!live && now - ss.lastInMs < 500
                     && aheadUs > 700000)) {
+            // Live resume only on 1.5s real bank
+            // (v235): 700ms shortcut resumed thin,
+            // clock outran media again, flicker
+            // loop. While held tail advances 1x,
+            // ahead banks ~1s/s. VOD shortcut kept.
             // Resume only on real ahead (tail-pos),
             // never stale buffered span: no flap.
             buffering = false;
@@ -699,10 +716,18 @@ public class EgyMayorEngine {
      *  diff preserved, correction keeps aligning
      *  presented labels, Info rebase delta truth. */
     private void rebaseClock(long posUs) {
+        // v235 root: audioBasePtsUs is a norm-PTS
+        // label, clock pos is same timeline; v232
+        // shifting base by delta preserved stale
+        // drift forever (Ahmed drift-1993 slew
+        // pinned rebase4): content sync restored
+        // by resync, labels still -2s, slew drag.
+        // Never shift base: drift recomputes truth
+        // next tick, slew unpins. All rebase paths
+        // (late resync/pts-base/feed, both video
+        // engines, zap/seek restart resets base).
         long delta = posUs - posMs() * 1000;
         anchorClock(posUs);
-        if (audioBasePtsUs != Long.MIN_VALUE)
-            audioBasePtsUs += delta;
         lastRebaseDeltaUs = delta;
         rebaseCount++;
     }
@@ -836,6 +861,8 @@ public class EgyMayorEngine {
                         : (lastDriftUs / 1000) + "ms")
                 + " corr " + syncCorrections
                 + " slew " + clockSlewPpm + "ppm"
+                + " aRate " + (trackRate > 0
+                        ? trackRate + "Hz" : "-")
                 // A/V offset sign truth (v231):
                 // firstV-A = first video PTS minus
                 // first audio PTS (positive: picture
@@ -3389,6 +3416,7 @@ displayHeightPx);
             trackRate = pcm.sampleRate;
             trackCh = ch;
             trackWrittenFrames = 0;
+            lastAudioHead = -1;
             audioBasePtsUs = pcm.ptsUs;
             applyTrackRate();
             try { track.setVolume(muted ? 0f : 1f); }
