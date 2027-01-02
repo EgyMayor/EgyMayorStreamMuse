@@ -6952,10 +6952,16 @@ public final class LogicTest {
         check("avformat codec map + NAL convert",
                 avformatMapOk());
         check("no SW escape queue full/banked, timeout verdict guard",
-                !StartLogic.egyNoFrameEscape(150, 0, 561,
-                        22100, true, 9000)
-                && StartLogic.egyNoFrameEscape(150, 0, 0,
-                        0, true, 9000)
+                !StartLogic.egyNoFrameEscape(150, 0, 0, 561,
+                        22100, true, 9000, false)
+                && StartLogic.egyNoFrameEscape(150, 0, 0, 0,
+                        0, true, 9000, false)
+                // v239: decoded-then-dropped / HW proven
+                // never escape to SW 1080p50 hang.
+                && !StartLogic.egyNoFrameEscape(294, 0, 140, 0,
+                        0, true, 9000, false)
+                && !StartLogic.egyNoFrameEscape(150, 0, 0, 0,
+                        0, true, 9000, true)
                 && !StartLogic.egyStartTimeoutVerdict(
                         561, 22100, 0)
                 && StartLogic.egyStartTimeoutVerdict(
@@ -6965,17 +6971,20 @@ public final class LogicTest {
                 // present = video stall, drop to edge,
                 // never rebase clock back.
                 !StartLogic.egyLateResync(true, 1396000, 0,
-                        -420000, true)
+                        -420000, true, 0)
                 && StartLogic.egyLateResync(true, 4125000, 0,
-                        -2000000, true)
+                        -2000000, true, 0)
                 && StartLogic.egyLateResync(true, 500000, 30,
-                        -900000, true)
+                        -900000, true, 0)
                 && StartLogic.egyLateResync(true, 4125000, 0,
-                        0, false)
+                        0, false, 0)
                 && !StartLogic.egyLateResync(true, 500000, 3,
-                        -900000, true)
+                        -900000, true, 0)
                 && !StartLogic.egyLateResync(false, 4125000, 99,
-                        -2000000, true));
+                        -2000000, true, 0)
+                // v239 queue450: no clock-back resync.
+                && !StartLogic.egyLateResync(true, 9699000, 30,
+                        -2000000, true, 450));
         check("cadence drop late banked, render late starved",
                 !StartLogic.egyDropLateFrame(490000, 4, 0)
                 && StartLogic.egyDropLateFrame(490000, 195, 0)
@@ -6984,6 +6993,34 @@ public final class LogicTest {
                 && !StartLogic.egyDropLateFrame(150000, 5, 0)
                 && !StartLogic.egyDropLateFrame(150000, 195, 10)
                 && !StartLogic.egyDropLateFrame(50000, 195, 0));
+        check("v239 HW pin/edge drop/revert/zero-byte",
+                !StartLogic.egyStageAdvance(0, true, 0, 0)
+                && StartLogic.egyStageAdvance(0, true, 0, 1)
+                && !StartLogic.egyStageAdvance(0, false, 140, 0)
+                && StartLogic.egyStageAdvance(0, false, 0, 0)
+                && !StartLogic.egyStageAdvance(2, false, 0, 9)
+                && StartLogic.egyLiveEdgeDrop(true,
+                        0, 9699000, 450)
+                && StartLogic.egyLiveEdgeDrop(true,
+                        0, 1500000, 100)
+                && !StartLogic.egyLiveEdgeDrop(true,
+                        0, 1500000, 10)
+                && !StartLogic.egyLiveEdgeDrop(false,
+                        0, 9699000, 450)
+                && StartLogic.egyRevertHw(1, true, false,
+                        450, 4000, 0)
+                && !StartLogic.egyRevertHw(1, true, true,
+                        450, 4000, 0)
+                && !StartLogic.egyRevertHw(1, true, false,
+                        450, 4000, 1)
+                && StartLogic.upstreamConnectTimeoutMs()
+                        == 4000
+                && StartLogic.upstreamReadTimeoutMs()
+                        == 8000
+                && StartLogic.egyZeroByteTimeoutMs(1)
+                        == 5000
+                && StartLogic.egyZeroByteTimeoutMs(2)
+                        == 3500);
         check("thin bank live hold clock ahead media",
                 StartLogic.egyThinBankHold(true, 7570,
                         400000, 4, -1993000, false)
