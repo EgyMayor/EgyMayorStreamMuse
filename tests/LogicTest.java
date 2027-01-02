@@ -7106,6 +7106,17 @@ public final class LogicTest {
                 && StartLogic.syncDriftSlewPpm(-10000, true) == 0
                 && StartLogic.syncDriftSlewPpm(-420000, false) == 0
                 && StartLogic.syncDriftSlewPpm(8501000, true) == 0);
+        check("v243 smooth AFR apply early not race",
+                StartLogic.egyAfrApply(25f, 0f, 0, 1920, 1080)
+                && StartLogic.egyAfrApply(25f, 0f, 120,
+                        1920, 1080)
+                && !StartLogic.egyAfrApply(25f, 25f, 120,
+                        1920, 1080)
+                && !StartLogic.egyAfrApply(25f, 0f, 500,
+                        1920, 1080)
+                && !StartLogic.egyAfrApply(0f, 0f, 0,
+                        1920, 1080)
+                && !StartLogic.egyAfrApply(25f, 0f, 0, 0, 0));
         check("v236 drift realign audio master",
                 StartLogic.driftRealignUs(-1750000,
                         true, 36600000, 60000)
