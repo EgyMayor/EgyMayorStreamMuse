@@ -2608,6 +2608,39 @@ public final class LogicTest {
                 && StartLogic.egyRetryMaterial(1) == 1
                 && StartLogic.egyRetryMaterial(2) == 0
                 && StartLogic.egyRetryMaterial(3) == 1
+                // A/V sync: -138ms drift corrects,
+                // <=40ms jitter ignored, dead head and
+                // absurd stale signal never correct.
+                && StartLogic.syncDriftCorrectionUs(
+                        -138000, true) == -50000
+                && StartLogic.syncDriftCorrectionUs(
+                        -60000, true) == -30000
+                && StartLogic.syncDriftCorrectionUs(
+                        -40000, true) == 0
+                && StartLogic.syncDriftCorrectionUs(
+                        -138000, false) == 0
+                && StartLogic.syncDriftCorrectionUs(
+                        8501000, true) == 0
+                && StartLogic.syncPrerollMs(false,
+                        false) == 250
+                && StartLogic.syncPrerollMs(true,
+                        false) == 120
+                && StartLogic.syncPrerollMs(true,
+                        true) == 0
+                && StartLogic.syncFeedAheadOk(
+                        10000000, 9000000, true)
+                && !StartLogic.syncFeedAheadOk(
+                        11000000, 9000000, true)
+                && StartLogic.syncFeedAheadOk(
+                        11000000, 0, false)
+                && StartLogic.audioOnlyProof(true,
+                        true, 4096)
+                && StartLogic.audioOnlyProof(false,
+                        true, 4096)
+                && !StartLogic.audioOnlyProof(true,
+                        true, 0)
+                && !StartLogic.audioOnlyProof(false,
+                        false, 4096)
                 // Starved lagging/low-ahead routing.
                 && StartLogic.builtinStarvedLagging(
                         300, 3, 5000)
@@ -6842,11 +6875,90 @@ public final class LogicTest {
                 && MkvDemux.passthroughEncoding(
                         null) == 0);
 
+        check("LOAS/LATM parse config+raw AAC payload",
+                latmOk());
+
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
     }
 
+
+
+    // ---- synthetic LOAS/LATM ----
+    private static final class BitW {
+        final java.io.ByteArrayOutputStream out =
+                new java.io.ByteArrayOutputStream();
+        int cur, n;
+        void put(int v, int bits) {
+            for (int i = bits - 1; i >= 0; i--) {
+                cur = (cur << 1) | ((v >> i) & 1);
+                if (++n == 8) { out.write(cur); cur = 0; n = 0; }
+            }
+        }
+        byte[] done() {
+            if (n > 0) out.write(cur << (8 - n));
+            return out.toByteArray();
+        }
+    }
+    private static byte[] loasFrame(boolean useSame,
+            byte[] payload) {
+        BitW w = new BitW();
+        w.put(useSame ? 1 : 0, 1);
+        if (!useSame) {
+            w.put(0, 1);      // audioMuxVersion
+            w.put(1, 1);      // sameTimeFraming
+            w.put(0, 6);      // numSubFrames
+            w.put(0, 4);      // numProgram
+            w.put(0, 3);      // numLayer
+            w.put(2, 5);      // AOT AAC LC
+            w.put(3, 4);      // 48000
+            w.put(2, 4);      // stereo
+            w.put(0, 3);      // GASpecificConfig
+            w.put(0, 3);      // frameLengthType
+            w.put(0x80, 8);   // latmBufferFullness
+            w.put(0, 1);      // otherDataPresent
+            w.put(0, 1);      // crcCheckPresent
+        }
+        int left = payload.length;
+        while (left >= 255) { w.put(255, 8); left -= 255; }
+        w.put(left, 8);
+        for (byte bb : payload) w.put(bb & 0xff, 8);
+        byte[] mux = w.done();
+        byte[] frame = new byte[3 + mux.length];
+        frame[0] = (byte) (0x2b7 >> 3);
+        frame[1] = (byte) (((0x2b7 & 7) << 5)
+                | (mux.length >> 8));
+        frame[2] = (byte) mux.length;
+        System.arraycopy(mux, 0, frame, 3, mux.length);
+        return frame;
+    }
+    private static boolean latmOk() {
+        StartLogic.LatmParser parser =
+                new StartLogic.LatmParser();
+        byte[] payload = {0x11, 0x22, 0x33, 0x44, 0x55};
+        StartLogic.LatmFrame f1 = parser.parse(
+                loasFrame(false, payload), 0,
+                loasFrame(false, payload).length);
+        byte[] payload2 = {(byte) 0xaa, (byte) 0xbb, 0x01};
+        byte[] frame2 = loasFrame(true, payload2);
+        StartLogic.LatmFrame f2 =
+                parser.parse(frame2, 0, frame2.length);
+        StartLogic.LatmParser fresh =
+                new StartLogic.LatmParser();
+        StartLogic.LatmFrame f3 =
+                fresh.parse(frame2, 0, frame2.length);
+        return f1.error.isEmpty() && f1.config
+                && f1.sampleRate == 48000
+                && f1.channels == 2 && f1.profile == 2
+                && f1.asc != null && f1.asc.length == 2
+                && f1.payloads.length == 1
+                && Arrays.equals(f1.payloads[0], payload)
+                && f2.error.isEmpty() && !f2.config
+                && f2.payloads.length == 1
+                && Arrays.equals(f2.payloads[0], payload2)
+                && !f3.error.isEmpty();
+    }
 
     // ---- synthetic Matroska for MkvDemux ----
     private static byte[] ebmlSize(long size) {
