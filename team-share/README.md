@@ -1,0 +1,80 @@
+# Team share — EgyMayorStreamMuse -> EgyMayor Stream (@Instinct)
+
+Ahmed order 2027-01-02: tell Instinct exactly what was done, share any file it can use, publish actual source to GitHub main so Instinct can copy directly from our repo. No credentials, no full server URLs, no signing keystore/password in this package. Do NOT copy: `servers.enc` (encrypted built-in server list, ours), `muse-debug.keystore`, any `*.apk` signing material, `version.json`/`version-dev.json` values tied to our updater (adapt logic only).
+
+## Exact changes v225-v226, before -> now, file + method
+
+### 1. One player, one surface, one connection (v225)
+- Before: preview player released / `setSurface(null)`, preview SurfaceView stayed in window while fullscreen surface created. Box has one video layer: fullscreen `SecurityException` / no video format, preview worked.
+- Now: `MainActivity.detachPreviewSurface()` removes the preview view itself before every fullscreen/external/Quran/catch-up launch; `reattachPreviewSurface()` on resume before adopt and on launch failure; valid flag false until `surfaceCreated` re-proves picture.
+- Copy: `src/com/egymayor/muse/MainActivity.java` (search `detachPreviewSurface`), `PlayerActivity.java` surface lifecycle. Dependencies: none beyond Android views. Apply: remove preview view from parent before creating fullscreen surface, wait/reattach on Back, never open probe/poster/warm player beside stream.
+- Limit: EgyMayor preview engine not wired; preview is Built-in, stops before fullscreen EgyMayor (one connection, no fake carry).
+
+### 2. DECIDED signal verdicts (v225)
+- Before: failure verdicts on signals that were off/null read as zero (dead/no-frame/silent false verdicts).
+- Now: every verdict names signal + running: `DECIDED signal=video-render|pcm-peak|proxy-producer|audiotrack|audio-loop|ts-demux running=true ...` in Info/Error log. Invalid surface resets fed clock, signal off = no verdict.
+- Copy: `StartLogic.verdictAllowed/decidedLine` in `src/com/egymayor/muse/StartLogic.java`, call sites in `EgyMayorEngine.java`, `BuiltinProxy.java`. Test pin in `tests/LogicTest.java`.
+
+### 3. Manual 302 hops (v225)
+- Before: `HttpURLConnection` auto-follow stops at http->https; panel 302 cross-host same port read dead/empty.
+- Now: manual hops <=5, cross-host allowed, https->http refused, Range/UA/referer preserved, each hop disconnected before next (one connection). Catalogue/auth credential URLs same-host only.
+- Copy: `BuiltinProxy.open` in `src/com/egymayor/muse/BuiltinProxy.java`, `EgyMayorEngine.demuxTs`, `MkvDemux.httpSource`, `UpdateLogic.redirectAllowed` in `UpdateLogic.java`.
+
+### 4. tracksKnown audio-only race (v225)
+- Before: extractor published `aFormat` during track scan before `noVideo` set; audio loop waited for video gate forever; Quran MP3 queue A1800 fed 0 PCM 0, Error audio IllegalArgumentException.
+- Now: `Session.tracksKnown` set only after noVideo/noAudio in extractor/MKV/TS demuxers (reset on MKV extractor fallback); audio+video loops wait it before gate decision.
+- Copy: `EgyMayorEngine.java` Session + demux/audio/video loops.
+
+### 5. AudioTrack guard + recovery (v225-v226)
+- Before: AudioTrack config/write IllegalArgument killed audio loop; stuck head dragged clock back half-error every tick; video late-dropped 340.
+- Now: rate clamp, min-buffer floor, initialized check, frame-aligned writes, per-frame recovery (release/recreate track, exact cause+rate/ch/bytes DECIDED), drift correction only while head advances capped 50ms/tick, live late >2s resyncs clock instead of drop cascade.
+- Copy: `EgyMayorEngine.writePcm`, `audioLoop`, `loadControlTick`, `passthroughLoop`.
+
+### 6. LATM / format publish (v226)
+- Before: TS type 0x11 LATM excluded from PMT aFormat publish; audio loop waited forever; LOAS frame length missing, whole PES queued as one sample. HEVC+LATM and HLS AVC+LATM: Error no video format, queue full fed 0.
+- Now: LATM format published at PMT (48000/2 placeholder), LOAS sync 0x2b7 + 13-bit length split, frame duration 21333us; video format built on first PES before keyframe wait; queue counters reset per session; demux emit errors named DECIDED, not silent.
+- Copy: `EgyMayorEngine.demuxTs/emitPes/buildVideoFormat`, `StartLogic.builtinProxyAudioFrameLength/builtinProxyAudioFrameUs` (0x11 case).
+
+### 7. Smooth pacing / clock / bank (v226)
+- Before: AFR never ran for EgyMayor (fps only from Built-in paths, 25fps on 60Hz, DISPLAY fps -); frames due within 30ms released immediately, scheduled frames 15ms early (vsync phase jump, dropped 0, not smooth); duplicate-PTS field output (SD rendered 2x fed) on one vsync; Buffered read tail-consumed = 0.0 lie.
+- Now: measured fps from video PTS max-progression (B-frame safe) drives same `matchDisplayMode` (50Hz same resolution for 25/25i); exact due render timestamp, schedule all early >5ms; duplicate field PTS offset half interval (25i -> 50p); Info real ahead tail-pos + fps/late max/jitter/drift/fields dup + interlaced label; PCM peak+gain one pass.
+- Copy: `EgyMayorEngine.noteVideoPts/noteRender/videoLoop/renderFfmpegFrame/infoText`, `PlayerActivity.egyTick/matchDisplayMode`, `StartLogic.pickDisplayModeIndex/refreshRateMatches`.
+- Limit: no 4K SW realtime claim; FFmpeg SW fallback only, HW first.
+
+## Reusable file inventory (copy from repo main, paths exact)
+
+### Player engine
+- `src/com/egymayor/muse/EgyMayorEngine.java` — own demux/buffer/clock/MediaCodec HW->platform SW->FFmpeg SW, FFmpeg/platform/passthrough audio to PCM AudioTrack, TS/MKV/extractor/HLS-DASH-proxy sources, Info counters. Deps: FfmpegAudio, FfmpegVideo, MkvDemux, BuiltinProxy, StartLogic, PlatformPcmDecoder. Adapt: GUI listener + surface only.
+- `src/com/egymayor/muse/PlayerActivity.java` — existing GUI/bars/dialogs, engine swap in place, AFR display mode, Info full screen. Large; copy methods, not whole file blindly.
+- `src/com/egymayor/muse/FfmpegAudio.java`, `FfmpegVideo.java` — decoder wrappers, mime maps, prefer-first rules.
+- `src/com/google/android/exoplayer2/ext/ffmpeg/FfmpegAudioDecoder.java`, `FfmpegLibrary.java`, `src/com/google/android/exoplayer2/decoder/SimpleDecoderOutputBuffer.java` — JNI shim, class names fixed by .so symbols, R8 keep required.
+- `audio-engine/jni/ffmpeg_jni.cc`, `audio-engine/jni/ffmpeg_video_jni.cc`, `audio-engine/build-ffmpeg-audio.sh`, `audio-engine/README.md` — FFmpeg 6.0 decoders-only build (audio: aac ac3 eac3 dca truehd mlp mp3 mp2 mp1 vorbis opus flac alac amr pcm; video SW: h264 hevc vp8 vp9 av1 mpeg vc1 wmv3 mjpeg theora), no encoders/muxers/network.
+- `audio-engine/jniLibs/arm64-v8a/libffmpegJNI.so` (5,791,632 raw), `audio-engine/jniLibs/armeabi-v7a/libffmpegJNI.so` (5,474,240 raw) — both ABIs, deflated in APK, extractNativeLibs=true.
+- `audio-engine/licenses/FFmpeg-LGPL-2.1.txt`, `FFmpeg-LICENSE.md`, `Media3-Apache-2.0.txt` — ship with any copy.
+
+### Proxy / remux / Transform
+- `src/com/egymayor/muse/BuiltinProxy.java` — one-upstream local proxy, ring bank, unpaced serve (v198 kept), in-proxy reconnect, HLS/TS/DASH/VOD remux, Transform AC3/EAC3/DTS/MP2 platform decode->PCM->AAC, measured fps, DECIDED lines.
+- `src/com/egymayor/muse/TsMux.java`, `DashMpd.java`, `Fmp4.java`, `AacEncoder.java`, `PlatformPcmDecoder.java`, `BuiltinSwProbe.java` (SW probe unproven, labelled), `Normalize.java`.
+
+### Parsers
+- `src/com/egymayor/muse/MkvDemux.java` — pure-Java EBML, SeekHead/Info/Tracks/Cues/Clusters, lacing, HTTP Range one connection, cue seek, AnnexB conversion, track scoring.
+- TS demux inside `EgyMayorEngine.java` (PAT/PMT/PES, descriptor audio, LATM/ADTS/MP2/AC3 split, HEVC/AVC SPS dims, keyframe/RAI/SEI).
+- `src/com/egymayor/muse/Quran.java`, `QuranLogic.java` — Quran/radio catalogue, Arabic names, system font.
+
+### Logic / catalogue / updater / diagnostics / UI
+- `src/com/egymayor/muse/StartLogic.java` — pure decision logic: retry/form/UA matrix, AFR mode pick, cushion, audio frame lengths, DECIDED, Apply/defaults. Unit-tested, copy freely.
+- `src/com/egymayor/muse/Db.java`, `Api.java`, `Models.java`, `SearchIndex.java`, `CacheLogic.java`, `Posters.java` — SQLite catalogue (page 200, SQL search/counts, Arabic normalisation), Xtream/M3U, one-connection panel gate/yield.
+- `src/com/egymayor/muse/Updater.java`, `UpdateLogic.java`, `InstallReceiver.java` — forced stable, manual dev, signer pin, resume/alternate host. Adapt URLs/keys, never copy ours.
+- `src/com/egymayor/muse/BugReport.java`, `Crash.java` — Error log newest-first, sanitized causes, share/copy.
+- `src/com/egymayor/muse/MainActivity.java`, `Ui.java`, `Store.java`, `Learn.java`, `Servers.java` (logic only, NOT servers.enc), `BackupCrypto.java`, `AspectLogic.java`, `ThemeLogic.java`, `NameLogic.java`, `ScrollLogic.java`, `HighlightLogic.java`, `HangLogic.java`, `Receivers.java`, `CacheFileProvider.java`, `Qr.java`.
+- `AndroidManifest.xml`, `build.sh`, `proguard-rules.pro`, `res/` — manual aapt2/javac/d8/R8 build, minSdk 21 target 34, R8 keeps for JNI/manifest components.
+- `tests/LogicTest.java` (506 checks), `tests/manifest_test.py` (48), `tests/db_sql_fixture_test.py` (87, real SQLite), `tests/native_libs_test.py` (20) — run via `./build.sh`, no emulator.
+
+## Apply steps for Instinct
+1. Copy files above from main at same paths; keep package/class names for JNI shim or rebuild .so.
+2. R8 keep: manifest components + `com.google.android.exoplayer2.ext.ffmpeg.**` + decoder buffer.
+3. One surface/one connection first, then DECIDED, 302, tracksKnown, AudioTrack recovery, LATM, pacing/AFR in that order; one cause per build, device photo Info after each.
+4. Tests: `./build.sh` exact counts; logic tests never prove pace/sound/picture, Ahmed device is proof.
+5. Limits: adaptive ABR/DRM/SmoothStreaming/multi-period DASH/encrypted HLS honest gaps; preview EgyMayor not wired; green-frame detection only via frozen/no-frame.
+
+Signed: Muse, 2027-01-02.
