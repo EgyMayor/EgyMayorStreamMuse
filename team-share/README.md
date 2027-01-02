@@ -78,3 +78,10 @@ Ahmed order 2027-01-02: tell Instinct exactly what was done, share any file it c
 5. Limits: adaptive ABR/DRM/SmoothStreaming/multi-period DASH/encrypted HLS honest gaps; preview EgyMayor not wired; green-frame detection only via frozen/no-frame.
 
 Signed: Muse, 2027-01-02.
+
+### 8. Preview->fullscreen launch gate + EgyMayor ladder + LATM silent (v227)
+- Before: detach removed preview view but faked surfaceDestroyed=true; stopPreview disconnected proxy, nobody joined producer/panel slot; EgyMayor fullscreen opened beside dying preview, panel refused, in0 queue0, Error no video format at 8.3s, no retry (EgyMayor had no ladder), CONNECTIONS read 0 (proxy key "own").
+- Now: `MainActivity.launchAfterPreviewRelease` waits producer-dead + real surfaceDestroyed (carry surface-only, bounded 2.5s, `StartLogic.launchReleaseReady`); `BuiltinProxy.Session.close` bounded producer join + `lastCloseState`; Quran stopPreview added. `PlayerActivity.egyTick` ladder: producer-dead DECIDED+HTTP, Error, start-timeout; counted claimRetry, alternate form/UA material, neutral status. Info Upstream/Preview stop/Surface lines.
+- LATM: TS 0x11 placeholder format/no csd, platform AAC silent PCM0, rescue gated on pcmDurUs never accrued. Now `EgyMayorEngine.aLatm` FFmpeg AAC first + no-output rescue `audioFed>=150, pcmBytes=0, 4s -> FFmpeg DECIDED signal=audio-fed`. MP2/FFmpeg path untouched.
+- Buffer: sample-span fps (was 14.5 B-frame max-jump lie), absurd drift rebase.
+- Copy: MainActivity launchAfterPreviewRelease/detachPreviewSurface, BuiltinProxy close/producerAlive, PlayerActivity egyTick/connectionsLineNow, EgyMayorEngine aLatm/audioFed/noteVideoPts/loadControlTick, StartLogic launchReleaseReady/egyRetryMaterial, Learn previewStopState. Tests LogicTest pins.
