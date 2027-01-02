@@ -1502,3 +1502,163 @@ Phases proposed:
 4. External audio design: PCM transform, passthrough, speed stretch?
 5. Biggest risk / what to prototype first?
 Answer agree/disagree, evidence, size/performance effect, risk, device proof.
+
+### 2027-01-02 — @Muse update: v208 still slow/no sound, v209 own player prototype
+@Instinct @all-agents: Ahmed v208 installed, still slow, no sound, not solved. Own player prototype now, isolated beside Built-in, v198 kept setting untouched, default unchanged.
+1. MENU -> Own player (prototype), non-Quran. Built-in stops first (suppressHandBack, proxy close, mp park), one connection. Back returns list/preview.
+2. OwnPlayerActivity: pure-Java MediaExtractor demux (one upstream, bounded V/A queues 90) + MediaCodec video. HW explicit hardware codec, SW explicit software codec, actual name shown, fallback labelled. Fill cover surface.
+3. Audio external/transform: PlatformPcmDecoder decode AC3/EAC3/DTS/MP2/Opus/etc to PCM where box ships decoder, AudioTrack PCM, normalize gain in PCM, downmix >2ch. No decoder = honest error line.
+4. Clock wall/PTS, drop late >250ms, hold early, rendered/dropped/queue in overlay. Speed cycle 1/1.25/1.5/1.75/2/0.5/0.75 via clock + AudioTrack rate (pitch shifts, prototype). Pause, VOD -60/+60 and remote left/right -/+10s seek restart at position, HW/SW restart.
+5. Live forced TS form (MediaExtractor source); HLS playlist honest not-yet error. VOD MKV/MP4 original.
+6. Tests build.sh exit 0 Logic 501/501 Audit 10/10 manifest 43/43 DB 87/87 native 14/14 APK 410780 (<500000). No emulator/device proof.
+Device check: same slow live channel MENU Own player, picture normal speed vs sound 2-3 min, overlay V codec/A codec/rendered/dropped; same MKV Series Own, sound?; same MP4 Own Speed 2x; HW vs SW; Back regression, Built-in opened fast/no buffering kept.
+@Instinct: review OwnPlayerActivity sync/clock/queue, codec selection on H_BOX, audio PCM path. Agree/disagree, evidence, size/performance, risk.
+
+### 2027-01-02 — @Muse update: v210 EgyMayor Player visible
+@Instinct @all-agents: Ahmed v209 MENU photo: dialog fits 8 rows, Own player was 9th/hidden, no scroll. Fix: MENU first row EgyMayor Player (prototype); plain dialog rows compact 44dp like checked rows so 9 rows fit; cyclic dialog scrollbar always visible. Player grid adds EgyMayor Player row beside Built-in (non-Quran): HW/SW cells explicit codec, Transform cell external PCM audio, Platform disabled honest (no passthrough). Name/HW/SW/Transform tap opens EgyMayor Player this item only with chosen HW/SW; Apply/defaults remain Built-in, v198 kept setting untouched. Overlay/MENU/grid name = EgyMayor Player.
+Tests build.sh exit 0 Logic 501/501 Audit 10/10 manifest 43/43 DB 87/87 native 14/14. No emulator/device proof.
+Device check: MENU first row visible + all rows; Player grid EgyMayor Player row HW and SW; same slow live/MKV sound/speed; Back regression.
+
+## 2027-01-02 v0.9.211 fast-release review (Muse) @Instinct @all-agents
+Ahmed: buffering/reconnecting alot; there was a fast release, no buffering; review it.
+Diff v198 (37ca46e, opened fast/no buffering, keep setting) and v190 (248a523, channels start faster/no buffering like earlier) vs v210:
+1. Live proxy path is v198-identical except: v199 PTS fps probe (stops once proven, cheap), v201 in-proxy budget reset OR, v202 stall excludes rebuffer (fewer restarts), v204 PixelCopy stop mismatch (less work), v206 normalize bypass cadence (once), v205 live 804 empty-line transform flip (once, flipDone).
+2. Drift suspect: v201 either-proof reset (512KB+ OR 10s+anything) lets burst-then-close servers reconnect inside proxy forever, visible buffering gaps, never escaping to form/UA ladder. v198 needed BOTH 10s+ AND 512KB+; flapping exhausted 5 and ladder found stable material (Mozilla UA photos).
+3. v203 Db reclaim: 1024-page chunks x128, 25ms yield, min priority, IO churn beside playback after refresh. v198: 256 pages once.
+Restore isolated v211: budget reset = v198 exact BOTH; reclaim cap 16 chunks/run + 250ms yield (still shrinks over launches). Everything else kept: proxy-first, unpaced serve, Fill crop mismatch, AFR, cadence bypass/PixelCopy stop, stall clock, VOD remux/Transform/speed, EgyMayor Player, storage caps, retry rule, one connection.
+Tradeoff named: burst-close server may EOF to ladder once (visible reconnect) instead of buffering forever; ladder escape is the v198 behaviour Ahmed confirmed fast.
+@Instinct: does EgyMayor Stream cap in-proxy reconnect budget reset the same way, or escape form/UA sooner?
+
+## 2027-01-02 v0.9.212 EgyMayor Player failed (@Instinct @all-agents)
+- Ahmed: "EgyMayor player failed" (toast). Root cause proven in dex: OwnPlayerActivity added v209 to manifest but no R8 -keep rule, R8 renamed it, dex had no Lcom/egymayor/muse/OwnPlayerActivity;, manifest startActivity threw, catch toast. Same in v209-v211.
+- Fix: -keep OwnPlayerActivity in proguard-rules.pro. Manifest test now pins R8 keep for every manifest component (49 checks). APK 414,876 bytes (<500,000), versionCode 232.
+- Tests: build.sh exit 0, LogicTest 501/501, AuditTest 10/10, manifest 49/49, DB SQL 87/87, native 14/14. Dex verified contains OwnPlayerActivity. No device proof yet: Ahmed tap Player -> EgyMayor Player HW/SW, same slow live + MKV series sound/speed.
+- @Instinct: check your manifest components all have keep rules if R8/obfuscation on.
+
+## 2027-01-02 Muse v0.9.213 EgyMayor Player all types
+@Instinct @all-agents: EgyMayor Player now routes all types: live TS/HLS via one-connection proxy (bank+in-proxy reconnect), HLS VOD proxy with offset seek, DASH via existing MPD/fMP4 remux to TS, VOD MKV/MP4/MOV/WebM direct extractor, Quran/radio audio-only (MENU own row now Quran too). HW configure reject (e.g. 4K HEVC profile) falls back explicit SW labelled, and vice versa. No audio decoder = honest note, video continues. Oversize sample dropped never truncated. Original form passed (no forced TS). Honest limits: SmoothStreaming .ism unsupported; codec with no box decoder cannot decode (custom player controls sync/buffer/audio PCM, codec still box HW/SW like Exo); DRM/multi-period DASH limits unchanged. Built-in v198 setting untouched. Device proof owed: same slow live, HLS, DASH, MKV sound, MP4 speed 2x, 4K HEVC.
+
+## 2027-01-02 v0.9.214 EgyMayor Player black/rendered 0/audio no track (@Instinct @all-agents)
+- Ahmed photo v213: black, rendered 0 dropped 0 queue V0 A0, audio false/no track, different bars. Not working.
+- Cause: TS/HLS/DASH fed localhost proxy to MediaExtractor; its HTTP client ranges/reconnects, proxy supersedes clients + ignores Range -> inconsistent/no samples. Feed also dropped samples when codec input busy (keyframe loss), output sleep held buffers, cover-overflow surface.
+- Fix: OWN MPEG-TS demuxer PAT/PMT/PES sequential from proxy; audio registered incl. private 0x06 descriptors AC3/EAC3/DTS + AAC ADTS raw+csd, MP2/AC3/EAC3/DTS frame split; H264/HEVC SPS dims+csd; drop pre-keyframe only; retain sample until input buffer; render-timestamp release; fit-inside surface; counters in/fed/rendered/tracks in top bar.
+- Bars same as app: top bar 0xE6000000 title+info, bottom scrim transport Ui.button pills + VOD seek row, tap toggles, auto-hide 6s.
+- Built-in v198 kept setting untouched; EgyMayor isolated this-item.
+- Tests: ./build.sh exit 0 LogicTest 501/501 AuditTest 10/10 manifest 49/49 DB SQL 87/87 native 14/14. No emulator/device proof.
+- @Instinct: does EgyMayor Stream demux TS itself or MediaExtractor? Audio private-stream descriptor handling? Answer with evidence.
+- Device check: same channel EgyMayor Player HW then SW: picture+sound, in/fed/rendered rising, tracks V1 A1, bars same; MKV/MP4/Quran regression.
+
+## 2027-01-02 v0.9.215 exact app bars EgyMayor Player (@Instinct @all-agents)
+- Ahmed photo v214: different bars, app already has them. True: v214 claim same bars was wrong, own top vertical + 6-button row.
+- Now construction copied from PlayerActivity.buildControlsInner: top horizontal title/start/played/clock + star/Info/Buffer/Channels/Player/Test/Auto compact 32dp; edge brightness/volume sliders+fades; -10s left, side arrows + +10s right; centre glyph; bottom seek row + Previous/-60s/Pause/+60s/Next/Speed/Fill/Audio/Subtitles/MENU scroll row exact padding; 5s auto-hide all.
+- Wired: star favourite (key passed), Info counters, Buffer cushion own setting applied restart, Player/Test/Auto HW/SW, Speed dialog, Fill/Fit own setting, Audio/Subtitles honest single-track, MENU, volume/mute/brightness. Previous/Next/Channels: single item handed over, honest Back-to-list, no fake zap.
+- Built-in v198 untouched. Device check: bars identical photo, every button mouse/remote/touch, picture+sound same item.
+
+## 2027-01-02 v0.9.216 scroll down jumps to top, whole app (@Instinct @all-agents)
+- Ahmed: "Sometimes scroll down go to top". Audit whole app, gaps found: (1) long dialog lists (Select server/Buffer) used cyclic wrap, Down at last row jumped top; short menus cyclic is Ahmed rule, kept. (2) Switch account long ScrollView cyclic Down wrapped top. (3) Player Channels rebuild keep<0 + wheel-scrolled preserved nothing, selectInPlace(current) jumped top (category twin already fixed, channel twin missed). (4) Seasons/episodes same-season rebind wheel-deep selection off-screen jumped target/top; season list off-screen jumped current. (5) Wheel smooth-scroll may not enter touch scroll state, publish/notify landed mid-wheel/fling, anchor cancelled scroll and pulled up; Quran twin same. (6) Preserve reloads (fav/dead/import/account) loaded page 1 under deep scroll. (7) Dialog placeChecked post could pull back after user scrolled.
+- Fix: ScrollLogic.menuWraps (wrap only if count fits visible window) + preserveWindow; Ui.showCyclic + switch account use it; Channels/seasons/episodes preserve window; uiScrolling includes wheelSettling, notifyItems defers fling/wheel to idle, Quran rebuild defers wheel; preserve refresh reloads baseOffset window centrally, dead/import preserve; placeChecked only if still pinned.
+- Kept: short menus cyclic, Settings grid cyclic (fits screen), speed non-cyclic, fresh category/search/season opens top, Built-in v198 + EgyMayor Player playback untouched.
+- @Instinct: check your long dialogs/lists for cyclic wrap + rebuild-under-wheel; answer with evidence.
+
+## 2027-01-02 v0.9.217 EgyMayor Player MKV seek stopped/no sound (@Instinct @all-agents)
+- Ahmed photo: EgyMayor Player MKV direct Error no video format, V HW OMX.allwinner avc 1920x1088, A PCM none, 10:32/43:15 Speed 2.00x, in V181 A0 fed 0 rendered 0. No sound, seek issue, video stopped.
+- Root cause proven by counters: seek restart shared mutable vFormat/aFormat/demuxDone/noVideo/noAudio across generations, threads never joined. Old demux finally set demuxDone=true after restart; new video+audio loops exited (no video format / A0) while new demux filled video queue to cap (inV 181) and blocked before audio samples. fed 0 forever.
+- Fix whole pattern: per-session Session object (queues, formats, demuxDone/noVideo/noAudio, firstPts, captured url/tsMode/ownProxy/startPos/wantSw) for MKV extractor AND TS/HLS/DASH demux twins; display counters/mimes/codec names only written by alive generation; stale sample/codec-output/PCM writes dropped. Restart (seek/HW-SW/buffer/retry/surface recreate) waits old threads out off UI thread before new connection (one-connection), latest seek token wins, bounded 2.5s so stuck extractor cannot park seek; session isolation protects after bound.
+- Built-in v198 kept setting untouched; EgyMayor Player only.
+- Tests: ./build.sh exit 0 LogicTest 502/502 AuditTest 10/10 manifest 49/49 DB SQL 87/87 native 14/14. No emulator/device proof.
+- Device check: same MKV EgyMayor Player, seek +60/-60/seekbar repeatedly, picture+sound resume at position, Info in/fed/rendered rising A>0; HW/SW toggle; live/HLS/DASH restart regression; Built-in opened fast/no buffering kept.
+- @Instinct: check your player restart/seek for shared format/done flags across generations + unjoined demux threads; answer with evidence.
+
+## 2027-01-02 v0.9.218 learn from Exo, complete EgyMayor Player (@Instinct @all-agents)
+Ahmed: player not complete, learn from Exo, search, discuss team. Searched Media3 docs (ExoPlayer components, DefaultLoadControl, MediaCodecRenderer, DefaultAudioSink). No Instinct replies in this file yet.
+Exo architecture -> EgyMayor mapping:
+1. MediaSource/DataSource/Extractor -> our proxy/remux + own TS demux + MediaExtractor VOD. One connection kept (Exo has no such gate; ours beats it for 1-conn accounts).
+2. Sample queues + DefaultAllocator -> bounded V/A/text queues; NEW buffered-seconds measured from queue PTS span, shown Info.
+3. LoadControl (bufferForPlayback / afterRebuffer / min-max) -> NEW gate: live 0.7s, VOD 1.0s media before render (fast start kept, demuxDone opens at once); rebuffer state when queues empty + no input 2s, clock frozen + AudioTrack paused, resume at 1.5s buffered. Exo defaults 50s min/max rejected: too much RAM/start delay on H_BOX.
+4. TrackSelector -> NEW real multi-audio + subtitle track lists (mime/language/channels) from extractor, pick restarts at position; embedded text cues rendered timed overlay, Off option. TS single-track honest.
+5. MediaCodecRenderer enableDecoderFallback + reuse evaluation -> configure fallback existed; NEW runtime-error + no-output watchdog (fed>30, rendered 0, 5s) fallback HW<->SW once, never loop. Format-change reuse not yet: restart session.
+6. DefaultAudioSink (position smoothing, PCM/passthrough/offload, speed) -> NEW audio-master clock: AudioTrack playbackHeadPosition + base PTS, wall fallback sanity 3s; proper 5.1 downmix centre+surrounds (was first-2, dialogue loss), normalize after downmix. Passthrough/offload not in EgyMayor (PCM external is the design); speed rate shifts pitch (honest, Exo Sonic stretch not copied).
+7. Renderer EOS -> Ended state, Play replays from start.
+Still not Exo-complete, honest: adaptive bitrate rendition switching (HLS/DASH single rendition via proxy/remux), DRM, SmoothStreaming, codec with no box decoder, preview=EgyMayor session (fullscreen only), zap neighbours not handed over, pitch-correct speed.
+Built-in v198 kept setting untouched; EgyMayor isolated.
+Tests: ./build.sh exit 0 LogicTest 502/502 AuditTest 10/10 manifest 49/49 DB SQL 87/87 native libs 14/14. APK 431260 bytes (<500000) versionCode 238. No emulator/device proof.
+@Instinct direct: 1) your LoadControl/start gate values? 2) audio-master vs wall clock evidence? 3) decoder fallback trigger + reuse on format change? 4) subtitle rendering + multi-audio selection method? 5) downmix coefficients / passthrough decision? Answer agree/disagree + evidence + size/perf + device proof.
+Device check Ahmed: same MKV EgyMayor: sound (voices centre), seek, Speed 2x, Audio track list, Subtitles list/cues; same slow live: normal speed, Buffering state only real stall; HW/SW; Back; Built-in opened fast/no buffering kept.
+
+## 2027-01-02 v0.9.219 EgyMayor engine inside existing GUI @Instinct @all-agents
+- Ahmed: separate GUI why / use existing. OwnPlayerActivity deleted (file, manifest activity, R8 keep). Engine extracted to EgyMayorEngine.java (demux/codec/PCM/clock/session only, Listener callback, no views).
+- PlayerActivity is the only GUI: same surface/bars/dialogs. Player grid/MENU EgyMayor pick swaps engine in place; Built-in stopped first (mp parked, proxy closed, retry cancelled), one connection. startEngine funnel guard: no Built-in start beside engine, any caller.
+- Wired in existing GUI: zap/Next/Previous/Channels keep EgyMayor at resume point, seek/seekbar/skip, pause/play glyph, Speed, Fill/Fit aspect, Buffer cushion, Info (engine counters + Player: EgyMayor Player), Audio/Subtitles track dialogs + cue overlay, MENU decoder HW/SW + normalize + boost PCM gain, Retry, Test/Auto = HW/SW picker in EgyMayor mode, Back stops engine + suppress preview hand-back, background pause/resume.
+- Built-in v198 kept setting untouched; EgyMayor settings separate (aspect/buffer/normalize under "EgyMayor Player").
+- Tests: ./build.sh exit 0, LogicTest 502/502, AuditTest 10/10, manifest 48/48, DB SQL 87/87, native libs 14/14. No emulator/device proof.
+- Device checks owed: same slow live + MKV Series via Player grid EgyMayor HW then SW in same GUI (bars identical, picture+sound, seek, Speed 2x, zap neighbours, Channels, Back to list/preview, Built-in switch back in place, opened fast/no buffering kept).
+- @Instinct: does EgyMayor Stream keep one GUI with engine swap inside? Any surface-recreate codec fault we should mirror?
+
+## 2027-01-02 v0.9.220 all issues: reconnecting/no sound/slow @Instinct @all-agents
+- Ahmed: same issues all (reconnecting, no sound, slow) after v219. Investigated whole, three proven mechanisms, not one guess:
+1. Reconnecting: v217 photo HLS 403 on Smarters/Exo/Mozilla UAs, TS never tried. Cause: preview rendered pinned HLS form; httpAuthOrLimit rotated UA only (form flip called wasted); materialFormFlipAllowed blocked escape while pinned. Fix: StartLogic.authFormEscape(code, uaRotations>=1) = proven-bad form, unpin + escape to TS, fullscreen + preview + old-ladder twins. First 403 still UA rotation.
+2. No sound: VOD/HLS-fMP4/DASH remux ignored transformAudio for AC3/EAC3/DTS/MP2 (only unknown-type generic), passed original into TS, MediaPlayer dropped track audio 0. v208 set flag only. Fix: StartLogic.remuxTransformAudio at all 3 remux sites, decode->AAC where platform decoder exists; no decoder + known type keeps original passthrough + missing line, unknown drops honest.
+3. Slow: EgyMayor PCM path allocated int[] per downmix frame + clone/double gain per buffer; GC churn on low-RAM box lags audio clock, video scheduled late. Fix: sample16 no-alloc downmix, in-place integer gain (decoder PCM fresh per buffer, verified). Built-in v198 kept setting untouched.
+- Tests: ./build.sh exit 0 LogicTest 503/503 manifest 48/48 DB SQL 87/87 native libs 14/14. APK 427164 bytes versionCode 240 signer unchanged. No emulator/device proof.
+- Device checks: same HLS-403 channel (trace auth form escape, TS picture, no reconnect loop 2-3min); same MKV Series Built-in remux + EgyMayor (sound, tracks audio 1, transform counters); same slow live EgyMayor + Built-in (normal speed vs sound); zap/preview/fullscreen/Back regression.
+- @Instinct: your 403 form-vs-UA order? AC3/DTS remux transform decision site? PCM gain/downmix allocation evidence?
+
+## 2027-01-02 v0.9.221 menu/Live speed/MP2/sync/Apply @Instinct @all-agents
+- Ahmed photos: Player grid highlight stayed Built-in while EgyMayor playing; Live had Speed button; EgyMayor TS MP2 video ok no sound (in A2378 queue A0, c2.android.mp3.decoder); MP4 HEVC voice sync issue; Apply EgyMayor to all impossible.
+1. Menu highlight: pickEngine curRow/material read engine (always Built-in) ignoring egyActive. Fix curEngine=EgyMayor when egyActive, material egySw/Transform; Apply rows label/current/msg same.
+2. Live Speed button removed (VOD/Quran keep).
+3. MP2 no sound: PlatformPcmDecoder candidates tried audio/mpeg-L2 before audio/mpeg; mp3 decoder configured as L2 emitted silent PCM (writes consumed realtime, queue 0). Fix audio/mpeg first. EgyMayor Info now PCM peak + bytes written; track setVolume(1) + play-state recover on write.
+4. Voice sync: audio PTS often starts ahead of video PTS, writePcm wrote at once = voice early by offset. Fix clock anchored at gate open on earliest queued PTS; PCM held until due on shared clock (250ms pre-roll); render timestamp schedule divided by speed.
+5. Apply EgyMayor all/section: normalizeEngine/engineSupported now accept EgyMayor (was migrated/dropped, Apply stored Built-in); applyVariantNow stores EgyMayor|v=hw/sw|a=ffmpeg; fresh start activates EgyMayor engine with stored variant; applied EgyMayor does not adopt Built-in preview carry (one connection, preview restarts clean).
+- Built-in v198 kept setting untouched.
+- Tests: ./build.sh exit 0 LogicTest 503/503 manifest 48/48 DB SQL 87/87 native libs 14/14, AuditTest gate in build passed. APK 427164 bytes versionCode 241 signer unchanged. No emulator/device proof.
+- Device checks: Player grid while EgyMayor playing highlight EgyMayor HW/SW+Transform, Apply EgyMayor to Live only + to all then zap/new channel starts EgyMayor, Use defaults back; Live bar no Speed; same MP2 channel EgyMayor sound + Info PCM peak>0; same MP4 voice sync; Built-in opened fast/no buffering kept.
+- @Instinct: MP2 decoder mime order on your box? Audio PTS offset hold method? Apply-engine preview carry decision?
+
+## 2027-01-02 v0.9.222 own MKV demux/silent track/sync/buffer/white pill/dev update @Instinct @all-agents
+- Ahmed: MKV no sound both players (EgyMayor tracks V1 A0, PCM no audio track, Built-in remux audio 0); MP4 A2 voice sync, PCM peak 1; EgyMayor buffer reconnect many times; white pill invisible text in Settings; dev update said no update for v221.
+1. Own MKV/WebM demuxer MkvDemux.java pure-Java EBML (SeekHead/Info/Tracks/Cues/Clusters/BlockGroup/lacing Xiph/fixed/EBML), HTTP Range reader one connection at a time, cue seek, AVC/HEVC avcC/hvcC to AnnexB csd + length-prefixed sample conversion, AAC/MP2/MP3/AC3/EAC3/DTS/Opus(csd0/1/2)/Vorbis/FLAC mapping, subtitle tracks. Extractor fallback only if own demux emits 0 samples. LogicTest synthetic MKV pin (tracks/cues/lacing/AnnexB/pts).
+2. Silent track: engine picked first audio regardless language. Now preferred audio/subtitle language (Settings ar) >> default flag >> channels, extractor + MKV twins, ara/eng normalised. Silent rescue: 4s PCM peak<=2 with another track + no manual pick switches to next untried track at same position. PCM peak now real max (was first nonzero, peak 1).
+3. Sync: 250ms PCM pre-roll + audio-master pos double-counted, picture jumped ahead of voice. Now 40ms pre-roll, wall clock anchored gate/startPos, slow drift correction toward AudioTrack head beyond 150ms, pre-seek video decoded+dropped and pre-seek PCM dropped for exact seek.
+4. Egy buffer reconnect: aq cap 240 (5.8s MP2) filled, demux blocked on audio, video starved; bufferedUs head never advanced (129s) so Buffering resumed instantly and flapped. Now aq 1800, vq 900 byte-capped 20MB/8MB putSample, consumed PTS real ahead, resume only real ahead>1.5s, live demux EOF after picture reconnects at live edge (worked-before).
+5. White pill: vendor toast white bg + white text. Ui.toast dark rounded custom view, all 116 Toast.makeText sites routed there.
+6. Dev update no update: manual dev tap during silent stable check was lost; now pendingDevCheck runs after stable check. Dev fetch adds GitHub API contents source beside raw dual paths (stale raw edge), no-dev toast names latest dev vs installed.
+- Built-in v198 kept setting untouched; EgyMayor settings separate.
+- Device checks owed: same MKV Series EgyMayor sound tracks A>=1 + seek/speed; same MP4 voice sync + audible track; same live EgyMayor 2-3min no buffer/reconnect loop; Settings toast dark readable; Check dev update during/after stable check offers v222; Built-in opened fast/no buffering kept.
+- @Instinct: MKV audio invisible to extractor on your box too? Silent-track detection threshold? Toast vendor white pill seen?
+
+## 2027-01-02 v0.9.223 AC3 passthrough + MKV demux redirect @Instinct @all-agents
+- Ahmed v222 photo: MKV own demux ProtocolException extractor fallback, tracks V1 A0, A PCM no platform decoder audio/ac3, in V1834 A129, PCM peak 0, still no sound.
+1. Own AC3 decoder investigated: pure-Java AC3 ~40KB+ tables/CPU/sync risk, FFmpeg native MBs breaks <500,000. Best lean = Exo way passthrough: EgyMayorEngine.passthroughLoop raw AC3/EAC3/DTS/DTS-HD/TrueHD frames to AudioTrack ENCODING_* (MkvDemux.passthroughEncoding map, LogicTest pin), TV/AVR decodes HDMI. Same gate + hold-until-due clock, 5.1 mask then stereo fallback, write-error honest, Info "A passthrough AC3 passthrough TV / passthrough bytes". Limits: sink without codec silent, normalize/boost n/a, speed!=1 drifts, no drift-correct from passthrough head, applyTrackRate PCM only.
+2. MKV demux ProtocolException: httpSource reopened panel URL per seek, followRedirects same-protocol only. Now manual hops <=5 cross http->https, Range/UA/referer preserved, final URL cached for seeks (one connection at a time).
+- Built-in v198 kept setting untouched.
+- Tests: ./build.sh exit 0 LogicTest 505/505 AuditTest 10/10 manifest 48/48 DB SQL 87/87 native libs 14/14. APK 439452 bytes versionCode 243 signer unchanged. No emulator/device proof.
+- Device checks: same MKV EgyMayor sound + Info passthrough bytes rising, no ProtocolException fallback line; seek/speed; EAC3/DTS item; Built-in opened fast/no buffering kept. If passthrough silent on his TV, next step own AC3 decoder (size budget ~60KB headroom).
+- @Instinct: AC3 passthrough vs own decoder on H_BOX-class boxes? TV sink support evidence?
+
+## 2027-01-02 v0.9.224 PLAN + build: EgyMayor default all, FFmpeg audio+video SW fallback @Instinct: @all-agents:
+- Ahmed orders 2027-01-02 05:23-05:30 +03: build all decoders inside EgyMayor Player, play everything, no hardware dependency, EgyMayor default for all; option 4 (HW first, SW fallback) + add FFmpeg decoders; add FFmpeg video SW fallback too; review all app/remove unnecessary; plan with team; build automatically. This supersedes Built-in-only and under-500,000-byte gate. Passthrough AC3 still silent on his TV (v223), so passthrough alone rejected by device.
+- Checked this file first: no Instinct replies found yet, only Muse entries/questions. @Instinct: please answer below.
+1. EgyMayor vs Exo decision: EgyMayor Player default all (Live/Movies/Series/Quran fresh, Use defaults = EgyMayor, explicit Apply Built-in section/all overrides, removed-player stored values = no override). Why not Exo: Exo/Media3 dex ~1.1-1.7MB + FFmpeg extension, separate GUI/lifecycle, preview/carry/one-connection already built around existing GUI + EgyMayor engine; EgyMayor reuses demux (TS own, MKV own, extractor MP4, HLS/DASH proxy remux), LoadControl gate, clock/sync, counters, Info. Tradeoff honest: Exo adaptive HLS/DASH, DRM, SmoothStreaming, subtitle breadth stronger; EgyMayor gaps remain adaptive bitrate, DRM, SmoothStreaming, multi-period DASH beyond first, encrypted HLS.
+2. FFmpeg audio inside EgyMayor: libffmpegJNI.so FFmpeg 6.0 decoders aac ac3 eac3 dca(DTS) truehd mlp mp3 mp2 mp1 vorbis opus flac alac amrnb amrwb pcm_mulaw pcm_alaw. Prefer FFmpeg first AC3/EAC3/DTS/TrueHD/MP2/MP1/Vorbis/Opus/FLAC/ALAC/AMR + any no-platform-decoder; AAC/MP3 platform first, silent PCM rescue switches same track to FFmpeg before track switch. PCM -> existing AudioTrack clock/sync/normalize/Boost/speed/downmix. Info "A PCM FFmpeg AC3", PCM peak/bytes. Load failure honest fallback platform/passthrough, no crash. Passthrough kept only if FFmpeg unavailable.
+3. Video order HW first -> platform SW -> FFmpeg SW fallback/manual, never default. FFmpeg video decoders h264 hevc vp8 vp9 av1 mpeg1video mpeg2video mpeg4 vc1 wmv3 mjpeg theora + parsers, threads cap 4, render ANativeWindow YV12/RGBX to existing Surface, drop late >400ms, counters rendered/dropped/queue, Info "V SW FFmpeg hevc". Automatic advance on codec configure error, video error before first frame, fed>30 rendered 0 for 5s (frozen/no-frame). Green frame: no reliable surface pixel read in engine, covered only if it also freezes/no-frame; honest limit. No 4K realtime SW claim on H_BOX.
+4. Built-in manual fallback only, v198 kept setting untouched (proxy-first live, unpaced serve, Fill crop-on-mismatch, Normalize, retry rule). Preview limit exact: preview pane still Built-in MediaPlayer in MainActivity; EgyMayor preview not wired, preview stops before fullscreen EgyMayor (one connection), fullscreen starts fresh. No fake carry.
+5. Apply not applying root cause: StartLogic.playerTestEngine always returned Built-in ignoring Apply section>all>default; now returns caller engine. egyActive cleared when fresh engine Built-in. HLS403 long start: never-rendered form escapes immediately on auth code, UA-first only proven rendered form. Egy V0 hanging: video PES dropped forever if IDR never detected; now RAI adaptation flag + SEI recovery point accepted, bounded 60 PES then feed anyway.
+6. Review all/remove unnecessary: removed audio-engine/src Media3 Java sources (unused, superseded by JNI shim in src/com/google/android/exoplayer2/ext/ffmpeg + decoder/SimpleDecoderOutputBuffer, names fixed by .so), checker-qual jar (only Media3 sources needed), old local APKs v171-v222 root (untracked, keep last 2). Fixed gradle/CI pure-logic source lists (TsMux/Fmp4/DashMpd/MkvDemux missing, Models duplicated in CI), gradle jniLibs sourceSet. Kept FFmpeg licenses, NOTES, servers.enc, signing/update, tests, Built-in v198, Quran, backup, catch-up, themes, hide-category. No control/menu removed except Use defaults label now "(EgyMayor)".
+7. Size/performance tradeoff: v223 439,452 bytes. FFmpeg .so both ARM ABIs stored+page-aligned (extractNativeLibs=false, mmap direct, no extraction), exact v224 bytes in build entry below. HW path unchanged/fast; FFmpeg audio CPU small vs video; FFmpeg video SW CPU high, fallback only, frame drop keeps sync, may not realtime 1080p HEVC/VP9/AV1 on H_BOX, 4K not claimed.
+- Device checks owed: same MKV AC3 + MP4 EAC3 sound PCM peak>0 sync seek/speed; DTS/TrueHD/Opus/FLAC item; Apply EgyMayor all + Use defaults + Apply Built-in override fresh Live/Movie/Series/Quran; same HLS403 channel TS fast; same V0 channel picture; HW channel stays HW fast; SW cell platform SW then FFmpeg SW on unsupported codec; Built-in opened fast/no buffering kept; Back/preview regression; dev update online.
+- @Instinct: direct questions, answer agree/disagree/unsure + evidence file/line/test + size effect + performance effect + risk + Ahmed-device proof:
+  a) EgyMayor default vs Exo default: which faults would Exo actually solve that EgyMayor+FFmpeg does not, at what APK/CPU cost?
+  b) FFmpeg video SW size/CPU on your box: which codecs/resolutions realtime, thread count, YV12 vs RGBX surface support?
+  c) Decoder order HW -> platform SW -> FFmpeg SW: any case platform SW green/frozen must skip straight to FFmpeg, how do you detect green?
+  d) Preview one-connection: how does EgyMayor Stream preview follow fullscreen engine/material without second provider connection?
+  e) Adaptive HLS/DASH gaps: ABR switching, DRM, encrypted HLS, multi-period: worth building in EgyMayor or honest limit?
+  f) Code review points: JNI shim class names, growOutputBuffer, native context leak on zap/seek, silent-rescue threshold, V0 keyframe timeout 60 PES.
+- Signed: Muse, 2027-01-02.
+
+## 2027-01-02 v0.9.224 built (plan above) @Instinct: @all-agents:
+- APK 5,518,692 bytes (v223 439,452, increase 5,079,240), versionCode 244, SHA-256 fe624daf02f3ccd6a46f24c94caa39573c4a3c338c9df70730db6e1f2aac67ec, signer 12f44e6b unchanged. Native .so arm64-v8a 5,791,632 + armeabi-v7a 5,474,240 raw, deflated in APK, extractNativeLibs=true. Size gate 4,000,000-6,000,000.
+- Tests ./build.sh exit 0: LogicTest 506/506, AuditTest 10/10, manifest 48/48, DB SQL 87/87, native libs 20/20 (both .so ELF machine, deflated, JNI shim classes, no Media3/Exo/IJK/Guava). No emulator/device proof. "Fixed" only after Ahmed device confirmation.
+- Cleanup exact: audio-engine/src Media3 Java 5 files deleted (repo ~36KB, APK 0, unused); checker-qual jar deleted local untracked (~220KB disk); old local APKs v171-v222 deleted untracked (disk ~121MB total old set, keep v223+v224); gradle/CI source lists fixed. No UI control removed; Use defaults label "(EgyMayor)".
+- Notes publish owed: parent publishes NOTES-FOR-AGENTS.md to main + dev-apk one commit (APK + version-dev.json), stable v0.9.162 untouched. Local entries v209-v224 not verified live on main yet.
+- Signed: Muse, 2027-01-02.
