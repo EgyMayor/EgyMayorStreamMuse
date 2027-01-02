@@ -705,7 +705,7 @@ final class Learn {
      *  surface keeps tunneling after another learned it
      *  broken. */
     static boolean tunnelingSetting(Store st) {
-        return st.settingBool("tunneling",
+        return st.playerSettingBool("Built-in", "tunneling",
                 StartLogic.TUNNELING_DEFAULT)
                 && !tunnelingBroken(st);
     }
@@ -755,7 +755,7 @@ final class Learn {
     /** Manual buffer size ms from the player top bar; 0 = Auto. */
     static int manualBufferMs(Store st) {
         return StartLogic.bufferSettingMs(
-                st.setting("buffer_cushion_ms", ""));
+                st.playerSetting("Built-in", "buffer_cushion_ms", ""));
     }
 
     /**
@@ -932,14 +932,31 @@ final class Learn {
     // resumes on return. Never gates the player itself.
     private static volatile boolean playbackActive;
     private static volatile boolean previewActive;
-    static void setPlaybackActive(boolean v) { playbackActive = v; }
+    static void setPlaybackActive(boolean v) {
+        playbackActive = v;
+        // Stream owns the one panel connection now:
+        // disconnect any catalogue/M3U/episodes
+        // download already in flight instead of
+        // parking its socket open beside the stream.
+        if (v) Api.abortPanelDownloads();
+    }
     static boolean playbackActive() { return playbackActive; }
-    static void setPreviewActive(boolean v) { previewActive = v; }
+    static void setPreviewActive(boolean v) {
+        previewActive = v;
+        if (v) Api.abortPanelDownloads();
+    }
     static boolean previewActive() { return previewActive; }
-    /** Any stream (preview or fullscreen) owns the network:
-     *  full URL scans wait for this to clear. Catalogue stages
-     *  keep the narrower fullscreen-only gate above, so lists
-     *  still update while browsing with preview. */
+    private static volatile String previewStopState =
+            "none";
+    static void setPreviewStopState(String s) {
+        previewStopState = s == null ? "none" : s;
+    }
+    static String previewStopState() {
+        return previewStopState;
+    }
+    /** Any stream (preview or fullscreen) owns the
+     *  one panel connection: panel work gates before
+     *  connecting and in-flight downloads abort. */
 
     // Stream-start yield deadline (StartLogic): catalogue
     // reads pause until this time so a starting Built-in /
@@ -951,6 +968,9 @@ final class Learn {
         streamStartYieldUntilMs = StartLogic
                 .catalogueYieldDeadlineMs(
                         System.currentTimeMillis(), false);
+        // Covers the schedule debounce and fullscreen
+        // before onResume sets playbackActive.
+        Api.abortPanelDownloads();
     }
     static void markStreamFirstFrame() {
         // Tail only: first frame at 3.8s ends the yield at
@@ -982,9 +1002,10 @@ final class Learn {
             java.util.function.BooleanSupplier abort)
             throws InterruptedException {
         long t0 = System.currentTimeMillis();
-        while (StartLogic.cataloguePaused(
+        while (StartLogic.panelPaused(
                 System.currentTimeMillis(),
-                streamStartYieldUntilMs, playbackActive)) {
+                streamStartYieldUntilMs, previewActive,
+                playbackActive)) {
             if (abort != null && abort.getAsBoolean()) return;
             long waited = System.currentTimeMillis() - t0;
             if (capMs > 0 && waited >= capMs) return;
@@ -994,11 +1015,41 @@ final class Learn {
         }
     }
 
+    /** Any stream owns the one panel connection now. */
+    static boolean streamOwnsConnection() {
+        return StartLogic.panelPaused(
+                System.currentTimeMillis(),
+                streamStartYieldUntilMs, previewActive,
+                playbackActive);
+    }
+
+    /** Panel gate: wait until no preview/fullscreen/starting
+     *  stream owns the connection before opening a panel
+     *  request (auth probe, catalogue, speed test).
+     *  capMs <=0 waits uncapped (background probes);
+     *  abort ends the wait at once. Background threads only.
+     *  Returns false when interrupted/aborted/capped out
+     *  while still paused: caller must not open then. */
+    static boolean awaitPanelGate(long capMs,
+            java.util.function.BooleanSupplier abort)
+            throws InterruptedException {
+        long t0 = System.currentTimeMillis();
+        while (streamOwnsConnection()) {
+            if (abort != null && abort.getAsBoolean())
+                return false;
+            long waited = System.currentTimeMillis() - t0;
+            if (capMs > 0 && waited >= capMs) return false;
+            long nap = 100;
+            if (capMs > 0) nap = Math.min(nap, capMs - waited);
+            Thread.sleep(Math.max(1, nap));
+        }
+        return true;
+    }
+
     // ---- preview carry-over holder ----------------------------------
     // Main hands a running preview player over; PlayerActivity adopts it
     // when the intent's carryKey matches. Exactly one holder at a time;
     // handing over a new player releases any previous un-adopted one.
-    private static AltPlayer carryPlayer;
     private static String carryEngine = "";
     private static android.media.MediaPlayer carryMp;
     private static boolean carryMpPrepared; // onPrepared fired
@@ -1022,6 +1073,31 @@ final class Learn {
     private static boolean carryTunnelingOff; // tunneling failed this item
     private static boolean carryPassthroughOff; // passthrough sink failed
     private static boolean carryForceStereo; // stereo-track rescue won
+    // Actual material of the carried player (Ahmed:
+    // preview follows the fullscreen player, fullscreen
+    // follows preview, no reconnect to re-decide). These
+    // were declared but never set: adopt re-seeded
+    // defaults/Apply, so the next retry/flip check ran
+    // different material and reconnected. Set AFTER
+    // handOverMp via setCarryMaterial.
+    private static boolean carryPlatformExplicit;
+    private static boolean carryTransformFlipDone;
+    private static boolean carryTransformSilentFlipDone;
+    private static int carryHoldVideoSw = -1;
+    private static int carryHoldAudioFfmpeg = -1;
+    private static int carryCushionMs;
+    private static boolean carryAudioFlip;
+    private static int carryAttempt;
+    private static boolean carryFormBad;
+    private static boolean carryManifestMalformed;
+    private static boolean carryContainerBad;
+    private static boolean carryUnsupportedFlipDone;
+    private static boolean carryLagFlipDone;
+    private static boolean carrySafeSameAudioDone;
+    private static boolean carryEverRendered;
+    private static String carryDetectedExt = "";
+    private static String carryDetectedSource = "";
+    private static int carrySwProbeHeld;
     // Decoder names of the carried player: analytics init events
     // fired on the OTHER side (preview/fullscreen) never refire
     // for the adopter, so without carrying the names the top
@@ -1139,45 +1215,37 @@ final class Learn {
         carrySafePlayer = false; carrySafeDone = false;
         carryAudioFlipDone = false;
         carryMpegFlipDone = false;
+        carryVideoSw = false; carrySwAudio = true;
+        carryTunnelingOff = false;
+        carryPassthroughOff = false;
+        carryForceStereo = false;
+        carryPlatformExplicit = false;
+        carryTransformFlipDone = false;
+        carryTransformSilentFlipDone = false;
+        carryHoldVideoSw = -1;
+        carryHoldAudioFfmpeg = -1;
+        carryCushionMs = 0;
+        carryAudioFlip = false;
+        carryAttempt = 0;
+        carryFormBad = false;
+        carryManifestMalformed = false;
+        carryContainerBad = false;
+        carryUnsupportedFlipDone = false;
+        carryLagFlipDone = false;
+        carrySafeSameAudioDone = false;
+        carryEverRendered = false;
+        carryDetectedExt = "";
+        carryDetectedSource = "";
+        carrySwProbeHeld = 0;
+        carryVideoDecoder = "";
+        carryAudioDecoder = "";
+        carryAudioMime = "";
         carryFrozenFormDone = false;
         carryBuiltinFrozenStep = 0;
         carryPinnedFmt = -1;
         clearCarryDropLocked();
     }
 
-    static synchronized void handOver(AltPlayer player,
-            String key, String url, boolean videoSw,
-            boolean swAudio, String videoDecoder,
-            String audioDecoder, String audioMime,
-            boolean tunnelingOff, boolean passthroughOff,
-            boolean forceStereo, boolean rendered) {
-        if (carryPlayer != player) releaseCarryLocked();
-        else if (carryMp != null) {
-            Ui.parkBuiltIn(carryMp);
-            carryMp = null;
-            carryMpPrepared = false;
-            carryMpLive = false;
-            carryRendered = false;
-        }
-        carryPlayer = player;
-        carryEngine = player == null ? ""
-                : player.engine();
-        carryKey = key == null ? "" : key;
-        carryUrl = url == null ? "" : url;
-        carryVideoSw = videoSw;
-        carrySwAudio = swAudio;
-        carryTunnelingOff = tunnelingOff;
-        carryPassthroughOff = passthroughOff;
-        carryForceStereo = forceStereo;
-        carryVideoDecoder = videoDecoder == null
-                ? "" : videoDecoder;
-        carryAudioDecoder = audioDecoder == null
-                ? "" : audioDecoder;
-        carryAudioMime = audioMime == null ? "" : audioMime;
-        carryRendered = rendered;
-        resetCarryMetaLocked();
-        carryMpLive = false;
-    }
 
     static synchronized String carryEngine() {
         return carryEngine;
@@ -1208,7 +1276,7 @@ final class Learn {
     }
 
     static synchronized boolean hasCarry(String key) {
-        return (carryPlayer != null || carryMp != null)
+        return carryMp != null
                 && key != null && key.equals(carryKey);
     }
 
@@ -1218,11 +1286,6 @@ final class Learn {
             android.media.MediaPlayer player, String key, String url,
             boolean prepared, boolean live, boolean rendered) {
         if (carryMp != player) releaseCarryLocked();
-        else if (carryPlayer != null) {
-            try { carryPlayer.release(); }
-            catch (Exception ignored) { }
-            carryPlayer = null; carryEngine = "";
-        }
         carryMp = player;
         carryMpPrepared = prepared;
         carryMpLive = live;
@@ -1358,6 +1421,121 @@ final class Learn {
     static synchronized boolean carryMpegFlipDone() {
         return carryMpegFlipDone;
     }
+    /** Actual material, set AFTER handOverMp. */
+    static synchronized void setCarryMaterial(
+            boolean videoSw, boolean swAudio,
+            boolean platformExplicit,
+            boolean transformFlipDone,
+            boolean transformSilentFlipDone,
+            int holdVideoSw, int holdAudioFfmpeg,
+            int cushionMs, boolean audioFlip,
+            boolean tunnelingOff, boolean passthroughOff,
+            boolean forceStereo, String videoDecoder,
+            String audioDecoder, String audioMime) {
+        carryVideoSw = videoSw;
+        carrySwAudio = swAudio;
+        carryPlatformExplicit = platformExplicit;
+        carryTransformFlipDone = transformFlipDone;
+        carryTransformSilentFlipDone =
+                transformSilentFlipDone;
+        carryHoldVideoSw = holdVideoSw;
+        carryHoldAudioFfmpeg = holdAudioFfmpeg;
+        carryCushionMs = Math.max(0, cushionMs);
+        carryAudioFlip = audioFlip;
+        carryTunnelingOff = tunnelingOff;
+        carryPassthroughOff = passthroughOff;
+        carryForceStereo = forceStereo;
+        carryVideoDecoder = videoDecoder == null
+                ? "" : videoDecoder;
+        carryAudioDecoder = audioDecoder == null
+                ? "" : audioDecoder;
+        carryAudioMime = audioMime == null
+                ? "" : audioMime;
+    }
+    static synchronized boolean carryPlatformExplicit() {
+        return carryPlatformExplicit;
+    }
+    static synchronized boolean carryTransformFlipDone() {
+        return carryTransformFlipDone;
+    }
+    static synchronized boolean
+            carryTransformSilentFlipDone() {
+        return carryTransformSilentFlipDone;
+    }
+    static synchronized int carryHoldVideoSw() {
+        return carryHoldVideoSw;
+    }
+    static synchronized int carryHoldAudioFfmpeg() {
+        return carryHoldAudioFfmpeg;
+    }
+    static synchronized int carryCushionMs() {
+        return carryCushionMs;
+    }
+    static synchronized boolean carryAudioFlip() {
+        return carryAudioFlip;
+    }
+
+    static synchronized void setCarryIncident(
+            int attempt, boolean formBad,
+            boolean manifestMalformed,
+            boolean containerBad,
+            boolean unsupportedFlipDone,
+            boolean lagFlipDone,
+            boolean safeSameAudioDone,
+            boolean everRendered, String detectedExt,
+            String detectedSource, int swProbeHeld) {
+        carryAttempt = Math.max(0, attempt);
+        carryFormBad = formBad;
+        carryManifestMalformed = manifestMalformed;
+        carryContainerBad = containerBad;
+        carryUnsupportedFlipDone =
+                unsupportedFlipDone;
+        carryLagFlipDone = lagFlipDone;
+        carrySafeSameAudioDone = safeSameAudioDone;
+        carryEverRendered = everRendered;
+        carryDetectedExt = detectedExt == null
+                ? "" : detectedExt;
+        carryDetectedSource = detectedSource == null
+                ? "" : detectedSource;
+        carrySwProbeHeld = Math.max(0, swProbeHeld);
+    }
+    static synchronized int carryAttempt() {
+        return carryAttempt;
+    }
+    static synchronized boolean carryFormBad() {
+        return carryFormBad;
+    }
+    static synchronized boolean
+            carryManifestMalformed() {
+        return carryManifestMalformed;
+    }
+    static synchronized boolean carryContainerBad() {
+        return carryContainerBad;
+    }
+    static synchronized boolean
+            carryUnsupportedFlipDone() {
+        return carryUnsupportedFlipDone;
+    }
+    static synchronized boolean carryLagFlipDone() {
+        return carryLagFlipDone;
+    }
+    static synchronized boolean
+            carrySafeSameAudioDone() {
+        return carrySafeSameAudioDone;
+    }
+    static synchronized boolean carryEverRendered() {
+        return carryEverRendered;
+    }
+    static synchronized String carryDetectedExt() {
+        return carryDetectedExt;
+    }
+    static synchronized String carryDetectedSource() {
+        return carryDetectedSource;
+    }
+    static synchronized int carrySwProbeHeld() {
+        return carrySwProbeHeld;
+    }
+
     static synchronized void setCarryFrozenFormDone(
             boolean done) {
         carryFrozenFormDone = done;
@@ -1488,42 +1666,18 @@ final class Learn {
     static synchronized String carryKey() { return carryKey; }
 
     /** Take the held player if the key matches (holder cleared), else null. */
-    static synchronized AltPlayer adopt(String key) {
-        // Exo only: hasCarry is true for a Built-in carry
-        // too, and clearing the holder here destroyed it
-        // before adoptMp could take it (every Built-in
-        // preview -> fullscreen press reconnected, v0.9.117).
-        if (carryPlayer == null || key == null
-                || !key.equals(carryKey)) return null;
-        AltPlayer p = carryPlayer;
-        carryPlayer = null;
-        carryEngine = "";
-        carryMpLive = false;
-        carryRendered = false;
-        carryKey = "";
-        carryUrl = "";
-        carryVideoSw = false;
-        carrySwAudio = true;
-        carryTunnelingOff = false;
-        carryPassthroughOff = false;
-        carryForceStereo = false;
-        carryVideoDecoder = "";
-        carryAudioDecoder = "";
-        carryAudioMime = "";
-        resetCarryMetaLocked();
-        return p;
-    }
 
     static synchronized void releaseCarry() { releaseCarryLocked(); }
 
     private static void releaseCarryLocked() {
-        if (carryPlayer != null) {
-            try { carryPlayer.release(); } catch (Exception ignored) { }
-        }
         if (carryMp != null) {
             Ui.parkBuiltIn(carryMp);
+            // Rejected/leaked carry must not hold the one
+            // upstream slot while gates think nothing
+            // plays -- but only ITS session: a newer
+            // channel may already own the current one.
+            BuiltinProxy.closeCurrentIf(carryKey);
         }
-        carryPlayer = null;
         carryMp = null;
         carryMpPrepared = false;
         carryMpLive = false;

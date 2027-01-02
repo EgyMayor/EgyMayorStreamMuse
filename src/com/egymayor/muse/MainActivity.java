@@ -264,7 +264,9 @@ public class MainActivity extends Activity {
     private int restoreOffset;
     // Accounts with a refresh currently running (never refreshed twice
     // at once; a superseded loadCatalogue must not abort other servers).
-    private static final java.util.Set<String> refreshing =
+    // Package-private: Receivers daily refresh takes
+    // the same claim, never two downloads one account.
+    static final java.util.Set<String> refreshing =
             java.util.Collections.synchronizedSet(new java.util.HashSet<>());
     // Forced refresh (manual Refresh / edit / import / retry)
     // for an account already refreshing used to be swallowed:
@@ -452,7 +454,7 @@ public class MainActivity extends Activity {
                                     for (Account a : store.accounts())
                                         db.deleteAccount(a.id);
                                     ui.post(() -> {
-                                        Toast.makeText(this,
+                                        Ui.toast(this,
                                                 "Saved lists cleared — "
                                                         + "downloading again",
                                                 Toast.LENGTH_LONG).show();
@@ -461,7 +463,7 @@ public class MainActivity extends Activity {
                                     });
                                 }, "recover").start();
                             } else {
-                                Toast.makeText(this,
+                                Ui.toast(this,
                                         "Dead channel marks cleared",
                                         Toast.LENGTH_SHORT).show();
                             }
@@ -564,7 +566,7 @@ public class MainActivity extends Activity {
             lastBackAt = 0; finish(); return;
         }
         lastBackAt = now;
-        Toast.makeText(this, "Press Back again to exit",
+        Ui.toast(this, "Press Back again to exit",
                 Toast.LENGTH_SHORT).show();
     }
 
@@ -1025,6 +1027,7 @@ public class MainActivity extends Activity {
     private LinearLayout previewCol; // reserved right column (Live only)
     private android.widget.FrameLayout previewBox;
     private android.view.SurfaceView previewSurface;
+    private boolean previewSurfaceDetached; // one video layer: removed for fullscreen
     private View previewStaleCover; // black until attempt renders
     private TextView previewTitle;
     private Button previewMute;
@@ -1034,17 +1037,10 @@ public class MainActivity extends Activity {
     private Button previewSwitchBtn;
     private String previewSwitchTarget = "";
     private boolean previewLagFlipDone;
-    private boolean previewSurfaceUsedByIjk;
     private int previewListFocusId;
-    private AltPlayer previewPlayer;
     private android.media.MediaPlayer previewMp;
     private String previewKey = "";
     private String previewUrl = ""; // actual URL the preview is playing
-    private String previewLastExoUrl = "";
-    private int previewPlayerGen;   // invalidates handed-over listener
-    private AltPlayer previewListenerPlayer;
-    private int previewListenerGen;
-    private AdaptiveLoadControl previewLoadControl;
     private Item previewItem;
     private String previewClickKey = ""; // item whose preview a click started
     private String previewScheduledKey = ""; // hover/focus preview pending
@@ -1087,6 +1083,7 @@ public class MainActivity extends Activity {
     private int previewMpGen; // invalidates stale Built-in callbacks
     private boolean previewSwAudio = true; // decoder mode baked in
     private boolean previewPassthrough; // audio sink baked in
+    private boolean previewDirectBad; // direct failed: proxy
     private boolean previewVideoSw; // this channel: software video decoder
     private long previewDroppedTotal; // info total, this attempt
     // Eligible evidence only (fullscreen twin): join/
@@ -1106,8 +1103,6 @@ public class MainActivity extends Activity {
     private boolean previewMpegFlipDone;
     private boolean previewSafeSameAudioDone;
     private boolean previewDropSeeded; // carry survives restart
-    private String previewListenerKey = "";
-    private int previewListenerPlayGen = -1;
     private boolean previewBuiltVideoSw; // mode baked into previewPlayer
     private boolean previewDecoderSuspect; // HW decoder failed/black
     private boolean previewAudioSuspect; // audio decoder rejected stream
@@ -1165,7 +1160,7 @@ public class MainActivity extends Activity {
         // twin): setting UA first, old rotation after.
         return StartLogic.playerTestInitialUa(ptCfg(),
                 learned, StartLogic.defaultUaIndex(
-                        store.setting("ua", "EgyMayorStreamMuse")));
+                        store.setting("ua", "Smarters")));
     }
 
     // ---- Player test (StartLogic contract) -------------
@@ -1242,6 +1237,18 @@ public class MainActivity extends Activity {
                         settingSw != previewAudioFlip);
         previewAudioFlip = targetSw != settingSw;
         previewSwAudio = targetSw;
+        // Test audio pick must reach the proxy, not
+        // only the label: Platform = explicit, else
+        // transform. Twin of fullscreen.
+        if (StartLogic.playerTestInitialAudioFfmpeg(
+                ptCfg()) >= 0) {
+            previewBuiltinPlatformExplicit = !targetSw;
+            previewHoldAudioFfmpeg = targetSw ? 1 : 0;
+        }
+        if (StartLogic.playerTestInitialVideoSw(
+                ptCfg()) >= 0)
+            previewHoldVideoSw =
+                    previewVideoSw ? 1 : 0;
     }
     /** Held test material (custom picks, hardware_only,
      *  platform_only) reverted at the one funnel every
@@ -1317,6 +1324,9 @@ public class MainActivity extends Activity {
     // fullscreen twin. Fired hash suppresses repeat.
     private long previewMpHash, previewMpHashFired;
     private int previewLaggingCount; private long previewLaggingSinceMs;
+    private long previewLastLaggingAtMs;
+    private long previewStarvedHoldAtMs;
+    private long previewLowAheadSinceMs;
     private long previewMpHashSinceMs, previewMpHashPosMs;
     private long previewMpHashSampleAtMs;
     private int previewMpHashSamples;
@@ -1348,6 +1358,14 @@ public class MainActivity extends Activity {
         boolean bundledAudioFlip, audioFlipBackDone;
         boolean mpegFlipDone;
         boolean safeSameAudioDone;
+        // Actual audio material + cushion: browse-away
+        // return must restart the SAME material, not
+        // defaults (that reconnected differently).
+        boolean swAudio, platformExplicit;
+        boolean transformFlipDone;
+        boolean transformSilentFlipDone;
+        int holdVideoSw = -1, holdAudioFfmpeg = -1;
+        int cushionMs;
         long dropEvidence, dropInfoTotal;
         long dropBurstAgeMs = -1, dropAttemptAgeMs;
         boolean dropLadderDone, swDropSuspect;
@@ -1385,6 +1403,13 @@ public class MainActivity extends Activity {
     private boolean retainedPreviewAudioFlipBackDone;
     private boolean retainedPreviewMpegFlipDone;
     private boolean retainedPreviewSafeSameAudioDone;
+    private boolean retainedPreviewSwAudio;
+    private boolean retainedPreviewPlatformExplicit;
+    private boolean retainedPreviewTransformFlipDone;
+    private boolean retainedPreviewTransformSilentFlipDone;
+    private int retainedPreviewHoldVideoSw = -1;
+    private int retainedPreviewHoldAudioFfmpeg = -1;
+    private int retainedPreviewCushionMs;
     private long retainedPreviewDropEvidence;
     private long retainedPreviewDropInfoTotal;
     private long retainedPreviewDropBurstAgeMs = -1;
@@ -1414,15 +1439,38 @@ public class MainActivity extends Activity {
     private boolean previewBuiltinHoldActive;
     private long previewBuiltinHoldSinceMs;
     private int previewBuiltinHoldTargetMs;
+    private long previewBuiltinHoldStartAheadMs;
+    private long previewHoldFailedUntilMs;
+    private String previewHoldFailedKey = "";
     private boolean previewMpPrepared; // onPrepared fired
     private boolean previewMpLive; // preparing/playing, not reset/error/dead
     private boolean previewMpFreshNext; // counted retry: fresh MediaPlayer
+    // Built-in proxy/SW probe preview twin (fullscreen
+    // same session via carried MediaPlayer).
+    private boolean previewBuiltinProxyActive;
+    private int previewSwProbeHeld;
+    private boolean previewSwProbeArmed;
+    private int previewSwProbeOwnerGen = -1;
+    private String previewSwProbeOwnerKey = "";
+    private boolean previewBuiltinPlatformExplicit;
+    private boolean previewBuiltinTransformFlipDone;
+    private boolean previewBuiltinTransformSilentFlipDone;
+    // Explicit variant holds, fullscreen twin
+    // (manualHoldVideoSw/manualHoldAudioFfmpeg): preview
+    // seeds the same Apply variant fullscreen seeds, so
+    // carry either way keeps the same material.
+    private int previewHoldVideoSw = -1;
+    private int previewHoldAudioFfmpeg = -1;
     // Audio-only no-picture suspect for the preview item,
     // cached at startPreview/adopt (name + category label):
     // 803/timeout must not ladder genuine radio to dead.
     private boolean previewAudioOnlySuspect;
     private long previewLastPosMs = -1;
     private long previewLastAdvanceAt;
+    private long previewRebufferEndAtMs; // stall excludes rebuffer
+    private long previewPrevAheadMs = -1;
+    private long previewAheadGrowthMs;
+    private int previewStallExtensions;
     // Zap timings carried into fullscreen Info (same stream):
     // anchor = schedule/press, waiting includes the settle
     // delay, connect = request to first bytes (Exo sniff
@@ -1447,7 +1495,7 @@ public class MainActivity extends Activity {
         @Override public void run() {
             if (screen != SCR_HOME || tab != 0 || previewItem == null
                     || !previewItem.key().equals(previewKey)
-                    || (previewPlayer == null && previewMp == null))
+                    || previewMp == null)
                 return;
             long now = System.currentTimeMillis();
             if (previewBuiltinHoldActive)
@@ -1462,30 +1510,66 @@ public class MainActivity extends Activity {
                 ui.postDelayed(this, 2000);
                 return;
             }
+            // Proxy producer dead before first byte
+            // (fullscreen twin): proven dead, counted
+            // ladder now, not at the 6s preview timeout
+            // on a localhost EOF. Key-guarded.
+            if (previewBuiltinProxyActive
+                    && !previewReadyOnce
+                    && !previewRendered) {
+                BuiltinProxy.Session dps =
+                        BuiltinProxy.current();
+                if (dps != null && !dps.closed
+                        && previewKey.equals(dps.key)
+                        && StartLogic
+                                .builtinProxyDeadBeforeFirstByte(
+                                        dps.producerDone,
+                                        dps.upstreamBytes,
+                                        previewReadyOnce,
+                                        previewRendered)) {
+                    previewLastError =
+                            "preview timed out waiting for "
+                                    + "the stream DECIDED "
+                                    + "signal=proxy-producer "
+                                    + "running=true "
+                                    + "producerDone=true "
+                                    + "upstreamBytes="
+                                    + dps.upstreamBytes;
+                    previewFailed();
+                    return;
+                }
+            }
+            // Transform silence twin (fullscreen watchdog):
+            // frames in, zero AAC out = silent preview;
+            // rescue once to Platform audio.
+            if (!previewBuiltinTransformFlipDone
+                    && previewBuiltinProxyActive
+                    && previewMpPrepared) {
+                BuiltinProxy.Session tproxy =
+                        BuiltinProxy.current();
+                if (tproxy != null && tproxy.transformActive
+                        && StartLogic.builtinTransformSilent(
+                                tproxy.transformFramesIn,
+                                tproxy.transformAacFrames,
+                                tproxy.transformPcmPeak,
+                                tproxy.transformFirstFrameAtMs > 0
+                                        ? now - tproxy
+                                                .transformFirstFrameAtMs
+                                        : 0)) {
+                    previewBuiltinTransformFlipDone = true;
+                    previewBuiltinTransformSilentFlipDone =
+                            true;
+                    previewBuiltinPlatformExplicit = true;
+                    previewHoldAudioFfmpeg = 0;
+                    previewSwAudio = false;
+                    playPreviewUrl(previewItem);
+                    return;
+                }
+            }
             long pos = -1;
             boolean active = false;
             try {
-                if (previewPlayer != null) {
-                    pos = previewPlayer.getCurrentPosition();
-                    long ahead = previewPlayer
-                            .getBufferedPosition() - pos;
-                    if (ahead > previewAttemptPeakAheadMs)
-                        previewAttemptPeakAheadMs = ahead;
-                    // Should-be-playing: READY+playWhenReady
-                    // suppressed counts, not only playing/
-                    // buffering. Preview has no user pause;
-                    // background stops it, retry-pending is
-                    // gated below.
-                    active = previewPlayer.isPlaying()
-                            || (previewPlayer.getPlayWhenReady()
-                                && (previewPlayer
-                                        .getPlaybackState()
-                                    == 2
-                                    || (previewReadyOnce
-                                        && previewPlayer
-                                                .getPlaybackState()
-                                            == 3)));
-                } else if (previewMp != null && previewMpPrepared) {
+                if (previewMp != null && previewMpPrepared) {
                     // Preparing: polling position/isPlaying is
                     // an invalid-state call (-38/0); the start
                     // timeout guards a hung prepare instead.
@@ -1509,7 +1593,7 @@ public class MainActivity extends Activity {
                 // earns a fresh budget (and UA rotations).
                 if (previewHealthySince == 0
                         || previewInRebuffer
-                        || now - previewLastAdvanceAt > 1500)
+                        || now - previewLastAdvanceAt > 3500) // tick is 2s: 1500 reset healthy clock every tick
                     previewHealthySince = now;
                 else if (!previewHealthDone
                         && now - previewHealthySince >= 10_000
@@ -1538,53 +1622,10 @@ public class MainActivity extends Activity {
                                             now, 30000),
                                     previewMsSinceSignificantDrop(
                                             now),
-                                    previewPlayer == null ? 0
-                                            : previewPlayer
-                                                    .videoHeight()))
+                                    0))
                         Learn.rememberVideoSw(store,
                                 previewItem.key());
-                    // Exo only (fullscreen twin):
-                    // Built-in healthy proof must not
-                    // unlearn safe/FFmpeg Exo needs.
-                    if (previewItem != null
-                            && Learn.ENGINE_EXO.equals(
-                                    previewEngine)
-                            && !(Learn.ENGINE_EXO.equals(
-                                    previewEngine)
-                                && StartLogic.probeSilent(
-                                    Ui.PROBE.installed,
-                                    Ui.PROBE.bytes,
-                                    Ui.PROBE.peak)))
-                        Learn.rememberMaterial(store,
-                                previewItem.key(),
-                                previewSafePlayer,
-                                StartLogic.learnFfmpegAudio(
-                                    previewSwAudio,
-                                    previewAudioDecoder,
-                                    previewAudioMime),
-                                        previewAudioMime
-                                                .length() > 0);
                     previewHealthDone = true;
-                    previewRebufferCount = 0;
-                    clearPreviewDropEvidence();
-                    // Sustained healthy proof only earns
-                    // worked (valid frame/audio gated above).
-                    if (StartLogic.workedEarned(true, true)
-                            && !(Learn.ENGINE_EXO.equals(
-                                    previewEngine)
-                                && StartLogic.probeSilent(
-                                    Ui.PROBE.installed,
-                                    Ui.PROBE.bytes,
-                                    Ui.PROBE.peak))) {
-                        previewWorkedThisOpen = true;
-                        if (previewItem != null) {
-                            Learn.rememberWorked(store,
-                                    previewItem.key());
-                            Learn.rememberWorkedEngine(store,
-                                    previewItem.key(),
-                                    previewEngine);
-                        }
-                    }
                     previewRetries = 0;
                     previewUaRotations = 0;
                     previewComboStartFmt = previewComboAltFmt = -1;
@@ -1598,12 +1639,6 @@ public class MainActivity extends Activity {
                                 || previewAudioLine
                                         .getVisibility()
                                         != View.VISIBLE)
-                            && !(Learn.ENGINE_EXO.equals(
-                                    previewEngine)
-                                && StartLogic.probeSilent(
-                                    Ui.PROBE.installed,
-                                    Ui.PROBE.bytes,
-                                    Ui.PROBE.peak))
                             && !(previewItem.key() + "|"
                                     + previewEngine).equals(
                                     previewHealthConfirmed)) {
@@ -1634,69 +1669,44 @@ public class MainActivity extends Activity {
                     }
                 }
                 previewLastAdvanceAt = now;
+                previewStallExtensions = 0;
+                previewAheadGrowthMs = 0;
             }
             if (pos >= 0) previewLastPosMs = pos;
+            long aheadNow = previewAheadMs();
+            if (aheadNow >= 2500)
+                previewHoldFailedUntilMs = 0;
+            if (previewPrevAheadMs >= 0
+                    && aheadNow > previewPrevAheadMs)
+                previewAheadGrowthMs +=
+                        aheadNow - previewPrevAheadMs;
+            if (aheadNow >= 0) previewPrevAheadMs = aheadNow;
             updatePreviewChip();
-            // Frozen preview picture, voice only: ready,
-            // position advancing, no new frame 5s+. Absurd
-            // ahead form escape once, then material ladder
-            // (renderer-hang label suppresses form/UA).
-            if (!previewRetryPending && previewPlayer != null
-                    && Learn.ENGINE_EXO.equals(previewEngine)
-                    && !previewGenuineAudioOnly
-                    && active && previewRendered
-                    && previewReadyOnce
-                    && !(Learn.tunnelingSetting(store)
-                            && !previewTunnelingOff
-                            && !previewSwAudio
-                            && !previewVideoSw)
-                    && previewLastFrameAtMs > 0
-                    && StartLogic.frozenPicture(true, true,
-                            now - previewLastFrameAtMs,
-                            previewFramePosAnchorMs >= 0
-                                    ? pos - previewFramePosAnchorMs
-                                    : 0)) {
-                long aheadMs = -1;
-                try {
-                    aheadMs = Math.max(0,
-                            previewPlayer.getBufferedPosition()
-                            - previewPlayer.getCurrentPosition());
-                } catch (Exception ignored) { }
-                boolean absurd = StartLogic.absurdAheadMs(aheadMs);
-                // Form escape only when it really exists
-                // (only-format/all-tried absurd froze with
-                // a form label, then reconnected identical
-                // / rotated UA). Else material SW first.
-                boolean formEscape = absurd
-                        && !previewFrozenFormDone
-                        && !StartLogic.formPinned(
-                                previewPinnedFmt, previewFmt)
-                        && previewItem != null
-                        && StartLogic.frozenFormEscapeAvailable(
-                                url0(previewItem), previewFmt,
-                                previewFmtTried, true,
-                                allowedFormats(
-                                        previewItem.acctId));
-                if (!StartLogic.frozenMaterialFirst(absurd,
-                        previewFrozenFormDone, formEscape,
-                        StartLogic.formPinned(
-                                previewPinnedFmt,
-                                previewFmt))) {
-                    previewFrozenFormDone = true;
-                    previewLastError = "preview picture frozen, "
-                            + "audio playing (frozen picture)";
-                } else {
-                    if (!previewVideoSw)
-                        previewDecoderSuspect = true;
-                    else previewAudioSuspect = true;
-                    previewLastError = "preview picture frozen, "
-                            + "audio playing (frozen picture; "
-                            + "renderer hang)";
+            // Sustained thin bank starved hold (fullscreen
+            // twin): ahead <1s for 6s+ while playing.
+            if (!previewRetryPending && previewRendered
+                    && previewPlaying()
+                    && !previewInRebuffer
+                    && !previewMpBuffering
+                    && !previewBuiltinHoldActive
+                    && previewBuiltinProxyActive
+                    && aheadNow >= 0 && aheadNow < 1000) {
+                if (previewLowAheadSinceMs == 0)
+                    previewLowAheadSinceMs = now;
+                else if (StartLogic.builtinStarvedLowAhead(
+                        aheadNow, previewLowAheadSinceMs,
+                        now, previewBuiltinRebuffers > 0
+                                || (previewLastLaggingAtMs
+                                                > 0
+                                        && now
+                                                - previewLastLaggingAtMs
+                                                < 30000))) {
+                    previewLowAheadSinceMs = 0;
+                    if (previewMp != null)
+                        previewBuiltinHoldStartStarved(
+                                previewMp);
                 }
-                previewLastAdvanceAt = now;
-                previewFailed();
-                return;
-            }
+            } else previewLowAheadSinceMs = 0;
             // Built-in preview old scene: frozen picture,
             // audio advancing, stall/drift blind (twin of
             // fullscreen). Hash sampled 1x/2s in this tick.
@@ -1775,104 +1785,42 @@ public class MainActivity extends Activity {
                 startPreview(previewItem);
                 return;
             }
-            // Early renderer hang: frame + 2s banked, never
-            // READY, position frozen 2s+. Stall limit (10s
-            // Exo buffering) would leave it hanging.
-            if (!previewRetryPending && previewPlayer != null
-                    && previewLastAdvanceAt > 0
-                    && previewPlayer.getPlayWhenReady()
-                    && previewPlayer.getPlaybackState()
-                            == 2) {
-                long aheadMs = -1;
-                try {
-                    aheadMs = Math.max(0,
-                            previewPlayer.getBufferedPosition()
-                            - previewPlayer.getCurrentPosition());
-                } catch (Exception ignored) { }
-                if (StartLogic.rendererHang(previewRendered,
-                        previewReadyOnce, Math.max(aheadMs,
-                                previewAttemptPeakAheadMs),
-                        previewRenderedAtMs > 0
-                                ? now - previewRenderedAtMs : 0,
-                        now - previewLastAdvanceAt)) {
-                    previewLastAdvanceAt = now;
-                    if (previewVideoSw)
-                        previewAudioSuspect = true;
-                    else previewDecoderSuspect = true;
-                    previewLastError = "preview picture "
-                            + "rendered but playback never "
-                            + "started (renderer hang)";
-                    previewFailed();
-                    return;
-                }
-                // Radio preview audio hang: no video track,
-                // banked + buffering + frozen, never READY.
-                if (aheadMs >= 2000 && !previewReadyOnce
-                        && previewAttemptStartedAtMs > 0
-                        && now - previewAttemptStartedAtMs
-                                >= 2000
-                        && now - previewLastAdvanceAt >= 2000
-                        && !previewHasVideo()
-                        && StartLogic.audioRendererHang(true,
-                                previewReadyOnce, aheadMs,
-                                now
-                                - previewAttemptStartedAtMs,
-                                now - previewLastAdvanceAt)) {
-                    previewLastAdvanceAt = now;
-                    previewAudioSuspect = true;
-                    previewLastError = "preview audio buffered "
-                            + "but playback never started "
-                            + "(audio renderer hang)";
-                    previewFailed();
-                    return;
-                }
-            }
+            // Rebuffer time is not stall time (fullscreen
+            // twin, v0.9.201 restart at rebuffer end).
+            long previewFrozenMs = StartLogic.stallFrozenMs(
+                    now - previewLastAdvanceAt,
+                    previewMpBuffering ? -1
+                            : (previewRebufferEndAtMs > 0
+                                    ? now - previewRebufferEndAtMs
+                                    : -1));
             if (!previewRetryPending && previewLastAdvanceAt > 0
                     && StartLogic.previewStalled(
                             previewRendered
                                     || previewAudioOnlyPlaying(),
                             active,
-                            now - previewLastAdvanceAt,
+                            previewFrozenMs,
                             previewMp != null)) {
+                // Bank still growing toward resume:
+                // filling is not a stall (fullscreen twin).
+                if (!StartLogic.stallDue(
+                        previewFrozenMs,
+                        StartLogic.stallLimitMs(true, true,
+                                true),
+                        previewAheadGrowthMs,
+                        previewStallExtensions)) {
+                    previewStallExtensions++;
+                    previewAheadGrowthMs = 0;
+                    previewLastAdvanceAt = now;
+                    ui.postDelayed(this, 2000);
+                    return;
+                }
                 previewLastAdvanceAt = now;
                 // Material stall: rendered/audio-only with
                 // ahead past the resume threshold should
                 // have resumed (in-rebuffer included: that
                 // gate hid exactly this hang). Rendered
                 // never READY is the same hang at any ahead.
-                long stallAheadMs = -1;
-                if (previewPlayer != null) try {
-                    stallAheadMs = Math.max(0,
-                            previewPlayer.getBufferedPosition()
-                            - previewPlayer.getCurrentPosition());
-                } catch (Exception ignored) { }
-                boolean materialStall = previewPlayer != null
-                        && stallAheadMs >= StartLogic
-                                .stallMaterialAheadMs(
-                                        previewCushionMs > 0
-                                                ? previewCushionMs
-                                                : StartLogic
-                                                        .PREVIEW_CUSHION_MS,
-                                        previewInRebuffer
-                                                ? 1 : 0)
-                        && (previewRendered
-                                || previewAudioOnlyPlaying());
-                if (previewPlayer != null
-                        && (materialStall
-                            || StartLogic.renderedNeverReady(
-                                    previewRendered,
-                                    previewReadyOnce))) {
-                    if (previewRendered && !previewVideoSw)
-                        previewDecoderSuspect = true;
-                    else previewAudioSuspect = true;
-                    previewLastError = previewRendered
-                            ? "preview picture rendered but "
-                                    + "playback stalled "
-                                    + "(renderer hang)"
-                            : "preview audio stalled with "
-                                    + "buffer ahead (audio "
-                                    + "renderer hang)";
-                } else if (previewMp != null
+                if (previewMp != null
                         && previewRendered) {
                     previewLastError = "preview stall "
                             + "(picture rendered but position "
@@ -1883,7 +1831,11 @@ public class MainActivity extends Activity {
                 previewFailed(); // counted, same engine
                 return;
             }
-            ui.postDelayed(this, 2000);
+            // Pre-ready tick 4x/s like fullscreen: a
+            // dead-before-first-byte proxy attempt
+            // ladders in ~0.5s, not at the 6s timeout.
+            ui.postDelayed(this,
+                    previewReadyOnce ? 2000 : 500);
         }
     };
     private void updatePreviewChip() {
@@ -1895,14 +1847,7 @@ public class MainActivity extends Activity {
         String fmt = previewDetectedExt == null ? ""
                 : previewDetectedExt.replace(".", "");
         if ("m3u8".equalsIgnoreCase(fmt)) fmt = "HLS";
-        long bufferMs = -1;
-        if (previewPlayer != null) {
-            try {
-                bufferMs = Math.max(0,
-                        previewPlayer.getBufferedPosition()
-                        - previewPlayer.getCurrentPosition());
-            } catch (Exception ignored) { bufferMs = -1; }
-        }
+        long bufferMs = previewAheadMs();
         String chip = ScrollLogic.previewChip(
                 previewEngine, fmt, bufferMs);
         if (ptTest()) chip += " \u00b7 TEST: "
@@ -1933,7 +1878,7 @@ public class MainActivity extends Activity {
         if (previewRetryPending) return; // next attempt owns it
         if (!previewSurfaceValidNow()) return; // re-armed on create
         if (previewAudioOnlyPlaying()) return;
-        if ((previewPlayer != null || previewMp != null)
+        if (previewMp != null
                 && previewItem != null
                 && previewItem.key().equals(previewKey)
                 && previewRendered && !previewReadyOnce) {
@@ -1942,49 +1887,22 @@ public class MainActivity extends Activity {
             // from the frame, material suspect path,
             // exactly 3. First frame must not cancel this
             // permanently (callbacks re-arm it).
-            if (previewPlayer != null) {
-                if (previewVideoSw)
-                    previewAudioSuspect = true;
-                else previewDecoderSuspect = true;
-            }
             previewLastError = "preview picture rendered "
                     + "but playback never started "
                     + "(renderer hang)";
             previewFailed();
             return;
         }
-        if ((previewPlayer != null || previewMp != null)
+        if (previewMp != null
                 && previewItem != null
                 && previewItem.key().equals(previewKey)
                 && !previewRendered) {
             // Ready but black: hardware decoder suspect, same
             // per-file software fallback as fullscreen.
-            if (previewReadyOnce && previewPlayer != null)
-                previewDecoderSuspect = true;
             // Timeout with bytes/tracks/decoder, second
             // time: material hang (fullscreen twin), not
             // form/UA rotation again.
-            long aheadNow = -1;
-            if (previewPlayer != null) try {
-                aheadNow = Math.max(0,
-                        previewPlayer.getBufferedPosition()
-                        - previewPlayer.getCurrentPosition());
-            } catch (Exception ignored) { }
-            boolean materialTimeout = previewPlayer != null
-                    && StartLogic.startTimeoutMaterial(
-                            previewReadyOnce, previewRendered,
-                            previewHasVideo(),
-                            previewVideoDecoder.length() > 0
-                                    || previewAudioDecoder
-                                            .length() > 0,
-                            Math.max(previewAttemptPeakAheadMs,
-                                    aheadNow),
-                            false, previewGenuineAudioOnly,
-                            previewRetries);
-            if (materialTimeout
-                    && !StartLogic.actualVideoSw(
-                            previewVideoDecoder, previewVideoSw))
-                previewDecoderSuspect = true;
+            boolean materialTimeout = false;
             previewLastError = previewReadyOnce
                     ? "preview black (ready, no picture)"
                     : materialTimeout
@@ -2005,7 +1923,7 @@ public class MainActivity extends Activity {
         if (previewGreenChecks >= 3) return; // unknown: no learn
         previewGreenChecks++;
         final String key = previewKey;
-        final int mpGen = previewMpGen, plGen = previewPlayerGen;
+        final int mpGen = previewMpGen;
         final int playGen = previewPlayGen;
         final int attempt = previewAttempt;
         // Earlier sample (400ms), one resample (1200ms):
@@ -2016,7 +1934,6 @@ public class MainActivity extends Activity {
         ui.postDelayed(() -> {
             if (!key.equals(previewKey)
                     || mpGen != previewMpGen
-                    || plGen != previewPlayerGen
                     || playGen != previewPlayGen
                     || attempt != previewAttempt) return;
             if (previewRetryPending || previewItem == null
@@ -2025,8 +1942,7 @@ public class MainActivity extends Activity {
             Ui.sampleGreenFrame(previewSurface, ui, verdict -> {
                 if (!key.equals(previewKey)
                         || mpGen != previewMpGen
-                        || plGen != previewPlayerGen
-                        || playGen != previewPlayGen
+                            || playGen != previewPlayGen
                         || attempt != previewAttempt) return;
                 if (verdict == 1 && !previewRetryPending
                         && previewSurfaceValidNow()
@@ -2043,8 +1959,6 @@ public class MainActivity extends Activity {
                     if (!previewPinProvenBeforeFrame
                             && previewPinnedFmt == previewFmt)
                         previewPinnedFmt = -1; // green: no picture
-                    if (previewPlayer != null)
-                        previewDecoderSuspect = true;
                     previewLastError =
                             "preview no picture (green curtains)";
                     ui.removeCallbacks(previewTimeout);
@@ -2070,6 +1984,10 @@ public class MainActivity extends Activity {
                     // timeout it was re-proving against.
                     if (verdict == 0) {
                         previewRendered = true;
+                if (previewSwProbeHeld > 0) {
+                    BuiltinSwProbe.release();
+                    previewSwProbeHeld = 0;
+                }
                 previewEverRenderedKey = previewItem == null
                         ? previewEverRenderedKey
                         : previewItem.key();
@@ -2206,22 +2124,7 @@ public class MainActivity extends Activity {
      *  restarted, when focus returns to the channel). */
     private boolean previewAlive() {
         if (previewRetryPending) return true;
-        if (previewMp != null && previewMpLive) return true;
-        try {
-            return previewPlayer != null
-                    && (previewPlayer.getPlaybackState()
-                            == 2
-                        || previewPlayer.getPlaybackState()
-                            == 3
-                        // IDLE = preparing, unless dead
-                        // (budget exhausted).
-                        || (previewPlayer.getPlaybackState()
-                                == 1
-                            && !previewReadyOnce
-                            && (previewRetryForever()
-                                || previewRetries
-                                    < previewMaxReconnects())));
-        } catch (Exception e) { return false; }
+        return previewMp != null && previewMpLive;
     }
 
     /** Preview surface actually usable now: callback flag,
@@ -2379,6 +2282,16 @@ public class MainActivity extends Activity {
         r.audioFlipBackDone = previewAudioFlipBackDone;
         r.mpegFlipDone = previewMpegFlipDone;
         r.safeSameAudioDone = previewSafeSameAudioDone;
+        r.swAudio = previewSwAudio;
+        r.platformExplicit =
+                previewBuiltinPlatformExplicit;
+        r.transformFlipDone =
+                previewBuiltinTransformFlipDone;
+        r.transformSilentFlipDone =
+                previewBuiltinTransformSilentFlipDone;
+        r.holdVideoSw = previewHoldVideoSw;
+        r.holdAudioFfmpeg = previewHoldAudioFfmpeg;
+        r.cushionMs = previewCushionMs;
         r.dropEvidence = previewDropEvidence;
         r.dropInfoTotal = previewDroppedTotal;
         r.dropBurstAgeMs = previewLastDropBurstAtMs > 0
@@ -2448,6 +2361,17 @@ public class MainActivity extends Activity {
         retainedPreviewMpegFlipDone = r.mpegFlipDone;
         retainedPreviewSafeSameAudioDone =
                 r.safeSameAudioDone;
+        retainedPreviewSwAudio = r.swAudio;
+        retainedPreviewPlatformExplicit =
+                r.platformExplicit;
+        retainedPreviewTransformFlipDone =
+                r.transformFlipDone;
+        retainedPreviewTransformSilentFlipDone =
+                r.transformSilentFlipDone;
+        retainedPreviewHoldVideoSw = r.holdVideoSw;
+        retainedPreviewHoldAudioFfmpeg =
+                r.holdAudioFfmpeg;
+        retainedPreviewCushionMs = r.cushionMs;
         retainedPreviewDropEvidence = r.dropEvidence;
         retainedPreviewDropInfoTotal = r.dropInfoTotal;
         retainedPreviewDropBurstAgeMs = r.dropBurstAgeMs;
@@ -2519,6 +2443,19 @@ public class MainActivity extends Activity {
                 retainedPreviewMpegFlipDone;
         previewSafeSameAudioDone =
                 retainedPreviewSafeSameAudioDone;
+        previewSwAudio = retainedPreviewSwAudio;
+        previewBuiltinPlatformExplicit =
+                retainedPreviewPlatformExplicit;
+        previewBuiltinTransformFlipDone =
+                retainedPreviewTransformFlipDone;
+        previewBuiltinTransformSilentFlipDone =
+                retainedPreviewTransformSilentFlipDone;
+        previewHoldVideoSw = retainedPreviewHoldVideoSw;
+        previewHoldAudioFfmpeg =
+                retainedPreviewHoldAudioFfmpeg;
+        if (retainedPreviewCushionMs > 0)
+            previewCushionMs =
+                    retainedPreviewCushionMs;
         previewTunnelingOff = retainedPreviewTunnelingOff;
         previewPassthroughOff = retainedPreviewPassthroughOff;
         previewForceStereo = retainedPreviewForceStereo;
@@ -2550,6 +2487,9 @@ public class MainActivity extends Activity {
     private void schedulePreview(Item it) {
         if (!previewEnabled() || screen != SCR_HOME || tab != 0
                 || it == null || it.kind != 0) return;
+        // PiP/fullscreen owns the one connection: preview
+        // under it stole/closed its proxy session.
+        if (Learn.playbackActive()) return;
         // Return echo guard: focus/notify/layout after Back
         // re-fires selection for the OLD row and switched
         // the continued preview back to it. Only genuine
@@ -2793,9 +2733,6 @@ public class MainActivity extends Activity {
         if (previewVideoW > 0) return true;
         if (previewMp != null)
             return Ui.builtInHasVideoTrack(previewMp);
-        if (previewPlayer != null) try {
-            return previewPlayer.hasVideoTrack();
-        } catch (Exception ignored) { }
         return false;
     }
 
@@ -2805,7 +2742,7 @@ public class MainActivity extends Activity {
     private void rearmPreviewWatchdogs() {
         ui.removeCallbacks(previewStallCheck);
         updatePreviewChip();
-            ui.postDelayed(previewStallCheck, 2000);
+            ui.postDelayed(previewStallCheck, 500);
         if (!previewRendered || !previewReadyOnce) {
             // Remaining deadline, not a fresh full timeout:
             // browse-away/back must not keep granting a
@@ -2839,16 +2776,6 @@ public class MainActivity extends Activity {
     private void startPreview(Item it) {
         if (!previewEnabled() || screen != SCR_HOME || tab != 0
                 || previewBox == null) return;
-        // Fullscreen IJK destroy still running off the
-        // main thread (Back): preview waits (capped) rather
-        // than opening a second connection/decoder beside
-        // it, and the catalogue draw never blocks on it.
-        if (AltPlayer.releaseBlocksStart()) {
-            previewScheduledKey = it.key();
-            ui.removeCallbacks(previewStart);
-            ui.postDelayed(previewStart, 200);
-            return;
-        }
         // Compute raw address + allowed formats ONCE and
         // pass through (url0/allowedFormats each re-walked
         // account/DB state several times per start).
@@ -2910,39 +2837,14 @@ public class MainActivity extends Activity {
                 previewEngineOverrideKey = "";
                 previewEngineOverride = "";
             }
-            previewVideoSw = StartLogic.videoSwFor(
-                    store.setting("video_decoder", "Auto"),
-                    Learn.learnedVideoSw(store, it.key()));
             for (int k = 0; k < previewFmtTried.length; k++)
                 previewFmtTried[k] = false;
             previewDecoderSuspect = false;
             previewAudioSuspect = false;
             previewAudioTrackSuspect = false;
-            // Learned hang material starts first, like
-            // fullscreen/resetPreviewMaterialDefaults:
-            // fresh preview re-hung the flip+safe ladder
-            // on every browse past a proven channel.
-            previewAudioFlip = false;
-            previewTunnelingOff = false;
-            previewPassthroughOff = false;
-            previewForceStereo = false;
             previewManifestMalformed = false;
             previewContainerBad = false;
             previewFormBad = false;
-            previewSafePlayer = Learn.learnedSafe(
-                    store, it.key());
-            previewSafeDone = previewSafePlayer;
-            // Learned safe clock is proven material:
-            // preserve it, never force FFmpeg on
-            // retained MPEG mime.
-            previewSafeSameAudioDone = previewSafePlayer;
-            previewPinnedFmt = -1; // fresh incident
-            if (previewSafePlayer) {
-                previewTunnelingOff = true;
-                previewPassthroughOff = true;
-            }
-            previewFrozenFormDone = false;
-            previewBuiltinFrozenStepDone = 0;
             previewUnsupportedFlipDone = false;
             previewReady = false;
             previewReadyOnce = false;
@@ -2952,8 +2854,17 @@ public class MainActivity extends Activity {
             // fresh start; only B's own (not restored here)
             // is superseded by this fresh attempt.
             clearRetainedPreview(it.key());
-            // Player test initial material over learned.
-            applyPreviewTestInitialMaterial();
+            // Preview follows the fullscreen player
+            // (Ahmed): SAME material seeding fullscreen
+            // fresh start uses -- learned SW/Transform/
+            // safe plus the Apply exact variant holds.
+            // The old inline copy skipped Apply and left
+            // the previous channel's Platform-explicit /
+            // transform-flip state in place, so preview
+            // ran different material and pressing
+            // fullscreen reconnected to re-decide.
+            // Includes test initial material.
+            resetPreviewMaterialDefaults(it.key());
         }
         previewItem = it;
         previewKey = it.key();
@@ -3036,310 +2947,20 @@ public class MainActivity extends Activity {
         if (previewLastFrameAtMs > 0
                 && now - previewLastFrameAtMs < 5000)
             return true;
-        boolean tunneling = Learn.tunnelingSetting(store)
-                && !previewTunnelingOff
-                && !previewSwAudio && !previewVideoSw;
-        if (previewPlayer != null && !tunneling)
-            return previewLastFrameAtMs == 0;
-        long aheadMs = -1, durMs = 0;
+        long durMs = 0;
         try {
-            if (previewPlayer != null)
-                aheadMs = Math.max(0,
-                        previewPlayer.getBufferedPosition()
-                        - previewPlayer.getCurrentPosition());
-            else if (previewMp != null && previewMpPrepared)
+            if (previewMp != null && previewMpPrepared)
                 durMs = previewMp.getDuration();
         } catch (Exception ignored) { }
-        boolean hashOk = previewPlayer != null
-                || previewMpHash == 0
+        boolean hashOk = previewMpHash == 0
                 || previewMpHash == previewMpHashFired
                 || previewMpHashSamples < 2
                 || now - previewMpHashSinceMs < 4000;
-        return hashOk && !StartLogic.absurdAheadMs(aheadMs)
+        return hashOk
                 && !StartLogic.builtinAbsurdWindowMs(
                         durMs, pos, true);
     }
 
-    private void installPreviewFrameListener(AltPlayer pl) {
-        // AltPlayer callback carries frame/ready/error;
-        // no separate frame-metadata slot in Exo2/IJK.
-    }
-
-    private void ensurePreviewListener(AltPlayer pl) {
-        if (pl == null) return;
-        if (previewListenerPlayer != pl
-                || previewListenerGen != previewPlayerGen
-                || !previewKey.equals(previewListenerKey)
-                || previewListenerPlayGen != previewPlayGen)
-            addPreviewListener(pl);
-    }
-
-    /** Preview callback, fresh generation: handed-over
-     *  generation stays inert. Same logic as the old
-     *  Exo listener, on AltPlayer (Exo/IJK). */
-    private void addPreviewListener(AltPlayer pl) {
-        final int gen = ++previewPlayerGen;
-        final int playGen = previewPlayGen;
-        final String key = previewKey;
-        final AltPlayer owner = pl;
-        previewListenerPlayer = pl;
-        previewListenerGen = gen;
-        previewListenerKey = key;
-        previewListenerPlayGen = playGen;
-        pl.setCallback(new AltPlayer.Callback() {
-            private boolean current() {
-                return StartLogic.dropCallbackCurrent(gen,
-                        previewPlayerGen, playGen,
-                        previewPlayGen, key, previewKey,
-                        owner == previewPlayer)
-                        && !previewRetryPending;
-            }
-            @Override public void onReady() {
-                if (!current()) return;
-                previewReady = true;
-                previewReadyOnce = true;
-                if (previewReadyAtMs == 0)
-                    previewReadyAtMs =
-                            System.currentTimeMillis();
-                if (previewRendered) {
-                    ui.removeCallbacks(previewTimeout);
-                    previewTimeoutDeadlineMs = 0;
-                }
-                if (previewZapReadyMs < 0)
-                    previewZapReadyMs = previewZapElapsedMs();
-                Normalize.apply(owner.audioSessionId(),
-                        StartLogic.normalizeEffective(
-                                store.settingBool(
-                                        "normalize", false),
-                                previewSafePlayer));
-                previewInRebuffer = false;
-                checkPreviewAudio();
-            }
-            @Override public void onFirstFrame() {
-                if (!current()) return;
-                if (!previewRendered) {
-                    previewPinProvenBeforeFrame =
-                            StartLogic.formPinned(
-                                    previewPinnedFmt,
-                                    previewFmt);
-                    previewPinnedFmt = previewFmt;
-                }
-                previewRendered = true;
-                previewEverRenderedKey = previewItem == null
-                        ? previewEverRenderedKey
-                        : previewItem.key();
-                hidePreviewStaleCover();
-                if (previewRenderedAtMs == 0)
-                    previewRenderedAtMs =
-                            System.currentTimeMillis();
-                previewLastFrameAtMs =
-                        System.currentTimeMillis();
-                Learn.markStreamFirstFrame();
-                if (previewZapPictureMs < 0) {
-                    previewZapPictureMs =
-                            previewZapElapsedMs();
-                    previewZapPictureUnproven = true;
-                }
-                stampPreviewAnchor(owner.positionMs());
-                int attemptForTimeout = previewAttempt;
-                previewAttempt = 1;
-                if (previewReadyOnce) {
-                    ui.removeCallbacks(previewTimeout);
-                    previewTimeoutDeadlineMs = 0;
-                } else armPreviewTimeoutMs(StartLogic
-                        .previewTimeoutMs(attemptForTimeout));
-                flushPreviewQuality();
-                schedulePreviewGreenCheck(previewEngine);
-            }
-            @Override public void onFrameRendered() {
-                if (!current()) return;
-                previewLastFrameAtMs =
-                        System.currentTimeMillis();
-                previewRendered = true;
-            }
-            @Override public void onBuffering(
-                    boolean buffering) {
-                if (!current()) return;
-                if (buffering && previewRendered
-                        && previewReadyOnce
-                        && !previewInRebuffer) {
-                    previewInRebuffer = true;
-                    previewHealthySince = 0;
-                    previewHealthDone = false;
-                    long flapAhead = owner
-                            .bufferedAheadMs();
-                    if (!StartLogic.absurdAheadMs(flapAhead))
-                        previewRebufferCount++;
-                    if (!StartLogic.absurdAheadMs(flapAhead)
-                            && StartLogic.cushionGrowAllowed(
-                                    flapAhead)
-                            && !previewSafePlayer
-                            && previewCushionAdaptAllowed()
-                            && Learn.manualBufferMs(store)
-                                    == 0)
-                        previewCushionMs = StartLogic
-                                .growCushionOnRebufferEntry(
-                                        previewCushionMs > 0
-                                                ? previewCushionMs
-                                                : StartLogic
-                                                .PREVIEW_CUSHION_MS);
-                    if (previewLoadControl != null)
-                        previewLoadControl.update(
-                                previewDurationsMs(
-                                        previewCushionMs),
-                                StartLogic
-                                        .targetBufferBytesFor(
-                                                previewCushionMs,
-                                                0, true));
-                    markPreviewOffsetRebake();
-                    if (previewItem != null
-                            && !previewSafePlayer
-                            && !StartLogic
-                                    .absurdAheadMs(flapAhead)
-                            && Learn.manualBufferMs(store)
-                                    == 0)
-                        Learn.rememberCushionMs(store,
-                                previewItem.key(),
-                                previewItem.acctId,
-                                previewCushionMs);
-                } else if (!buffering)
-                    previewInRebuffer = false;
-            }
-            @Override public void onError(String why) {
-                if (!current()) return;
-                previewHttpCode = owner.httpCode();
-                previewDecoderSuspect = !StartLogic
-                        .actualVideoSw(previewVideoDecoder,
-                                previewVideoSw)
-                        && (StartLogic
-                                .decodingFailedLabel(why)
-                            || StartLogic
-                                    .rendererHangLabel(why));
-                previewAudioSuspect = why != null
-                        && why.contains("audio");
-                previewAudioTrackSuspect = why != null
-                        && why.contains("AudioTrack");
-                previewManifestMalformed = why != null
-                        && why.contains("manifest");
-                previewContainerBad = why != null
-                        && why.contains("container");
-                previewLastError = why;
-                ui.removeCallbacks(previewTimeout);
-                previewFailed();
-            }
-            @Override public void onEnded() {
-                if (!current()) return;
-                previewReady = false;
-                previewLastError = "stream ended";
-                ui.removeCallbacks(previewTimeout);
-                previewFailed();
-            }
-            @Override public void onVideoSize(int w, int h) {
-                if (!current()) return;
-                previewVideoW = w; previewVideoH = h;
-                rememberPreviewQuality(w, h);
-                int tier = StartLogic.safePreviewCushionMs(
-                        StartLogic.cushionForHeight(h),
-                        previewSafePlayer,
-                        Learn.manualBufferMs(store));
-                if (tier > previewCushionMs
-                        && previewCushionAdaptAllowed()
-                        && Learn.manualBufferMs(store) == 0)
-                    previewCushionMs = tier;
-                if (previewLoadControl != null)
-                    previewLoadControl.update(
-                            previewDurationsMs(
-                                    previewCushionMs),
-                            StartLogic.targetBufferBytesFor(
-                                    previewCushionMs, 0, true));
-                markPreviewOffsetRebake();
-                applyPreviewAspect();
-            }
-            @Override public void onDecoder(boolean video,
-                    String name, String mime) {
-                if (!current()) return;
-                if (video && name.length() > 0)
-                    previewVideoDecoder = name;
-                if (!video && name.length() > 0)
-                    previewAudioDecoder = name;
-                if (!video && mime.length() > 0)
-                    previewAudioMime = mime;
-                previewDecoderKey = key;
-            }
-            @Override public void onSniff(String uri,
-                    String ext) {
-                if (!current()) return;
-                onPreviewSniff(uri, ext);
-            }
-            @Override public void onLagging() {
-                if (!current() || previewRetryPending)
-                    return;
-                previewLastError = "preview picture slow,"
-                        + " video track lagging"
-                        + " (renderer hang)";
-                ui.removeCallbacks(previewTimeout);
-                previewFailed();
-            }
-            @Override public void onDropped(int count,
-                    long elapsedMs) {
-                if (!current()) return;
-                previewDroppedTotal += count;
-                long now = System.currentTimeMillis();
-                long aheadMs = owner.bufferedAheadMs();
-                long graceAt = Math.max(
-                        previewDropGraceAtMs,
-                        Math.max(previewReadyAtMs,
-                                previewRenderedAtMs));
-                boolean eligible = StartLogic
-                        .dropEvidenceEligible(
-                                previewReadyOnce,
-                                previewRendered,
-                                previewSurfaceValidNow(),
-                                owner.playWhenReady(),
-                                false, false,
-                                previewRetryPending, false,
-                                screen == SCR_HOME
-                                        && tab == 0,
-                                Learn.ENGINE_EXO.equals(
-                                        previewEngine),
-                                false,
-                                previewGenuineAudioOnly,
-                                1f, aheadMs,
-                                graceAt > 0 ? now - graceAt
-                                        : Long.MAX_VALUE / 2,
-                                elapsedMs, count,
-                                previewDropGraceAtMs > 0
-                                        ? now
-                                          - previewDropGraceAtMs
-                                        : Long.MAX_VALUE / 2);
-                if (!eligible) return;
-                previewDropEvidence += count;
-                previewDropWindow.add(now, count);
-                if (count >= 10)
-                    previewLastDropBurstAtMs = now;
-                if (previewDropLadderDone
-                        || !StartLogic.decoderCannotKeepUp(
-                                count, elapsedMs,
-                                previewDropEvidence,
-                                previewAttemptStartedAtMs > 0
-                                        ? now
-                                          - previewAttemptStartedAtMs
-                                        : -1,
-                                previewDropWindow.count(
-                                        now, 30000),
-                                previewDropWindow.count(
-                                        now, 60000)))
-                    return;
-                previewDropLadderDone = true;
-                previewDropPending = true;
-                if (StartLogic.actualVideoSw(
-                        previewVideoDecoder, previewVideoSw))
-                    previewSwDropSuspect = true;
-                else previewDecoderSuspect = true;
-                refirePreviewDropLadder(key);
-            }
-        });
-    }
 
     /** Single player, return half (Ahmed): adopt the player
      *  fullscreen handed back on Back — same player, same
@@ -3449,9 +3070,13 @@ public class MainActivity extends Activity {
     }
 
     private void resetPreviewMaterialDefaults(String key) {
-        snapshotPreviewSwitchCarry(key);
+        // Snapshot only this key's own preview evidence:
+        // fresh start of B / zap-return must not stamp
+        // the previous channel's flips onto B.
+        if (key != null && key.equals(previewKey))
+            snapshotPreviewSwitchCarry(key);
         previewVideoSw = StartLogic.videoSwFor(
-                store.setting("video_decoder", "Auto"),
+                store.playerSetting("Built-in", "video_decoder", "Auto"),
                 Learn.learnedVideoSw(store, key));
         previewBuiltVideoSw = previewVideoSw;
         previewAudioFlip = false;
@@ -3460,10 +3085,15 @@ public class MainActivity extends Activity {
         previewMpegFlipDone = false;
         previewSafeSameAudioDone = false;
         previewSwAudio = Learn.learnedFfmpeg(store, key);
+        previewBuiltinPlatformExplicit = false;
+        previewBuiltinTransformFlipDone = false;
+        previewBuiltinTransformSilentFlipDone = false;
+        previewHoldVideoSw = -1;
+        previewHoldAudioFfmpeg = -1;
         previewTunnelingOff = false;
         previewPassthroughOff = false;
-        previewPassthrough = store.settingBool(
-                "passthrough", false);
+        previewDirectBad = false;
+        previewPassthrough = store.playerSettingBool("Built-in", "passthrough", false);
         previewForceStereo = false;
         // Learned hang material: proven safe / FFmpeg
         // starts first, no re-hang ladder.
@@ -3480,10 +3110,88 @@ public class MainActivity extends Activity {
         previewLagFlipDone = false;
         previewPinnedFmt = -1;
         previewBuiltSafe = false;
+        // Apply exact variant seeds preview too (was
+        // fullscreen only: preview material differed
+        // from the Apply Ahmed set). Clamped to caps.
+        String applied = store.setting(StartLogic
+                .sectionEngineKey(0), "");
+        if (StartLogic.storedApplyEngine(applied)
+                .isEmpty())
+            applied = store.setting("engine_all", "");
+        String pvEngine = StartLogic.previewEngineFor(
+                engineForKind(0, false));
+        if (pvEngine.equals(StartLogic
+                .storedApplyEngine(applied))) {
+            int[] var = StartLogic.clampApplyVariant(
+                    pvEngine, false, StartLogic
+                            .parseApplyVariant(applied));
+            if (var[0] >= 0) {
+                previewHoldVideoSw = var[0];
+                previewVideoSw = var[0] == 1;
+                previewBuiltVideoSw = previewVideoSw;
+            }
+            if (var[1] >= 0) {
+                previewHoldAudioFfmpeg = var[1];
+                previewSwAudio = var[1] == 1
+                        || StartLogic.ijkEngine(pvEngine);
+                previewBuiltinPlatformExplicit =
+                        var[1] == 0;
+            }
+        }
         // Player test initial material over learned
         // (built-mode labels stay actual, so a forced
         // change rebuilds in playPreviewUrl).
         applyPreviewTestInitialMaterial();
+    }
+
+    /** Preview follows the fullscreen player: restore
+     *  its actual material over the defaults seeding,
+     *  so Back never reconnects to re-decide HW/SW,
+     *  Platform/Transform, safe or cushion. */
+    private void applyCarriedPreviewMaterial(
+            boolean videoSw, boolean swAudio,
+            boolean platformExplicit,
+            boolean transformFlip,
+            boolean transformSilentFlip,
+            int holdVideo, int holdAudio, int cushionMs,
+            boolean audioFlip, boolean safe,
+            boolean safeDone, boolean mpegFlip,
+            boolean tunnelingOff, boolean passthroughOff,
+            boolean forceStereo, String vDec,
+            String aDec, String aMime, String key) {
+        previewVideoSw = videoSw;
+        previewBuiltVideoSw = videoSw;
+        previewSwAudio = swAudio;
+        previewBuiltinPlatformExplicit =
+                platformExplicit;
+        previewBuiltinTransformFlipDone =
+                transformFlip;
+        previewBuiltinTransformSilentFlipDone =
+                transformSilentFlip;
+        previewHoldVideoSw = holdVideo;
+        previewHoldAudioFfmpeg = holdAudio;
+        if (cushionMs > 0) previewCushionMs = cushionMs;
+        previewAudioFlip = audioFlip;
+        previewSafePlayer = safe;
+        previewSafeDone = safeDone || safe;
+        previewSafeSameAudioDone = safe && !mpegFlip;
+        previewMpegFlipDone = mpegFlip;
+        previewTunnelingOff = tunnelingOff || safe;
+        previewPassthroughOff = passthroughOff || safe;
+        previewForceStereo = forceStereo;
+        if (vDec != null && !vDec.isEmpty())
+            previewVideoDecoder = vDec;
+        if (aDec != null && !aDec.isEmpty())
+            previewAudioDecoder = aDec;
+        if (aMime != null && !aMime.isEmpty())
+            previewAudioMime = aMime;
+        previewDecoderKey = key;
+        BuiltinProxy.Session sess =
+                BuiltinProxy.current();
+        if (sess != null && !sess.closed
+                && key.equals(sess.key)
+                && previewCushionMs > 0)
+            sess.setCushion(previewCushionMs);
     }
 
     private boolean adoptReturnedPlayer() {
@@ -3562,9 +3270,64 @@ public class MainActivity extends Activity {
                     Learn.carryDropWindow();
             int carriedBuiltinFrozenStep =
                     Learn.carryBuiltinFrozenStep();
+            // Fullscreen actual material (read before
+            // adopt clears it): preview follows it.
+            boolean carriedVideoSw = Learn.carryVideoSw();
+            boolean carriedSwAudio = Learn.carrySwAudio();
+            boolean carriedPlatformExplicit =
+                    Learn.carryPlatformExplicit();
+            boolean carriedTransformFlip =
+                    Learn.carryTransformFlipDone();
+            boolean carriedTransformSilentFlip =
+                    Learn.carryTransformSilentFlipDone();
+            int carriedHoldVideo =
+                    Learn.carryHoldVideoSw();
+            int carriedHoldAudio =
+                    Learn.carryHoldAudioFfmpeg();
+            int carriedCushion = Learn.carryCushionMs();
+            boolean carriedAudioFlip =
+                    Learn.carryAudioFlip();
+            boolean carriedSafe = Learn.carrySafePlayer();
+            boolean carriedSafeDone =
+                    Learn.carrySafeDone();
+            boolean carriedMpegFlip =
+                    Learn.carryMpegFlipDone();
+            boolean carriedTunnelingOff =
+                    Learn.carryTunnelingOff();
+            boolean carriedPassthroughOff =
+                    Learn.carryPassthroughOff();
+            boolean carriedForceStereo =
+                    Learn.carryForceStereo();
+            String carriedVDec = Learn.carryVideoDecoder();
+            String carriedADec = Learn.carryAudioDecoder();
+            String carriedAMime = Learn.carryAudioMime();
+            int carriedAttempt = Learn.carryAttempt();
+            boolean carriedFormBad = Learn.carryFormBad();
+            boolean carriedManifestBad =
+                    Learn.carryManifestMalformed();
+            boolean carriedContainerBad =
+                    Learn.carryContainerBad();
+            boolean carriedUnsupportedFlip =
+                    Learn.carryUnsupportedFlipDone();
+            boolean carriedLagFlip =
+                    Learn.carryLagFlipDone();
+            boolean carriedSafeSameAudio =
+                    Learn.carrySafeSameAudioDone();
+            boolean carriedEverRendered =
+                    Learn.carryEverRendered();
+            String carriedDetectedExt =
+                    Learn.carryDetectedExt();
+            String carriedDetectedSource =
+                    Learn.carryDetectedSource();
+            int carriedProbeHeld =
+                    Learn.carrySwProbeHeld();
+            // Stop stale preview BEFORE adopt: adopt clears
+            // carryKey, then stopPreview closed the proxy
+            // session (closeCurrentUnless("")) under the
+            // healthy handed-back player = reconnect.
+            stopPreview(true);
             android.media.MediaPlayer backMp = Learn.adoptMp(it.key());
             if (backMp == null) return false;
-            stopPreview(true); // any stale preview player goes first
             seedPreviewZap(carriedZap, it.key());
             previewMp = backMp;
             if (!carriedLive) {
@@ -3579,6 +3342,39 @@ public class MainActivity extends Activity {
                 previewEngine = Learn.ENGINE_BUILTIN;
                 resetPreviewIncidentFlags();
                 resetPreviewMaterialDefaults(key);
+                applyCarriedPreviewMaterial(
+                        carriedVideoSw, carriedSwAudio,
+                        carriedPlatformExplicit,
+                        carriedTransformFlip,
+                        carriedTransformSilentFlip,
+                        carriedHoldVideo, carriedHoldAudio,
+                        carriedCushion, carriedAudioFlip,
+                        carriedSafe, carriedSafeDone,
+                        carriedMpegFlip,
+                        carriedTunnelingOff,
+                        carriedPassthroughOff,
+                        carriedForceStereo, carriedVDec,
+                        carriedADec, carriedAMime, key);
+                previewAttempt = Math.max(previewAttempt,
+                        carriedAttempt);
+                previewFormBad = carriedFormBad;
+                previewManifestMalformed =
+                        carriedManifestBad;
+                previewContainerBad = carriedContainerBad;
+                previewUnsupportedFlipDone =
+                        carriedUnsupportedFlip;
+                previewLagFlipDone = carriedLagFlip;
+                previewSafeSameAudioDone =
+                        carriedSafeSameAudio;
+                if (carriedEverRendered)
+                    previewEverRenderedKey = key;
+                if (!carriedDetectedExt.isEmpty()) {
+                    previewDetectedExt =
+                            carriedDetectedExt;
+                    previewDetectedSource =
+                            carriedDetectedSource;
+                }
+                previewSwProbeHeld = carriedProbeHeld;
                 previewFrozenFormDone = carriedFrozenForm;
                 previewBuiltinFrozenStepDone =
                         carriedBuiltinFrozenStep;
@@ -3647,6 +3443,16 @@ public class MainActivity extends Activity {
             // returns to Apply-to-all/default.
             previewEngineOverrideKey = key;
             previewEngineOverride = Learn.ENGINE_BUILTIN;
+            // Session survived handback; restore the flag
+            // stopPreview cleared, or ahead/hold checks
+            // think the proxy is off while it serves.
+            BuiltinProxy.Session sess =
+                    BuiltinProxy.current();
+            previewBuiltinProxyActive = sess != null
+                    && !sess.closed
+                    && key.equals(sess.key);
+            // Cushion set from carried material below,
+            // not the stale pre-fullscreen preview value.
             // Fullscreen may have changed player/list type/speed:
             // preview state must describe the returned player.
             previewFmt = StartLogic.fmtForLiveUrl(url0(it),
@@ -3683,6 +3489,37 @@ public class MainActivity extends Activity {
                         (carriedFmtMask & (1 << k)) != 0;
             resetPreviewIncidentFlags();
             resetPreviewMaterialDefaults(key);
+            applyCarriedPreviewMaterial(
+                    carriedVideoSw, carriedSwAudio,
+                    carriedPlatformExplicit,
+                    carriedTransformFlip,
+                    carriedTransformSilentFlip,
+                    carriedHoldVideo, carriedHoldAudio,
+                    carriedCushion, carriedAudioFlip,
+                    carriedSafe, carriedSafeDone,
+                    carriedMpegFlip, carriedTunnelingOff,
+                    carriedPassthroughOff,
+                    carriedForceStereo, carriedVDec,
+                    carriedADec, carriedAMime, key);
+            previewAttempt = Math.max(previewAttempt,
+                    carriedAttempt);
+            previewFormBad = carriedFormBad;
+            previewManifestMalformed =
+                    carriedManifestBad;
+            previewContainerBad = carriedContainerBad;
+            previewUnsupportedFlipDone =
+                    carriedUnsupportedFlip;
+            previewLagFlipDone = carriedLagFlip;
+            previewSafeSameAudioDone =
+                    carriedSafeSameAudio;
+            if (carriedEverRendered)
+                previewEverRenderedKey = key;
+            if (!carriedDetectedExt.isEmpty()) {
+                previewDetectedExt = carriedDetectedExt;
+                previewDetectedSource =
+                        carriedDetectedSource;
+            }
+            previewSwProbeHeld = carriedProbeHeld;
             previewFrozenFormDone = carriedFrozenForm;
                 previewBuiltinFrozenStepDone =
                         carriedBuiltinFrozenStep;
@@ -3714,13 +3551,26 @@ public class MainActivity extends Activity {
             previewGreenChecks = 0;
             // Daily preset: learned cushion must not leak
             // back in on hand-back (Exo twin below).
-            previewCushionMs = StartLogic.handBackCushionMs(
-                    ptCfg(), Learn.manualBufferMs(store),
-                    StartLogic.qualityCushionMs(previewVideoH,
-                            0, it.name),
-                    Learn.learnedCushionMs(store, key,
-                            it.acctId),
-                    0, previewSafePlayer);
+            // Follow fullscreen cushion exactly; only a
+            // carry without one recomputes.
+            if (carriedCushion <= 0)
+                previewCushionMs =
+                        StartLogic.handBackCushionMs(
+                        ptCfg(),
+                        Learn.manualBufferMs(store),
+                        StartLogic.qualityCushionMs(
+                                previewVideoH, 0, it.name),
+                        Learn.learnedCushionMs(store,
+                                key, it.acctId),
+                        0, previewSafePlayer);
+            else previewCushionMs = carriedCushion;
+            if (previewBuiltinProxyActive) {
+                BuiltinProxy.Session cs =
+                        BuiltinProxy.current();
+                if (cs != null && !cs.closed
+                        && key.equals(cs.key))
+                    cs.setCushion(previewCushionMs);
+            }
             previewLastPosMs = -1;
             previewHealthySince = 0;
             seedPreviewDropState(carriedDrop[0],
@@ -3777,314 +3627,15 @@ public class MainActivity extends Activity {
                         previewVideoH);
             ui.removeCallbacks(previewStallCheck);
             updatePreviewChip();
-            ui.postDelayed(previewStallCheck, 2000);
+            ui.postDelayed(previewStallCheck, 500);
             return true;
         }
-        String carriedEngine = Learn.carryEngine();
-        String url = Learn.carryUrl();
-        boolean backVideoSw = Learn.carryVideoSw();
-        boolean backSwAudio = Learn.carrySwAudio();
-        boolean backTunnelingOff = Learn.carryTunnelingOff();
-        boolean backPassthroughOff = Learn.carryPassthroughOff();
-        boolean backForceStereo = Learn.carryForceStereo();
-        String backVDec = Learn.carryVideoDecoder();
-        String backADec = Learn.carryAudioDecoder();
-        String backAMime = Learn.carryAudioMime();
-        boolean backRendered = Learn.carryRendered();
-        boolean backReadyOnce = Learn.carryReadyOnce();
-        int backUaIdx = Learn.carryUaIdx();
-        int backUaRotations = Learn.carryUaRotations();
-        int backFmtMask = Learn.carryFmtTriedMask();
-        int backComboStart = Learn.carryComboStart();
-        int backComboAlt = Learn.carryComboAlt();
-        long[] backZap = Learn.carryZap();
-        long backDrift = Learn.carryDrift();
-        boolean backRestart = Learn.carryRestart();
-        int backRetries = Learn.carryRetries();
-        boolean backDead = Learn.carryDead();
-        boolean backWorked = Learn.carryWorked();
-        boolean backFatal = Learn.carryFatal();
-        long backRemainingMs = Learn.carryRetryRemainingMs();
-        boolean backSafe = Learn.carrySafePlayer();
-        boolean backSafeDone = Learn.carrySafeDone();
-        boolean backMpegFlip = Learn.carryMpegFlipDone();
-        boolean backFrozenForm =
-                Learn.carryFrozenFormDone();
-        int backPinnedFmt = Learn.carryPinnedFmt();
-        long[] backDrop = {
-                Learn.carryDropEvidence(),
-                Learn.carryDropInfoTotal(),
-                Learn.carryDropBurstAgeMs(),
-                Learn.carryDropAttemptAgeMs() };
-        boolean[] backDropFlags = {
-                Learn.carryDropLadderDone(),
-                Learn.carryDropPending(),
-                Learn.carrySwDropSuspect(),
-                Learn.carryBundledAudioFlip(),
-                Learn.carryAudioFlipBackDone() };
-        long[] backDropWindow = Learn.carryDropWindow();
-        int backBuiltinFrozenStep =
-                Learn.carryBuiltinFrozenStep();
-        AltPlayer back = Learn.adopt(key);
-        if (back == null) return false;
-        stopPreview(true); // any stale preview player goes first
-        seedPreviewZap(backZap, key);
-        previewPlayer = back;
-        AdaptiveLoadControl load = back.loadControl();
-        previewLoadControl = load;
-        String backEngine = carriedEngine == null
-                || carriedEngine.isEmpty() ? back.engine()
-                : carriedEngine;
-        if (backRestart) {
-            // Error/retry-pending: restart at once in
-            // preview on this same instance, budget kept.
-            // Dead stays dead, press restarts fresh.
-            previewItem = it;
-            previewClickKey = key;
-            previewEngineOverrideKey = key;
-            previewEngineOverride = backEngine;
-            previewEngine = backEngine;
-        if (StartLogic.ijkEngine(backEngine))
-            previewSurfaceUsedByIjk = true;
-            if (StartLogic.ijkEngine(backEngine))
-                previewSurfaceUsedByIjk = true;
-            previewAudioMime = backAMime;
-            previewDecoderKey = key;
-            previewSwAudio = backSwAudio;
-            previewBuiltVideoSw = backVideoSw;
-            previewVideoSw = StartLogic.videoSwFor(
-                    store.setting("video_decoder", "Auto"),
-                    backVideoSw
-                            || Learn.learnedVideoSw(store, key));
-            // Mode-vs-setting only: OR-ing flip-done
-            // inverted a flip TO platform (auto) back
-            // to FFmpeg on Back. Flip-spent lives in
-            // previewMpegFlipDone / flip-back / safe.
-            previewAudioFlip = false;
-            previewPassthroughOff = backPassthroughOff;
-            previewPassthrough = store.settingBool(
-                    "passthrough", false)
-                    && !previewPassthroughOff;
-            previewForceStereo = backForceStereo;
-            previewTunnelingOff = backTunnelingOff;
-            // Plain identity carried: restart reuses the
-            // plain instance labelled plain (playPreviewUrl
-            // rebuilds only on a safe mismatch).
-            previewSafePlayer = backSafe;
-            previewMpegFlipDone = backMpegFlip;
-            previewSafeSameAudioDone = backSafe
-                    && !backMpegFlip;
-            previewSafeDone = backSafeDone;
-            previewFrozenFormDone = backFrozenForm;
-                previewBuiltinFrozenStepDone =
-                        backBuiltinFrozenStep;
-            previewPinnedFmt = backPinnedFmt;
-            previewLastFrameAtMs =
-                    System.currentTimeMillis();
-            previewFramePosAnchorMs = -1;
-            previewBuiltSafe = backSafe;
-            resetPreviewIncidentFlags();
-            previewFmt = StartLogic.fmtForLiveUrl(url0(it),
-                    StartLogic.AUTO_FORMAT, url, previewFmt,
-                    allowedFormats(it.acctId));
-            if (backUaIdx >= 0) previewUaIdx = backUaIdx;
-            previewUaRotations = backUaRotations;
-            for (int k = 0; k < previewFmtTried.length; k++)
-                previewFmtTried[k] =
-                        (backFmtMask & (1 << k)) != 0;
-            previewComboStartFmt = backComboStart;
-            previewComboAltFmt = backComboAlt;
-            previewRetries = backDead && !backFatal
-                    ? previewMaxReconnects()
-                    : Math.max(0, backRetries);
-            previewWorkedThisOpen = backWorked
-                    || Learn.workedBefore(store, key);
-            previewFatalExhausted = backFatal;
-            previewAttempt = previewRetries;
-            if (backDead) {
-                previewKey = key;
-                previewReady = false;
-                previewReadyOnce = false;
-                previewRendered = false;
-                previewRenderedAtMs = 0;
-                updatePreviewColumn();
-                if (previewTitle != null) previewTitle
-                        .setText(it.name
-                                + "  \u00b7  preview failed"
-                                + "  \u00b7  press to retry");
-                updatePreviewChip();
-                return true;
-            }
-            seedPreviewDropState(backDrop[0], backDrop[1],
-                    backDrop[2], backDropFlags[0], false,
-                    backDropFlags[2], backDrop[3],
-                    backDropWindow, backDropFlags[3],
-                    backDropFlags[4]);
-            previewKey = key;
-            restartCarriedPreview(it, backRemainingMs);
-            return true;
-        }
-        previewLoadControl = load;
-        // Retune in place to the quality-tier preview cushion,
-        // same player/connection, no restart (continuous watch).
-        int tier = StartLogic.qualityCushionMs(
-                back.videoHeight(), 0, it.name);
-        // Never shrink below learned/grown cushion on
-        // hand-back; daily preset ignores learned (clean
-        // day cushion, live grown load kept), safe cap
-        // last, manual exact.
-        int pc = StartLogic.handBackCushionMs(ptCfg(),
-                Learn.manualBufferMs(store), tier,
-                Learn.learnedCushionMs(store, key, it.acctId),
-                load != null ? load.cushionMs() : 0,
-                backSafe);
-        previewCushionMs = pc;
-        previewLastPosMs = -1;
-        previewLastAdvanceAt = System.currentTimeMillis();
-        Posters.setPlaybackPaused(true);
-        Learn.setPreviewActive(true);
-        if (load != null) load.update(
-                previewDurationsMs(pc),
-                StartLogic.targetBufferBytesFor(pc, 0, true));
-        markPreviewOffsetRebake();
-        stampPreviewAnchor(back.getCurrentPosition());
-        // No drift subtraction: continuous watch.
-        previewEngine = backEngine;
-        if (StartLogic.ijkEngine(backEngine))
-            previewSurfaceUsedByIjk = true;
-        // Runtime change in fullscreen, same channel: preview
-        // retries keep it; next channel Apply-to-all/default.
-        previewEngineOverrideKey = key;
-        previewEngineOverride = backEngine;
-        previewVideoDecoder = backVDec;
-        previewAudioDecoder = backADec;
-        previewAudioMime = backAMime;
-        previewDecoderKey = key;
-        previewFmt = StartLogic.fmtForLiveUrl(url0(it),
-                StartLogic.AUTO_FORMAT, url,
-                previewFmt, allowedFormats(it.acctId));
-        previewDetectedExt = StartLogic.actualFormExt(
-                url0(it), StartLogic.AUTO_FORMAT, previewFmt,
-                true, allowedFormats(it.acctId));
-        previewDetectedSource = "address";
-        // Actual mode baked into the returned player: fullscreen
-        // ladder may have flipped it away from the setting.
-        previewSwAudio = backSwAudio;
-        previewAudioFlip = false;
-        previewSafePlayer = backSafe;
-        previewMpegFlipDone = backMpegFlip;
-        previewSafeSameAudioDone = backSafe
-                && !backMpegFlip;
-        previewSafeDone = backSafeDone;
-        previewFrozenFormDone = backFrozenForm;
-                previewBuiltinFrozenStepDone =
-                        backBuiltinFrozenStep;
-        previewPinnedFmt = backPinnedFmt;
-        previewPinProvenBeforeFrame =
-                StartLogic.formPinned(
-                        previewPinnedFmt, previewFmt);
-        previewZapPictureUnproven = backRendered
-                && previewZapPictureMs >= 0
-                && !previewPinProvenBeforeFrame;
-        if (backRendered && previewPinnedFmt < 0)
-            previewPinnedFmt = previewFmt;
-        previewLastFrameAtMs =
-                System.currentTimeMillis();
-        previewFramePosAnchorMs = -1;
-        previewBuiltSafe = backSafe;
-        resetPreviewIncidentFlags();
-        previewPassthroughOff = backPassthroughOff;
-        previewForceStereo = backForceStereo;
-        previewPassthrough = store.settingBool("passthrough", false)
-                && !previewPassthroughOff;
-        previewVideoSw = StartLogic.videoSwFor(
-                store.setting("video_decoder", "Auto"),
-                backVideoSw || Learn.learnedVideoSw(store, key));
-        previewBuiltVideoSw = backVideoSw;
-        for (int k = 0; k < previewFmtTried.length; k++)
-                previewFmtTried[k] =
-                        (backFmtMask & (1 << k)) != 0;
-        previewDecoderSuspect = false;
-        previewTunnelingOff = backTunnelingOff;
-        previewItem = it;
-        previewKey = key;
-        cachePreviewSuspect(it);
-        previewUrl = url;
-        previewClickKey = key; // press again = fullscreen
-        previewScheduledKey = "";
-        previewRetries = Math.max(0, backRetries);
-        previewWorkedThisOpen = backWorked
-                || Learn.workedBefore(store, key);
-        previewFatalExhausted = false;
-        previewAttempt = previewRetries + 1;
-        previewUaIdx = backUaIdx >= 0
-                ? backUaIdx : initialPreviewUa(it);
-        previewUaRotations = backUaRotations;
-        previewComboStartFmt = backComboStart;
-        previewComboAltFmt = backComboAlt;
-        previewHealthySince = 0;
-        previewVideoW = back.videoWidth();
-        previewVideoH = back.videoHeight();
-        // Rendered proof carries for hang classification
-        // (fullscreen twin); green check below re-proves
-        // picture quality on this surface before learning.
-        previewRendered = backRendered;
-        previewGreenChecks = 0;
-        // State callbacks fired in fullscreen never refire for
-        // the returned player: seed ready/rebuffer, else the
-        // timeout black-suspect and rebuffer cushion grow
-        // read stale preview state until the next transition.
-        previewReady = back.getPlaybackState()
-                == 3;
-        previewReadyOnce = previewReady || backReadyOnce;
-        previewCarriedRendered = backRendered;
-        if (backRendered) hidePreviewStaleCover();
-        else showPreviewStaleCover();
-        previewRenderedAtMs = backRendered
-                ? System.currentTimeMillis() : 0;
-        seedPreviewDropState(backDrop[0], backDrop[1],
-                backDrop[2], backDropFlags[0],
-                backDropFlags[1], backDropFlags[2],
-                backDrop[3], backDropWindow,
-                backDropFlags[3], backDropFlags[4]);
-        previewDropSeeded = false; // adopted, no restart
-        previewReadyAtMs = previewReadyOnce
-                ? System.currentTimeMillis() : 0;
-        previewInRebuffer = back.getPlaybackState()
-                == 2
-                && previewReadyOnce;
-        addPreviewListener(back);
-        updatePreviewColumn();
-        if (previewTitle != null) previewTitle.setText(
-                it.name + "  \u00b7  preview"
-                + (previewMutedEffective() ? " (muted)" : "")
-                + "  \u00b7  press again for fullscreen");
-        if (previewSurface != null)
-            back.setVideoSurfaceView(previewSurface);
-        applyPreviewAspect();
-        applyPreviewTrackPrefs(it);
-        back.setVolume(previewMutedEffective() ? 0f : 1f);
-        try { back.setPlaybackSpeed(StartLogic.initialSpeed()); }
-        catch (Exception ignored) { }
-        back.play();
-        applyPreviewQualityCushion(previewVideoH);
-        // Back carry is continuous watching: no live-edge
-        // restart (new connection + message); stall
-        // watchdog ladders only a genuinely frozen stream.
-        ui.removeCallbacks(previewTimeout);
-        armPreviewTimeout(); // fresh, this surface
-        schedulePreviewGreenCheck(backEngine);
-        if (backRendered)
-            rememberPreviewQuality(previewVideoW, previewVideoH);
-        ui.removeCallbacks(previewStallCheck);
-        updatePreviewChip();
-            ui.postDelayed(previewStallCheck, 2000);
-        if (previewDropPending) {
-            final String pendingKey = key;
-            ui.postDelayed(() ->
-                    refirePreviewDropLadder(pendingKey),
-                    500);
-        }
+        // Built-in alone: a carried alt player from an
+        // older version is released, preview restarts
+        // on Built-in. Never adopted.
+        Learn.releaseCarry();
+        previewItem = it; previewClickKey = key;
+        schedulePreview(it);
         return true;
     }
 
@@ -4094,91 +3645,36 @@ public class MainActivity extends Activity {
                 : new Api(accountFor(it)).streamUrl(it);
     }
 
-    /** Ms the preview is behind live: HLS live offset, TS
-     *  buffered-ahead, or wall-vs-position drift (Built-in has
-     *  no live offset; drift catches pause/rebuffer lag). */
+    /** Buffered ahead: proxy ring when the Built-in
+     *  proxy is running, else unreported (-1). */
     private long previewAheadMs() {
-        try {
-            if (previewPlayer != null)
-                return Math.max(0,
-                        previewPlayer.getBufferedPosition()
-                                - previewPlayer
-                                        .getCurrentPosition());
-        } catch (Exception ignored) { }
+        // Real proxy ring ahead (was hard -1: preview
+        // stall extension could never fire, twin of
+        // fullscreen tickAheadMs fault).
+        BuiltinProxy.Session proxy = BuiltinProxy.current();
+        if (previewBuiltinProxyActive && proxy != null)
+            return proxy.aheadMs();
         return -1;
     }
 
-    /** Preview behind-live verdict: designed HLS offset
-     *  (cushion-deep) is not stale; drift past 12s is. */
     private boolean previewStaleBehind() {
-        long offset = 0;
-        try {
-            if (previewPlayer != null
-                    && previewPlayer.isCurrentMediaItemLive()
-                    && previewPlayer.isCurrentMediaItemDynamic())
-                offset = previewPlayer.getCurrentLiveOffset();
-        } catch (Exception ignored) { }
-        return offset > StartLogic.staleBehindThresholdMs(
-                        previewCushionMs)
-                || previewDriftMs()
-                        > StartLogic.LIVE_STALE_BEHIND_MS;
+        return previewDriftMs()
+                > StartLogic.LIVE_STALE_BEHIND_MS;
     }
 
     private long previewBehindMs() {
-        long behind = 0;
-        try {
-            if (previewPlayer != null) {
-                boolean dyn = previewPlayer.isCurrentMediaItemLive()
-                        && previewPlayer.isCurrentMediaItemDynamic();
-                // TS buffered-ahead is the quality cushion
-                // (15-20s FHD/4K by design), NOT behind-live:
-                // counting it restarted a healthy preview on
-                // return/fullscreen. Drift below is the real
-                // old-scene measure; HLS live offset is real.
-                behind = dyn ? previewPlayer.getCurrentLiveOffset() : 0;
-            }
-        } catch (Exception ignored) { }
-        if (previewStartedAtMs > 0) {
-            try { // preview always 1.00x: wall-vs-position drift
-                long pos = previewPlayer != null
-                        ? previewPlayer.getCurrentPosition()
-                        : previewMp != null && previewMpPrepared
-                        ? previewMp.getCurrentPosition() : -1;
-                if (pos >= 0
-                        && pos - previewStartPosMs < -2000)
-                    // Position reset/wrap (server reconnect,
-                    // HLS window slide): staleBehindMs clamps
-                    // negative advance to 0, so drift read as
-                    // the whole elapsed watch and restarted a
-                    // healthy preview. Re-anchor, as
-                    // fullscreen liveDriftNow already does.
-                    stampPreviewAnchor(pos);
-                else if (pos >= 0)
-                    behind = Math.max(behind,
-                            StartLogic.staleBehindMs(
-                                    System.currentTimeMillis()
-                                            - previewStartedAtMs,
-                                    pos - previewStartPosMs));
-            } catch (Exception ignored) { }
-        }
-        return behind;
+        return previewDriftMs();
     }
 
-    /** Drift only (wall vs position), no HLS live offset:
-     *  the offset sawtooths past 12s on long-segment panels
-     *  while playing perfectly, so the continuous drift
-     *  restart and the fullscreen carry seed must not use
-     *  previewBehindMs (return/re-pick decisions keep it). */
+    /** Drift only (wall vs position): rebuffer time is
+     *  never made up at 1.00x, so drift is the old-scene
+     *  measure for the restart and carry decisions. */
     private long previewDriftMs() {
         if (previewStartedAtMs <= 0) return 0;
         try { // preview always 1.00x
-            long pos = previewPlayer != null
-                    ? previewPlayer.getCurrentPosition()
-                    : previewMp != null && previewMpPrepared
+            long pos = previewMp != null && previewMpPrepared
                     ? previewMp.getCurrentPosition() : -1;
             if (pos >= 0 && pos - previewStartPosMs < -2000) {
-                // Position reset/wrap: re-anchor (see
-                // previewBehindMs), never drift = elapsed.
                 stampPreviewAnchor(pos);
                 return 0;
             }
@@ -4198,17 +3694,14 @@ public class MainActivity extends Activity {
 
     private boolean previewPlaying() {
         try {
-            if (previewPlayer != null && previewPlayer.isPlaying())
-                return true;
-        } catch (Exception ignored) { }
-        try {
             return previewMp != null && previewMpPrepared
                     && previewMp.isPlaying();
         } catch (Exception e) { return false; }
     }
 
-    /** Preview quality cushion SD8/HD12/FHD15/4K20 ahead,
-     *  startup stays 250ms. Built-in buffer is platform-owned. */
+    /** Preview quality cushion SD8/HD12/FHD15/4K20 ahead;
+     *  the proxy ring applies it, direct Built-in buffer
+     *  is platform-owned. */
     private void applyPreviewQualityCushion(int heightPx) {
         int tier = StartLogic.safePreviewCushionMs(
                 StartLogic.cushionForHeight(heightPx),
@@ -4218,13 +3711,6 @@ public class MainActivity extends Activity {
                 && previewCushionAdaptAllowed()
                 && Learn.manualBufferMs(store) == 0)
             previewCushionMs = tier;
-        if (previewLoadControl == null || previewCushionMs <= 0)
-            return;
-        previewLoadControl.update(
-                previewDurationsMs(previewCushionMs),
-                StartLogic.targetBufferBytesFor(previewCushionMs,
-                        0, true));
-        markPreviewOffsetRebake();
     }
 
     /** Stop/release ONLY the Built-in preview player. */
@@ -4258,24 +3744,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Stop/release ONLY the Exo/IJK preview player. */
-    private void stopPreviewExo(boolean release) {
-        if (previewPlayer == null) return;
-        previewPlayerGen++;
-        try { previewPlayer.clearSurface(); }
-        catch (Exception ignored) { }
-        try { previewPlayer.release(); }
-        catch (Exception ignored) { }
-        previewPlayer = null;
-        previewLoadControl = null;
-        previewBuiltSafe = false;
-        if (release) {
-            previewVideoDecoder = "";
-            previewAudioDecoder = "";
-            previewAudioMime = "";
-            previewDecoderKey = "";
-        }
-    }
 
     private void applyPreviewMpSpeed(android.media.MediaPlayer mp) {
         // PlaybackParams is API 23+; Android 5/6 keep 1x in preview.
@@ -4284,10 +3752,20 @@ public class MainActivity extends Activity {
         if (android.os.Build.VERSION.SDK_INT < 23
                 || !previewMpPrepared) return;
         try {
-            mp.setPlaybackParams(
-                    new android.media.PlaybackParams()
-                            .setSpeed(StartLogic.initialSpeed())
-                            .setPitch(1f));
+            float cur = Float.NaN;
+            try {
+                cur = mp.getPlaybackParams().getSpeed();
+            } catch (Throwable ignored) { }
+            // Preview twin: no 1.00x call (slow motion,
+            // StartLogic.builtinSpeedCallNeeded); only a
+            // carried non-1x player is reset to 1.00x.
+            if (StartLogic.builtinSpeedCallNeeded(
+                    StartLogic.initialSpeed(), cur))
+                mp.setPlaybackParams(
+                        new android.media.PlaybackParams()
+                                .setSpeed(StartLogic
+                                        .initialSpeed())
+                                .setPitch(1f));
         } catch (Exception ignored) { }
     }
 
@@ -4354,17 +3832,54 @@ public class MainActivity extends Activity {
     private void previewBuiltinHoldStart(
             android.media.MediaPlayer p) {
         if (previewBuiltinHoldActive || !previewRendered
+                || !previewBuiltinProxyActive
                 || !previewMpPrepared) return;
         int target = StartLogic.builtinResumeAheadMs(
                 previewCushionMs > 0 ? previewCushionMs
                         : StartLogic.PREVIEW_CUSHION_MS,
                 previewBuiltinRebuffers);
+        if (previewBuiltinProxyActive && target > 2000)
+            target = 2000; // one gate: proxy resume
         if (target <= 0) return;
+        // Full-bank buffering twin: never pause to
+        // build a bank that already exists.
+        if (previewAheadMs() >= target) return;
+        if (previewHoldSuppressed()) return;
         try { p.pause(); } catch (Exception e) { return; }
         previewBuiltinHoldActive = true;
         previewBuiltinHoldTargetMs = target;
+        previewBuiltinHoldStartAheadMs =
+                previewAheadMs();
         previewBuiltinHoldSinceMs =
                 System.currentTimeMillis();
+    }
+
+    /** Starved preview twin: pause and bank 2.5s,
+     *  once per 30s, bypassing rebuffers>=2. */
+    private void previewBuiltinHoldStartStarved(
+            android.media.MediaPlayer p) {
+        long now = System.currentTimeMillis();
+        if (previewBuiltinHoldActive
+                || !previewRendered || !previewMpPrepared
+                || !previewBuiltinProxyActive
+                || previewHoldSuppressed()
+                || now - previewStarvedHoldAtMs < 30000)
+            return;
+        try { p.pause(); } catch (Exception e) { return; }
+        previewStarvedHoldAtMs = now;
+        previewBuiltinHoldActive = true;
+        previewBuiltinHoldTargetMs = 2500;
+        previewBuiltinHoldStartAheadMs =
+                previewAheadMs();
+        previewBuiltinHoldSinceMs = now;
+    }
+
+    private boolean previewHoldSuppressed() {
+        return System.currentTimeMillis()
+                        < previewHoldFailedUntilMs
+                && previewKey != null
+                && previewKey.equals(
+                        previewHoldFailedKey);
     }
 
     private void previewBuiltinHoldTick(long now) {
@@ -4373,19 +3888,33 @@ public class MainActivity extends Activity {
             previewBuiltinHoldActive = false;
             return;
         }
-        long ahead = -1;
+        long ahead = previewAheadMs();
         try {
-            ahead = StartLogic.builtinAheadMs(
+            if (ahead < 0) ahead = StartLogic.builtinAheadMs(
                     previewMp.getDuration(),
                     previewMp.getCurrentPosition(),
                     previewBuiltinBufferPct, true);
         } catch (Exception ignored) { }
-        if (!StartLogic.builtinResumeReady(ahead,
-                previewBuiltinHoldTargetMs,
-                !previewMpBuffering,
-                now - previewBuiltinHoldSinceMs)) {
+        long heldMs = now - previewBuiltinHoldSinceMs;
+        boolean noGrowth = StartLogic
+                .builtinHoldNoGrowth(
+                        previewBuiltinHoldStartAheadMs,
+                        ahead,
+                        previewBuiltinHoldTargetMs,
+                        heldMs);
+        if (!noGrowth && !StartLogic.builtinResumeReady(
+                ahead, previewBuiltinHoldTargetMs,
+                !previewMpBuffering, heldMs)) {
             previewLastAdvanceAt = now; // hold, not stall
             return;
+        }
+        if (noGrowth || (heldMs >= 8000 && ahead >= 0
+                && ahead
+                        < previewBuiltinHoldTargetMs
+                                / 2)) {
+            previewHoldFailedUntilMs = now + 120000;
+            previewHoldFailedKey = previewKey == null
+                    ? "" : previewKey;
         }
         previewBuiltinHoldActive = false;
         try { previewMp.start(); } catch (Exception ignored) { }
@@ -4438,7 +3967,7 @@ public class MainActivity extends Activity {
             // carries over); no-op while setting off.
             try {
                 Normalize.apply(p.getAudioSessionId(),
-                        store.settingBool("normalize", false));
+                        store.playerSettingBool("Built-in", "normalize", false));
             } catch (Exception ignored) { }
             try { p.start(); } catch (Exception ignored) { }
             // Quality pill/notify after start: prefs write +
@@ -4461,6 +3990,13 @@ public class MainActivity extends Activity {
                 return true;
             if (what == android.media.MediaPlayer
                     .MEDIA_INFO_VIDEO_RENDERING_START) {
+                // Decoder allocated by now: release held
+                // HW instances (fullscreen twin; preview
+                // kept them held through carry before).
+                if (previewSwProbeHeld > 0) {
+                    BuiltinSwProbe.release();
+                    previewSwProbeHeld = 0;
+                }
                 if (!previewRendered) {
                     previewPinProvenBeforeFrame =
                             StartLogic.formPinned(
@@ -4498,7 +4034,10 @@ public class MainActivity extends Activity {
                 if (!previewMpBuffering && previewRendered
                         && previewItem != null
                         && previewCushionAdaptAllowed()
-                        && Learn.manualBufferMs(store) == 0) {
+                        && Learn.manualBufferMs(store) == 0
+                        && StartLogic
+                                .rebufferCushionGrowAllowed(
+                                        previewAheadMs())) {
                     previewCushionMs = StartLogic
                             .growCushionOnRebufferEntry(
                                     previewCushionMs > 0
@@ -4507,14 +4046,27 @@ public class MainActivity extends Activity {
                     Learn.rememberCushionMs(store, previewItem.key(),
                             previewItem.acctId, previewCushionMs);
                 }
-                if (!previewMpBuffering && previewRendered)
+                if (!previewMpBuffering && previewRendered) {
                     previewBuiltinRebuffers++;
+                    previewInRebuffer = true;
+                    previewHealthDone = false;
+                    previewHealthySince = 0;
+                    BuiltinProxy.Session px =
+                            BuiltinProxy.current();
+                    if (previewBuiltinProxyActive
+                            && px != null
+                            && previewCushionMs > 0)
+                        px.setCushion(previewCushionMs);
+                }
                 previewMpBuffering = true;
                 previewBuiltinHoldStart(p);
             } else if (what == android.media.MediaPlayer
                     .MEDIA_INFO_BUFFERING_END) {
+                previewRebufferEndAtMs =
+                        System.currentTimeMillis();
                 previewBuiltinBufferPct = -1;
                 previewMpBuffering = false;
+                previewInRebuffer = false;
                 previewBuiltinHoldTick(
                         System.currentTimeMillis());
             } else if (what == 803) { // VIDEO_NOT_PLAYING
@@ -4549,6 +4101,7 @@ public class MainActivity extends Activity {
             } else if (what == 700) { // VIDEO_TRACK_LAGGING
                 if (p == previewMp && previewRendered
                         && previewMpPrepared
+                        && !previewMpBuffering
                         && !previewRetryPending) {
                     long nowMs = System.currentTimeMillis();
                     if (nowMs - previewLaggingSinceMs
@@ -4557,7 +4110,17 @@ public class MainActivity extends Activity {
                         previewLaggingCount = 0;
                     }
                     previewLaggingCount++;
-                    if (StartLogic.videoTrackLaggingBroken(
+                    previewLastLaggingAtMs = nowMs;
+                    if (StartLogic.builtinStarvedLagging(
+                            previewAheadMs(),
+                            previewLaggingCount,
+                            nowMs - previewLaggingSinceMs)) {
+                        previewLaggingCount = 0;
+                        previewBuiltinHoldStartStarved(p);
+                    } else if (previewAheadMs() >= 0
+                            && previewAheadMs() < 2000) {
+                        // Starved, under threshold: count only.
+                    } else if (StartLogic.videoTrackLaggingBroken(
                             previewLaggingCount,
                             nowMs - previewLaggingSinceMs)) {
                         previewLaggingCount = 0;
@@ -4622,50 +4185,33 @@ public class MainActivity extends Activity {
      *  audio, AC3/EAC3/DTS): picture keeps playing, no
      *  auto-switch, no focus steal. */
     private void showPreviewAudioLine(String line) {
-        if (previewAudioLine == null) return;
-        previewSwitchTarget = StartLogic
-                .audioSwitchTarget(previewEngine,
-                        android.os.Build.VERSION.SDK_INT);
+        // Built-in alone: silent preview restarts SAME
+        // Built-in with FFmpeg proxy forced, once per
+        // channel (fullscreen twin). No switch line,
+        // no other player. DASH/Smooth honest line
+        // stays in the preview title, not here.
         if (line == null || line.length() == 0
-                || previewSwitchTarget.isEmpty()) {
+                || !line.contains("no platform decoder")
+                || previewItem == null
+                || previewBuiltinTransformFlipDone) {
             hidePreviewAudioLine();
             return;
         }
-        previewAudioText.setText(line);
-        if (previewSwitchBtn != null)
-            previewSwitchBtn.setContentDescription(
-                    "Switch preview to "
-                            + previewSwitchTarget
-                            + " player for audio");
-        previewAudioLine.setVisibility(View.VISIBLE);
-        if (previewItem != null)
-            Learn.rememberNeedsEngine(store, previewItem.key(),
-                    previewSwitchTarget);
-        if (previewBox != null && previewSwitchBtn != null) {
-            previewBox.setNextFocusDownId(previewSwitchBtn.getId());
-            previewBox.setNextFocusRightId(previewSwitchBtn.getId());
-        }
-    }
-
-    private void checkPreviewAudio() {
-        if (previewPlayer == null
-                || StartLogic.ijkEngine(previewEngine)) {
-            if (!Learn.ENGINE_BUILTIN.equals(previewEngine))
-                hidePreviewAudioLine();
+        BuiltinProxy.Session proxy =
+                BuiltinProxy.current();
+        if (previewBuiltinProxyActive && proxy != null
+                && proxy.transformActive) {
+            hidePreviewAudioLine();
             return;
         }
-        boolean needs = previewPlayer.hasAudioTrack()
-                && !previewPlayer.audioSelected();
-        String codec = StartLogic.ffmpegAudioCodec(
-                previewAudioMime);
-        if (needs || !codec.isEmpty())
-            showPreviewAudioLine(StartLogic
-                    .audioNeedsFfmpegLine(previewAudioMime,
-                            StartLogic.audioSwitchTarget(
-                                    previewEngine,
-                                    android.os.Build
-                                            .VERSION.SDK_INT)));
+        previewBuiltinTransformFlipDone = true;
+        previewBuiltinPlatformExplicit = false;
+        previewHoldAudioFfmpeg = 1;
+        previewSwAudio = true;
+        hidePreviewAudioLine();
+        playPreviewUrl(previewItem);
     }
+
 
     private void hidePreviewAudioLine() {
         if (previewAudioLine != null)
@@ -4687,48 +4233,101 @@ public class MainActivity extends Activity {
             hidePreviewAudioLine();
             return;
         }
+        BuiltinProxy.Session proxy =
+                BuiltinProxy.current();
+        if (previewBuiltinProxyActive && proxy != null
+                && proxy.transformActive) {
+            hidePreviewAudioLine();
+            return;
+        }
         String line = Ui.builtInAudioNeedsIjk(previewMp);
-        // null = no audio track at all: Exo cannot help,
-        // no Switch offered in preview.
+        // Silent preview: fullscreen Built-in FFmpeg
+        // proxy flip handles it; no switch line.
         showPreviewAudioLine(line == null ? "" : line);
     }
 
-    /**
-     * Preview linked with live settings (Ahmed): same player
-     * as fullscreen Live (per-type manual pick, default
-     * Built-in, never auto-switched), same list type
-     * (TS / HLS / MPEG, only or first, only means only), same
-     * User-Agent (learned for host, else Player name setting),
-     * same speed and aspect. Exactly ONE preview player exists
-     * at a time: switching engine releases the other first, so
-     * preview never opens two connections on a 1-connection
-     * account and a stale player can never be carried over.
-     */
-    /** Learned/preferred tracks + tunneling for preview, same
-     *  as fullscreen applyTrackPrefs, in place every play (the
-     *  reused preview player must follow the channel). */
-    private void applyPreviewTrackPrefs(Item it) {
-        if (previewPlayer == null || it == null) return;
-        String tracks = Learn.learnedTracks(store, it.key());
-        String[] parts = tracks.split("\\|", -1);
-        String audio = parts.length > 0 && parts[0].length() > 0
-                ? parts[0] : store.setting("audio_lang", "ar");
-        String text = parts.length > 1 && parts[1].length() > 0
-                ? parts[1] : store.setting("text_lang", "ar");
-        previewPlayer.setFrameRateStrategy(0);
-        int[] maxMode = Ui.displayMaxSize(this);
-        int capH = StartLogic.videoCapHeightForDisplay(
-                getResources().getDisplayMetrics().widthPixels,
-                getResources().getDisplayMetrics().heightPixels,
-                maxMode[0], maxMode[1]);
-        previewPlayer.applyTrackPrefs(audio, text,
-                !previewBuiltSafe
-                        && store.settingBool("tunneling", false)
-                        && !Learn.tunnelingBroken(store)
-                        && !previewTunnelingOff
-                        && !previewSwAudio && !previewVideoSw,
-                StartLogic.initialSpeed(),
-                previewForceStereo, capH);
+    /** Start (or reuse) the preview proxy session,
+     *  return its localhost URL or null = direct.
+     *  Split out so the SW probe path can start
+     *  banking BEFORE the HW-decoder hold (fullscreen
+     *  twin): while the hold allocated decoders the
+     *  upstream was not open and no buffer built. */
+    private String startPreviewProxy(Item it,
+            String url, String ua) {
+        String pext = previewDetectedExt != null
+                && !previewDetectedExt.isEmpty()
+                ? previewDetectedExt
+                : StartLogic.addressExt(url);
+        boolean dashPreview = ".mpd".equals(pext);
+        boolean transformNeeded =
+                previewHoldAudioFfmpeg == 1
+                || (previewHoldAudioFfmpeg < 0
+                    && Learn.learnedFfmpeg(store,
+                            it.key()));
+        if (!dashPreview && StartLogic
+                .builtinDirectFirst(true, false, pext,
+                        transformNeeded,
+                        Learn.manualBufferMs(store),
+                        previewDirectBad)) {
+            BuiltinProxy.closeCurrent();
+            previewBuiltinProxyActive = false;
+            return null;
+        }
+        if (!dashPreview && !StartLogic
+                .builtinProxyEligible(true, false, pext)) {
+            BuiltinProxy.closeCurrent();
+            previewBuiltinProxyActive = false;
+            return null;
+        }
+        int pcushion = previewCushionMs > 0
+                ? previewCushionMs
+                : StartLogic.PREVIEW_CUSHION_MS;
+        // Dead-session rule (fullscreen twin): pre-
+        // started dead before any client ladders
+        // counted once; producer-dead after a client
+        // spent it is never reused, the counted retry
+        // reopens the upstream.
+        BuiltinProxy.Session proxy =
+                BuiltinProxy.current();
+        boolean reuse = proxy != null
+                && !proxy.closed
+                && !proxy.deadForReuse()
+                && proxy.upstream.equals(url)
+                && proxy.ua.equals(ua)
+                && proxy.transformAudio
+                        == !previewBuiltinPlatformExplicit
+                && proxy.key.equals(it.key())
+                && (dashPreview
+                        ? proxy.mode
+                                == StartLogic.REMUX_DASH
+                        : proxy.mode
+                                == StartLogic.REMUX_NONE
+                                && proxy.hls
+                                        == ".m3u8"
+                                                .equals(pext));
+        if (reuse) proxy.setCushion(pcushion);
+        else if (dashPreview)
+            // DASH preview: same remux session carries
+            // into fullscreen (one connection).
+            proxy = BuiltinProxy.startRemux(url, ua,
+                    StartLogic.refererFor(url),
+                    StartLogic.REMUX_DASH,
+                    !previewBuiltinPlatformExplicit,
+                    pcushion, 0, it.key(), 0,
+                    getResources().getDisplayMetrics()
+                            .heightPixels);
+        else proxy = BuiltinProxy.start(url, ua,
+                        StartLogic.refererFor(url),
+                        ".m3u8".equals(pext),
+                        !previewBuiltinPlatformExplicit,
+                        pcushion, 0, it.key());
+        if (proxy == null
+                || proxy.localUrl().isEmpty()) {
+            previewBuiltinProxyActive = false;
+            return null;
+        }
+        previewBuiltinProxyActive = true;
+        return proxy.localUrl();
     }
 
     private void playPreviewUrl(Item it) {
@@ -4790,23 +4389,8 @@ public class MainActivity extends Activity {
             // Held test material reverted before the
             // address/engine are computed from it.
             enforcePreviewTestHolds(raw);
-            String engine = it.key().equals(
-                    previewEngineOverrideKey)
-                    ? previewEngineOverride
-                    : StartLogic.previewEngineFor(
-                            StartLogic.playerTestEngine(
-                                    ptCfg(), 0, false,
-                                    engineForKind(0, false)));
+            String engine = Learn.ENGINE_BUILTIN;
             previewEngine = engine;
-            if (previewSurfaceUsedByIjk
-                    && !StartLogic.ijkEngine(engine)) {
-                previewSurfaceUsedByIjk = false;
-                stopPreviewExo(true);
-                stopPreviewMp(true);
-                recreatePreviewSurfaceAfterIjk();
-            }
-            if (StartLogic.ijkEngine(engine))
-                previewSurfaceUsedByIjk = true;
             String allowed = allowedIn;
             String url = StartLogic.liveVariant(raw,
                     StartLogic.AUTO_FORMAT, previewFmt,
@@ -4900,8 +4484,7 @@ public class MainActivity extends Activity {
             previewDecoderSuspect = false;
             previewStartedAtMs = 0; previewStartPosMs = 0;
             applyPreviewAspect();
-            if (Learn.ENGINE_BUILTIN.equals(engine)) {
-                stopPreviewExo(true); // one player, one connection
+            {
                 // MPEG label hangs Built-in loading: TS form.
                 int bf = StartLogic.builtInLiveFmt(raw,
                         StartLogic.AUTO_FORMAT,
@@ -4918,6 +4501,18 @@ public class MainActivity extends Activity {
                             previewFmt, allowed);
                     previewUrl = url;
                 }
+                // Detected ext follows THIS attempt's
+                // form every time (fullscreen
+                // refreshDetectedFromFmt twin). It was
+                // seeded once and never refreshed: a
+                // learned MPEG form left ext .mpeg, so
+                // every preview attempt went direct /
+                // wrong HLS mode and carried direct
+                // into fullscreen (proxy off photo).
+                previewDetectedExt = StartLogic
+                        .actualFormExt(raw,
+                                StartLogic.AUTO_FORMAT,
+                                previewFmt, true, allowed);
                 // Direct panel URL every attempt, no
                 // redirect probe (see fullscreen
                 // startBuiltIn): the probe landed on the
@@ -4926,25 +4521,112 @@ public class MainActivity extends Activity {
                 // played nothing either.
                 String openUrl = url;
                 previewUrl = openUrl;
+                // SW probe before MediaPlayer allocates
+                // (fullscreen twin): hold HW decoders off
+                // main, then re-enter this funnel once.
+                if (previewVideoSw
+                        && !(previewSwProbeArmed
+                                && previewSwProbeOwnerGen
+                                        == previewPlayGen
+                                && it.key().equals(
+                                        previewSwProbeOwnerKey))) {
+                    previewSwProbeArmed = true;
+                    previewSwProbeOwnerGen =
+                            previewPlayGen;
+                    previewSwProbeOwnerKey = it.key();
+                    final Item probeItem = it;
+                    final int probeGen = previewPlayGen;
+                    // Old direct player releases its
+                    // upstream BEFORE new proxy banks:
+                    // both open = 2 connections.
+                    if (previewMp != null) try {
+                        previewMp.reset();
+                    } catch (Exception ignored) { }
+                    previewMpPrepared = false;
+                    // Bank first, hold second (fullscreen
+                    // twin): cushion builds during hold.
+                    startPreviewProxy(it, openUrl, ua);
+                    new Thread(() -> {
+                        int heldGen =
+                                BuiltinSwProbe.hold();
+                        int held =
+                                BuiltinSwProbe.heldCount();
+                        ui.post(() -> {
+                            // probeGen compared: a zap
+                            // A->B->A, same-item retry or
+                            // OK-to-fullscreen during the
+                            // hold bumps previewPlayGen
+                            // and this callback must not
+                            // restart preview beside
+                            // fullscreen / close its
+                            // session.
+                            if (probeGen
+                                            != previewPlayGen
+                                    || screen != SCR_HOME
+                                    || tab != 0
+                                    || previewItem == null
+                                    || !previewSwProbeArmed
+                                    || previewSwProbeOwnerGen
+                                            != probeGen
+                                    || !probeItem.key()
+                                            .equals(
+                                                    previewItem
+                                                            .key())) {
+                                BuiltinSwProbe.releaseIf(
+                                        heldGen);
+                                if (previewSwProbeOwnerGen
+                                        == probeGen) {
+                                    previewSwProbeHeld = 0;
+                                    previewSwProbeArmed =
+                                            false;
+                                }
+                                if (screen != SCR_HOME
+                                        || tab != 0
+                                        || previewItem
+                                                == null)
+                                    // Only the stale
+                                    // probe's own session:
+                                    // never a newer
+                                    // channel's.
+                                    BuiltinProxy
+                                            .closeCurrentIf(
+                                                    probeItem
+                                                            .key());
+                                else BuiltinProxy
+                                        .closeCurrentUnless(
+                                                previewItem
+                                                        .key());
+                                return;
+                            }
+                            previewSwProbeHeld = held;
+                            playPreviewUrl(probeItem);
+                            if (previewSwProbeOwnerGen
+                                    == probeGen)
+                                previewSwProbeArmed =
+                                        false;
+                        });
+                    }, "builtin-sw-probe-preview")
+                            .start();
+                    return;
+                }
                 if (StartLogic.builtInDirectManifest(raw,
-                        openUrl)) {
-                    // Direct DASH/Smooth on Built-in preview:
-                    // switch line at once, no burned retries.
+                        openUrl)
+                        && !".mpd".equals(StartLogic
+                                .addressExt(raw))) {
+                    // Direct SmoothStreaming on Built-in
+                    // preview: honest line at once. DASH
+                    // falls through to the remux proxy.
                     stopPreviewMp(true);
                     previewMpLive = false;
                     previewReady = false;
-                    previewLastError = "DASH/SmoothStreaming "
-                            + "needs Exo player";
+                    previewLastError = "SmoothStreaming direct link cannot play on Built-in";
                     // Identical build stops (worked-before
                     // forever must not loop it), switch
                     // line + title, never auto-switch.
                     previewFatalExhausted = true;
                     Learn.setPreviewActive(false);
                     showPreviewAudioLine(
-                            ".mpd".equals(StartLogic
-                                    .addressExt(raw))
-                            ? "DASH needs Exo player"
-                            : "SmoothStreaming needs Exo player");
+                            "SmoothStreaming direct link cannot play on Built-in");
                     String dashLine = StartLogic
                             .previewDeadLine(previewEngine,
                                     previewLastError,
@@ -4988,6 +4670,18 @@ public class MainActivity extends Activity {
                 h.put("User-Agent", ua);
                 String ref = StartLogic.refererFor(openUrl);
                 if (!ref.isEmpty()) h.put("Referer", ref);
+                // Local proxy twin of fullscreen: managed
+                // buffer + transform audio live path
+                // unless explicit Platform. Same session
+                // carries to fullscreen and back; on the
+                // SW path this reuses the session started
+                // before the hold.
+                String proxyUrl =
+                        startPreviewProxy(it, openUrl, ua);
+                if (proxyUrl != null) {
+                    openUrl = proxyUrl;
+                    h.clear();
+                }
                 previewMp.setDataSource(this,
                         android.net.Uri.parse(openUrl), h);
                 float v = previewMutedEffective() ? 0f : 1f;
@@ -4995,78 +4689,12 @@ public class MainActivity extends Activity {
                 stampPreviewZapPrepare();
                 previewMp.prepareAsync();
                 previewMpLive = true; // preparing: carry as-is
-            } else {
-                stopPreviewMp(true); // one player, one connection
-                // Audio material is ladder/learned state:
-                // never reset it at build (flip killer).
-                if (StartLogic.ijkEngine(engine))
-                    previewSwAudio = true;
-                boolean passthrough = !previewSafePlayer
-                        && store.settingBool("passthrough", false)
-                        && !previewPassthroughOff;
-                stopPreviewExo(true);
-                previewBuiltVideoSw = previewVideoSw;
-                previewPassthrough = passthrough;
-                previewBuiltSafe = previewSafePlayer;
-                int pc = previewCushionMs > 0 ? previewCushionMs
-                        : StartLogic.PREVIEW_CUSHION_MS;
-                previewCushionMs = pc;
-                int[] maxMode = Ui.displayMaxSize(this);
-                int capH = StartLogic.videoCapHeightForDisplay(
-                        getResources().getDisplayMetrics().widthPixels,
-                        getResources().getDisplayMetrics().heightPixels,
-                        maxMode[0], maxMode[1]);
-                AltPlayer.Options opts = new AltPlayer.Options();
-                opts.safePlain = previewSafePlayer;
-                opts.swAudio = previewSwAudio;
-                opts.passthrough = passthrough;
-                opts.tunneling = !previewSafePlayer
-                        && store.settingBool("tunneling", false)
-                        && !Learn.tunnelingBroken(store);
-                opts.forceStereo = previewForceStereo;
-                opts.sniff = true;
-                opts.cuesOff = true;
-                opts.audioTrackFallback =
-                        StartLogic.playerTestAudioTrack(ptCfg());
-                opts.probe = !previewSafePlayer;
-                opts.volume = previewMutedEffective() ? 0f : 1f;
-                opts.connectTimeoutMs =
-                        StartLogic.connectTimeoutMs(true);
-                opts.readTimeoutMs =
-                        StartLogic.readTimeoutMs(true);
-                opts.audioMime = previewAudioMime;
-                String mime = "bytes".equals(
-                        previewDetectedSource)
-                        ? StartLogic.mimeTypeForExt(
-                                previewDetectedExt) : "";
-                if (mime.isEmpty())
-                    mime = StartLogic.mimeTypeForUrl(url);
-                previewPlayer = AltPlayer.create(this, engine,
-                        previewSurface, url, mime, ua,
-                        StartLogic.refererFor(url),
-                        previewVideoSw,
-                        previewDurationsMs(pc),
-                        StartLogic.targetBufferBytesFor(pc, 0, true),
-                        true,
-                        store.setting("audio_lang", ""),
-                        store.setting("subtitle_lang", ""),
-                        capH, 0, previewRestartEdge,
-                        null, opts);
-                previewLoadControl = previewPlayer.loadControl();
-                addPreviewListener(previewPlayer);
-                if (previewSurface != null)
-                    previewPlayer.setSurfaceView(previewSurface);
-                previewPlayer.setVolume(opts.volume);
-                previewOffsetRebakePending = false;
-                previewLastExoUrl = url;
-                stampPreviewZapPrepare();
-                previewPlayer.play();
             }
             previewAttempt++;
             armPreviewTimeout();
             ui.removeCallbacks(previewStallCheck);
             updatePreviewChip();
-            ui.postDelayed(previewStallCheck, 2000);
+            ui.postDelayed(previewStallCheck, 500);
         } catch (Throwable t) {
             // Throwable, not Exception: FFmpeg link / Exo
             // API Errors escaped this catch and the click
@@ -5083,6 +4711,8 @@ public class MainActivity extends Activity {
      * (default Fill): Fill stretches to the whole preview box,
      * Fit letterboxes inside it. Per-item Aspect choice wins.
      */
+    private android.media.MediaPlayer previewScalingMp;
+    private int previewScalingModeSet = -1;
     private void applyPreviewAspect() {
         if (previewSurface == null || previewBox == null) return;
         int aspectState = StartLogic
@@ -5091,9 +4721,23 @@ public class MainActivity extends Activity {
                 : previewItem != null && AspectLogic.isFill(
                         Learn.learnedAspect(store,
                                 previewItem.key()),
-                        store.setting("aspect",
+                        store.playerSetting("Built-in", "aspect",
                                 AspectLogic.DEFAULT));
+        // Fullscreen twin: Fill crop-scales to cover the
+        // preview box, same picture as fullscreen.
         int pw = previewBox.getWidth(), ph = previewBox.getHeight();
+        // Set once per player/mode (repeated
+        // setVideoScalingMode can reset the renderer).
+        if (previewMp != null) {
+            int mode = AspectLogic.scalingMode(fill,
+                    previewVideoW, previewVideoH, pw, ph);
+            if (previewMp != previewScalingMp
+                    || mode != previewScalingModeSet) try {
+                previewMp.setVideoScalingMode(mode);
+                previewScalingMp = previewMp;
+                previewScalingModeSet = mode;
+            } catch (Throwable ignored) { }
+        }
         if (pw == 0 || ph == 0) {
             previewSurface.setLayoutParams(
                     new android.widget.FrameLayout.LayoutParams(
@@ -5185,7 +4829,6 @@ public class MainActivity extends Activity {
                 + StartLogic.startErrorLabel(t);
         if (StartLogic.fatalStartError(t)) {
             try { stopPreviewMp(true); } catch (Throwable ignored) { }
-            try { stopPreviewExo(true); } catch (Throwable ignored) { }
             // Fatal stop: retries stay truthful (title/log
             // must not claim five tries spent).
             previewFatalExhausted = true;
@@ -5203,7 +4846,6 @@ public class MainActivity extends Activity {
                     "preview failure path: "
                     + StartLogic.startErrorLabel(t));
             try { stopPreviewMp(true); } catch (Throwable ignored) { }
-            try { stopPreviewExo(true); } catch (Throwable ignored) { }
             Learn.setPreviewActive(false);
             if (previewTitle != null && previewItem != null)
                 previewTitle.setText(previewItem.name
@@ -5220,6 +4862,9 @@ public class MainActivity extends Activity {
         ui.removeCallbacks(previewTimeout);
         if (previewItem == null
                 || !previewItem.key().equals(previewKey)) return;
+        // Direct preview failed: retry is proxy rescue.
+        if (!previewBuiltinProxyActive)
+            previewDirectBad = true;
         previewRendered = false;
         showPreviewStaleCover(); // backoff/dead: no old frame
         // IJK SW lagging (slow image): flip HW once
@@ -5230,7 +4875,7 @@ public class MainActivity extends Activity {
                 && StartLogic.ijkEngine(previewEngine)
                 && previewVideoSw && !previewLagFlipDone
                 && StartLogic.videoSwFlipAllowed(
-                        store.setting("video_decoder",
+                        store.playerSetting("Built-in", "video_decoder",
                                 "Auto"))) {
             previewLagFlipDone = true;
             previewVideoSw = false;
@@ -5251,6 +4896,18 @@ public class MainActivity extends Activity {
         if (StartLogic.freshBuiltInOnRetry(
                 Learn.ENGINE_BUILTIN.equals(previewEngine), true))
             previewMpFreshNext = true;
+        // Proxy upstream HTTP refusal into the ladder
+        // (fullscreen twin): auth/limit branches and
+        // the error log need the real code.
+        if (previewHttpCode == 0) {
+            BuiltinProxy.Session ps =
+                    BuiltinProxy.current();
+            if (ps != null
+                    && previewItem.key().equals(ps.key)
+                    && ps.lastUpstreamHttpStatus >= 400)
+                previewHttpCode =
+                        ps.lastUpstreamHttpStatus;
+        }
         if (StartLogic.retryLogDue(previewRetries,
                 previewRetryForever()))
             BugReport.error(previewDeadExhausted()
@@ -5274,7 +4931,7 @@ public class MainActivity extends Activity {
                                 previewDetectedExt,
                                 previewDetectedSource))
                 + "\nbuffer " + StartLogic.bufferLabel(
-                        store.setting("buffer_cushion_ms", ""),
+                        store.playerSetting("Built-in", "buffer_cushion_ms", ""),
                         previewCushionMs)
                 + " · cushion "
                 + StartLogic.formatSeconds(previewCushionMs)
@@ -5318,7 +4975,14 @@ public class MainActivity extends Activity {
             // open (1-connection kick) and repeat 803s kept
             // re-entering here, flooding the Error log.
             stopPreviewMp(false);
-            stopPreviewExo(false);
+            // Dead preview releases the one connection
+            // whole: the proxy producer left downloading
+            // beside the fullscreen open kicked it on a
+            // one-connection account, and the flag stayed
+            // true with no player reading the session.
+            BuiltinProxy.closeCurrentIf(
+                    previewItem.key());
+            previewBuiltinProxyActive = false;
             // Engine-specific death: name both engines at
             // once (fullscreen already does), no spinner
             // pretending. Server-side death keeps plain text.
@@ -5487,6 +5151,9 @@ public class MainActivity extends Activity {
         // the dead form cannot play.
         boolean rescueForm = !hang && !frozenForm
                 && (previewContainerBad
+                || StartLogic.authFormEscape(
+                        previewHttpCode,
+                        previewUaRotations)
                 || (previewHttpCode == 404
                     && StartLogic.forcedFormDiffers(raw, lf,
                             previewFmt, true, allowed)));
@@ -5582,7 +5249,7 @@ public class MainActivity extends Activity {
                         previewActualVideoSw,
                         previewMpegFlipDone,
                         previewAudioFlipBackDone,
-                        store.setting("video_decoder", "Auto"),
+                        store.playerSetting("Built-in", "video_decoder", "Auto"),
                         previewFlipAvailable)
                 : previewDecodeFailed
                 ? StartLogic.decodingMatrixStep(
@@ -5590,7 +5257,7 @@ public class MainActivity extends Activity {
                         previewActualVideoSw,
                         previewMpegFlipDone,
                         previewAudioFlipBackDone,
-                        store.setting("video_decoder", "Auto"),
+                        store.playerSetting("Built-in", "video_decoder", "Auto"),
                         previewFlipAvailable)
                 : StartLogic.DECODE_STEP_NONE;
         boolean previewDecodeActive = previewDecodeFailed;
@@ -5620,12 +5287,12 @@ public class MainActivity extends Activity {
                         StartLogic.droppedLabel(previewLastError),
                         previewSwDropSuspect,
                         previewActualVideoSw,
-                        store.setting("video_decoder", "Auto"))
+                        store.playerSetting("Built-in", "video_decoder", "Auto"))
                 && !StartLogic.hwDropPreemptsAudioFlip(
                         StartLogic.droppedLabel(previewLastError),
                         previewDecoderSuspect,
                         previewActualVideoSw, previewSafePlayer,
-                        store.setting("video_decoder", "Auto"))
+                        store.playerSetting("Built-in", "video_decoder", "Auto"))
                 && StartLogic.previewAudioFlip(
                         previewLastError,
                         previewEffMime,
@@ -5674,7 +5341,7 @@ public class MainActivity extends Activity {
                     ? StartLogic.materialRecoveryStep(true,
                             previewSafePlayer,
                             previewActualVideoSw,
-                            store.setting("video_decoder",
+                            store.playerSetting("Built-in", "video_decoder",
                                     "Auto"),
                             StartLogic.formPinned(
                                     previewPinnedFmt,
@@ -5686,7 +5353,7 @@ public class MainActivity extends Activity {
                                     "decoder cannot keep up"),
                             previewSafePlayer,
                             previewActualVideoSw,
-                            store.setting("video_decoder",
+                            store.playerSetting("Built-in", "video_decoder",
                                     "Auto"),
                             previewSwDropSuspect,
                             previewDecoderSuspect,
@@ -5708,7 +5375,7 @@ public class MainActivity extends Activity {
                 && !previewTunnelingOff
                 && !previewSwAudio && !previewVideoSw;
         boolean sinkSuspect = previewTunneling
-                || (store.settingBool("passthrough", false)
+                || (store.playerSettingBool("Built-in", "passthrough", false)
                         && !previewPassthroughOff);
         boolean tunnelingFallback = !frozenForm
                 && !previewDecodeActive
@@ -5731,7 +5398,7 @@ public class MainActivity extends Activity {
                             "audio renderer hang")
                     && !previewVideoSw
                     && StartLogic.videoSwFlipAllowed(
-                            store.setting("video_decoder",
+                            store.playerSetting("Built-in", "video_decoder",
                                     "Auto")))
                 previewVideoSw = true;
             // AudioTrack rejected while tunneling was on:
@@ -5752,7 +5419,7 @@ public class MainActivity extends Activity {
                 && !tunnelingFallback
                 && !previewVideoSw
                 && StartLogic.videoSwFlipAllowed(
-                        store.setting("video_decoder", "Auto"))
+                        store.playerSetting("Built-in", "video_decoder", "Auto"))
                 && Learn.ENGINE_EXO.equals(previewEngine);
         // Hang with SW unavailable (forced Hardware) or
         // already done: the next material suspect is
@@ -5841,7 +5508,7 @@ public class MainActivity extends Activity {
             } else if (previewDecodeStep
                     == StartLogic.DECODE_STEP_PLAIN_SAME
                     && StartLogic.videoSwFlipAllowed(
-                            store.setting("video_decoder",
+                            store.playerSetting("Built-in", "video_decoder",
                                     "Auto")))
                 previewVideoSw = false;
             previewAudioFlip = targetSwAudio
@@ -5965,6 +5632,9 @@ public class MainActivity extends Activity {
                 || (!hang && !frozenForm
                 && !builtinFrozenHold
                 && previewUaRotations < 3
+                && !StartLogic.authFormEscape(
+                        previewHttpCode,
+                        previewUaRotations)
                 && StartLogic.httpAuthOrLimit(previewHttpCode)
                 && !decoderFallback && !audioFallback
                 && !tunnelingFallback && !skipForm && !comboHandled
@@ -6073,7 +5743,6 @@ public class MainActivity extends Activity {
                         previewMaxReconnects())
                         .toLowerCase(java.util.Locale.US));
         stopPreviewMp(false);
-        stopPreviewExo(false);
         previewRetryPending = true;
         final int gen = ++previewRetryGen;
         final long retryDelay = StartLogic
@@ -6152,6 +5821,9 @@ public class MainActivity extends Activity {
             return;
         }
         boolean rescue = previewContainerBad
+                || StartLogic.authFormEscape(
+                        previewHttpCode,
+                        previewUaRotations)
                 || (previewHttpCode == 404
                     && StartLogic.forcedFormDiffers(raw, lf,
                             previewFmt, true, allowed));
@@ -6195,8 +5867,7 @@ public class MainActivity extends Activity {
             previewAudioFlip = settingSw; // platform
             previewSwAudio = false;
             if (!previewVideoSw && StartLogic
-                    .videoSwFlipAllowed(store.setting(
-                            "video_decoder", "Auto")))
+                    .videoSwFlipAllowed(store.playerSetting("Built-in", "video_decoder", "Auto")))
                 previewVideoSw = true;
             schedulePreviewRetry();
             return;
@@ -6217,7 +5888,7 @@ public class MainActivity extends Activity {
         // No-op guard: this runs on every search keystroke; with
         // nothing previewing/scheduled it must not touch the
         // player, title or column (native stop can block).
-        if (previewPlayer == null && previewMp == null
+        if (previewMp == null
                 && previewKey.isEmpty()
                 && previewScheduledKey.isEmpty() && !release)
             return;
@@ -6266,7 +5937,22 @@ public class MainActivity extends Activity {
         previewStartedAtMs = 0; previewStartPosMs = 0;
         previewZapKey = ""; previewZapOpenAtNano = 0;
         stopPreviewMp(release);
-        stopPreviewExo(release);
+        // Proxy session survives only a handback of the
+        // same channel; any other stop closes upstream.
+        BuiltinProxy.closeCurrentUnless(
+                Learn.carryKey() != null
+                        ? Learn.carryKey() : "");
+        // Carry outstanding (press fullscreen / Back
+        // hand-back): HW hold belongs to the carried
+        // player now; releasing here let the decoder
+        // allocate HW under an SW pick.
+        if (Learn.carryKey() == null
+                || Learn.carryKey().isEmpty()) {
+            BuiltinSwProbe.release();
+            previewSwProbeHeld = 0;
+        }
+        previewBuiltinProxyActive = false;
+        previewSwProbeArmed = false;
         if (previewTitle != null && screen == SCR_HOME && tab == 0)
             setTextIfChanged(previewTitle, "Select a channel to preview"
                     + "  ·  OK / click again for fullscreen");
@@ -6457,6 +6143,7 @@ public class MainActivity extends Activity {
         // Preview FIRST: adopt/restart before any rebind,
         // updater or servers check competes with stream
         // start for CPU/bandwidth/main thread.
+        reattachPreviewSurface();
         boolean returned = adoptReturnedPlayer();
         if (Learn.takeSuppressPreviewReturn()) {
             // Sleep/error finish: preview must not restart.
@@ -6568,6 +6255,9 @@ public class MainActivity extends Activity {
     private void showLogin() { showLogin(null); }
 
     private void showLogin(Account edit) {
+        // Login probes in background: preview must not hold
+        // the one panel connection beside them.
+        stopPreview(true);
         if (screen == SCR_HOME) saveHomeState();
         if (screen != SCR_LOGIN) loginReturn = screen;
         screen = SCR_LOGIN;
@@ -6842,7 +6532,7 @@ public class MainActivity extends Activity {
             String pu = user.getText().toString().trim();
             String pp = pass.getText().toString();
             if (pu.isEmpty() || pp.isEmpty())
-                Toast.makeText(this,
+                Ui.toast(this,
                         "Enter username/password first to test speed",
                         Toast.LENGTH_LONG).show();
             if (!pu.isEmpty() && !pp.isEmpty()) new Thread(() -> {
@@ -7101,7 +6791,7 @@ public class MainActivity extends Activity {
                 return;
             }
             if (a.base().startsWith("http://") && !a.isM3u())
-                Toast.makeText(this, "Note: this server uses plain HTTP; your login travels unencrypted.",
+                Ui.toast(this, "Note: this server uses plain HTTP; your login travels unencrypted.",
                         Toast.LENGTH_LONG).show();
             boolean credsChanged = edit != null
                     && (!a.server.equals(edit.server)
@@ -7298,6 +6988,103 @@ public class MainActivity extends Activity {
     }
 
     // ---------- Home ----------
+    /** One player, one surface, one connection (Instinct
+     *  evidence 2027-01-02): the preview SurfaceView holds
+     *  the box's only video layer, releasing the player is
+     *  not enough. Remove the view itself before any
+     *  fullscreen/external surface is created; reattach on
+     *  return. No wait: surfaceDestroyed gates watchdogs,
+     *  removal is synchronous in the window hierarchy. */
+    private void detachPreviewSurface() {
+        if (previewSurface == null
+                || previewSurfaceDetached) return;
+        android.view.ViewParent parent =
+                previewSurface.getParent();
+        if (parent instanceof ViewGroup)
+            ((ViewGroup) parent).removeView(previewSurface);
+        boolean wasValid = previewSurfaceValid;
+        previewSurfaceDetached = true;
+        previewSurfaceValid = false;
+        // Truth (v227): destroyed only when the
+        // callback fires (or surface never created);
+        // setting it here let fullscreen create its
+        // surface beside the dying preview layer.
+        previewSurfaceDestroyed = !wasValid;
+        BugReport.note("preview surface detached "
+                + "(one video layer) signal=surface "
+                + "running=false");
+    }
+
+    /** Launch gate (v227): wait (background, bounded
+     *  StartLogic.launchReleaseReady) for the dying
+     *  preview producer + surfaceDestroyed before
+     *  fullscreen/external opens its upstream/surface.
+     *  Carry waits surface only (same proxy session).
+     *  Preview worked / fullscreen in0 was the panel
+     *  refusing a second connection beside the dying
+     *  preview producer nobody waited for. */
+    private void launchAfterPreviewRelease(
+            final Intent intent, final boolean waitProducer,
+            final Runnable onOk, final Runnable onFail) {
+        detachPreviewSurface();
+        final long t0 = System.currentTimeMillis();
+        Thread t = new Thread(() -> {
+            while (!StartLogic.launchReleaseReady(
+                    BuiltinProxy.producerAlive(),
+                    waitProducer, previewSurfaceDestroyed,
+                    System.currentTimeMillis() - t0)) {
+                try { Thread.sleep(25); }
+                catch (Throwable ignored) { break; }
+            }
+            final long waited =
+                    System.currentTimeMillis() - t0;
+            Learn.setPreviewStopState(
+                    "waitProducer=" + waitProducer
+                    + " producerAlive="
+                    + BuiltinProxy.producerAlive()
+                    + " surfaceDestroyed="
+                    + previewSurfaceDestroyed
+                    + " waitedMs=" + waited
+                    + " close=" + BuiltinProxy.lastCloseState);
+            BugReport.note("launch gate DECIDED signal="
+                    + "preview-release running=true "
+                    + Learn.previewStopState());
+            ui.post(() -> {
+                try {
+                    startActivity(intent);
+                    overridePendingTransition(0, 0);
+                    if (onOk != null) onOk.run();
+                } catch (Exception e) {
+                    reattachPreviewSurface();
+                    if (onFail != null) onFail.run();
+                }
+            });
+        }, "launch-gate");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void reattachPreviewSurface() {
+        if (!previewSurfaceDetached
+                || previewSurface == null
+                || previewBox == null) return;
+        if (previewSurface.getParent() == null)
+            previewBox.addView(previewSurface, 0,
+                    new android.widget.FrameLayout
+                            .LayoutParams(
+                            ViewGroup.LayoutParams
+                                    .MATCH_PARENT,
+                            ViewGroup.LayoutParams
+                                    .MATCH_PARENT,
+                            Gravity.CENTER));
+        previewSurfaceDetached = false;
+        previewSurfaceDestroyed = false;
+        // previewSurfaceValid stays false until
+        // surfaceCreated: verdicts must not read a
+        // not-yet-running surface as no picture.
+        previewBox.post(this::applyPreviewAspect);
+    }
+
     private android.view.SurfaceView makePreviewSurface() {
         android.view.SurfaceView sv =
                 new android.view.SurfaceView(this);
@@ -7305,22 +7092,6 @@ public class MainActivity extends Activity {
         return sv;
     }
 
-    /** Leaving IJK preview: fresh SurfaceView
-     *  (fullscreen twin). IJK producer geometry on the
-     *  old surface broke every next preview player. */
-    private void recreatePreviewSurfaceAfterIjk() {
-        if (previewBox == null || previewSurface == null)
-            return;
-        int idx = previewBox.indexOfChild(previewSurface);
-        ViewGroup.LayoutParams lp =
-                previewSurface.getLayoutParams();
-        previewBox.removeView(previewSurface);
-        previewSurfaceValid = false;
-        previewSurfaceDestroyed = true;
-        previewSurface = makePreviewSurface();
-        previewBox.addView(previewSurface,
-                idx < 0 ? 0 : idx, lp);
-    }
 
     private android.view.SurfaceHolder.Callback
             previewSurfaceCallback() {
@@ -7355,19 +7126,13 @@ public class MainActivity extends Activity {
                     }
                     if (!previewRetryPending
                             && !previewDeadExhausted()
-                            && (previewPlayer != null
-                                    || previewMp != null)
+                            && previewMp != null
                             && (!previewRendered
                                     || !previewReadyOnce))
                         armPreviewTimeout();
                     if (previewMp != null)
                         try { previewMp.setSurface(
                                 h.getSurface()); }
-                        catch (Exception ignored) { }
-                    if (previewPlayer != null)
-                        try { previewPlayer
-                                .setVideoSurfaceView(
-                                        previewSurface); }
                         catch (Exception ignored) { }
                     // Frame must prove on this surface, but
                     // only a rendered/carried frame may be
@@ -7407,10 +7172,6 @@ public class MainActivity extends Activity {
                 previewTimeoutDeadlineMs = 0;
                 if (previewMp != null)
                     try { previewMp.setSurface(null); }
-                    catch (Exception ignored) { }
-                if (previewPlayer != null)
-                    try { previewPlayer.clearVideoSurfaceView(
-                            previewSurface); }
                     catch (Exception ignored) { }
             }
         };
@@ -7751,6 +7512,14 @@ public class MainActivity extends Activity {
             }
         });
         previewSurface = makePreviewSurface();
+        previewSurfaceDetached = false;
+        // Box resize (rotation/layout): surface holds fixed
+        // pixel params, re-apply or preview stays old size.
+        previewBox.addOnLayoutChangeListener((v, l, t, r, b,
+                ol, ot, orr, ob) -> {
+            if (r - l != orr - ol || b - t != ob - ot)
+                applyPreviewAspect();
+        });
         previewBox.addView(previewSurface, new android.widget.FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER));
@@ -7786,7 +7555,7 @@ public class MainActivity extends Activity {
                 // Daily preview sound is set by the day;
                 // the stored Mute pick stays as Ahmed
                 // set it for Current.
-                Toast.makeText(this,
+                Ui.toast(this,
                         "Preview "
                         + (previewMutedEffective()
                                 ? "muted" : "sound on")
@@ -7800,12 +7569,6 @@ public class MainActivity extends Activity {
             store.setSettingBool("preview_muted",
                     previewMuted);
             float pv = previewMuted ? 0f : 1f;
-            if (previewPlayer != null) {
-                previewPlayer.setVolume(pv);
-                try { previewPlayer.setPlaybackSpeed(
-                        StartLogic.initialSpeed()); }
-                catch (Exception ignored) { }
-            }
             if (previewMp != null && previewMpPrepared) {
                 try { previewMp.setVolume(pv, pv); }
                 catch (Exception ignored) { }
@@ -7860,7 +7623,7 @@ public class MainActivity extends Activity {
         previewSwitchBtn = Ui.primaryButton(this, "Switch");
         previewSwitchBtn.setId(View.generateViewId());
         previewSwitchBtn.setContentDescription(
-                "Switch preview to IJK player for audio");
+                "Switch preview material");
         previewSwitchBtn.setTextSize(11);
         previewSwitchBtn.setMinHeight(Ui.dp(this, 28));
         previewSwitchBtn.setMinimumHeight(Ui.dp(this, 28));
@@ -7874,9 +7637,7 @@ public class MainActivity extends Activity {
             snapshotPreviewSwitchCarry(previewItem.key());
             resetPreviewZap(previewItem.key()); // switch restart
             previewEngineOverrideKey = previewItem.key();
-            previewEngineOverride = previewSwitchTarget
-                    .isEmpty() ? Learn.ENGINE_IJK
-                    : previewSwitchTarget;
+            previewEngineOverride = Learn.ENGINE_BUILTIN;
             previewSwAudio = StartLogic.ijkEngine(
                     previewEngineOverride)
                     || Learn.learnedFfmpeg(store,
@@ -7908,7 +7669,7 @@ public class MainActivity extends Activity {
                         || previewSwitchAudioBad
                         || previewSwitchSafe)) {
                 previewVideoSw = StartLogic.switchVideoSw(
-                        store.setting("video_decoder",
+                        store.playerSetting("Built-in", "video_decoder",
                                 "Auto"),
                         Learn.learnedVideoSw(store,
                                 previewItem.key()),
@@ -8348,8 +8109,8 @@ public class MainActivity extends Activity {
         updateSearchHints();
         if (!versionName().equals(store.setting("hint_shown", ""))) {
             store.setSetting("hint_shown", versionName());
-            Toast.makeText(this, "Tip: long-press (or right-click) an item for "
-                    + "favourite, catch-up and external player. Long-press a "
+            Ui.toast(this, "Tip: long-press (or right-click) an item for "
+                    + "favourite and catch-up. Long-press a "
                     + "category to hide or lock it.", Toast.LENGTH_LONG).show();
         }
         if (focusTabOnEntry && tab >= 0 && tab < tabBtns.size()) {
@@ -8768,7 +8529,7 @@ public class MainActivity extends Activity {
         root.addView(top);
         TextView sub = Ui.text(this, acctLabel()
                 + "   ·   " + versionLabel()
-                + "   ·   Long-press items for favourite / catch-up / external player",
+                + "   ·   Long-press items for favourite / catch-up",
                 15, Ui.FAINT, false);
         LinearLayout.LayoutParams sublp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -8838,7 +8599,7 @@ public class MainActivity extends Activity {
                         selCat = null; selSpecial = 0; catStateSeq++;
                     }
                     refreshCats(); refreshItems();
-                    Toast.makeText(this, "Hidden: " + c.name.trim()
+                    Ui.toast(this, "Hidden: " + c.name.trim()
                             + " (unhide in Settings)",
                             Toast.LENGTH_SHORT).show();
                 }).show();
@@ -8973,6 +8734,9 @@ public class MainActivity extends Activity {
             new java.util.ArrayList<>();
 
     private void accountSwitcher() {
+        // Probes follow: preview releases the one panel
+        // connection first (restarted on return home).
+        stopPreview(true);
         java.util.List<Account> list = store.accounts();
         showAccountSwitcher(list, switcherLabels(list, true), false, null);
         probeSwitcher(list);
@@ -9090,7 +8854,7 @@ public class MainActivity extends Activity {
         int target = ScrollLogic.accountMoveTarget(at, dir,
                 list.size());
         if (target < 0) {
-            Toast.makeText(this, dir < 0
+            Ui.toast(this, dir < 0
                     ? "Already first." : "Already last.",
                     Toast.LENGTH_SHORT).show();
             return -1;
@@ -9108,7 +8872,7 @@ public class MainActivity extends Activity {
         }
         if (acctBtn != null) acctBtn.setText(acctLabel());
         if (quranBtn != null) quranBtn.setText(acctLabel());
-        Toast.makeText(this, a.name + "  ·  "
+        Ui.toast(this, a.name + "  ·  "
                 + ScrollLogic.serverPositionLabel(target,
                         list.size()),
                 Toast.LENGTH_SHORT).show();
@@ -9139,6 +8903,12 @@ public class MainActivity extends Activity {
         switcherDialog = d;
         fillAccountSwitcher(col, d, list, labels, fromQuran,
                 quranBtn, null, 0);
+        // Preview stopped for probes; restart on close
+        // (schedulePreview guards screen/tab/enabled).
+        d.setOnDismissListener(x -> {
+            if (!fromQuran && previewItem != null)
+                schedulePreview(previewItem);
+        });
         d.show();
     }
 
@@ -9165,7 +8935,7 @@ public class MainActivity extends Activity {
             if (fromQuran) {
                 if (quranBtn != null)
                     quranBtn.setText(acctLabel());
-                Toast.makeText(this,
+                Ui.toast(this,
                         "MP3Quran does not need an account — "
                         + "it keeps working as-is.",
                         Toast.LENGTH_SHORT).show();
@@ -9285,10 +9055,18 @@ public class MainActivity extends Activity {
                     if (ev.getAction() != KeyEvent.ACTION_DOWN)
                         return false;
                     int nr = row, nc = column;
+                    // Short menu wraps; long scrollable account
+                    // list stops at ends, Down never jumps top.
+                    boolean fits = sv == null
+                            || col.getHeight() <= sv.getHeight();
                     if (key == KeyEvent.KEYCODE_DPAD_DOWN)
-                        nr = (row + 1) % grid.size();
+                        nr = fits ? (row + 1) % grid.size()
+                                : Math.min(row + 1,
+                                        grid.size() - 1);
                     else if (key == KeyEvent.KEYCODE_DPAD_UP)
-                        nr = (row - 1 + grid.size()) % grid.size();
+                        nr = fits ? (row - 1 + grid.size())
+                                        % grid.size()
+                                : Math.max(row - 1, 0);
                     else if (key == KeyEvent.KEYCODE_DPAD_RIGHT)
                         nc = Math.min(column + 1,
                                 grid.get(row).length - 1);
@@ -9369,7 +9147,7 @@ public class MainActivity extends Activity {
                 found = list.get(i); pos = i; break;
             }
         if (found == null) {
-            Toast.makeText(this, "That server is gone.",
+            Ui.toast(this, "That server is gone.",
                     Toast.LENGTH_SHORT).show();
             if (fromQuran && quranBtn != null)
                 quranAccountSwitcher(quranBtn);
@@ -9392,7 +9170,7 @@ public class MainActivity extends Activity {
                         if (fromQuran) {
                             if (quranBtn != null)
                                 quranBtn.setText(acctLabel());
-                            Toast.makeText(this, "Selected " + a.name
+                            Ui.toast(this, "Selected " + a.name
                                     + " \u2014 Quran keeps working.",
                                     Toast.LENGTH_SHORT).show();
                         } else onAccountSwitched();
@@ -9484,7 +9262,7 @@ public class MainActivity extends Activity {
             refreshCats(); refreshItems();
             loadCatalogue();
         } else showHome(true);
-        Toast.makeText(this, "Removed " + victim.name,
+        Ui.toast(this, "Removed " + victim.name,
                 Toast.LENGTH_SHORT).show();
     }
 
@@ -10083,6 +9861,14 @@ public class MainActivity extends Activity {
             // owns this account now, not a failure.
             okById.put(a.id, false); skipRest.add(a.id); return;
         }
+        // Stream took the one connection mid-download:
+        // Api aborted+disconnected the panel socket.
+        // Not a failure: wait the gate out and re-run
+        // the whole stage with a fresh Writer (staging
+        // was rolled back, cached lists untouched).
+        // Cap only guards stream toggling forever.
+        for (int yieldTry = 0; ; yieldTry++) {
+        try {
         setProgress(a, "loading " + STAGE_NAMES[kind] + "…");
         publishCurrent(t0, a.name + ": loading "
                 + STAGE_NAMES[kind] + "…",
@@ -10147,6 +9933,8 @@ public class MainActivity extends Activity {
             // stage): its channels appear without waiting for others.
             publishCurrent(t0, a.name + ": " + STAGE_NAMES[kind]
                     + " ready", a.isM3u() ? -1 : kind);
+        } catch (Api.YieldAbort e) {
+            throw e; // outer loop re-runs after gate
         } catch (Throwable e) {
             okById.put(a.id, false);
             String msg = e instanceof Exception
@@ -10172,6 +9960,34 @@ public class MainActivity extends Activity {
             publishCurrent(t0, a.name + ": " + STAGE_NAMES[kind]
                     + " failed", a.isM3u() ? -1 : kind);
         }
+        } catch (Api.YieldAbort e) {
+            if (yieldTry >= 30) {
+                okById.put(a.id, false);
+                errors.add(a.name + " " + STAGE_NAMES[kind]
+                        + ": yielded to stream");
+                return;
+            }
+            setProgress(a, "loading " + STAGE_NAMES[kind]
+                    + "… (stream first)");
+            try {
+                if (!Learn.awaitPanelGate(0, null)) {
+                    okById.put(a.id, false);
+                    return;
+                }
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                okById.put(a.id, false);
+                return;
+            }
+            if (refreshStale(a, acctGen)) {
+                okById.put(a.id, false);
+                skipRest.add(a.id);
+                return;
+            }
+            continue;
+        }
+        break;
+        }
     }
 
     private boolean accountExists(String id) {
@@ -10183,7 +9999,7 @@ public class MainActivity extends Activity {
      *  Returns null on success, else the failure message. */
     private String loadM3uStaged(Account a, long t0,
             java.util.concurrent.atomic.AtomicLong lastPublish,
-            int acctGen) {
+            int acctGen) throws Api.YieldAbort {
         Db.Writer w = null;
         try {
             w = db.new Writer(a.id, -1);
@@ -10210,6 +10026,9 @@ public class MainActivity extends Activity {
             w.commit();
             publishCurrent(t0, a.name + ": ready");
             return null;
+        } catch (Api.YieldAbort e) {
+            if (w != null) w.rollback();
+            throw e; // refreshStage re-runs after gate
         } catch (Exception e) {
             if (w != null) w.rollback();
             publishCurrent(t0, a.name + " failed: " + friendly(e));
@@ -10241,7 +10060,11 @@ public class MainActivity extends Activity {
             itemTouchDown = false;
         if (ScrollLogic.pressStale(catTouchDown, catTouchDownAt, now))
             catTouchDown = false;
-        return itemScrollState != android.widget.AbsListView
+        // Wheel smooth-scroll may never enter a touch scroll
+        // state: publish landing mid-wheel rebinds and pulls
+        // the list back up (v216).
+        return wheelSettling()
+                || itemScrollState != android.widget.AbsListView
                         .OnScrollListener.SCROLL_STATE_IDLE
                 || catScrollState != android.widget.AbsListView
                         .OnScrollListener.SCROLL_STATE_IDLE
@@ -10332,7 +10155,7 @@ public class MainActivity extends Activity {
                         && st.key != null && !st.secondary
                         && !secondaryUp) {
                     if (st.gen != pressGen) {
-                        if (kind != 3) Toast.makeText(this,
+                        if (kind != 3) Ui.toast(this,
                                 "List changed \u2014 try again",
                                 Toast.LENGTH_SHORT).show();
                     } else {
@@ -10362,7 +10185,7 @@ public class MainActivity extends Activity {
             if (shown.get(i).key().equals(key)) {
                 onItemClicked(i); return;
             }
-        Toast.makeText(this, "List changed — try again",
+        Ui.toast(this, "List changed — try again",
                 Toast.LENGTH_SHORT).show();
     }
     private void itemMenuByKey(String key) {
@@ -11144,6 +10967,10 @@ public class MainActivity extends Activity {
         }
         query = buildQuery(q);
         pendingBindStatus = null;
+        // Preserve (background/menu-action) reloads the window
+        // on screen, never page 1 under a deep scroll (v216).
+        if (preserveNextBind && baseOffset > 0)
+            restoreOffset = baseOffset;
         loadFirstPage("Loading " + currentSelectionLabel() + "…");
     }
 
@@ -11377,7 +11204,11 @@ public class MainActivity extends Activity {
 
     private void notifyItems(int explicitFirst, int explicitTop) {
         android.widget.AbsListView active = activeList();
-        if (itemTouchDown) {
+        if (itemTouchDown || itemFlinging || wheelSettling()) {
+            // Notify+anchor mid-fling/wheel cancels the scroll
+            // and pulls back up (v216): data already appended,
+            // flush at idle (safety timer if idle is lost).
+            ui.postDelayed(this::flushDeferredUi, 950);
             // Rebinding under a press cancels the click (channel
             // press sometimes did nothing). Data is already appended;
             // the notify flushes on release/idle, with its restore
@@ -11811,7 +11642,7 @@ public class MainActivity extends Activity {
         if (shown.isEmpty() && status != null)
             setTextIfChanged(status, "Nothing here yet. Try another category, clear search, "
                     + "or press Refresh. Long-press an item for favourite / "
-                    + "catch-up / external player.");
+                    + "catch-up.");
         else if (status != null && lastTotals[tab] > 0)
             refreshStatusLine(null, progressSummary());
         if ((restore || preserve) && !shown.isEmpty()) {
@@ -12478,7 +12309,7 @@ public class MainActivity extends Activity {
                                         selectCategory(i, false);
                                         return;
                                     }
-                                Toast.makeText(MainActivity.this,
+                                Ui.toast(MainActivity.this,
                                         "Categories changed — try again",
                                         Toast.LENGTH_SHORT).show();
                             },
@@ -12713,7 +12544,7 @@ public class MainActivity extends Activity {
     private void previewToFullscreen() {
         if (previewItem == null || previewKey.isEmpty()
                 || !previewItem.key().equals(previewKey)) {
-            Toast.makeText(this, "Select a channel first",
+            Ui.toast(this, "Select a channel first",
                     Toast.LENGTH_SHORT).show();
             return;
         }
@@ -12741,7 +12572,7 @@ public class MainActivity extends Activity {
     private void onItemClicked(int pos) {
       try {
         if (staleOkPress()) {
-            Toast.makeText(this, "List changed \u2014 try again",
+            Ui.toast(this, "List changed \u2014 try again",
                     Toast.LENGTH_SHORT).show();
             return;
         }
@@ -12750,7 +12581,7 @@ public class MainActivity extends Activity {
             // Never a silent no-op press.
             if (status != null)
                 setTextIfChanged(status, "List is still loading — try again");
-            Toast.makeText(this, "List is still loading — try again",
+            Ui.toast(this, "List is still loading — try again",
                     Toast.LENGTH_SHORT).show();
             return;
         }
@@ -12880,7 +12711,7 @@ public class MainActivity extends Activity {
         String msg = what + (e == null || e.getMessage() == null
                 ? "" : ": " + e.getMessage());
         if (status != null) status.setText(msg);
-        Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+        Ui.toast(this, msg, Toast.LENGTH_LONG).show();
     }
 
     private final java.util.Set<String> seriesOpening =
@@ -13287,7 +13118,7 @@ public class MainActivity extends Activity {
                                                 shownEps, all, i);
                                         return;
                                     }
-                                Toast.makeText(MainActivity.this,
+                                Ui.toast(MainActivity.this,
                                         "Episodes changed — try again",
                                         Toast.LENGTH_SHORT).show();
                             },
@@ -13341,8 +13172,16 @@ public class MainActivity extends Activity {
             View sChild = seasonList.getChildAt(sPos - sFirst);
             int sTop = sChild == null ? -1
                     : sChild.getTop() - seasonList.getPaddingTop();
+            View sFirstChild = seasonList.getChildAt(0);
+            int sFirstTop = sFirstChild == null ? 0
+                    : sFirstChild.getTop()
+                            - seasonList.getPaddingTop();
             int eFirst = episodeList.getFirstVisiblePosition();
             int eSel = episodeList.getSelectedItemPosition();
+            View eFirstChild = episodeList.getChildAt(0);
+            int eFirstTop = eFirstChild == null ? 0
+                    : eFirstChild.getTop()
+                            - episodeList.getPaddingTop();
             View eChild = episodeList.getChildAt(eSel - eFirst);
             int eTop = eChild == null ? -1
                     : eChild.getTop() - episodeList.getPaddingTop();
@@ -13356,6 +13195,13 @@ public class MainActivity extends Activity {
             // Clicked/highlighted season stays where it is.
             if (sPos >= 0 && sTop >= 0)
                 seasonList.setSelectionFromTop(sPos, sTop);
+            else if (ScrollLogic.preserveWindow(sFirst,
+                    seasons.size()))
+                // Wheel-scrolled seasons away from current:
+                // preserve window, never jump back up (v216).
+                seasonList.setSelectionFromTop(
+                        ScrollLogic.restoreFirst(sFirst,
+                                seasons.size()), sFirstTop);
             else Ui.selectInPlace(seasonList,
                     Math.max(0, sPos));
             counts.setText(seasons.size() + " season(s)  ·  "
@@ -13386,6 +13232,20 @@ public class MainActivity extends Activity {
                 episodeList.setSelectionFromTop(keepPos, keepTop);
                 episodeList.post(() -> episodeList
                         .setSelectionFromTop(keepPos, keepTop));
+            } else if (!first && sameSeason
+                    && ScrollLogic.preserveWindow(eFirst,
+                            shownEps.size())) {
+                // Same-season rebind (fav/remove/watched) while
+                // wheel-scrolled deep, selection off screen:
+                // preserve window, never target/top (v216).
+                final int keepFirst = ScrollLogic.restoreFirst(
+                        eFirst, shownEps.size());
+                final int keepFirstTop = eFirstTop;
+                episodeList.setSelectionFromTop(keepFirst,
+                        keepFirstTop);
+                episodeList.post(() -> episodeList
+                        .setSelectionFromTop(keepFirst,
+                                keepFirstTop));
             } else if (targetHere) {
                 final int selPos = sel;
                 final int selOff = selPos == 0 ? 0
@@ -13466,7 +13326,7 @@ public class MainActivity extends Activity {
     private void openEpisode(AlertDialog dialog,
             List<Item> shownEps, List<Item> all, int pos) {
         if (pos < 0 || pos >= shownEps.size()) {
-            Toast.makeText(this, "Episodes still loading — try again",
+            Ui.toast(this, "Episodes still loading — try again",
                     Toast.LENGTH_SHORT).show();
             return;
         }
@@ -13529,7 +13389,7 @@ public class MainActivity extends Activity {
                 store.addHistory(it.key(), it.name, it.kind);
                 return;
             }
-            Toast.makeText(this, choice + " player not found — using internal player",
+            Ui.toast(this, choice + " player not found — using internal player",
                     Toast.LENGTH_LONG).show();
         }
         // Auto resume (Ahmed): movies/episodes always continue
@@ -13579,10 +13439,9 @@ public class MainActivity extends Activity {
     }
 
     private String playerChoiceFor(int kind) {
-        String key = kind == 0 ? "player_live" : kind == 1 ? "player_movie" : "player_series";
-        String v = store.setting(key, "Internal");
-        // VLC/MX removed (Ahmed): old saved choices become External.
-        return ("VLC".equals(v) || "MX Player".equals(v)) ? "External" : v;
+        // Built-in alone (Ahmed): stored External/Custom
+        // choices from older versions are ignored.
+        return "Internal";
     }
 
     /** External-player address: Live, Movies and Series all
@@ -13622,8 +13481,11 @@ public class MainActivity extends Activity {
             if (pkg.isEmpty()) return false;
             i.setPackage(pkg);
         }
-        try { startActivity(i); return true; }
-        catch (Exception e) { return false; }
+        launchAfterPreviewRelease(i, true, null,
+                () -> Ui.toast(this,
+                        "No external player found",
+                        Toast.LENGTH_LONG).show());
+        return true;
     }
 
     /** Category labels built ONCE per launch. The old per-sibling
@@ -13842,6 +13704,24 @@ public class MainActivity extends Activity {
             i.putExtra("carryVideoSw", previewVideoSw);
             i.putExtra("carrySafePlayer", previewSafePlayer);
             i.putExtra("carrySafeDone", previewSafeDone);
+            i.putExtra("carrySwAudio", previewSwAudio);
+            i.putExtra("carryPlatformExplicit",
+                    previewBuiltinPlatformExplicit);
+            i.putExtra("carryTransformFlipDone",
+                    previewBuiltinTransformFlipDone);
+            i.putExtra("carryTransformSilentFlipDone",
+                    previewBuiltinTransformSilentFlipDone);
+            i.putExtra("carryHoldVideoSw",
+                    previewHoldVideoSw);
+            i.putExtra("carryHoldAudioFfmpeg",
+                    previewHoldAudioFfmpeg);
+            i.putExtra("carryCushionMs", previewCushionMs);
+            i.putExtra("carryTunnelingOff",
+                    previewTunnelingOff);
+            i.putExtra("carryPassthroughOff",
+                    previewPassthroughOff);
+            i.putExtra("carryForceStereo",
+                    previewForceStereo);
         }
         // Preview carry-over: hand the running player to fullscreen
         // instead of reconnecting. Detach locally first so onPause /
@@ -13851,68 +13731,22 @@ public class MainActivity extends Activity {
         // connection on a 1-connection account (timeout). A hung
         // preview is handled by fullscreen watchdogs on this same
         // player; an errored one restarts on the same player.
+        // SW-probe window: proxy already banking, no
+        // MediaPlayer yet. Carry the session/bank too:
+        // stopping it discarded the bank and fullscreen
+        // opened a second upstream.
+        BuiltinProxy.Session bankSess =
+                BuiltinProxy.current();
+        boolean bankingCarry = previewMp == null
+                && bankSess != null && !bankSess.closed
+                && it.key().equals(bankSess.key)
+                && it.key().equals(previewKey);
         if (carryEngineMatches
-                && StartLogic.carryPreviewToFullscreen(
-                previewPlayer != null, previewKey, it.key())) {
-            Learn.handOver(previewPlayer, it.key(),
-                    previewUrl, previewVideoSw, previewSwAudio,
-                    previewVideoDecoder, previewAudioDecoder,
-                    previewAudioMime, previewTunnelingOff,
-                    previewPassthroughOff, previewForceStereo,
-                    previewRendered);
-            Learn.setCarryZap(previewZapWaitingMs,
-                    previewZapConnectMs, previewZapReadyMs,
-                    previewZapPictureMs,
-                    previewRendered && previewZapPictureMs < 0
-                            ? 0 : previewZapOpenAtNano);
-            Learn.setCarryDrift(previewDriftMs());
-            Learn.setCarryReadyOnce(previewReadyOnce);
-            Learn.setCarryRetryState(previewRetries, false,
-                    previewWorkedThisOpen);
-            Learn.setCarryUa(previewUaIdx,
-                    previewUaRotations);
-            int carryMask = 0;
-            for (int k = 0; k < previewFmtTried.length; k++)
-                if (previewFmtTried[k]) carryMask |= 1 << k;
-            Learn.setCarryFmtState(carryMask,
-                    previewComboStartFmt, previewComboAltFmt);
-            Learn.setCarrySafe(previewBuiltSafe,
-                    previewSafeDone, previewAudioFlip,
-                    previewMpegFlipDone);
-            Learn.setCarryFrozenFormDone(
-                    previewFrozenFormDone);
-            Learn.setCarryBuiltinFrozenStep(
-                    previewBuiltinFrozenStepDone);
-            Learn.setCarryPinnedFmt(previewPinnedFmt);
-            Learn.setCarryDropState(previewDropEvidence,
-                    previewDroppedTotal,
-                    previewLastDropBurstAtMs > 0
-                            ? StartLogic.clockAgeMs(
-                                    System.currentTimeMillis(),
-                                    previewLastDropBurstAtMs)
-                            : -1,
-                    previewDropLadderDone,
-                    previewDropPending,
-                    previewSwDropSuspect,
-                    StartLogic.clockAgeMs(
-                            System.currentTimeMillis(),
-                            previewAttemptStartedAtMs),
-                    previewDropWindow.snapshot(
-                            System.currentTimeMillis()),
-                    previewBundledAudioFlip,
-                    previewAudioFlipBackDone);
-            i.putExtra("carryKey", it.key());
-            previewPlayerGen++; // preview listener goes inert
-            previewPlayer = null; previewLoadControl = null;
-            previewKey = "";
-            previewUrl = "";
-            ui.removeCallbacks(previewStart);
-            ui.removeCallbacks(previewTimeout);
-            previewRetryPending = false; previewRetryGen++;
-            previewRetryDeadlineMs = 0;
-        } else if (carryEngineMatches
-                && StartLogic.carryPreviewToFullscreen(
-                previewMp != null, previewKey, it.key())) {
+                && (bankingCarry
+                || StartLogic.carryPreviewToFullscreen(
+                previewMp != null, previewKey, it.key()))) {
+            if (previewMp == null)
+                previewMp = Ui.acquireBuiltIn();
             // Built-in preview carries too: same player, same
             // connection into fullscreen, never a second one.
             // Behind-live drift does NOT restart it here:
@@ -13956,6 +13790,38 @@ public class MainActivity extends Activity {
             Learn.setCarryBuiltinFrozenStep(
                     previewBuiltinFrozenStepDone);
             Learn.setCarryPinnedFmt(previewPinnedFmt);
+            // Actual preview material follows into
+            // fullscreen (Ahmed): adopt must not re-seed
+            // defaults/Apply over a running player.
+            Learn.setCarrySafe(previewSafePlayer,
+                    previewSafeDone, previewAudioFlip,
+                    previewMpegFlipDone);
+            Learn.setCarryMaterial(previewVideoSw,
+                    previewSwAudio,
+                    previewBuiltinPlatformExplicit,
+                    previewBuiltinTransformFlipDone,
+                    previewBuiltinTransformSilentFlipDone,
+                    previewHoldVideoSw,
+                    previewHoldAudioFfmpeg,
+                    previewCushionMs, previewAudioFlip,
+                    previewTunnelingOff,
+                    previewPassthroughOff,
+                    previewForceStereo,
+                    previewVideoDecoder,
+                    previewAudioDecoder,
+                    previewAudioMime);
+            Learn.setCarryIncident(previewAttempt,
+                    previewFormBad,
+                    previewManifestMalformed,
+                    previewContainerBad,
+                    previewUnsupportedFlipDone,
+                    previewLagFlipDone,
+                    previewSafeSameAudioDone,
+                    it.key().equals(
+                            previewEverRenderedKey),
+                    previewDetectedExt,
+                    previewDetectedSource,
+                    previewSwProbeHeld);
             Learn.setCarryDropState(previewDropEvidence,
                     previewDroppedTotal,
                     previewLastDropBurstAtMs > 0
@@ -13980,7 +13846,7 @@ public class MainActivity extends Activity {
             ui.removeCallbacks(previewTimeout);
             previewRetryPending = false; previewRetryGen++;
             previewRetryDeadlineMs = 0;
-        } else if (previewPlayer != null || previewMp != null
+        } else if (previewMp != null
                 || previewRetryPending) {
             // Mismatch (applied alt) also cancels a
             // retry-pending preview timer, or it would
@@ -13990,13 +13856,14 @@ public class MainActivity extends Activity {
         }
         setItemsLoading(false, null);
         expectPlayerReturn = it.kind == 0;
-        try {
-            startActivity(i);
-            overridePendingTransition(0, 0); // no launch animation
-            // History write after launch: never block channel start.
-            store.addHistory(it.key(), it.name, it.kind);
-        }
-        catch (Exception e) {
+        // Carry: same proxy producer, wait surface only.
+        // Mismatch (Built-in preview -> EgyMayor
+        // fullscreen): wait producer dead + surface.
+        boolean carriedLaunch = i.hasExtra("carryKey");
+        launchAfterPreviewRelease(i, !carriedLaunch,
+                () -> store.addHistory(it.key(), it.name,
+                        it.kind),
+                () -> {
             // Failed launch is a fresh manual attempt:
             // exhausted retry budget/attempt from the
             // carried preview must not kill the restarted
@@ -14049,115 +13916,9 @@ public class MainActivity extends Activity {
             int backBuiltinFrozenStep2 =
                     Learn.carryBuiltinFrozenStep();
             String backEngine2 = Learn.carryEngine();
-            AltPlayer back = Learn.adopt(it.key());
-            android.media.MediaPlayer backMp = back == null
-                    ? Learn.adoptMp(it.key()) : null;
-            if (back != null && (back.getPlaybackState()
-                            == 1
-                    || back.getPlaybackState()
-                            == 4)) {
-                // Dead carried player: play() on it does
-                // nothing and no watchdog was re-armed.
-                // Restart preview on the same instance.
-                previewPlayer = back;
-                previewItem = it;
-                previewKey = "";
-                previewClickKey = it.key();
-                previewEngineOverrideKey = it.key();
-                previewEngineOverride = backEngine2 == null
-                        || backEngine2.isEmpty()
-                        ? back.engine() : backEngine2;
-                startPreview(it);
-            } else if (back != null) {
-                previewPlayer = back;
-                previewEngine = previewEngineOverride;
-                previewEngineOverrideKey = it.key();
-                previewEngineOverride = backEngine2 == null
-                        || backEngine2.isEmpty()
-                        ? back.engine() : backEngine2;
-                previewVideoDecoder = backVDec;
-                previewAudioDecoder = backADec;
-                previewAudioMime = backAMime;
-                previewDecoderKey = it.key();
-                previewSwAudio = backSwAudio;
-                previewAudioFlip = false;
-                previewSafePlayer = backSafe2;
-                previewMpegFlipDone = backMpegFlip2;
-                previewSafeDone = backSafeDone2;
-                previewFrozenFormDone = backFrozenForm2;
-                previewBuiltinFrozenStepDone =
-                        backBuiltinFrozenStep2;
-                previewPinnedFmt = backPinnedFmt2;
-                if (backRendered && previewPinnedFmt < 0)
-                    previewPinnedFmt = previewFmt;
-                previewLastFrameAtMs =
-                        System.currentTimeMillis();
-                previewFramePosAnchorMs = -1;
-                previewBuiltSafe = backSafe2;
-                resetPreviewIncidentFlags();
-                previewPassthroughOff = backPassthroughOff2;
-                previewForceStereo = backForceStereo2;
-                previewTunnelingOff = backTunnelingOff2;
-                previewVideoSw = StartLogic.videoSwFor(
-                        store.setting("video_decoder", "Auto"),
-                        backVideoSw2 || Learn.learnedVideoSw(
-                                store, it.key()));
-                previewBuiltVideoSw = backVideoSw2;
-                previewPassthrough =
-                        store.settingBool("passthrough", false)
-                                && !previewPassthroughOff;
-                previewItem = it;
-                previewKey = it.key();
-                previewUrl = backUrl;
-                previewRendered = backRendered;
-                if (backRendered) hidePreviewStaleCover();
-                else showPreviewStaleCover();
-                previewCarriedRendered = backRendered;
-                previewRenderedAtMs = backRendered
-                        ? System.currentTimeMillis() : 0;
-                seedPreviewDropState(backDrop2[0],
-                        backDrop2[1], backDrop2[2],
-                        backDropFlags2[0], backDropFlags2[1],
-                        backDropFlags2[2], backDrop2[3],
-                        backDropWindow2, backDropFlags2[3],
-                        backDropFlags2[4]);
-                previewDropSeeded = false;
-                previewReadyAtMs = backReadyOnce
-                        ? System.currentTimeMillis() : 0;
-                previewReady = back.getPlaybackState()
-                        == 3;
-                previewReadyOnce = previewReady
-                        || backReadyOnce;
-                previewWorkedThisOpen = previewWorkedThisOpen
-                        || Learn.workedBefore(store, it.key());
-                previewInRebuffer = back.getPlaybackState()
-                        == 2
-                        && previewReadyOnce;
-                addPreviewListener(back);
-                if (previewSurface != null)
-                    previewPlayer.setVideoSurfaceView(previewSurface);
-                applyPreviewAspect();
-                applyPreviewTrackPrefs(it);
-                back.setVolume(previewMutedEffective() ? 0f : 1f);
-                try { back.setPlaybackSpeed(
-                        StartLogic.initialSpeed()); }
-                catch (Exception ignored) { }
-                back.play();
-                ui.removeCallbacks(previewTimeout);
-                if (!backRendered || !previewReadyOnce)
-                    armPreviewTimeoutRemaining(
-                            Math.max(0, previewZapElapsedMs()));
-                else previewTimeoutDeadlineMs = 0;
-                ui.removeCallbacks(previewStallCheck);
-                updatePreviewChip();
-            ui.postDelayed(previewStallCheck, 2000);
-                if (previewDropPending) {
-                    final String pendingKey = it.key();
-                    ui.postDelayed(() ->
-                            refirePreviewDropLadder(
-                                    pendingKey), 500);
-                }
-            } else if (backMp != null && !backMpLive) {
+            android.media.MediaPlayer backMp =
+                    Learn.adoptMp(it.key());
+            if (backMp != null && !backMpLive) {
                 // Dead/reset Built-in: listeners alone sit
                 // dead (no onPrepared, no timeout/stall).
                 // Restart preview on the same instance.
@@ -14229,10 +13990,10 @@ public class MainActivity extends Activity {
                 else previewTimeoutDeadlineMs = 0;
                 ui.removeCallbacks(previewStallCheck);
                 updatePreviewChip();
-            ui.postDelayed(previewStallCheck, 2000);
+            ui.postDelayed(previewStallCheck, 500);
             }
-            playError("Could not open player", e);
-        }
+            playError("Could not open player", null);
+                });
     }
 
 
@@ -14249,7 +14010,7 @@ public class MainActivity extends Activity {
                 java.util.Arrays.fill(pendingExportPass, '\0');
                 pendingExportPass = null;
             }
-            Toast.makeText(this,
+            Ui.toast(this,
                     "No file picker on this device — install a file "
                             + "manager, or use another device to import",
                     Toast.LENGTH_LONG).show();
@@ -14258,7 +14019,7 @@ public class MainActivity extends Activity {
 
     private void exportAccounts() {
         if (store.accounts().isEmpty()) {
-            Toast.makeText(this, "No account to export",
+            Ui.toast(this, "No account to export",
                     Toast.LENGTH_SHORT).show();
             return;
         }
@@ -14306,7 +14067,7 @@ public class MainActivity extends Activity {
                 .setPositiveButton("OK", (d, w) -> {
                     String pw = in.getText().toString();
                     if (pw.length() < 4) {
-                        Toast.makeText(this,
+                        Ui.toast(this,
                                 "Password must be at least 4 characters",
                                 Toast.LENGTH_SHORT).show();
                         return;
@@ -14370,7 +14131,7 @@ public class MainActivity extends Activity {
                                     parseAccounts(plain);
                             ui.post(() -> pickImported(list));
                         } catch (Exception e) {
-                            ui.post(() -> Toast.makeText(this,
+                            ui.post(() -> Ui.toast(this,
                                     "Could not decrypt (wrong password?)",
                                     Toast.LENGTH_LONG).show());
                         } finally {
@@ -14383,7 +14144,7 @@ public class MainActivity extends Activity {
             java.util.List<Account> list = parseAccounts(text);
             ui.post(() -> pickImported(list));
         } catch (Exception e) {
-            ui.post(() -> Toast.makeText(this,
+            ui.post(() -> Ui.toast(this,
                     "Import failed: not a valid accounts file ("
                             + e.getMessage() + ")",
                     Toast.LENGTH_LONG).show());
@@ -14421,7 +14182,7 @@ public class MainActivity extends Activity {
                             getContentResolver().openOutputStream(uri)) {
                         os.write(out.getBytes(StandardCharsets.UTF_8));
                     }
-                    ui.post(() -> Toast.makeText(this,
+                    ui.post(() -> Ui.toast(this,
                             "Exported " + store.accounts().size()
                                     + " account(s)"
                                     + (pass != null
@@ -14431,7 +14192,7 @@ public class MainActivity extends Activity {
                                                     + "private."),
                             Toast.LENGTH_LONG).show());
                 } catch (Exception e) {
-                    ui.post(() -> Toast.makeText(this,
+                    ui.post(() -> Ui.toast(this,
                             "Export failed: " + e.getMessage(),
                             Toast.LENGTH_LONG).show());
                 } finally {
@@ -14443,7 +14204,7 @@ public class MainActivity extends Activity {
                 try {
                     handleAccountsText(readUriText(uri, 1_000_000));
                 } catch (Exception e) {
-                    ui.post(() -> Toast.makeText(this,
+                    ui.post(() -> Ui.toast(this,
                             "Import failed: " + e.getMessage(),
                             Toast.LENGTH_LONG).show());
                 }
@@ -14509,7 +14270,7 @@ public class MainActivity extends Activity {
                     serverFormats.remove(saved.id);
                     ui.post(() -> useImported(saved));
                 } catch (Exception e) {
-                    ui.post(() -> Toast.makeText(this,
+                    ui.post(() -> Ui.toast(this,
                             "M3U import failed: " + e.getMessage(),
                             Toast.LENGTH_LONG).show());
                 }
@@ -14522,7 +14283,7 @@ public class MainActivity extends Activity {
                         os.write(backupJson().toString(2)
                                 .getBytes(StandardCharsets.UTF_8));
                     }
-                    ui.post(() -> Toast.makeText(this,
+                    ui.post(() -> Ui.toast(this,
                             "Exported " + store.favs.size()
                                     + " favourite(s) and "
                                     + store.history().size()
@@ -14530,7 +14291,7 @@ public class MainActivity extends Activity {
                                     + "username or password in the file.",
                             Toast.LENGTH_LONG).show());
                 } catch (Exception e) {
-                    ui.post(() -> Toast.makeText(this,
+                    ui.post(() -> Ui.toast(this,
                             "Export failed: " + e.getMessage(),
                             Toast.LENGTH_LONG).show());
                 }
@@ -14540,7 +14301,7 @@ public class MainActivity extends Activity {
                 try {
                     handleBackupText(readUriText(uri, 2_000_000));
                 } catch (Exception e) {
-                    ui.post(() -> Toast.makeText(this,
+                    ui.post(() -> Ui.toast(this,
                             "Import failed: " + e.getMessage(),
                             Toast.LENGTH_LONG).show());
                 }
@@ -14620,7 +14381,7 @@ public class MainActivity extends Activity {
                         selCat = null; selSpecial = 0;
                         clearSavedHomeState();
                         acct = store.account();
-                        Toast.makeText(this, "Imported " + saved.size() + " accounts",
+                        Ui.toast(this, "Imported " + saved.size() + " accounts",
                                 Toast.LENGTH_SHORT).show();
                         showHome(true);
                         loadCatalogue(false, saved);
@@ -14634,7 +14395,7 @@ public class MainActivity extends Activity {
         selCat = null; selSpecial = 0; clearSavedHomeState();
         acct = a;
         store.setActiveId(a.id);
-        Toast.makeText(this, "Imported account: " + a.name, Toast.LENGTH_SHORT).show();
+        Ui.toast(this, "Imported account: " + a.name, Toast.LENGTH_SHORT).show();
         showHome(true);
         loadCatalogue(false,
                 java.util.Collections.singletonList(a));
@@ -14737,7 +14498,7 @@ public class MainActivity extends Activity {
                             handleBackupText(
                                     BackupCrypto.decrypt(text, pass));
                         } catch (Exception e) {
-                            ui.post(() -> Toast.makeText(this,
+                            ui.post(() -> Ui.toast(this,
                                     "Could not decrypt (wrong password?)",
                                     Toast.LENGTH_LONG).show());
                         } finally {
@@ -14750,7 +14511,7 @@ public class MainActivity extends Activity {
         try {
             unknown = unknownFingerprints(text);
         } catch (Exception e) {
-            ui.post(() -> Toast.makeText(this,
+            ui.post(() -> Ui.toast(this,
                     "Import failed: not a valid backup file ("
                             + e.getMessage() + ")",
                     Toast.LENGTH_LONG).show());
@@ -14785,13 +14546,14 @@ public class MainActivity extends Activity {
             try {
                 String result = applyBackup(json, override);
                 ui.post(() -> {
-                    Toast.makeText(this, result, Toast.LENGTH_LONG).show();
+                    Ui.toast(this, result, Toast.LENGTH_LONG).show();
                     if (acct != null && screen == SCR_HOME) {
+                        preserveNextBind = true;
                         refreshCats(); refreshItems();
                     }
                 });
             } catch (Exception e) {
-                ui.post(() -> Toast.makeText(this,
+                ui.post(() -> Ui.toast(this,
                         "Import failed: not a valid backup file ("
                                 + e.getMessage() + ")",
                         Toast.LENGTH_LONG).show());
@@ -15021,12 +14783,12 @@ public class MainActivity extends Activity {
                     + " · S " + engineForKind(2, false),
             "Player test: " + playerTestCardValue(),
             "Buffer: " + StartLogic.bufferLabel(
-                    store.setting("buffer_cushion_ms", ""),
+                    store.playerSetting("Built-in", "buffer_cushion_ms", ""),
                     Learn.learnedCushionMs(store, "", "")),
             "Languages: Audio " + store.setting("audio_lang", "ar")
                     + " · Sub " + store.setting("text_lang", "ar"),
             "Aspect: " + AspectLogic.normalize(
-                    store.setting("aspect",
+                    store.playerSetting("Built-in", "aspect",
                             AspectLogic.DEFAULT)),
             "Sort: " + store.setting("sort",
                     "Provider order"),
@@ -15337,7 +15099,7 @@ public class MainActivity extends Activity {
                             .PT_MENU_AUTO_AT) {
                         // Auto test needs a playing item:
                         // fullscreen Auto button runs it.
-                        android.widget.Toast.makeText(this,
+                        Ui.toast(this,
                                 "Open a channel, press Auto, "
                                 + "Run auto",
                                 android.widget.Toast
@@ -15417,20 +15179,20 @@ public class MainActivity extends Activity {
             "— Playback —",
             "Player name (User-Agent): "
                     + store.setting("ua",
-                            "EgyMayorStreamMuse"),
+                            "Smarters"),
             "Video decoder: " + StartLogic.videoDecoderLabel(
-                    store.setting("video_decoder", "Auto")),
+                    store.playerSetting("Built-in", "video_decoder", "Auto")),
             "Audio passthrough (AC3/DTS to TV/AVR): "
-                    + (store.settingBool("passthrough", false)
+                    + (store.playerSettingBool("Built-in", "passthrough", false)
                             ? "On" : "Off"),
             "Volume normalize: "
-                    + (store.settingBool("normalize", false)
+                    + (store.playerSettingBool("Built-in", "normalize", false)
                             ? "On" : "Off"),
             "Match screen refresh rate (AFR): "
-                    + (store.settingBool("afr", true)
+                    + (store.playerSettingBool("Built-in", "afr", true)
                             ? "On" : "Off"),
             "Tunneling (smoother live/4K): "
-                    + (!store.settingBool("tunneling",
+                    + (!store.playerSettingBool("Built-in", "tunneling",
                             StartLogic.TUNNELING_DEFAULT)
                             ? "Off"
                             : Learn.tunnelingBroken(store)
@@ -15479,43 +15241,37 @@ public class MainActivity extends Activity {
                                 this::advancedDialog);
                             break;
                         case 3:
-                            store.setSettingBool("passthrough",
-                                    !store.settingBool(
-                                            "passthrough",
+                            store.setPlayerSettingBool("Built-in", "passthrough",
+                                    !store.playerSettingBool("Built-in", "passthrough",
                                             false));
                             advancedDialog(); break;
                         case 4:
-                            store.setSettingBool("normalize",
-                                    !store.settingBool(
-                                            "normalize", false));
-                            if (store.settingBool("normalize",
+                            store.setPlayerSettingBool("Built-in", "normalize",
+                                    !store.playerSettingBool("Built-in", "normalize", false));
+                            if (store.playerSettingBool("Built-in", "normalize",
                                             false)
                                     && !StartLogic
                                             .normalizeSupported(
                                             android.os.Build.VERSION
                                                     .SDK_INT))
-                                Toast.makeText(this,
-                                        "Volume normalize needs "
-                                        + "Android 9+",
+                                Ui.toast(this,
+                                        "Volume normalize on",
                                         Toast.LENGTH_SHORT).show();
                             advancedDialog(); break;
                         case 5:
-                            store.setSettingBool("afr",
-                                    !store.settingBool("afr",
+                            store.setPlayerSettingBool("Built-in", "afr",
+                                    !store.playerSettingBool("Built-in", "afr",
                                             true));
                             advancedDialog(); break;
                         case 6:
                             if (Learn.tunnelingBroken(store)
-                                    && store.settingBool(
-                                            "tunneling",
+                                    && store.playerSettingBool("Built-in", "tunneling",
                                             StartLogic
                                                     .TUNNELING_DEFAULT))
                                 Learn.clearTunnelingBroken(
                                         store);
-                            else store.setSettingBool(
-                                    "tunneling",
-                                    !store.settingBool(
-                                            "tunneling",
+                            else store.setPlayerSettingBool("Built-in", "tunneling",
+                                    !store.playerSettingBool("Built-in", "tunneling",
                                             StartLogic
                                                     .TUNNELING_DEFAULT));
                             advancedDialog(); break;
@@ -15588,7 +15344,7 @@ public class MainActivity extends Activity {
                             "Clear", () -> {
                                 store.clearHistory();
                                 seriesProgressCache.clear();
-                                Toast.makeText(this,
+                                Ui.toast(this,
                                         "Watch history cleared",
                                         Toast.LENGTH_SHORT)
                                         .show();
@@ -15601,7 +15357,7 @@ public class MainActivity extends Activity {
                             + "removed. This cannot be undone.",
                             "Clear", () -> {
                                 store.clearFavs();
-                                Toast.makeText(this,
+                                Ui.toast(this,
                                         "Favourites cleared",
                                         Toast.LENGTH_SHORT)
                                         .show();
@@ -15618,7 +15374,7 @@ public class MainActivity extends Activity {
                                             false);
                                 catsCache.clear();
                                 invalidateCatLabels();
-                                Toast.makeText(this,
+                                Ui.toast(this,
                                         "All categories visible",
                                         Toast.LENGTH_SHORT)
                                         .show();
@@ -15636,7 +15392,7 @@ public class MainActivity extends Activity {
         if (cm != null) {
             cm.setPrimaryClip(android.content.ClipData
                     .newPlainText(label, text));
-            Toast.makeText(this, "Copied to clipboard",
+            Ui.toast(this, "Copied to clipboard",
                     Toast.LENGTH_SHORT).show();
         }
     }
@@ -15694,15 +15450,15 @@ public class MainActivity extends Activity {
         setContentView(root);
         close.requestFocus();
         close.setOnClickListener(v -> leaveBugReport());
-        share.setOnClickListener(v -> Toast.makeText(this,
+        share.setOnClickListener(v -> Ui.toast(this,
                 "Collecting report…", Toast.LENGTH_SHORT).show());
-        copy.setOnClickListener(v -> Toast.makeText(this,
+        copy.setOnClickListener(v -> Ui.toast(this,
                 "Collecting report…", Toast.LENGTH_SHORT).show());
         del.setOnClickListener(v -> {
             BugReport.clearErrorLog(this);
             BugReport.clearHangReport(this);
             Crash.clearCrashReport(this);
-            Toast.makeText(this, "Error log deleted",
+            Ui.toast(this, "Error log deleted",
                     Toast.LENGTH_SHORT).show();
             showBugReport();
         });
@@ -15774,6 +15530,9 @@ public class MainActivity extends Activity {
      *  here each section is shown exactly and all can be
      *  cleared back to defaults; Quran unchanged). */
     private void playersDialog() {
+        // Built-in alone (Ahmed): one player, shown per
+        // section with its Apply variant; clear Apply
+        // back to Built-in default material.
         int sdk = android.os.Build.VERSION.SDK_INT;
         String all = StartLogic.appliedAllEngine(
                 store.setting("engine_all", ""), sdk);
@@ -15781,13 +15540,7 @@ public class MainActivity extends Activity {
         boolean anyApplied = !all.isEmpty();
         java.util.List<String> opts =
                 new java.util.ArrayList<>();
-        for (int k = 0; k < 3; k++)
-            opts.add(names[k] + " player: "
-                    + playerChoiceFor(k));
-        opts.add("Custom external player: "
-                + store.setting("ext_player_label",
-                        "not chosen"));
-        opts.add("— Default players —");
+        opts.add("Player: Built-in (only player)");
         for (int k = 0; k < 3; k++) {
             String section = StartLogic.appliedAllEngine(
                     store.setting(
@@ -15804,75 +15557,27 @@ public class MainActivity extends Activity {
         }
         opts.add("Default Quran: " + engineForKind(0, true)
                 + " (default)");
-        opts.add("Change while playing: Player menu"
-                + " (this item only)");
+        opts.add("Change material while playing: Player"
+                + " menu (this item only)");
         if (anyApplied)
             opts.add("Use default players");
         final boolean clearable = anyApplied;
-        String[] keys = {"player_live", "player_movie",
-                "player_series"};
         showDialogAt(Ui.dialog(this).setTitle("Players")
                 .setItems(opts.toArray(new String[0]),
                         (d, w) -> {
                     playersSel = w;
-                    if (w < 3) {
-                        String[] vals0 = {"Internal",
-                                "External", "Custom"};
-                        int checked = 0;
-                        for (int i = 0; i < vals0.length; i++)
-                            if (vals0[i].equals(
-                                    playerChoiceFor(w)))
-                                checked = i;
-                        Ui.showCyclic(Ui.dialog(this)
-                                .setTitle(opts.get(w))
-                                .setSingleChoiceItems(vals0,
-                                        checked, (d2, w2) -> {
-                                    store.setSetting(keys[w],
-                                            vals0[w2]);
-                                    if ("Custom".equals(
-                                                    vals0[w2])
-                                            && store.setting(
-                                                    "ext_player_pkg",
-                                                    "").isEmpty())
-                                        pickCustomPlayer(
-                                                this::playersDialog);
-                                    else playersDialog();
-                                })
-                                .setNegativeButton("Back",
-                                        (d2, w2) ->
-                                                playersDialog()));
-                    } else if (w == 3) {
-                        pickCustomPlayer(this::playersDialog);
-                    } else if (clearable
+                    if (clearable
                             && w == opts.size() - 1) {
-                        String rawAll = store.setting(
-                                "engine_all", "");
-                        String rawLive = store.setting(
-                                StartLogic.sectionEngineKey(0),
-                                "");
                         store.setSetting("engine_all", "");
                         for (int k = 0; k < 3; k++)
                             store.setSetting(
                                     StartLogic.sectionEngineKey(k),
                                     "");
-                        // A preview override that merely
-                        // mirrors Apply-to-all must not keep
-                        // the cleared engine alive for the
-                        // current channel; a genuinely
-                        // different runtime switch stays.
-                        if (previewEngineOverride.equals(all)
-                                || previewEngineOverride
-                                        .equals(rawAll)
-                                || previewEngineOverride
-                                        .equals(rawLive)) {
-                            previewEngineOverrideKey = "";
-                            previewEngineOverride = "";
-                        }
-                        Toast.makeText(this,
+                        Ui.toast(this,
                                 "Default players restored",
                                 Toast.LENGTH_SHORT).show();
-                        playersDialog();
-                    } else playersDialog();
+                    }
+                    playersDialog();
                 })
                 .setNegativeButton("Back",
                         (d, w) -> settingsDialog()), playersSel);
@@ -15970,7 +15675,7 @@ public class MainActivity extends Activity {
                         boolean on = !store.settingBool("daily_update", false);
                         store.setSettingBool("daily_update", on);
                         if (!Receivers.schedule(this, on) && on)
-                            Toast.makeText(this,
+                            Ui.toast(this,
                                     "Could not schedule the daily update on this device",
                                     Toast.LENGTH_LONG).show();
                     } else {
@@ -15988,12 +15693,12 @@ public class MainActivity extends Activity {
         if (chosen == null && !store.accounts().isEmpty())
             chosen = store.accounts().get(0);
         if (chosen == null) {
-            Toast.makeText(this, "Add an account first",
+            Ui.toast(this, "Add an account first",
                     Toast.LENGTH_SHORT).show();
             back.run();
             return;
         }
-        Toast.makeText(this, "Testing " + chosen.name + " speed…",
+        Ui.toast(this, "Testing " + chosen.name + " speed…",
                 Toast.LENGTH_SHORT).show();
         final Account a = chosen;
         new Thread(() -> {
@@ -16030,7 +15735,7 @@ public class MainActivity extends Activity {
                 .setSingleChoiceItems(opts, checked, (d, w) -> {
                     store.setSetting("theme_colour", ThemeLogic.name(w));
                     Ui.applyTheme(ThemeLogic.name(w));
-                    Toast.makeText(this, "Theme colour: "
+                    Ui.toast(this, "Theme colour: "
                             + ThemeLogic.name(w), Toast.LENGTH_SHORT).show();
                     back.run();
                 })
@@ -16041,7 +15746,7 @@ public class MainActivity extends Activity {
     /** Same buffer size as the player top bar (duplicate
      *  surface, same setting): Auto learned or fixed ahead. */
     private void pickBufferSetting(Runnable back) {
-        String cur = store.setting("buffer_cushion_ms", "");
+        String cur = store.playerSetting("Built-in", "buffer_cushion_ms", "");
         int sel = StartLogic.bufferIndex(cur);
         String[] labels = new String[
                 StartLogic.BUFFER_LABELS.length];
@@ -16052,7 +15757,7 @@ public class MainActivity extends Activity {
                 .setSingleChoiceItems(labels, sel, (d, w) -> {
                     d.dismiss();
                     int ms = StartLogic.BUFFER_VALUES_MS[w];
-                    store.setSetting("buffer_cushion_ms",
+                    store.setPlayerSetting("Built-in", "buffer_cushion_ms",
                             ms > 0 ? Integer.toString(ms) : "");
                     back.run();
                 })
@@ -16062,7 +15767,9 @@ public class MainActivity extends Activity {
 
     private void pickSetting(String title, String key,
             String[] options, Runnable back) {
-        String cur = store.setting(key, "");
+        // Operation keys route to Built-in's own namespace;
+        // other keys pass through unchanged.
+        String cur = store.playerSetting("Built-in", key, "");
         // Unset = the labelled default (first option, except
         // UI size M), never no highlight.
         int checked = "ui_size".equals(key) ? 1 : 0;
@@ -16070,7 +15777,8 @@ public class MainActivity extends Activity {
             if (options[i].equals(cur)) checked = i;
         Ui.showCyclic(Ui.dialog(this).setTitle(title)
                 .setSingleChoiceItems(options, checked, (d, w) -> {
-                    store.setSetting(key, options[w]);
+                    store.setPlayerSetting("Built-in", key,
+                            options[w]);
                     if ("ui_size".equals(key)) {
                         cachedUiSize = null;
                         invalidateColsCache();
@@ -16119,7 +15827,6 @@ public class MainActivity extends Activity {
                     : it.kind == 0 ? "channel" : "movie")
                     + " from Continue watching");
         if (it.kind == 0 && it.archiveDays > 0) opts.add("Catch-up ⟲ " + it.archiveDays + " days");
-        opts.add("Play in external player");
         Ui.dialog(this).setTitle(it.name)
                 .setItems(opts.toArray(new String[0]), (d, w) -> {
                     String o = opts.get(w);
@@ -16153,7 +15860,7 @@ public class MainActivity extends Activity {
                         removeFromContinue(it, afterChange);
                     } else if (o.contains("favourites")) {
                         boolean now = store.toggleFav(it.key());
-                        Toast.makeText(this, (now ? "★ Added: " : "Removed: ") + it.name,
+                        Ui.toast(this, (now ? "★ Added: " : "Removed: ") + it.name,
                                 Toast.LENGTH_SHORT).show();
                         cachedFavCount = favCountFor(tab);
                         applyCatFilter();
@@ -16162,18 +15869,16 @@ public class MainActivity extends Activity {
                         if (afterChange != null) afterChange.run();
                     } else if (o.startsWith("Clear dead")) {
                         Learn.clearDead(store, it.key());
+                        preserveNextBind = true;
                         refreshItems();
                     } else if (o.startsWith("Mark as dead")) {
                         Learn.markDead(store, it.key());
+                        preserveNextBind = true;
                         refreshItems();
                     } else if (o.startsWith("Catch-up")) catchup(it);
-                    else if (it.kind == 2 && siblings == null) {
-                        // External needs the episode, not the
-                        // series container address.
-                        openSeries(it, SERIES_EXTERNAL);
-                    } else {
+                    else {
                         if (beforePlay != null) beforePlay.run();
-                        externalPlay(it);
+                        play(it, siblings != null ? siblings : shown);
                     }
                 }).show();
     }
@@ -16210,7 +15915,7 @@ public class MainActivity extends Activity {
                     store.removeHistoryKeys(keys), afterChange);
             return;
         }
-        Toast.makeText(this, "Removing from Continue: " + it.name,
+        Ui.toast(this, "Removing from Continue: " + it.name,
                 Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             try {
@@ -16220,7 +15925,7 @@ public class MainActivity extends Activity {
                 ui.post(() -> finishRemoveFromContinue(it,
                         store.removeHistoryKeys(keys), afterChange));
             } catch (Exception e) {
-                ui.post(() -> Toast.makeText(this,
+                ui.post(() -> Ui.toast(this,
                         "Could not remove — server did not answer. "
                         + "Try again.", Toast.LENGTH_LONG).show());
             }
@@ -16229,7 +15934,7 @@ public class MainActivity extends Activity {
 
     private void finishRemoveFromContinue(Item it, int removed,
             Runnable afterChange) {
-        Toast.makeText(this, removed > 0
+        Ui.toast(this, removed > 0
                 ? "Removed from Continue: " + it.name
                 : "Not in Continue: " + it.name,
                 Toast.LENGTH_SHORT).show();
@@ -16270,15 +15975,20 @@ public class MainActivity extends Activity {
                     store.resume(it.key()), store.duration(it.key()));
             if (pos > 0) i.putExtra("position", (int) pos);
         }
-        try {
-            startActivity(Intent.createChooser(i, "Play with"));
-            expectPlayerReturn = it.kind == 0;
-            store.addHistory(it.key(), it.name, it.kind);
-        } catch (Exception e) {
-            Toast.makeText(this, "No external player found",
-                    Toast.LENGTH_LONG).show();
-            if (previewItem != null) schedulePreview(previewItem);
-        }
+        launchAfterPreviewRelease(
+                Intent.createChooser(i, "Play with"), true,
+                () -> {
+                    expectPlayerReturn = it.kind == 0;
+                    store.addHistory(it.key(), it.name,
+                            it.kind);
+                },
+                () -> {
+                    Ui.toast(this,
+                            "No external player found",
+                            Toast.LENGTH_LONG).show();
+                    if (previewItem != null)
+                        schedulePreview(previewItem);
+                });
     }
 
     /** Pick any installed video app as the custom external player. */
@@ -16288,7 +15998,7 @@ public class MainActivity extends Activity {
         java.util.List<android.content.pm.ResolveInfo> apps =
                 getPackageManager().queryIntentActivities(probe, 0);
         if (apps.isEmpty()) {
-            Toast.makeText(this, "No video apps found on this device",
+            Ui.toast(this, "No video apps found on this device",
                     Toast.LENGTH_LONG).show();
             return;
         }
@@ -16304,7 +16014,7 @@ public class MainActivity extends Activity {
                 .setSingleChoiceItems(labels, checked, (d, w) -> {
                     store.setSetting("ext_player_pkg", apps.get(w).activityInfo.packageName);
                     store.setSetting("ext_player_label", labels[w]);
-                    Toast.makeText(this, "Custom player: " + labels[w],
+                    Ui.toast(this, "Custom player: " + labels[w],
                             Toast.LENGTH_SHORT).show();
                     if (after != null) after.run();
                 }));
@@ -16348,8 +16058,10 @@ public class MainActivity extends Activity {
         String af = serverFormats.get(it.acctId);
         if (af != null) i.putExtra("allowedFormats", af);
         stopPreview(true);
-        startActivity(i);
-        overridePendingTransition(0, 0);
+        launchAfterPreviewRelease(i, true, null,
+                () -> Ui.toast(this,
+                        "Could not open player",
+                        Toast.LENGTH_LONG).show());
     }
 
     // ================= MP3Quran tab (v0.9.11) =================
@@ -16997,7 +16709,7 @@ public class MainActivity extends Activity {
                 if (quranStatus != null)
                     quranStatus.setText(
                             "Updating from mp3quran.net…");
-                Toast.makeText(this, "Already updating MP3Quran…",
+                Ui.toast(this, "Already updating MP3Quran…",
                         Toast.LENGTH_SHORT).show();
             }
             return;
@@ -17022,7 +16734,7 @@ public class MainActivity extends Activity {
                         quranRebuildRows(false);
                         if (quranStatus != null)
                             quranStatus.setText(quranStatusText());
-                        Toast.makeText(this, "MP3Quran updated: "
+                        Ui.toast(this, "MP3Quran updated: "
                                 + cat.reciters.size() + " reciters · "
                                 + cat.radios.size() + " radios",
                                 Toast.LENGTH_SHORT).show();
@@ -17044,7 +16756,7 @@ public class MainActivity extends Activity {
                                     ? quranError
                                     : "MP3Quran update failed — "
                                             + "showing saved list.");
-                        Toast.makeText(this, quranCat == null
+                        Ui.toast(this, quranCat == null
                                 ? quranError
                                 : "MP3Quran update failed — showing "
                                         + "saved list.",
@@ -17240,7 +16952,7 @@ public class MainActivity extends Activity {
                                                 + ":" + now.get(i)[2])) {
                                             quranSelectCat(i); return;
                                         }
-                                    Toast.makeText(MainActivity.this,
+                                    Ui.toast(MainActivity.this,
                                             "Categories changed — try again",
                                             Toast.LENGTH_SHORT).show();
                                 }, null);
@@ -17341,9 +17053,10 @@ public class MainActivity extends Activity {
         // first rows Ahmed tries right after opening a list died
         // when a delayed search/publish rebuild landed mid-press.
         if (quranPressActive()
-                || (!resetScroll && quranScrollState
+                || (!resetScroll && (wheelSettling()
+                        || quranScrollState
                         != android.widget.AbsListView.OnScrollListener
-                                .SCROLL_STATE_IDLE)) {
+                                .SCROLL_STATE_IDLE))) {
             // Publish/favourite/API rebuild landing mid-scroll
             // rebinds rows and sync-layouts from the stale
             // selection at the top — the deep-scroll jump. Defer
@@ -17975,7 +17688,7 @@ public class MainActivity extends Activity {
                                 quranRowClicked(i); return;
                             }
                         }
-                        Toast.makeText(this,
+                        Ui.toast(this,
                                 "List changed — try again",
                                 Toast.LENGTH_SHORT).show();
                     },
@@ -18069,7 +17782,7 @@ public class MainActivity extends Activity {
         clearPressFlags();
         quranSearchGen++; // pending search/API rebuild must not land after open
         if (pos < 0 || pos >= quranRows.size()) {
-            Toast.makeText(this, "List is still loading — try again",
+            Ui.toast(this, "List is still loading — try again",
                     Toast.LENGTH_SHORT).show();
             return;
         }
@@ -18086,12 +17799,12 @@ public class MainActivity extends Activity {
         quranLastPressKey = pk;
         if (r.action == 4) {
             if (quranCat == null && quranFetchFailed) quranFetch(true);
-            else Toast.makeText(this, r.title,
+            else Ui.toast(this, r.title,
                     Toast.LENGTH_SHORT).show();
             return;
         }
         if (r.dim) {
-            Toast.makeText(this, "This surah is not available in "
+            Ui.toast(this, "This surah is not available in "
                     + "this recitation.", Toast.LENGTH_SHORT).show();
             return;
         }
@@ -18112,13 +17825,13 @@ public class MainActivity extends Activity {
 
     private void quranOpenReciter(Quran.Reciter rec) {
         if (rec == null || quranCat == null) {
-            Toast.makeText(this, "Quran list still loading — try again",
+            Ui.toast(this, "Quran list still loading — try again",
                     Toast.LENGTH_SHORT).show();
             return;
         }
         List<Quran.Recitation> list = quranCat.byReciter.get(rec.code);
         if (list == null || list.isEmpty()) {
-            Toast.makeText(this, "No recitations for " + rec.name,
+            Ui.toast(this, "No recitations for " + rec.name,
                     Toast.LENGTH_SHORT).show();
             return;
         }
@@ -18138,7 +17851,7 @@ public class MainActivity extends Activity {
     private void quranOpenRecitation(Quran.Recitation rc,
             boolean fromRecitations) {
         if (rc == null) {
-            Toast.makeText(this, "Recitation still loading — try again",
+            Ui.toast(this, "Recitation still loading — try again",
                     Toast.LENGTH_SHORT).show();
             return;
         }
@@ -18162,7 +17875,7 @@ public class MainActivity extends Activity {
 
     private void quranPlaySurah(Quran.Recitation rc, int surah) {
         if (rc == null || quranCat == null) {
-            Toast.makeText(this, "Surah still loading — try again",
+            Ui.toast(this, "Surah still loading — try again",
                     Toast.LENGTH_SHORT).show();
             return;
         }
@@ -18202,7 +17915,7 @@ public class MainActivity extends Activity {
             keys.add(QuranLogic.surahKey(rc.code, n));
         }
         if (start < 0) {
-            Toast.makeText(this,
+            Ui.toast(this,
                     "This surah is not available in this recitation.",
                     Toast.LENGTH_SHORT).show();
             return;
@@ -18213,7 +17926,7 @@ public class MainActivity extends Activity {
             if (StartLogic.playableAudioUrl(altUrls.get(start))) {
                 urls.set(start, altUrls.get(start));
             } else {
-                Toast.makeText(this, "Quran audio link missing — "
+                Ui.toast(this, "Quran audio link missing — "
                         + "press Refresh in Quran, then try again.",
                         Toast.LENGTH_LONG).show();
                 return;
@@ -18233,18 +17946,16 @@ public class MainActivity extends Activity {
         i.putExtra("kind", QuranLogic.KIND_SURAH);
         i.putExtra("quran", true);
         i.putExtra("acctId", "");
-        try {
-            startActivity(i);
-            overridePendingTransition(0, 0);
-        } catch (Exception e) {
-            Toast.makeText(this, "Could not open player",
-                    Toast.LENGTH_LONG).show();
-        }
+        stopPreview(true); // preview may hold slot
+        launchAfterPreviewRelease(i, true, null,
+                () -> Ui.toast(this,
+                        "Could not open player",
+                        Toast.LENGTH_LONG).show());
     }
 
     private void quranPlayRadio(Quran.Radio radio) {
         if (radio == null || quranCat == null) {
-            Toast.makeText(this, "Radio still loading — try again",
+            Ui.toast(this, "Radio still loading — try again",
                     Toast.LENGTH_SHORT).show();
             return;
         }
@@ -18280,13 +17991,11 @@ public class MainActivity extends Activity {
         i.putExtra("kind", QuranLogic.KIND_RADIO);
         i.putExtra("quran", true);
         i.putExtra("acctId", "");
-        try {
-            startActivity(i);
-            overridePendingTransition(0, 0);
-        } catch (Exception e) {
-            Toast.makeText(this, "Could not open player",
-                    Toast.LENGTH_LONG).show();
-        }
+        stopPreview(true); // preview may hold slot
+        launchAfterPreviewRelease(i, true, null,
+                () -> Ui.toast(this,
+                        "Could not open player",
+                        Toast.LENGTH_LONG).show());
     }
 
 
@@ -18339,7 +18048,7 @@ public class MainActivity extends Activity {
         if (quranReciter == null) return;
         boolean now = store.toggleFav(
                 QuranLogic.reciterKey(quranReciter.code));
-        Toast.makeText(this, now ? "♥ Favourite reciter"
+        Ui.toast(this, now ? "♥ Favourite reciter"
                 : "Removed favourite", Toast.LENGTH_SHORT).show();
         quranUpdateDetailBar();
         quranBindCats();
@@ -18367,7 +18076,7 @@ public class MainActivity extends Activity {
                     String it = items.get(w);
                     if (it.contains("favourite")) {
                         boolean now = store.toggleFav(r.key);
-                        Toast.makeText(this, now ? "★ Favourite"
+                        Ui.toast(this, now ? "★ Favourite"
                                 : "Removed favourite",
                                 Toast.LENGTH_SHORT).show();
                         quranBindCats();
@@ -18389,7 +18098,7 @@ public class MainActivity extends Activity {
                         if (keys.isEmpty()) keys.add(r.key);
                         int removed =
                                 store.removeHistoryKeys(keys);
-                        Toast.makeText(this, removed > 0
+                        Ui.toast(this, removed > 0
                                 ? "Removed from Continue: "
                                         + r.title
                                 : "Not in Continue: " + r.title,

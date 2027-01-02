@@ -9507,6 +9507,31 @@ final class StartLogic {
                         ? "" : " " + value);
     }
 
+    /** Preview->fullscreen launch gate (v227): the
+     *  dying preview producer + surface must be gone
+     *  before fullscreen opens its upstream/surface,
+     *  or the panel refuses the second connection
+     *  (preview worked, fullscreen in0 queue0).
+     *  Bounded: a hung producer/surface never parks
+     *  the press forever. Carry keeps its producer
+     *  (same session) and waits surface only. */
+    static boolean launchReleaseReady(
+            boolean producerAlive, boolean waitProducer,
+            boolean surfaceDestroyed, long waitedMs) {
+        if (waitedMs >= 2500) return true;
+        if (waitProducer && producerAlive) return false;
+        return surfaceDestroyed;
+    }
+
+    /** EgyMayor retry material step (v227): EgyMayor
+     *  had NO ladder, Error shown at once. Alternate
+     *  form escape and UA rotation, never the same
+     *  combination twice; decoder stage advance is
+     *  inside the engine. 0=form, 1=UA. */
+    static int egyRetryMaterial(int reconnects) {
+        return reconnects % 2 == 0 ? 0 : 1;
+    }
+
     static boolean builtinProxyDeadBeforeFirstByte(
             boolean producerDone, long upstreamBytes,
             boolean readyOnce, boolean renderedFrame) {

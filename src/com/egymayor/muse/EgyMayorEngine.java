@@ -87,6 +87,9 @@ public class EgyMayorEngine {
     private volatile long lastLiveRestartMs;
     private volatile long pcmDurUs;
     private volatile boolean forceFfmpegAudio;
+    private volatile boolean aLatm;
+    private volatile int audioFed;
+    private volatile long audioFedSinceMs;
     // Video decoder order (Ahmed 2027-01-02):
     // 0 HW, 1 platform SW, 2 FFmpeg SW fallback.
     private volatile int videoStage;
@@ -111,19 +114,21 @@ public class EgyMayorEngine {
     private volatile long lastAudioHead = -1;
     private volatile int audioRecoveries;
     public float measuredFps() { return measuredFps; }
+    private volatile long fpsFirstPtsUs = -1;
+    private volatile int fpsSamples;
     private void noteVideoPts(long ptsUs) {
-        if (fpsLastMaxPtsUs < 0) {
-            fpsLastMaxPtsUs = ptsUs; return;
-        }
-        if (ptsUs <= fpsLastMaxPtsUs) return;
-        long iv = ptsUs - fpsLastMaxPtsUs;
-        fpsLastMaxPtsUs = ptsUs;
-        if (iv < 10000 || iv > 100000) return;
-        fpsIntervalSumUs += iv;
-        if (++fpsIntervalCount >= 25) {
-            measuredFps = 1000000f * fpsIntervalCount
-                    / fpsIntervalSumUs;
-        }
+        // Sample-span fps (v227): max-progression
+        // counted one interval per B-frame max jump,
+        // fps read 14.5 on 25/50fps (Ahmed photo).
+        // Count every sample over max-PTS span.
+        if (fpsFirstPtsUs < 0) fpsFirstPtsUs = ptsUs;
+        fpsSamples++;
+        if (ptsUs > fpsLastMaxPtsUs)
+            fpsLastMaxPtsUs = ptsUs;
+        long span = fpsLastMaxPtsUs - fpsFirstPtsUs;
+        if (fpsSamples >= 50 && span > 500000)
+            measuredFps = 1000000f * (fpsSamples - 1)
+                    / span;
     }
     private void noteRender(long ptsUs, long lateUs) {
         if (lateUs > 30000) {
@@ -272,6 +277,7 @@ public class EgyMayorEngine {
         stopped = false;
         decoderFellBack = false;
         forceFfmpegAudio = false;
+        aLatm = false; audioFed = 0;
         manualAudio = false;
         silentTried.clear();
         everRendered = false;
@@ -453,6 +459,21 @@ public class EgyMayorEngine {
             long aUs = audioPosUs();
             long wUs = wallPosMs() * 1000;
             long diff = aUs - wUs;
+            if (aUs >= 0
+                    && Math.abs(diff) >= 3000000) {
+                // Absurd drift (8.5s photo): audio
+                // base/head from another session or
+                // PTS offset, signal invalid. Rebase
+                // base to wall, never show/correct
+                // from a stale head.
+                AudioTrack at0 = track;
+                if (at0 != null && trackRate > 0) try {
+                    audioBasePtsUs = wUs
+                            - at0.getPlaybackHeadPosition()
+                                    * 1000000L / trackRate;
+                } catch (Throwable ignored) { }
+                diff = 0;
+            }
             if (aUs >= 0) lastDriftUs = diff;
             // Dead/stuck audio head must never drag
             // the clock: v224 audio IllegalArgument,
@@ -660,7 +681,8 @@ public class EgyMayorEngine {
                         ? " · passthrough bytes "
                         : " · PCM peak " + pcmPeak
                                 + " bytes ")
-                + pcmBytes;
+                + pcmBytes + " audioFed " + audioFed
+                + (aLatm ? " LATM" : "");
     }
     private synchronized void stopSession() {
         running = false;
@@ -690,6 +712,7 @@ public class EgyMayorEngine {
         state = "Loading";
         rendered = 0; dropped = 0;
         measuredFps = 0; fpsLastMaxPtsUs = -1;
+        fpsFirstPtsUs = -1; fpsSamples = 0;
         fpsIntervalSumUs = 0; fpsIntervalCount = 0;
         lateFrames = 0; maxLateUs = 0; lastDriftUs = 0;
         lastRenderPtsUs = -1; jitterSumUs = 0;
@@ -697,6 +720,7 @@ public class EgyMayorEngine {
         lastSchedPtsUs = -1; lastAudioHead = -1;
         audioRecoveries = 0;
         pcmPeak = 0; pcmBytes = 0; pcmDurUs = 0;
+        audioFed = 0; audioFedSinceMs = 0;
         inV = 0; inA = 0; fedV = 0;
         queueV = 0; queueA = 0;
         tracksV = 0; tracksA = 0;
@@ -1034,6 +1058,8 @@ displayHeightPx);
                                         // full fed 0).
                                         // LOAS header refines
                                         // rate/ch in emitPes.
+                                        if (type == 0x11)
+                                            aLatm = true;
                                         s.aFormat =
                                             MediaFormat
                                             .createAudioFormat(
@@ -2354,7 +2380,12 @@ displayHeightPx);
             // Vorbis/Opus/FLAC first, any codec with
             // no platform decoder, and silent-platform
             // rescue. AAC/MP3 platform first.
-            boolean wantFf = forceFfmpegAudio
+            // LATM (TS 0x11): platform c2 AAC with
+            // placeholder format/no csd consumed
+            // samples, PCM 0 (Ahmed v226, MP2 FFmpeg
+            // sound ok same build). FFmpeg AAC
+            // decodes LOAS/LATM directly.
+            boolean wantFf = forceFfmpegAudio || aLatm
                     || FfmpegAudio.preferFirst(am)
                     || !PlatformPcmDecoder.available(am);
             if (wantFf) {
@@ -2429,6 +2460,10 @@ displayHeightPx);
                     if (s.noVideo)
                         ensureClock(s, sm.ptsUs);
                     audioPtsUs = normPts(s, sm.ptsUs);
+                    if (audioFed == 0)
+                        audioFedSinceMs =
+                                System.currentTimeMillis();
+                    audioFed++;
                     if (ff != null) {
                         PlatformPcmDecoder.Pcm pcm =
                                 ff.decode(sm.data,
@@ -2476,6 +2511,29 @@ displayHeightPx);
                     }
                 }
                 out.clear();
+                // No-output silent rescue: decoder
+                // consumed samples, PCM bytes 0.
+                // Old rescue needed pcmDurUs>4s, which
+                // never accrues with zero output.
+                if (ff == null && !forceFfmpegAudio
+                        && audioFed >= 150
+                        && pcmBytes == 0
+                        && System.currentTimeMillis()
+                                - audioFedSinceMs > 4000
+                        && FfmpegAudio.available()
+                        && !FfmpegAudio.codecForMime(am)
+                                .isEmpty()) {
+                    forceFfmpegAudio = true;
+                    error = "DECIDED signal=audio-fed"
+                            + " running=true audioFed="
+                            + audioFed + " pcmBytes=0"
+                            + " pcmPeak=" + pcmPeak
+                            + " mime=" + am
+                            + " silent decoder, FFmpeg";
+                    long at = posMs();
+                    ui.post(() -> restartAt(at));
+                    return;
+                }
             }
         } catch (Throwable t) {
             if (alive(s.gen)) fail(g, "audio "

@@ -10183,6 +10183,7 @@ public class PlayerActivity extends Activity {
         // match Built-in uses, once per fps change.
         float egyFps = egy.measuredFps();
         if (egyFps > 0 && videoW > 0 && videoH > 0
+                && egy.rendered() == 0
                 && Math.abs(egyFps - videoFps) > 0.5f) {
             videoFps = egyFps;
             matchDisplayMode(true);
@@ -10199,10 +10200,83 @@ public class PlayerActivity extends Activity {
             seekDone();
             pendingSeekMs = 0;
         }
+        // EgyMayor retry ladder (v227): EgyMayor had
+        // none, Error shown at once, no form/UA
+        // rotation, producer-dead verdict Built-in
+        // only. Preview worked/fullscreen in0 died
+        // here. Material alternate form/UA inside
+        // the counted policy, neutral status.
+        if (!reconnectPending && !gaveUp
+                && !userPaused) {
+            String egyWhy = null;
+            BuiltinProxy.Session dps =
+                    BuiltinProxy.current();
+            if (egy.rendered() == 0 && dps != null
+                    && !dps.closed
+                    && ("own".equals(dps.key)
+                        || (idx >= 0 && idx < keys.size()
+                            && keys.get(idx)
+                                    .equals(dps.key)))
+                    && StartLogic
+                            .builtinProxyDeadBeforeFirstByte(
+                                    dps.producerDone,
+                                    dps.upstreamBytes,
+                                    readyOnce, false)) {
+                lastHttpCode =
+                        dps.lastUpstreamHttpStatus;
+                egyWhy = "DECIDED signal="
+                        + "proxy-producer running=true"
+                        + " producerDone=true"
+                        + " upstreamBytes="
+                        + dps.upstreamBytes
+                        + " http=" + lastHttpCode
+                        + " " + dps.error;
+            } else if ("Error".equals(egy.state())
+                    && egy.rendered() == 0) {
+                egyWhy = egy.error();
+            } else if (egy.rendered() == 0
+                    && surfaceReady
+                    && now - egyOpenAtMs > StartLogic
+                            .startTimeoutMs(live,
+                                    attemptsThisItem,
+                                    quran, isCatchup())) {
+                egyWhy = "DECIDED signal=start-timeout"
+                        + " running=true surface=valid"
+                        + " rendered=0";
+            }
+            if (egyWhy != null && !egyWhy.isEmpty()) {
+                lastErrorHint = " " + egyWhy;
+                trace("egy error: " + egyWhy);
+                logError("Playback error", egyWhy);
+                if (!claimRetry(egyWhy)) {
+                    if (gaveUp && egy != null)
+                        egy.stop();
+                    return;
+                }
+                int step = StartLogic
+                        .egyRetryMaterial(reconnects);
+                boolean changed = false;
+                if (!quran && step == 0)
+                    changed = nextFmt(true);
+                if (!changed && !quran) {
+                    uaRotations++;
+                    uaIdx = StartLogic
+                            .playerTestNextUaIndex(pt(),
+                                    uaIdx);
+                }
+                if (egy != null) egy.stop();
+                pendingSeekMs = StartLogic
+                        .reconnectResumeMs(live,
+                                curPosMs(), pendingSeekMs);
+                msg.setText(retryStatusText());
+                scheduleRetryStart(true);
+                return;
+            }
+        }
         if (msg != null) {
             String st = egy.state();
             String m = "Error".equals(st)
-                    ? "EgyMayor Player: " + egy.error()
+                    ? retryStatusText()
                     : "Buffering".equals(st)
                             ? "Buffering\u2026"
                     : "Loading".equals(st)
@@ -10959,14 +11033,17 @@ public class PlayerActivity extends Activity {
     private String connectionsLineNow() {
         BuiltinProxy.Session proxy = BuiltinProxy.current();
         boolean proxyOn = proxy != null && !proxy.closed
-                && keys != null
-                && idx >= 0 && idx < keys.size()
-                && keys.get(idx).equals(proxy.key);
+                && (("own".equals(proxy.key) && egyActive)
+                    || (keys != null
+                        && idx >= 0 && idx < keys.size()
+                        && keys.get(idx)
+                                .equals(proxy.key)));
         boolean upstreamOpen = proxyOn
                 && (proxy.upstreamConn != null
                         || proxy.upstreamStream != null
                         || proxy.extractor != null);
-        boolean direct = !proxyOn && mp != null && !gaveUp;
+        boolean direct = !proxyOn && !gaveUp
+                && (mp != null || egyActive);
         return StartLogic.connectionsLabel(true,
                 Learn.previewActive(), !readyOnce && !gaveUp,
                 proxyOn, upstreamOpen, direct,
@@ -11065,6 +11142,27 @@ public class PlayerActivity extends Activity {
                 .append("\n");
         sb.append(summaryLineNow()).append("\n");
         sb.append(connectionsLineNow()).append("\n");
+        {
+            BuiltinProxy.Session ps =
+                    BuiltinProxy.current();
+            sb.append("Upstream: ")
+              .append(ps == null ? "none"
+                      : "bytes " + ps.upstreamBytes
+                        + " http "
+                        + ps.lastUpstreamHttpStatus
+                        + " producerDone "
+                        + ps.producerDone
+                        + " producerAlive "
+                        + ps.producerAlive()
+                        + (ps.error.isEmpty() ? ""
+                                : " " + ps.error))
+              .append("\nPreview stop: ")
+              .append(Learn.previewStopState())
+              .append("\nSurface: fullscreen ")
+              .append(surfaceReady ? "valid"
+                      : "not-ready")
+              .append("\n");
+        }
         if (ptTest())
             sb.append("Test: ").append(StartLogic
                     .playerTestLabel(pt())).append("\n");
