@@ -6844,6 +6844,38 @@ final class StartLogic {
         return live && (lateUs > 1000000
                 || consecLateDrops >= 30);
     }
+
+    /** Sound-only PTS-base block (Ahmed v229: HW AVC
+     *  720x576 MP2 PCM6952, in V182 A305 fed0
+     *  rendered0 queue V181 A62 Buffered1024.4s):
+     *  first sample PTS 0 (PES no PTS) set the norm
+     *  base, real video PTS ~1024s ahead of clock,
+     *  feed-ahead 1.5s blocked video forever while
+     *  audio (pts0) played. Absurd sample-ahead with
+     *  queue proven = PTS base/wrap lie, rebase
+     *  clock to sample, never block. Rendered>0
+     *  keeps normal feed pacing (banked live). */
+    /** Gate deadlock (Ahmed v229 hanging: V18 A8
+     *  fed0 queue V17 A8 buffered0.3s PCM0 total
+     *  17.5s upstream alive): video gate waited
+     *  buffered>=0.7s forever on trickle/PTS-span
+     *  0.3s, audio waited gateOpen, nothing fed.
+     *  Samples present + 2.5s wait = open gate,
+     *  start with what arrived. */
+    static boolean egyGateOpen(long bufferedUs,
+            long gateUs, boolean demuxDone,
+            long waitMs, int queuedSamples) {
+        return demuxDone || bufferedUs >= gateUs
+                || (waitMs >= 2500
+                        && queuedSamples > 0);
+    }
+
+    static boolean egyFeedRebase(boolean live,
+            int rendered, long samplePtsUs,
+            long posUs, int queueV) {
+        return live && rendered == 0 && queueV >= 30
+                && samplePtsUs > posUs + 10000000L;
+    }
     static long startTimeoutMs(boolean live, int attempt) {
         return startTimeoutMs(live, attempt, false, false);
     }
@@ -9584,6 +9616,31 @@ final class StartLogic {
     /** Nominal frame duration for PTS advance inside
      *  one PES (codec-reported PCM PTS is the truth
      *  for muxing; this only seeds queued frames). */
+    /** AAC frame duration by real rate (v230 LATM
+     *  sync: payload PTS incremented fixed 21333us
+     *  = 48kHz only; 44.1k frame is 23220us, audio
+     *  PTS lagged ~8% inside each PES, voice sync
+     *  drift, queue A1774 buffered38s photo). */
+    /** AudioTrack PCM buffer bytes (Ahmed v229 Quran
+     *  MP3 rate22050 ch2 IllegalArgument invalid
+     *  audio buffer size, queue A1800 PCM0): old
+     *  max(min,4096,rate/2)=11025 odd bytes, not a
+     *  multiple of frame size 4, constructor throws
+     *  every PCM chunk. Align up to frame, ignore
+     *  min<=0 error values. */
+    static int audioTrackBufferBytes(int rate,
+            int channels, int minBuffer) {
+        int frame = Math.max(2, channels * 2);
+        int want = Math.max(4096, rate / 2);
+        if (minBuffer > want) want = minBuffer;
+        return (want + frame - 1) / frame * frame;
+    }
+
+    static long aacFrameUs(int sampleRate) {
+        return sampleRate > 0
+                ? 1024000000L / sampleRate : 21333;
+    }
+
     static long builtinProxyAudioFrameUs(
             int streamType) {
         switch (streamType) {
@@ -9808,8 +9865,12 @@ final class StartLogic {
     /** A/V sync drift correction (v228): Ahmed MKV
      *  AC3 drift -138ms (audio behind wall clock,
      *  picture ahead of voice) never corrected: old
-     *  threshold was 150ms. Correct beyond 40ms,
-     *  half the error, cap 50ms per 500ms tick, only
+     *  threshold was 150ms. v230 photo MP2 drift
+     *  -87ms corr3 at played 0:03: half-error/40ms
+     *  floor converged too slowly, residual audible.
+     *  Correct beyond 20ms, 3/4 error, cap 80ms per
+     *  500ms tick (-87 -> -65 -> ~-22 -> ~-5 in
+     *  ~1.5s), only
      *  while the AudioTrack head actually advances
      *  (dead head must never drag the clock, v224
      *  drop cascade). Absurd >=3s is a stale signal,
@@ -9818,9 +9879,9 @@ final class StartLogic {
             boolean headMoving) {
         if (!headMoving) return 0;
         long a = Math.abs(diffUs);
-        if (a <= 40000 || a >= 3000000) return 0;
-        long corr = diffUs / 2;
-        return Math.max(-50000, Math.min(50000, corr));
+        if (a <= 20000 || a >= 3000000) return 0;
+        long corr = diffUs * 3 / 4;
+        return Math.max(-80000, Math.min(80000, corr));
     }
 
     /** Clock preroll at gate (v228): clock anchored

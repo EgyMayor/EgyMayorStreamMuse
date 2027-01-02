@@ -10228,17 +10228,27 @@ public class PlayerActivity extends Activity {
         // only. Preview worked/fullscreen in0 died
         // here. Material alternate form/UA inside
         // the counted policy, neutral status.
+        // Stranded retry watchdog (Ahmed v229
+        // reconnecting: Error no video format V0 A0
+        // bytes0 producerDone attempts0 total24.3):
+        // retry runnable gen/idx mismatch returned
+        // silently, reconnectPending stayed true,
+        // ladder blocked forever. Deadline +5s with
+        // no proof = clear pending, ladder refires.
+        if (reconnectPending && !egyProof
+                && reconnectDeadlineMs > 0
+                && now > reconnectDeadlineMs + 5000) {
+            reconnectPending = false;
+            reconnectDeadlineMs = 0;
+            trace("egy retry stranded, refire ladder");
+        }
         if (!reconnectPending && !gaveUp
                 && !userPaused) {
             String egyWhy = null;
             BuiltinProxy.Session dps =
                     BuiltinProxy.current();
             if (!egyProof && dps != null
-                    && !dps.closed
-                    && ("own".equals(dps.key)
-                        || (idx >= 0 && idx < keys.size()
-                            && keys.get(idx)
-                                    .equals(dps.key)))
+                    && now - egyOpenAtMs > 1500
                     && StartLogic
                             .builtinProxyDeadBeforeFirstByte(
                                     dps.producerDone,

@@ -472,6 +472,32 @@ public class EgyMayorEngine {
                 || trackRate <= 0
                 || trackEncoding != 0) return -1;
         try {
+            // True presented-frame clock (v230):
+            // getPlaybackHeadPosition counts frames
+            // handed to the mixer, output/HAL/TV
+            // latency (~trackBuf 125ms photo) not
+            // counted, drift under-read, voice late
+            // vs picture. getTimestamp = frame
+            // actually presented + nanoTime; extra-
+            // polate to now at trackRate*speed.
+            if (android.os.Build.VERSION.SDK_INT >= 19) {
+                android.media.AudioTimestamp ts =
+                        new android.media.AudioTimestamp();
+                if (t.getTimestamp(ts)
+                        && ts.nanoTime > 0) {
+                    long elapsedNs = System.nanoTime()
+                            - ts.nanoTime;
+                    if (elapsedNs >= 0
+                            && elapsedNs < 2000000000L) {
+                        double frames = ts.framePosition
+                                + elapsedNs / 1e9
+                                        * trackRate * speed;
+                        return audioBasePtsUs
+                                + (long) (frames * 1000000.0
+                                        / trackRate);
+                    }
+                }
+            }
             return audioBasePtsUs
                     + t.getPlaybackHeadPosition()
                     * 1000000L / trackRate;
@@ -498,8 +524,9 @@ public class EgyMayorEngine {
         }
         if (!clockStarted) return;
         // Drift correction toward audio head
-        // (sample-clock vs wall): beyond 40ms, half
-        // the error, cap 50ms/tick, head moving only.
+        // (sample-clock vs wall): beyond 20ms, 3/4
+        // error, cap 80ms/tick, head moving only
+        // (v230: -87ms corr3 still audible).
         // Old 150ms threshold left Ahmed MKV drift
         // -138ms (voice late) uncorrected forever.
         if (!buffering) {
@@ -963,6 +990,8 @@ displayHeightPx);
             case 0x02: return "video/mpeg2";
             case 0x42: return "video/avs";
             case 0xea: return "video/wvc1";
+            case 0x01: return "video/mpeg2";
+            case 0x33: return "video/vvc";
             default: return "";
         }
     }
@@ -1035,6 +1064,8 @@ displayHeightPx);
             int pmtPid = -1, vPid = -1, aPid = -1;
             int vType = 0, aType = 0;
             Pes vPes = new Pes(), aPes = new Pes();
+            int pmtSeen = 0;
+            long firstPmtMs = 0;
             long[] unwrap = {-1, 0, -1, 0}; // v raw/off a raw/off
             boolean vKeySeen = false;
             while (alive(g)) {
@@ -1186,11 +1217,38 @@ displayHeightPx);
                                 tracksV = nv;
                                 tracksA = na;
                             }
-                            if (!s.demuxReady) {
+                            // Sound-only V0 A1 (Ahmed
+                            // v229 in V0 A2784 PCM5524
+                            // played23): first PMT
+                            // finalized noVideo=true,
+                            // videoLoop exited, later
+                            // PMT video PID never used.
+                            // No-video PMT grace: 10
+                            // PMTs or 2s before tracks
+                            // known audio-only.
+                            pmtSeen++;
+                            if (firstPmtMs == 0)
+                                firstPmtMs = System
+                                        .currentTimeMillis();
+                            if (!s.demuxReady
+                                    && (vPid >= 0
+                                        || pmtSeen >= 10
+                                        || System
+                                            .currentTimeMillis()
+                                            - firstPmtMs
+                                            > 2000)) {
                                 s.demuxReady = true;
                                 s.noVideo = vPid < 0;
                                 s.noAudio = aPid < 0;
                                 s.tracksKnown = true;
+                                if (s.noVideo
+                                        && alive(s.gen))
+                                    error = "DECIDED"
+                                            + " signal=pmt"
+                                            + " running=true"
+                                            + " no video PID"
+                                            + " pmtSeen="
+                                            + pmtSeen;
                                 if (s.noVideo
                                         && s.noAudio)
                                     fail(g, "no track in PMT");
@@ -1382,7 +1440,15 @@ displayHeightPx);
                     s.noteIn(normPts(s, p));
                     putSample(s, aq, sm, AQ_BYTES);
                     any = true;
-                    p += 21333;
+                    int srIdx2 = (data[i + 2] >> 2) & 0xf;
+                    int[] rates2 = {96000, 88200, 64000,
+                            48000, 44100, 32000, 24000,
+                            22050, 16000, 12000, 11025,
+                            8000, 7350};
+                    p += StartLogic.aacFrameUs(
+                            srIdx2 < rates2.length
+                                    ? rates2[srIdx2]
+                                    : 48000);
                     i += len;
                 }
                 if (!any && s.aFormat == null)
@@ -1440,7 +1506,8 @@ displayHeightPx);
                             s.noteIn(normPts(s, p));
                             putSample(s, aq, sm,
                                     AQ_BYTES);
-                            p += 21333;
+                            p += StartLogic.aacFrameUs(
+                                    lf.sampleRate);
                         }
                     }
                     i += len;
@@ -2150,6 +2217,12 @@ displayHeightPx);
     }
     private long normPts(Session s, long ptsUs) {
         if (live || s.tsMode) {
+            // PTS 0 = PES carried no PTS (emitPes
+            // fallback), never the norm base: base 0
+            // made real PTS ~1024s ahead, feed-ahead
+            // blocked video forever, sound only
+            // (Ahmed v229 Buffered1024.4 fed0).
+            if (ptsUs <= 0) return 0;
             if (s.firstPtsUs == Long.MIN_VALUE)
                 s.firstPtsUs = ptsUs;
             return Math.max(0, ptsUs - s.firstPtsUs);
@@ -2211,8 +2284,11 @@ displayHeightPx);
             // LoadControl buffer-for-playback: small
             // gate (fast start), demuxDone opens at once.
             long gateUs = live ? 700000 : 1000000;
-            while (alive(g) && !s.demuxDone
-                    && s.bufferedUs() < gateUs)
+            long gateWait0 = System.currentTimeMillis();
+            while (alive(g) && !StartLogic.egyGateOpen(
+                    s.bufferedUs(), gateUs, s.demuxDone,
+                    System.currentTimeMillis() - gateWait0,
+                    s.vq.size() + s.aq.size()))
                 Thread.sleep(20);
             openGate(s);
             MediaCodec.BufferInfo info =
@@ -2230,6 +2306,18 @@ displayHeightPx);
                     if (pending != null)
                         s.noteOut(normPts(s,
                                 pending.ptsUs));
+                }
+                if (pending != null && clockStarted
+                        && StartLogic.egyFeedRebase(live,
+                                rendered,
+                                normPts(s, pending.ptsUs),
+                                posMs() * 1000,
+                                vq.size())) {
+                    anchorClock(normPts(s,
+                            pending.ptsUs));
+                    error = "DECIDED signal=pts-base"
+                            + " running=true rebase"
+                            + " clock to video PTS";
                 }
                 if (pending != null
                         && StartLogic.syncFeedAheadOk(
@@ -2444,8 +2532,11 @@ displayHeightPx);
                 ui.post(this::notifyGui);
             }
             long gateUs = live ? 700000 : 1000000;
-            while (alive(g) && !s.demuxDone
-                    && s.bufferedUs() < gateUs)
+            long gateWait0 = System.currentTimeMillis();
+            while (alive(g) && !StartLogic.egyGateOpen(
+                    s.bufferedUs(), gateUs, s.demuxDone,
+                    System.currentTimeMillis() - gateWait0,
+                    s.vq.size() + s.aq.size()))
                 Thread.sleep(20);
             openGate(s);
             while (alive(g)) {
@@ -2496,6 +2587,13 @@ displayHeightPx);
             videoH = ff.height();
         }
         if (!clockStarted) anchorClockStart(s, ptsUs);
+        if (StartLogic.egyFeedRebase(live, rendered,
+                ptsUs, posMs() * 1000, s.vq.size())) {
+            anchorClock(ptsUs);
+            error = "DECIDED signal=pts-base"
+                    + " running=true rebase clock"
+                    + " to video PTS";
+        }
         // Hold until due (v228: render-early when
         // >400ms ahead broke sync, picture ahead of
         // voice; blocking video thread is correct,
@@ -2623,8 +2721,15 @@ displayHeightPx);
             // opens its own gate).
             if (s.noVideo) {
                 long gateUs = live ? 700000 : 1000000;
-                while (alive(g) && !s.demuxDone
-                        && s.bufferedUs() < gateUs)
+                long gateWait0 =
+                        System.currentTimeMillis();
+                while (alive(g) && !StartLogic
+                        .egyGateOpen(s.bufferedUs(),
+                                gateUs, s.demuxDone,
+                                System.currentTimeMillis()
+                                        - gateWait0,
+                                s.vq.size()
+                                        + s.aq.size()))
                     Thread.sleep(20);
                 openGate(s);
             } else while (alive(g) && !s.gateOpen
@@ -2835,8 +2940,11 @@ displayHeightPx);
         // Same LoadControl gate as PCM path.
         if (s.noVideo) {
             long gateUs = live ? 700000 : 1000000;
-            while (alive(g) && !s.demuxDone
-                    && s.bufferedUs() < gateUs)
+            long gateWait0 = System.currentTimeMillis();
+            while (alive(g) && !StartLogic.egyGateOpen(
+                    s.bufferedUs(), gateUs, s.demuxDone,
+                    System.currentTimeMillis() - gateWait0,
+                    s.vq.size() + s.aq.size()))
                 try { Thread.sleep(20); }
                 catch (Throwable ignored) { return; }
             openGate(s);
@@ -2981,15 +3089,35 @@ displayHeightPx);
                     rate, mask,
                     AudioFormat.ENCODING_PCM_16BIT);
             try {
-                track = new AudioTrack(
-                        AudioManager.STREAM_MUSIC,
-                        rate, mask,
-                        AudioFormat.ENCODING_PCM_16BIT,
-                        trackBufferBytes = Math.max(
-                                Math.max(min, 4096),
-                                Math.max(rate / 2,
-                                        min > 0 ? min : 0)),
-                        AudioTrack.MODE_STREAM);
+                // Frame-aligned buffer + size ladder:
+                // 22050Hz rate/2=11025 odd bytes threw
+                // IllegalArgument every chunk (Quran).
+                int buf = StartLogic
+                        .audioTrackBufferBytes(rate, ch,
+                                min);
+                Throwable last = null;
+                for (int mult : new int[]{1, 2, 4}) {
+                    try {
+                        track = new AudioTrack(
+                                AudioManager.STREAM_MUSIC,
+                                rate, mask,
+                                AudioFormat
+                                        .ENCODING_PCM_16BIT,
+                                trackBufferBytes =
+                                        buf * mult,
+                                AudioTrack.MODE_STREAM);
+                        if (track.getState()
+                                == AudioTrack
+                                        .STATE_INITIALIZED)
+                            break;
+                        releaseTrack();
+                    } catch (Throwable t2) {
+                        last = t2;
+                        track = null;
+                    }
+                }
+                if (track == null && last != null)
+                    throw last;
             } catch (Throwable t) {
                 // Never kill the audio loop on track
                 // config: name signal/cause, drop PCM.
