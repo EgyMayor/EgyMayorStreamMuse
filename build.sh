@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Lean manual build: aapt2 + javac + d8 + zipalign + apksigner.
-# Requires JDK 17, Android SDK platform 34 / build-tools 34, libs/ AARs.
-# ExoPlayer2 2.19.1 default (API 21+) + FFmpeg audio
-# extension (audio-engine/, ABI 21), one IJK GSY
-# FFmpeg (API 23+, OpenSL, AudioTrack internal fallback),
-# Built-in, External. No Media3. One APK, minSdk 21.
+# Lean manual build: aapt2 + javac + R8 + zipalign + apksigner.
+# Requires JDK 17, Android SDK platform 34 / build-tools 34.
+# EgyMayor Player default all + FFmpeg audio decoders
+# inside (Ahmed 2027-01-02, supersedes under-500,000
+# gate): libffmpegJNI.so arm64+armv7 stored in APK.
+# No Exo/IJK/Guava/annotation, no libs/, no fetch.
+# One APK, minSdk 21.
 set -euo pipefail
 cd "$(dirname "$0")"
 export JAVA_HOME="${JAVA_HOME:-$HOME/workspace/toolchain/jdk-17.0.21.1+2}"
@@ -23,7 +24,7 @@ APK="EgyMayorStreamMuse-v$VERSION.apk"
 # no installed copy can update to.
 SIGNER_SHA256="12f44e6b121ab47a87e182372daead916f30452ab949cccb991382907deaae3d"
 # Test gate: pure-logic proofs must pass before R8/APK. Run in
-# parallel with fetch/resources/javac (same checks, same order
+# parallel with resources/javac (same checks, same order
 # inside the job); waited on below, log shown, failure stops.
 TESTLOG="$(mktemp /tmp/muse-test-log.XXXXXX)"
 TESTDIR="$(mktemp -d /tmp/muse-test.XXXXXX)"
@@ -45,6 +46,10 @@ TESTDIR="$(mktemp -d /tmp/muse-test.XXXXXX)"
     src/com/egymayor/muse/NameLogic.java \
     src/com/egymayor/muse/Qr.java \
     src/com/egymayor/muse/Models.java \
+    src/com/egymayor/muse/TsMux.java \
+    src/com/egymayor/muse/Fmp4.java \
+    src/com/egymayor/muse/DashMpd.java \
+    src/com/egymayor/muse/FfmpegDemux.java \
     tests/LogicTest.java
   java -cp "$TESTDIR" com.egymayor.muse.LogicTest
   # Static pins + host-SQLite fixture (audit): manifest/version/
@@ -56,70 +61,23 @@ TESTDIR="$(mktemp -d /tmp/muse-test.XXXXXX)"
 TESTPID=$!
 trap 'kill $TESTPID 2>/dev/null || true; rm -rf "$TESTDIR" "$TESTLOG"' EXIT
 stage "tests running in parallel"
-./fetch-alt-players.sh
-# Mandatory libraries only. Anything else in libs/ is ignored
-# by the build (and deleted by fetch-alt-players.sh cleanup):
-# ExoPlayer2 + IJK GSY, Guava (real ListenableFuture; the
-# empty listenablefuture stub jar is never dexed),
-# annotation (compile only). No Media3/exif/concurrent.
-AARS="exoplayer-common-2.19.1
-  exoplayer-container-2.19.1 exoplayer-core-2.19.1
-  exoplayer-dash-2.19.1 exoplayer-database-2.19.1
-  exoplayer-datasource-2.19.1 exoplayer-decoder-2.19.1
-  exoplayer-extractor-2.19.1 exoplayer-hls-2.19.1
-  exoplayer-rtsp-2.19.1 exoplayer-smoothstreaming-2.19.1
-  gsyijkjava-1.0.0 gsyvideoplayer-arm64-16.0.0
-  gsyvideoplayer-armv7a-16.0.0"
-JARS="libs/guava.jar"
 rm -rf build && mkdir -p build/classes build/dex build/gen
-# Extract AARs + compile library resources, cached by exact
-# hash of every libs/*.aar+jar and aapt2. Any lib change, add
-# or removal changes the stamp and rebuilds clean (stale
-# extracted AARs were once still dexed after removal).
-STAMP="$( { for n in $AARS; do sha256sum "libs/$n.aar"; done; sha256sum $JARS libs/annotation.jar; stat -c '%s %Y' "$BT/aapt2"; } | sha256sum | cut -d' ' -f1 )"
-if [ -f libs/extracted/.stamp ] && [ "$(cat libs/extracted/.stamp)" = "$STAMP" ] \
-   && [ -d libs/extracted-res ]; then
-  stage "library cache hit"
-else
-  rm -rf libs/extracted libs/extracted-res
-  mkdir -p libs/extracted libs/extracted-res
-  PIDS=""
-  for n in $AARS; do
-    a="libs/$n.aar"
-    d="libs/extracted/$n"
-    mkdir -p "$d"; unzip -q -o "$a" -d "$d" & PIDS="$PIDS $!"
-  done
-  for pid in $PIDS; do wait $pid; done
-  # Library res: keep only zips whose compile succeeded, as before.
-  PIDS=""
-  for d in libs/extracted/*/res; do
-    [ -d "$d" ] || continue
-    name=$(basename "$(dirname "$d")")
-    ( "$BT/aapt2" compile --dir "$d" -o "libs/extracted-res/res-$name.zip" 2>/dev/null       || rm -f "libs/extracted-res/res-$name.zip" ) & PIDS="$PIDS $!"
-  done
-  for pid in $PIDS; do wait $pid; done
-  STAMPTMP="$(mktemp libs/extracted/.stamp.XXXXXX)"
-  echo "$STAMP" > "$STAMPTMP" && mv -f "$STAMPTMP" libs/extracted/.stamp
-  stage "library cache rebuilt"
-fi
-# Compile app resources; library res zips come from cache.
+# App resources only.
 "$BT/aapt2" compile --dir res -o build/res-app.zip
-# Only library resource actually referenced: Exo core strings.
-RESZIPS="build/res-app.zip libs/extracted-res/res-exoplayer-core-2.19.1.zip"
+RESZIPS="build/res-app.zip"
 stage "resources done"
+# Locale filter en+ar (Ahmed size review).
 "$BT/aapt2" link -o build/unsigned.apk -I "$AJAR" \
+  -c en,ar \
   --no-version-vectors --no-version-transitions \
   --manifest AndroidManifest.xml $RESZIPS \
-  --java build/gen --min-sdk-version 21 --target-sdk-version 34 \
-  --extra-packages com.google.android.exoplayer2.core
-# Classpath: android.jar + every library classes.jar / jar
+  --java build/gen --min-sdk-version 21 --target-sdk-version 34
+# Classpath: android.jar only.
 CP="$AJAR"
-for n in $AARS; do CP="$CP:libs/extracted/$n/classes.jar"; done
-for j in $JARS libs/annotation.jar; do CP="$CP:$j"; done
 find src build/gen -name '*.java' > build/sources.txt
 javac -proc:none -encoding UTF-8 -source 17 -target 17 -cp "$CP" -d build/classes @build/sources.txt
 stage "javac done"
-# AuditTest gate: needs android.jar + library classes, so it
+# AuditTest gate: needs android.jar + app classes, so it
 # runs here (after javac) instead of the pure-logic gate.
 # Same checks gradle `check` runs via auditTest.
 AUDITDIR="$(mktemp -d /tmp/muse-audit.XXXXXX)"
@@ -133,62 +91,49 @@ if wait $TESTPID; then cat "$TESTLOG"; else cat "$TESTLOG"; echo "TESTS FAILED";
 rm -rf "$TESTDIR" "$TESTLOG"
 trap - EXIT
 stage "tests passed"
-# Dex app + libraries
+# Dex app classes only.
 INPUTS="$(find build/classes -name '*.class')"
-for n in $AARS; do INPUTS="$INPUTS libs/extracted/$n/classes.jar"; done
-for j in $JARS; do INPUTS="$INPUTS $j"; done
-# R8 shrink (ExoPlayer2 + IJK)
-# Consumer rules shipped in each AAR (reflection constructors)
-# must reach R8; manual build previously dropped them.
 PG="--pg-conf proguard-rules.pro"
-for n in $AARS; do f="libs/extracted/$n/proguard.txt"; [ -f "$f" ] && PG="$PG --pg-conf $f"; done
 java -Xms256m -Xmx3g -XX:+UseParallelGC -cp "$HOME/workspace/toolchain/cmdline-tools/lib/r8.jar" com.android.tools.r8.R8 --release --min-api 21 --lib "$AJAR" $PG --output build/dex $INPUTS
 stage "R8 done"
-# JNI/reflection names must survive R8; no Media3 in dex.
-for c in "Lcom/google/android/exoplayer2/ExoPlayer;" \
-         "Lcom/google/android/exoplayer2/DefaultRenderersFactory;" \
-         "Lcom/google/android/exoplayer2/ext/ffmpeg/FfmpegAudioRenderer;" \
-         "Lcom/google/android/exoplayer2/ext/ffmpeg/FfmpegLibrary;" \
-         "Lcom/google/android/exoplayer2/source/hls/HlsMediaSource\$Factory;" \
-         "Lcom/google/android/exoplayer2/source/dash/DashMediaSource\$Factory;" \
-         "Lcom/google/android/exoplayer2/source/rtsp/RtspMediaSource\$Factory;" \
-         "Lcom/google/android/exoplayer2/source/smoothstreaming/SsMediaSource\$Factory;" \
-         "Ltv/danmaku/ijk/media/player/IjkMediaPlayer;" \
-         "Ltv/danmaku/ijk/media/player/ffmpeg/FFmpegApi;" \
-         "Ltv/danmaku/ijk/media/player/exceptions/IjkMediaException;" \
-         "Ltv/danmaku/ijk/media/player/misc/IAndroidIO;" \
-         "Ltv/danmaku/ijk/media/player/misc/IMediaDataSource;" \
-         "Lcom/egymayor/muse/CacheFileProvider;" \
-         "Lcom/google/android/exoplayer2/core/R\$string;" \
-         "Lcom/google/common/util/concurrent/ListenableFuture;"; do
+# Manifest component names must survive R8 (system
+# instantiates by name); dormant players and the old
+# FFmpeg JNI shim must stay out of dex.
+for c in "Lcom/egymayor/muse/MainActivity;" \
+         "Lcom/egymayor/muse/PlayerActivity;" \
+         "Lcom/egymayor/muse/InstallReceiver;" \
+         "Lcom/egymayor/muse/Receivers;" \
+         "Lcom/egymayor/muse/CacheFileProvider;"; do
   grep -aqF "$c" build/dex/classes*.dex || { echo "R8 stripped $c"; exit 1; }
 done
-if grep -aqF "Landroidx/media3/" build/dex/classes*.dex; then
-  echo "Media3 in dex"; exit 1
-fi
+for c in "Lcom/google/android/exoplayer2/ext/ffmpeg/FfmpegAudioDecoder;" \
+         "Lcom/google/android/exoplayer2/ext/ffmpeg/FfmpegLibrary;" \
+         "Lcom/google/android/exoplayer2/decoder/SimpleDecoderOutputBuffer;"; do
+  grep -aqF "$c" build/dex/classes*.dex || { echo "R8 stripped JNI $c"; exit 1; }
+done
+for c in "Lcom/google/android/exoplayer2/ExoPlayer;" \
+         "Ltv/danmaku/ijk/media/player/IjkMediaPlayer;" \
+         "Lcom/google/common/util/concurrent/ListenableFuture;" \
+         "Landroidx/media3/"; do
+  if grep -aqF "$c" build/dex/classes*.dex; then
+    echo "dormant player in dex: $c"; exit 1
+  fi
+done
 if grep -rq "androidx/media3" src/; then
   echo "Media3 in src"; exit 1
 fi
 cd build && zip -q -9 unsigned.apk -j dex/classes*.dex && cd ..
+# FFmpeg decoders: both ARM ABIs, deflated in APK
+# (extractNativeLibs=true, extracted at install):
+# stored would double update download size.
 mkdir -p build/lib/arm64-v8a build/lib/armeabi-v7a
-# IJK GSY native (FFmpeg audio): arm64 + armv7 from AARs.
-cp libs/extracted/gsyvideoplayer-arm64-16.0.0/jni/arm64-v8a/*.so build/lib/arm64-v8a/
-cp libs/extracted/gsyvideoplayer-armv7a-16.0.0/jni/armeabi-v7a/*.so build/lib/armeabi-v7a/
-# Exo FFmpeg audio extension native (both ABIs, ABI 21).
 cp audio-engine/jniLibs/arm64-v8a/libffmpegJNI.so build/lib/arm64-v8a/
 cp audio-engine/jniLibs/armeabi-v7a/libffmpegJNI.so build/lib/armeabi-v7a/
-# Compressed .so + extractNativeLibs: half APK size,
-# same extracted runtime files (IJK native is large).
-# Native libs ship already stripped (no symtab/debug);
-# deflate-9 is the remaining APK compression lever.
-cd build && zip -q -9 -r unsigned.apk lib && cd ..
-# Native packaging gate: both ABIs carry the full IJK
-# set, ELF machine matches ABI dir, DT_NEEDED closure
-# is packaged or system (IJK UnsatisfiedLinkError
-# v0.9.167 must fail here, not on Ahmed's box).
+cd build && zip -q -9 unsigned.apk \
+  lib/arm64-v8a/libffmpegJNI.so \
+  lib/armeabi-v7a/libffmpegJNI.so && cd ..
 python3 tests/native_libs_test.py build/unsigned.apk
-# 16 KB page alignment for .so when zipalign supports -P
-# (newer build-tools); older zipalign only page-aligns 4 KB.
+# zipalign (no .so to page-align; -P harmless if present).
 # Alignment is verified (-c), not assumed, on the aligned
 # file and again on the signed APK below.
 if "$BT/zipalign" 2>&1 | grep -q -- "-P"; then
@@ -224,22 +169,33 @@ echo "$CERTS" | head -n 2
 echo "$CERTS" | grep -qi "Signer #1 certificate SHA-256 digest: $SIGNER_SHA256" \
   || { echo "signer mismatch: expected $SIGNER_SHA256"; exit 1; }
 "$BT/zipalign" -c $ALIGN "$SIGNED"
-# Native/JNI/size gates on the signed APK (what ships),
+# No-native/size gates on the signed APK (what ships),
 # not only on the unsigned intermediate.
 python3 tests/native_libs_test.py "$SIGNED"
-for c in "Lcom/google/android/exoplayer2/ExoPlayer;" \
-         "Ltv/danmaku/ijk/media/player/IjkMediaPlayer;" \
-         "Lcom/google/android/exoplayer2/core/R\$string;"; do
+for c in "Lcom/egymayor/muse/MainActivity;" \
+         "Lcom/egymayor/muse/CacheFileProvider;"; do
   python3 - "$SIGNED" "$c" <<'PYEOF' || { echo "signed APK missing $c"; exit 1; }
 import sys, zipfile
 z=zipfile.ZipFile(sys.argv[1]); needle=sys.argv[2].encode()
 sys.exit(0 if any(n.startswith('classes') and n.endswith('.dex') and needle in z.read(n) for n in z.namelist()) else 1)
 PYEOF
 done
+for c in "Lcom/google/android/exoplayer2/ExoPlayer;" \
+         "Ltv/danmaku/ijk/media/player/IjkMediaPlayer;"; do
+  python3 - "$SIGNED" "$c" <<'PYEOF' && { echo "signed APK has dormant $c"; exit 1; } || true
+import sys, zipfile
+z=zipfile.ZipFile(sys.argv[1]); needle=sys.argv[2].encode()
+sys.exit(0 if any(n.startswith('classes') and n.endswith('.dex') and needle in z.read(n) for n in z.namelist()) else 1)
+PYEOF
+done
 SIZE="$(stat -c %s "$SIGNED")"
-# Updater rejects >60 MB downloads; a tiny APK means dex or
-# native libs were lost. Both must fail here, not on device.
-if [ "$SIZE" -gt 62914560 ] || [ "$SIZE" -lt 1048576 ]; then
+# Ahmed 2027-01-02: FFmpeg decoders added, under-
+# 500,000 gate superseded. New gate from measured
+# v224 APK: dex+res ~0.44MB + deflated FFmpeg
+# audio+video+avformat demux .so both ABIs (v236
+# rebuild core, +0.65MB measured); gate 4-6.5MB catches a
+# missing ABI/lib or bloat. Measured in report.
+if [ "$SIZE" -ge 6500000 ] || [ "$SIZE" -lt 4000000 ]; then
   echo "APK size gate failed: $SIZE bytes"; exit 1
 fi
 mv -f "$SIGNED" "$APK"

@@ -1,34 +1,24 @@
-# R8 shrink, one universal APK. Keep app + reflection/JNI classes.
--keep,allowshrinking class com.egymayor.muse.* { *; }
--dontoptimize
--keepclasseswithmembernames class * { native <methods>; }
--keep class com.egymayor.muse.CacheFileProvider { *; }
--keep class * extends android.app.Activity { *; }
--keep class * extends android.content.BroadcastReceiver { *; }
--keep class * extends android.content.ContentProvider { *; }
-# ExoPlayer2 names kept (allowshrinking): reflection/source
-# factories + R$string resource IDs bind by exact name.
--keep,allowshrinking class com.google.android.exoplayer2.** { *; }
--keep,allowshrinking interface com.google.android.exoplayer2.** { *; }
--keep class com.google.android.exoplayer2.core.R { *; }
--keep class com.google.android.exoplayer2.core.R$* { *; }
-# IJK JNI_OnLoad FindClass/RegisterNatives binds exact
-# classes unused from Java (FFmpegApi, IjkMediaException,
-# IAndroidIO, IMediaDataSource...). allowshrinking removed
-# them: JNI_OnLoad failed (v0.9.168). Keep whole package.
--keep class tv.danmaku.ijk.** { *; }
--keep interface tv.danmaku.ijk.** { *; }
-# Guava ListenableFuture is the real class (empty stub
-# never dexed); Exo binds it by exact name.
--keep class com.google.common.util.concurrent.ListenableFuture { *; }
--dontwarn androidx.annotation.**
--dontwarn androidx.core.**
--dontwarn com.google.common.**
--dontwarn org.checkerframework.**
--dontwarn javax.annotation.**
+# R8 shrink + obfuscate, one universal APK.
+# EgyMayor default + FFmpeg audio JNI (Ahmed
+# 2027-01-02): JNI class/method names are fixed by
+# libffmpegJNI.so symbols and JNI_OnLoad FindClass,
+# keep them exact. Manifest components keep names
+# (system instantiates them). Everything else may
+# shrink/obfuscate.
+-keep class com.egymayor.muse.MainActivity { <init>(); }
+-keep class com.egymayor.muse.PlayerActivity { <init>(); }
+-keep class com.egymayor.muse.InstallReceiver { <init>(); }
+-keep class com.egymayor.muse.Receivers { <init>(); }
+-keep class com.egymayor.muse.CacheFileProvider { <init>(); }
 -dontnote **
-# Exo FFmpeg audio: DefaultRenderersFactory loads
-# FfmpegAudioRenderer by reflection only; JNI binds
-# FfmpegLibrary/FfmpegAudioDecoder native names.
-# allowshrinking above would drop the whole package.
--keep class com.google.android.exoplayer2.ext.ffmpeg.** { *; }
+
+-keep class com.google.android.exoplayer2.ext.ffmpeg.FfmpegLibrary { *; }
+-keep class com.google.android.exoplayer2.ext.ffmpeg.FfmpegAudioDecoder { *; }
+-keep class com.google.android.exoplayer2.decoder.SimpleDecoderOutputBuffer { *; }
+-keep class com.egymayor.muse.FfmpegVideo { native <methods>; }
+-keep class com.egymayor.muse.FfmpegDemux { native <methods>; }
+-keep class com.egymayor.muse.FfmpegDemux$Reader {
+  public int read(java.nio.ByteBuffer,int);
+  public long seek(long,int);
+  public long size();
+}
