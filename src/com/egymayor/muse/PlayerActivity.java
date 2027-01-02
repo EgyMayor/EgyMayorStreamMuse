@@ -10264,9 +10264,8 @@ public class PlayerActivity extends Activity {
         // from the engine drives the same display-mode
         // match Built-in uses, once per fps change.
         float egyFps = egy.measuredFps();
-        if (egyFps > 0 && videoW > 0 && videoH > 0
-                && egy.rendered() == 0
-                && Math.abs(egyFps - videoFps) > 0.5f) {
+        if (StartLogic.egyAfrApply(egyFps, videoFps,
+                egy.rendered(), videoW, videoH)) {
             videoFps = egyFps;
             matchDisplayMode(true);
         }

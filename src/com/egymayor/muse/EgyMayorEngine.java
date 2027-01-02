@@ -230,6 +230,8 @@ public class EgyMayorEngine {
         if (t != null) textLang = t;
     }
     private AudioTrack track;
+    private final android.media.AudioTimestamp
+            audioTs = new android.media.AudioTimestamp();
     private int trackRate, trackCh;
     private volatile int trackEncoding; // 0 = PCM
     private Thread[] threads = new Thread[0];
@@ -554,7 +556,11 @@ public class EgyMayorEngine {
         if (!clockStarted) return startPosMs;
         long us = clockBaseUs;
         if (!paused && !buffering)
-            us += (long) ((System.currentTimeMillis()
+            // Monotonic clock (v243 smooth): wall
+            // currentTimeMillis NTP/user jump moved
+            // pos/scheduled release = judder/drift.
+            us += (long) ((android.os.SystemClock
+                    .elapsedRealtime()
                     - clockWallMs) * 1000 * speed
                     * clockSlew);
         // Preroll: clockWallMs in the future, pos
@@ -589,8 +595,9 @@ public class EgyMayorEngine {
             // actually presented + nanoTime; extra-
             // polate to now at trackRate*speed.
             if (android.os.Build.VERSION.SDK_INT >= 19) {
+                // Reused (v243): alloc every 500ms tick.
                 android.media.AudioTimestamp ts =
-                        new android.media.AudioTimestamp();
+                        audioTs;
                 if (t.getTimestamp(ts)
                         && ts.nanoTime > 0) {
                     // Output latency truth: frames
@@ -723,7 +730,8 @@ public class EgyMayorEngine {
                 // jump pos retroactively (v234 step
                 // judder, corr83 steps up to 80ms).
                 clockBaseUs = posMs() * 1000;
-                clockWallMs = now;
+                clockWallMs = android.os.SystemClock
+                        .elapsedRealtime();
                 clockSlewPpm = slewPpm;
                 clockSlew = 1.0 + slewPpm / 1000000.0;
             }
@@ -838,7 +846,8 @@ public class EgyMayorEngine {
     }
     private void anchorClock(long posUs) {
         clockBaseUs = posUs;
-        clockWallMs = System.currentTimeMillis();
+        clockWallMs = android.os.SystemClock
+                .elapsedRealtime();
         clockSlew = 1.0;
         clockSlewPpm = 0;
         clockStarted = true;
@@ -1222,6 +1231,14 @@ public class EgyMayorEngine {
         Thread audio = new Thread(() -> audioLoop(s),
                 "own-audio");
         threads = new Thread[]{demux, video, audio};
+        // Smooth (v243): engine threads default
+        // priority competed with posters/catalogue/
+        // proxy on low-RAM box; Exo renderer/audio
+        // threads run urgent. Demux favourable only
+        // (backpressure parks it when banked).
+        demux.setPriority(Thread.NORM_PRIORITY + 1);
+        video.setPriority(Thread.MAX_PRIORITY - 1);
+        audio.setPriority(Thread.MAX_PRIORITY);
         demux.start(); video.start(); audio.start();
     }
     private String extOf(String u) {
@@ -3360,7 +3377,9 @@ displayHeightPx);
             long waitUs = ptsUs - posMs() * 1000;
             if (waitUs <= 5000) break;
             try {
-                Thread.sleep(Math.max(1, Math.min(50,
+                // 8ms cap (v243): 50ms sleep overshoot
+                // rendered FFmpeg frames late/judder.
+                Thread.sleep(Math.max(1, Math.min(8,
                         (long) (waitUs / 1000 / speed))));
             } catch (Throwable ignored) { break; }
         }

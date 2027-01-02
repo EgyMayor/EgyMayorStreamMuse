@@ -10542,6 +10542,20 @@ final class StartLogic {
                 || samplePtsUs <= posUs + 1500000;
     }
 
+    /** EgyMayor AFR apply (v243 smooth): measured
+     *  fps needs 50 demux samples, gate rendered==0
+     *  in egyTick raced first render (500ms tick),
+     *  25fps stayed 60Hz judder (DISPLAY @60Hz
+     *  video 25fps photos). Apply on stable fps
+     *  change early in play; late switch blank
+     *  worse than judder, cap rendered<500. */
+    static boolean egyAfrApply(float fps, float curFps,
+            int rendered, int videoW, int videoH) {
+        return fps > 0 && videoW > 0 && videoH > 0
+                && rendered < 500
+                && Math.abs(fps - curFps) > 0.5f;
+    }
+
     /** Audio-only proof (v228 Quran/radio): no
      *  rendered frame ever, PCM bytes are the proof.
      *  egyTick gated ready/focus/save/timeout on
