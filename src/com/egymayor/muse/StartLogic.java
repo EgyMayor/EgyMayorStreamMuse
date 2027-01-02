@@ -7073,6 +7073,37 @@ final class StartLogic {
         return live && rendered == 0 && queueV >= 30
                 && samplePtsUs > posUs + 10000000L;
     }
+    /** PTS-base shift (Ahmed v239 SD MP2: inV1265
+     *  fed38 rendered22 dropped905 edge888 queue
+     *  V338 A900 buffered21.5 avOff1023041ms
+     *  rebase1 last1023161ms pos17:21 played17):
+     *  first audio PES carried no PTS, split frames
+     *  synthesized p=0,24ms,48ms... second frame
+     *  set norm base ~0, real video PTS ~1023s
+     *  ahead. Clock rebase to video PTS left audio
+     *  labels/clock 1023s apart, position absurd,
+     *  edge-drop mass. Shift norm base by delta
+     *  instead: queued samples store raw PTS, both
+     *  tracks relabel consistently, clock/audio
+     *  untouched. Stored norm labels >10s shift;
+     *  0 = no-PTS sentinel, stays. */
+    static long ptsBaseShiftUs(long sampleNormUs,
+            long posUs) {
+        return sampleNormUs - posUs;
+    }
+    static long shiftedLabelUs(long labelUs,
+            long deltaUs) {
+        return labelUs > 10000000L
+                ? labelUs - deltaUs : labelUs;
+    }
+    /** No-PTS audio frame label: synthesized
+     *  increments from 0 poisoned norm base.
+     *  Unknown PES PTS = label 0 always, real
+     *  PTS of either track sets base. */
+    static long audioFramePtsUs(boolean ptsKnown,
+            long pesPtsUs, long offsetUs) {
+        return ptsKnown ? pesPtsUs + offsetUs : 0;
+    }
     static long startTimeoutMs(boolean live, int attempt) {
         return startTimeoutMs(live, attempt, false, false);
     }

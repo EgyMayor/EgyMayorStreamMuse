@@ -863,6 +863,39 @@ public class EgyMayorEngine {
         lastRebaseDeltaUs = delta;
         rebaseCount++;
     }
+    /** Pts-base poison (v241): shift norm base,
+     *  never clock. See StartLogic.ptsBaseShiftUs. */
+    private long shiftPtsBase(Session s,
+            long sampleNormUs) {
+        long delta = StartLogic.ptsBaseShiftUs(
+                sampleNormUs, posMs() * 1000);
+        if (delta == 0) return 0;
+        if (s.firstPtsUs != Long.MIN_VALUE)
+            s.firstPtsUs += delta;
+        s.headPtsUs = StartLogic.shiftedLabelUs(
+                s.headPtsUs, delta);
+        s.tailPtsUs = StartLogic.shiftedLabelUs(
+                s.tailPtsUs, delta);
+        s.consumedPtsUs = StartLogic.shiftedLabelUs(
+                s.consumedPtsUs, delta);
+        if (firstVideoPtsUs != Long.MIN_VALUE)
+            firstVideoPtsUs = StartLogic
+                    .shiftedLabelUs(firstVideoPtsUs,
+                            delta);
+        if (firstAudioPtsUs != Long.MIN_VALUE)
+            firstAudioPtsUs = StartLogic
+                    .shiftedLabelUs(firstAudioPtsUs,
+                            delta);
+        if (audioBasePtsUs != Long.MIN_VALUE)
+            audioBasePtsUs = StartLogic
+                    .shiftedLabelUs(audioBasePtsUs,
+                            delta);
+        audioPtsUs = StartLogic.shiftedLabelUs(
+                audioPtsUs, delta);
+        lastRebaseDeltaUs = delta;
+        rebaseCount++;
+        return delta;
+    }
     /** First clock anchor with preroll (v228):
      *  decoder pipeline fills while audio holds,
      *  first picture and voice due together. */
@@ -1352,6 +1385,18 @@ displayHeightPx);
         if (q == s.vq) noteVideoPts(normPts(s, sm.ptsUs));
         try {
             while (alive(s.gen)) {
+                // v241 live audio queue full A900
+                // blocked demux in putSample, video
+                // starved behind audio bank. Drop
+                // oldest audio, demux keeps flowing;
+                // labels jump, hold/drift re-align.
+                // VOD blocking kept.
+                if (live && q == s.aq
+                        && (q.remainingCapacity() == 0
+                                || q.bytes >= byteCap)) {
+                    if (q.poll() != null) dropped++;
+                    else break;
+                }
                 // v239 live queue full (450/12MB)
                 // blocked demux, audio stopped, hang.
                 // v240 flicker queue450: trim scanned/
@@ -1782,7 +1827,8 @@ displayHeightPx);
         byte[] data = pes.data.toByteArray();
         pes.open = false;
         if (data.length == 0 || !alive(g)) return vKeySeen;
-        long pts = pes.ptsUs >= 0 ? pes.ptsUs : 0;
+        boolean ptsKnown = pes.ptsUs >= 0;
+        long pts = ptsKnown ? pes.ptsUs : 0;
         try {
             if (isV) {
                 if (s.vFormat == null)
@@ -1867,7 +1913,7 @@ displayHeightPx);
                             48000, 44100, 32000, 24000,
                             22050, 16000, 12000, 11025,
                             8000, 7350};
-                    p += StartLogic.aacFrameUs(
+                    if (ptsKnown) p += StartLogic.aacFrameUs(
                             srIdx2 < rates2.length
                                     ? rates2[srIdx2]
                                     : 48000);
@@ -1930,7 +1976,7 @@ displayHeightPx);
                                     AQ_BYTES);
                             if (alive(s.gen))
                                 aProfile = lf.profile;
-                            p += lf.frameUs > 0
+                            if (ptsKnown) p += lf.frameUs > 0
                                     ? lf.frameUs
                                     : StartLogic
                                             .aacFrameUs(
@@ -1961,7 +2007,7 @@ displayHeightPx);
                 any = true;
                 long fus = StartLogic.audioFrameUs(
                         type, data, i);
-                p += fus > 0 ? fus : StartLogic
+                if (ptsKnown) p += fus > 0 ? fus : StartLogic
                         .builtinProxyAudioFrameUs(type);
                 i += len;
             }
@@ -2888,11 +2934,11 @@ displayHeightPx);
                                 normPts(s, pending.ptsUs),
                                 posMs() * 1000,
                                 vq.size())) {
-                    rebaseClock(normPts(s,
+                    shiftPtsBase(s, normPts(s,
                             pending.ptsUs));
                     error = "DECIDED signal=pts-base"
-                            + " running=true rebase"
-                            + " clock to video PTS";
+                            + " running=true shift"
+                            + " norm base to clock";
                 }
                 if (pending == null) break;
                 // v239 live-edge: pending far late
@@ -3263,10 +3309,10 @@ displayHeightPx);
         if (!clockStarted) anchorClockStart(s, ptsUs);
         if (StartLogic.egyFeedRebase(live, rendered,
                 ptsUs, posMs() * 1000, s.vq.size())) {
-            rebaseClock(ptsUs);
+            ptsUs -= shiftPtsBase(s, ptsUs);
             error = "DECIDED signal=pts-base"
-                    + " running=true rebase clock"
-                    + " to video PTS";
+                    + " running=true shift norm"
+                    + " base to clock";
         }
         // Hold until due (v228: render-early when
         // >400ms ahead broke sync, picture ahead of
