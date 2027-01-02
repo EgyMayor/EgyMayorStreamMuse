@@ -114,7 +114,8 @@ static DemuxCtx *asCtx(jlong p) {
 
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_egymayor_muse_FfmpegDemux_nativeOpen(
-    JNIEnv *env, jobject thiz, jobject reader) {
+    JNIEnv *env, jobject thiz, jobject reader,
+    jboolean fast) {
   DemuxCtx *c = new DemuxCtx();
   memset(c, 0, sizeof(*c));
   env->GetJavaVM(&c->vm);
@@ -130,7 +131,7 @@ Java_com_egymayor_muse_FfmpegDemux_nativeOpen(
     delete c;
     return 0;
   }
-  const int bufSize = 65536;
+  const int bufSize = 262144;  // v237 AVIO
   c->avioBuf = reinterpret_cast<unsigned char *>(
       av_malloc(bufSize));
   c->avio = avio_alloc_context(c->avioBuf, bufSize, 0, c,
@@ -147,9 +148,15 @@ Java_com_egymayor_muse_FfmpegDemux_nativeOpen(
   c->fmt->interrupt_callback.callback = interruptCb;
   c->fmt->interrupt_callback.opaque = c;
   c->fmt->flags |= AVFMT_FLAG_GENPTS;
+  // v237 fast seek reopen (same item probed
+  // once): no 1MB/2s probe, no find_stream_info
+  // packet scan / extra Range opens.
+  if (fast) c->fmt->flags |= AVFMT_FLAG_NOBUFFER;
   AVDictionary *opts = NULL;
-  av_dict_set(&opts, "analyzeduration", "2000000", 0);
-  av_dict_set(&opts, "probesize", "1048576", 0);
+  av_dict_set(&opts, "analyzeduration",
+              fast ? "0" : "2000000", 0);
+  av_dict_set(&opts, "probesize",
+              fast ? "131072" : "1048576", 0);
   int rc = avformat_open_input(&c->fmt, NULL, NULL, &opts);
   av_dict_free(&opts);
   if (rc < 0) {
@@ -160,8 +167,10 @@ Java_com_egymayor_muse_FfmpegDemux_nativeOpen(
     delete c;
     return 0;
   }
-  rc = avformat_find_stream_info(c->fmt, NULL);
-  if (rc < 0) LOGE("find_stream_info rc=%d", rc);
+  if (!fast) {
+    rc = avformat_find_stream_info(c->fmt, NULL);
+    if (rc < 0) LOGE("find_stream_info rc=%d", rc);
+  }
   c->pkt = av_packet_alloc();
   c->durationMs = c->fmt->duration == AV_NOPTS_VALUE
                       ? 0
