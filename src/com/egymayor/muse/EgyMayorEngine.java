@@ -143,6 +143,14 @@ public class EgyMayorEngine {
             Long.MIN_VALUE;
     private volatile long lastRebaseDeltaUs;
     private volatile int rebaseCount;
+    // v236 seek/sync truth + MKV header cache.
+    private volatile long lastDriftRealignMs;
+    private volatile long seekStartWallMs;
+    private volatile long lastSeekMs = -1;
+    private volatile long lastSeekTargetMs;
+    private volatile boolean seekProofPending;
+    private volatile String mkvCacheKey = "";
+    private volatile String mkvFinalUrl = "";
     private volatile long lastTrackLatUs = -1;
     public long pcmBytes() { return pcmBytes; }
     public boolean noVideo() {
@@ -231,14 +239,19 @@ public class EgyMayorEngine {
         // cap 240 (5.8s MP2) filled, demux blocked
         // on audio, video starved, buffer/reconnect
         // loop (Ahmed). Video byte-capped in putSample.
-        final SampleQueue vq = new SampleQueue(900);
-        final SampleQueue aq = new SampleQueue(1800);
+        final SampleQueue vq = new SampleQueue(450);
+        final SampleQueue aq = new SampleQueue(900);
         final SampleQueue tq = new SampleQueue(120);
         volatile long headPtsUs = Long.MIN_VALUE;
         volatile long tailPtsUs = Long.MIN_VALUE;
         volatile long consumedPtsUs = Long.MIN_VALUE;
         volatile long lastInMs = System.currentTimeMillis();
         volatile boolean gateOpen;
+        // v236: stopSession closes reader/extractor/
+        // connection so blocked demux threads exit
+        // at once; interrupt never unblocks socket
+        // reads, seek join waited up to 2.5s.
+        volatile Runnable closeHook;
         void noteIn(long ptsUs) {
             lastInMs = System.currentTimeMillis();
             if (headPtsUs == Long.MIN_VALUE)
@@ -572,6 +585,7 @@ public class EgyMayorEngine {
         // (v230: -87ms corr3 still audible).
         // Old 150ms threshold left Ahmed MKV drift
         // -138ms (voice late) uncorrected forever.
+        long aheadUs0 = ss.aheadUs(posMs() * 1000);
         if (!buffering) {
             long aUs = audioPosUs();
             long wUs = wallPosMs() * 1000;
@@ -607,7 +621,29 @@ public class EgyMayorEngine {
             boolean headMoving = head > lastAudioHead
                     && lastAudioHead >= 0;
             if (head >= 0) lastAudioHead = head;
-            int slewPpm = aUs >= 0
+            // v236 audio-master realign: drift
+            // -1750ms slew-5000ppm would take
+            // ~350s to close. One bounded jump
+            // to presented voice, banked only.
+            long realign = aUs >= 0
+                    && (rendered > 0 || ss.noVideo)
+                    ? StartLogic.driftRealignUs(diff,
+                            headMoving, aheadUs0,
+                            now - lastDriftRealignMs)
+                    : 0;
+            if (realign != 0) {
+                anchorClock(wUs + realign);
+                lastRebaseDeltaUs = realign;
+                rebaseCount++;
+                syncCorrections++;
+                lastDriftRealignMs = now;
+                error = "DECIDED signal="
+                        + "drift-realign running=true"
+                        + " diff=" + (diff / 1000)
+                        + "ms ahead="
+                        + (aheadUs0 / 1000) + "ms";
+            }
+            int slewPpm = aUs >= 0 && realign == 0
                     ? StartLogic.syncDriftSlewPpm(
                             diff, headMoving) : 0;
             if (slewPpm != 0) syncCorrections++;
@@ -788,10 +824,24 @@ public class EgyMayorEngine {
     }
     private void restartAt(long pos) {
         startPosMs = live ? 0 : pos;
+        if (!live) {
+            seekStartWallMs =
+                    System.currentTimeMillis();
+            lastSeekTargetMs = startPosMs;
+            seekProofPending = true;
+        }
         stopSession();
         state = "Loading";
         notifyGui();
         scheduleStart();
+    }
+    private void noteSeekProof() {
+        if (seekProofPending
+                && seekStartWallMs > 0) {
+            lastSeekMs = System.currentTimeMillis()
+                    - seekStartWallMs;
+            seekProofPending = false;
+        }
     }
     private void scheduleStart() {
         // Wait old threads out before opening the new
@@ -917,11 +967,21 @@ public class EgyMayorEngine {
                 + pcmBytes + " audioFed " + audioFed
                 + (aLatm ? " LATM" : "")
                 + " audioErr " + audioDecodeErrors
-                + " latmErr " + latmErrors;
+                + " latmErr " + latmErrors
+                + " seek last "
+                + (lastSeekMs < 0 ? "-"
+                        : lastSeekMs + "ms")
+                + " to " + fmt(lastSeekTargetMs)
+                + (seekProofPending
+                        ? " seeking" : "");
     }
     private synchronized void stopSession() {
         running = false;
         gen++;
+        Session old = session;
+        if (old != null && old.closeHook != null)
+            try { old.closeHook.run(); }
+            catch (Throwable ignored) { }
         restartToken++;
         lastThreads = threads;
         for (Thread t : threads) t.interrupt();
@@ -978,7 +1038,7 @@ public class EgyMayorEngine {
         session = s;
         Thread demux = new Thread(() -> {
             if (s.tsMode) demuxTs(s);
-            else if (s.mkvMode) demuxMkv(s);
+            else if (s.mkvMode) demuxAvformat(s);
             else demux(s);
         }, "own-demux");
         Thread video = new Thread(() -> videoLoop(s),
@@ -1006,13 +1066,23 @@ public class EgyMayorEngine {
             }
             tsMode = false;
             mkvMode = false;
-            if (".mkv".equals(ext)
+            if (!live && (".mkv".equals(ext)
                     || ".mka".equals(ext)
-                    || ".webm".equals(ext)) {
-                // Own EBML demux: MediaExtractor hid
-                // the MKV audio track on H_BOX (A0).
+                    || ".webm".equals(ext)
+                    || ".mp4".equals(ext)
+                    || ".m4v".equals(ext)
+                    || ".mov".equals(ext)
+                    || ".avi".equals(ext)
+                    || ".wmv".equals(ext)
+                    || ".flv".equals(ext)
+                    || ".3gp".equals(ext)
+                    || ".mpg".equals(ext)
+                    || ".mpeg".equals(ext))) {
+                // v236 avformat demux (Shamel-like):
+                // mature index/range seek replaces
+                // own EBML + extractor VOD. HW first.
                 source = ext.substring(1).toUpperCase(
-                        Locale.US) + " own demux";
+                        Locale.US) + " avformat demux";
                 mkvMode = true;
                 return url;
             }
@@ -1111,10 +1181,14 @@ displayHeightPx);
         } catch (Throwable ignored) { }
         return false;
     }
+    // v236 queue caps: photo queue V900 A1632
+    // buffered36.6s bank = memory/GC/seek teardown
+    // cost. IJK/Shamel sample queues far smaller;
+    // cushion still banks via proxy/live paths.
     private static final long VQ_BYTES =
-            20L * 1024 * 1024;
+            12L * 1024 * 1024;
     private static final long AQ_BYTES =
-            8L * 1024 * 1024;
+            4L * 1024 * 1024;
 
     // ---- own MPEG-TS demuxer ----
     private static String tsVideoMime(int type) {
@@ -1194,6 +1268,8 @@ displayHeightPx);
                 curUrl = next;
             }
             InputStream in = c.getInputStream();
+            final HttpURLConnection fc = c;
+            s.closeHook = fc::disconnect;
             byte[] buf = new byte[188 * 512];
             int have = 0;
             int pmtPid = -1, vPid = -1, aPid = -1;
@@ -1942,29 +2018,39 @@ displayHeightPx);
     }
 
 
-    // Track choice scoring in MkvDemux (pure, tested).
+    // Track choice scoring in FfmpegDemux (pure, tested).
     private static int trackScore(String lang,
             boolean def, int channels, String pref) {
-        return MkvDemux.trackScore(lang, def,
+        return FfmpegDemux.trackScore(lang, def,
                 channels, pref);
     }
 
-    // ---- own MKV/WebM demux ----
-    private void demuxMkv(Session s) {
+    // ---- FFmpeg avformat demux (v236 rebuild core,
+    // Shamel-like: mature index/range seek, replaces
+    // own EBML MKV demux + extractor VOD path) ----
+    private void demuxAvformat(Session s) {
         final int g = s.gen;
-        MkvDemux.Reader reader = null;
+        FfmpegDemux demux = null;
         int emitted = 0;
         try {
-            reader = MkvDemux.httpSource(
-                    s.url, ua, referer).open();
-            MkvDemux mkv = new MkvDemux(reader);
-            if (!mkv.parseHeader())
-                throw new java.io.IOException(
-                        "not Matroska");
-            if (alive(g) && mkv.durationMs() > 0)
-                durationMs = mkv.durationMs();
-            // Choose tracks before streaming.
-            MkvDemux.Track vt = null, at = null,
+            String cacheKey = s.url + "|" + ua
+                    + "|" + referer;
+            boolean cacheHit = cacheKey.equals(
+                    mkvCacheKey);
+            demux = FfmpegDemux.open(s.url, ua,
+                    referer,
+                    cacheHit ? mkvFinalUrl : "");
+            final FfmpegDemux fd = demux;
+            s.closeHook = fd::abort;
+            mkvCacheKey = cacheKey;
+            if (demux.reader().finalUrl() != null
+                    && !demux.reader().finalUrl()
+                            .isEmpty())
+                mkvFinalUrl = demux.reader()
+                        .finalUrl();
+            if (alive(g) && demux.durationMs() > 0)
+                durationMs = demux.durationMs();
+            FfmpegDemux.Track vt = null, at = null,
                     tt = null;
             int nv = 0, na = 0;
             java.util.ArrayList<String> aLab =
@@ -1977,13 +2063,13 @@ displayHeightPx);
                     new java.util.ArrayList<>();
             int bestA = Integer.MIN_VALUE;
             int bestT = Integer.MIN_VALUE;
-            for (MkvDemux.Track t : mkv.tracks) {
-                if (!t.enabled || t.mime.isEmpty())
-                    continue;
-                if (t.type == 1) {
+            for (FfmpegDemux.Track t
+                    : demux.tracks()) {
+                if (t.mime.isEmpty()) continue;
+                if (t.type == 0) {
                     nv++;
                     if (vt == null) vt = t;
-                } else if (t.type == 2) {
+                } else if (t.type == 1) {
                     na++;
                     aLab.add(t.mime
                             + (t.lang.isEmpty() ? ""
@@ -1992,8 +2078,8 @@ displayHeightPx);
                                     ? " " + t.channels
                                             + "ch"
                                     : ""));
-                    aIds.add(t.number);
-                    int score = t.number == chosenAudio
+                    aIds.add(t.idx);
+                    int score = t.idx == chosenAudio
                             ? Integer.MAX_VALUE
                             : trackScore(t.lang, t.def,
                                     t.channels,
@@ -2001,12 +2087,12 @@ displayHeightPx);
                     if (score > bestA) {
                         bestA = score; at = t;
                     }
-                } else if (t.type == 17) {
+                } else if (t.type == 3) {
                     tLab.add(t.mime
                             + (t.lang.isEmpty() ? ""
                                     : " " + t.lang));
-                    tIds.add(t.number);
-                    int score = t.number == chosenText
+                    tIds.add(t.idx);
+                    int score = t.idx == chosenText
                             ? Integer.MAX_VALUE
                             : trackScore(t.lang, t.def,
                                     0, textLang);
@@ -2017,7 +2103,7 @@ displayHeightPx);
             }
             if (vt == null && at == null)
                 throw new java.io.IOException(
-                        "no playable MKV track");
+                        "no playable track");
             s.noVideo = vt == null;
             s.noAudio = at == null;
             s.tracksKnown = true;
@@ -2033,9 +2119,9 @@ displayHeightPx);
                 textIdx = new int[tIds.size()];
                 for (int i = 0; i < tIds.size(); i++)
                     textIdx[i] = tIds.get(i);
-                if (at != null) chosenAudio = at.number;
+                if (at != null) chosenAudio = at.idx;
                 if (tt != null && chosenText != -1)
-                    chosenText = tt.number;
+                    chosenText = tt.idx;
                 if (vt != null) {
                     vMime = vt.mime;
                     videoW = vt.width;
@@ -2072,87 +2158,95 @@ displayHeightPx);
                     if (at.csd1 != null)
                         f.setByteBuffer("csd-1",
                                 ByteBuffer.wrap(at.csd1));
-                    if (at.csd2 != null)
-                        f.setByteBuffer("csd-2",
-                                ByteBuffer.wrap(at.csd2));
                     s.aFormat = f;
                 }
                 ui.post(this::notifyGui);
             }
             s.demuxReady = true;
-            final MkvDemux.Track fvt = vt, fat = at,
-                    ftt = tt;
-            emitted = mkv.stream(s.startPosMs,
-                    new MkvDemux.Sink() {
-                public boolean alive() {
-                    return EgyMayorEngine.this.alive(g);
+            if (!live && s.startPosMs > 0)
+                demux.seek(s.startPosMs);
+            while (alive(g)) {
+                int n = demux.readPacket();
+                if (n == -1) break;
+                if (n == -3) continue;
+                if (n < 0) {
+                    if (alive(g) && emitted == 0)
+                        throw new java.io.IOException(
+                                "avformat read");
+                    break;
                 }
-                public void tracks(
-                        java.util.List<MkvDemux.Track> t,
-                        long dur) { }
-                public boolean sample(MkvDemux.Track t,
-                        byte[] data, long ptsUs,
-                        boolean key) {
-                    boolean isV = t == fvt;
-                    boolean isA = t == fat;
-                    boolean isT = t == ftt
-                            && chosenText >= 0;
-                    if (!isV && !isA && !isT)
-                        return true;
-                    Sample sm = new Sample(data, ptsUs,
-                            key);
-                    s.noteIn(normPts(s, ptsUs));
-                    if (isV) inV++;
-                    else if (isA) inA++;
-                    putSample(s,
-                            isV ? s.vq
-                                    : isT ? s.tq : s.aq,
-                            sm, isV ? VQ_BYTES
-                                    : AQ_BYTES);
-                    if (EgyMayorEngine.this.alive(g)) {
-                        queueV = s.vq.size();
-                        queueA = s.aq.size();
-                    }
-                    return EgyMayorEngine.this
-                            .alive(g);
+                int stream = demux.stream();
+                boolean isV = vt != null
+                        && stream == vt.idx;
+                boolean isA = at != null
+                        && stream == at.idx;
+                boolean isT = tt != null
+                        && stream == tt.idx
+                        && chosenText >= 0;
+                if (!isV && !isA && !isT) continue;
+                long ptsUs = demux.ptsUs();
+                if (ptsUs < 0) continue;
+                if (!isV && StartLogic
+                        .seekDropPreTarget(ptsUs,
+                                s.startPosMs))
+                    continue;
+                byte[] data = demux.packetBytes(n);
+                if (isV) data = FfmpegDemux
+                        .convertSample(vt, data);
+                Sample sm = new Sample(data, ptsUs,
+                        demux.key());
+                s.noteIn(normPts(s, ptsUs));
+                if (isV) inV++;
+                else if (isA) inA++;
+                emitted++;
+                putSample(s,
+                        isV ? s.vq
+                                : isT ? s.tq : s.aq,
+                        sm, isV ? VQ_BYTES
+                                : AQ_BYTES);
+                if (alive(g)) {
+                    queueV = s.vq.size();
+                    queueA = s.aq.size();
                 }
-            });
+            }
             if (emitted == 0 && alive(g))
                 throw new java.io.IOException(
-                        "MKV no samples");
+                        "avformat no samples");
         } catch (Throwable t) {
             if (alive(g) && emitted == 0) {
                 // Fallback: extractor may handle a
-                // variant own demux rejected. Sequential
-                // connection, never parallel.
-                if (reader != null) reader.close();
-                reader = null;
+                // variant avformat rejected.
+                // Sequential, never parallel.
+                if (demux != null) demux.close();
+                demux = null;
                 s.vFormat = null; s.aFormat = null;
                 s.noVideo = false; s.noAudio = false;
                 s.tracksKnown = false;
                 s.demuxReady = false;
-                error = "own MKV demux: "
+                error = "avformat demux: "
                         + t.getClass().getSimpleName()
                         + ", extractor fallback";
                 demux(s);
                 return;
             }
-            if (alive(g)) fail(g, "mkv "
+            if (alive(g)) fail(g, "avformat "
                     + t.getClass().getSimpleName()
                     + (t.getMessage() == null ? ""
                             : ": " + t.getMessage()));
         } finally {
             s.demuxDone = true;
-            if (reader != null) reader.close();
+            if (demux != null) demux.close();
         }
     }
-
-    // ---- container demux (VOD direct) ----
     private void demux(Session s) {
         final int g = s.gen;
         SampleQueue vq = s.vq;
         SampleQueue aq = s.aq;
         MediaExtractor ex = new MediaExtractor();
+        s.closeHook = () -> {
+            try { ex.release(); }
+            catch (Throwable ignored) { }
+        };
         try {
             Map<String, String> headers = new HashMap<>();
             if (!ua.isEmpty()) headers.put("User-Agent", ua);
@@ -2282,12 +2376,19 @@ displayHeightPx);
                 if (trackIdx < 0) break;
                 long size = ex.getSampleSize();
                 if (size <= 0) { ex.advance(); continue; }
+                long pts = ex.getSampleTime();
+                // v236 pre-seek audio/text drop
+                // before read/copy/decode.
+                if (trackIdx != vt && StartLogic
+                        .seekDropPreTarget(pts,
+                                s.startPosMs)) {
+                    ex.advance(); continue;
+                }
                 if (size > buf.length)
                     buf = new byte[(int) size];
                 int n = ex.readSampleData(
                         ByteBuffer.wrap(buf), 0);
                 if (n <= 0) { ex.advance(); continue; }
-                long pts = ex.getSampleTime();
                 int sflags = ex.getSampleFlags();
                 boolean key = (sflags
                         & MediaExtractor.SAMPLE_FLAG_SYNC) != 0;
@@ -2544,6 +2645,7 @@ displayHeightPx);
                                 info.presentationTimeUs);
                     state = "Playing";
                     everRendered = true;
+                    noteSeekProof();
                     long posUs = posMs() * 1000;
                     // Interlaced SD (736x576 photo):
                     // rendered ~2x fed, decoder outputs
@@ -2794,6 +2896,7 @@ displayHeightPx);
             rendered++; consecLateDrops = 0;
             everRendered = true;
             state = "Playing";
+            noteSeekProof();
         } else dropped++;
     }
     private void audioLoop(Session s) {
@@ -2876,7 +2979,7 @@ displayHeightPx);
             ffmpegAudioActive = ff != null;
             if (ff == null
                     && !PlatformPcmDecoder.available(am)) {
-                int enc = MkvDemux
+                int enc = FfmpegDemux
                         .passthroughEncoding(am);
                 if (enc != 0) {
                     passthroughLoop(s, af, am, enc);
@@ -2918,6 +3021,12 @@ displayHeightPx);
                 if (paused) { Thread.sleep(50); continue; }
                 Sample sm = aq.poll(20,
                         TimeUnit.MILLISECONDS);
+                if (sm != null && StartLogic
+                        .seekDropPreTarget(
+                                normPts(s, sm.ptsUs),
+                                s.startPosMs)) {
+                    sm = null; // pre-seek, no decode
+                }
                 if (sm != null) {
                     s.noteOut(normPts(s, sm.ptsUs));
                     if (firstAudioPtsUs == Long.MIN_VALUE)
@@ -3526,6 +3635,9 @@ displayHeightPx);
                 return;
             }
             if (w > 0) {
+                if (session != null
+                        && session.noVideo)
+                    noteSeekProof();
                 pcmBytes += w;
                 trackWrittenFrames += w / frameBytes;
             } else if (w < 0) {

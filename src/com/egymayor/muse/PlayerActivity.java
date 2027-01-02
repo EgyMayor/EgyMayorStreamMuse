@@ -286,6 +286,9 @@ public class PlayerActivity extends Activity {
     private boolean initialSeekApplied; // resume baked into setMediaItem
     private long resumeGuardMs; // resume target not yet landed
     private boolean builtinSeekRetried; // one landing retry, survives its restart
+    // v236 seek truth + switch capture.
+    private long seekStartWallMs, lastSeekMs = -1;
+    private long switchPosMs;
     // Ladder form snapshot: claim failure rolls form back.
     private boolean ladderSnapValid, ladderSnapManifest, ladderSnapContainer;
     private int ladderSnapFmt;
@@ -2705,10 +2708,13 @@ public class PlayerActivity extends Activity {
         // every entry: open, zap, auto-next, Episodes dialog,
         // Channels dialog. Catch-up (noResume) starts at its
         // own time, never the stored point.
-        pendingSeekMs = getIntent().getBooleanExtra("noResume", false)
+        pendingSeekMs = switchPosMs > 0
+                ? switchPosMs
+                : getIntent().getBooleanExtra("noResume", false)
                 ? 0 : StartLogic.autoResumeMs(live,
                         store.resume(keys.get(idx)),
                         store.duration(keys.get(idx)));
+        switchPosMs = 0;
         resumeGuardMs = pendingSeekMs;
         if (ptTest()) {
             // Test initial material wins over learned/
@@ -3744,16 +3750,40 @@ public class PlayerActivity extends Activity {
                 long target = pendingSeekMs > 0 ? pendingSeekMs
                         : seekTargetMs;
                 if (target > 0 && !live && !builtinSeekRetried
-                        && !StartLogic.resumeLanded(pos, target)) {
-                    // Platform seek reset to ~0:03: retry once
-                    // through seekToMs (restarts original
-                    // container on TS/MPEG form). Guard stays
-                    // armed; save cannot overwrite resume.
+                        && !StartLogic.resumeLanded(
+                                curPosMs(), target)) {
+                    // v236 (Ahmed: Built-in can't seek,
+                    // always start beginning): direct
+                    // MediaPlayer MKV seek reset to
+                    // ~0, old retry repeated same
+                    // mp.seekTo and gave up. Arm VOD
+                    // remux session at target:
+                    // extractor seek in proxy,
+                    // startPos position truth.
                     logError("Resume seek",
-                            "Built-in seek not landed, at "
-                                    + fmtTime(pos) + " target "
-                                    + fmtTime(target));
-                    builtinSeekRetried = true; // before restart
+                            "DECIDED signal=builtin-seek"
+                                    + " running=true at "
+                                    + fmtTime(pos)
+                                    + " target "
+                                    + fmtTime(target)
+                                    + " remux="
+                                    + remuxActive);
+                    builtinSeekRetried = true;
+                    if (StartLogic
+                            .builtinSeekRemuxFallback(
+                                    live, quran,
+                                    remuxActive,
+                                    vodRemuxDone)) {
+                        vodRemuxArmed = true;
+                        vodRemuxDone = true;
+                        pendingSeekMs = target;
+                        seekPending = true;
+                        seekTargetMs = target;
+                        startEngine();
+                        seekPending = true;
+                        seekTargetMs = target;
+                        return;
+                    }
                     seekToMs(target);
                     return;
                 }
@@ -7199,6 +7229,11 @@ public class PlayerActivity extends Activity {
     /** Seek landed (READY / Built-in onSeekComplete / new
      *  attempt): normal stall patience and resume threshold. */
     private void seekDone() {
+        if (seekStartWallMs > 0) {
+            lastSeekMs = System.currentTimeMillis()
+                    - seekStartWallMs;
+            seekStartWallMs = 0;
+        }
         seekPending = false;
         seekTargetMs = 0;
         if (msg != null && "Seeking…".equals(msg.getText().toString()))
@@ -7216,6 +7251,7 @@ public class PlayerActivity extends Activity {
      *  during retry backoff / after dead is queued as the
      *  restart position instead of being dropped or toasted. */
     private void seekToMs(long ms) {
+        seekStartWallMs = System.currentTimeMillis();
         if (egyActive && egy != null) {
             if (!live) {
                 seekPending = true;
@@ -8078,6 +8114,13 @@ public class PlayerActivity extends Activity {
     private void manualSwitchEngine(String picked,
             boolean fromDead, int videoSw,
             int audioFfmpeg) {
+        // v236 capture BEFORE stopping old engine:
+        // store round-trip lost position when
+        // savePos guard-blocked, curPos then read
+        // stopped player 0 = start beginning.
+        long capPos = live ? 0 : curPosMs();
+        long capDur = durMs();
+        boolean wasEgy = egyActive;
         if (egyActive) stopEgyMayor();
         // Manual player switch ends an Auto run (the
         // Auto-menu manual pick already stopped it).
@@ -8104,8 +8147,12 @@ public class PlayerActivity extends Activity {
                         engine, grid, actual,
                         manualHoldVideoSw,
                         manualHoldAudioFfmpeg);
-        if (picked.equals(engine) && sameMaterial
-                && !gaveUp) {
+        // wasEgy: engine field stays Built-in while
+        // EgyMayor active; same-material early
+        // return after stopEgyMayor left dead
+        // player, no Built-in start at all.
+        if (!wasEgy && picked.equals(engine)
+                && sameMaterial && !gaveUp) {
             if (videoSw >= 0) manualHoldVideoSw = grid[0];
             if (audioFfmpeg >= 0)
                 manualHoldAudioFfmpeg = grid[1];
@@ -8285,7 +8332,9 @@ public class PlayerActivity extends Activity {
                 dur = store.duration(keys.get(idx));
             armRestartPos();
             pendingSeekMs = StartLogic.resumeSeekMs(
-                    pendingSeekMs, dur);
+                    StartLogic.switchPosMs(capPos,
+                            pendingSeekMs, 0),
+                    dur > 0 ? dur : capDur);
             resumeGuardMs = pendingSeekMs;
         }
         updateEngineBtn();
@@ -10090,8 +10139,21 @@ public class PlayerActivity extends Activity {
                 showBar();
                 return;
             }
+            long capPos = live ? 0 : curPosMs();
             savePos();
-            long pos = live ? 0 : curPosMs();
+            long pos = live ? 0 : StartLogic
+                    .switchPosMs(capPos,
+                            pendingSeekMs,
+                            (keys != null && idx >= 0
+                                    && idx < keys.size())
+                                    ? StartLogic
+                                            .autoResumeMs(
+                                                    false,
+                                                    store.resume(
+                                                            keys.get(idx)),
+                                                    store.duration(
+                                                            keys.get(idx)))
+                                    : 0);
             // Stop Built-in completely first.
             if (retryRunnable != null)
                 ui.removeCallbacks(retryRunnable);
@@ -10506,6 +10568,7 @@ public class PlayerActivity extends Activity {
             showBar();
             return;
         }
+        switchPosMs = live ? 0 : curPosMs();
         savePos();
         if (live && !quran) switchLiveEdge = true;
         switchSurfacePending = true;
@@ -11349,6 +11412,17 @@ public class PlayerActivity extends Activity {
                 ? proxy2.ringBytes() : 0;
         long capBytes = proxy2On
                 ? proxy2.capBytes : 0;
+        if (lastSeekMs >= 0 || seekPending)
+            sb.append("Seek: last ")
+                    .append(lastSeekMs < 0 ? "-"
+                            : lastSeekMs + "ms")
+                    .append(" target ")
+                    .append(fmtTime(seekTargetMs))
+                    .append(" pos ")
+                    .append(fmtTime(curPosMs()))
+                    .append(seekPending
+                            ? " seeking" : "")
+                    .append("\n");
         sb.append("Buffer ahead ")
                 .append(exo
                         ? StartLogic.formatSeconds(aheadMs)

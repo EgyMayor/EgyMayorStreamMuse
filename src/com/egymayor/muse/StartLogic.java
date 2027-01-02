@@ -10006,6 +10006,72 @@ final class StartLogic {
                 Math.min(5000, ppm));
     }
 
+    /** Large-drift audio-master realign (v236 MKV:
+     *  drift-1750ms corr106 slew-5000ppm queue
+     *  V900 A1632 buffered36.6s, voice not sync,
+     *  fine in Shamel): slew cap 0.5% closes
+     *  1.75s in ~350s, audible whole movie. Exo/
+     *  IJK audio clock: picture holds/drops to
+     *  presented voice. One bounded clock jump to
+     *  audioPos when drift >400ms, head moving,
+     *  bank covers the jump (ahead>700ms for
+     *  backward), 5s cooldown, absurd>=3s stays
+     *  stale-base relabel. Returns jump us or 0. */
+    static long driftRealignUs(long diffUs,
+            boolean headMoving, long aheadUs,
+            long sinceLastMs) {
+        long a = Math.abs(diffUs);
+        if (!headMoving || a <= 400000
+                || a >= 3000000
+                || sinceLastMs < 5000) return 0;
+        if (diffUs < 0 && aheadUs <= 700000)
+            return 0;
+        return diffUs;
+    }
+
+    /** Pre-seek audio/text drop (v236 seeking
+     *  slow): cue/cluster/extractor sync frame
+     *  starts seconds before target; audio was
+     *  queued + decoded then discarded in
+     *  writePcm. Drop at demux/decode, keep
+     *  150ms preroll for decoder priming. Video
+     *  never dropped here: decode from keyframe. */
+    static boolean seekDropPreTarget(long ptsUs,
+            long startPosMs) {
+        return startPosMs > 0
+                && ptsUs < startPosMs * 1000
+                        - 150000;
+    }
+
+    /** Built-in seek-not-landed fallback (v236:
+     *  switching to Built-in can't seek, always
+     *  start beginning): direct MediaPlayer MKV
+     *  seek reset to ~0, retry repeated the same
+     *  mp.seekTo and gave up. Arm VOD remux
+     *  session at target instead (extractor seek
+     *  in proxy, session startPos truth). Quran
+     *  direct audio seek stays direct. */
+    static boolean builtinSeekRemuxFallback(
+            boolean live, boolean quran,
+            boolean remuxActive,
+            boolean remuxDone) {
+        return !live && !quran && !remuxActive
+                && !remuxDone;
+    }
+
+    /** Player-switch position (v236): capture
+     *  before stopping the old engine; store
+     *  round-trip lost it when savePos was
+     *  resume-guard blocked or curPos read the
+     *  stopped player (0). Captured wins, then
+     *  queued target, then stored resume. */
+    static long switchPosMs(long capturedMs,
+            long pendingMs, long storedMs) {
+        if (capturedMs > 0) return capturedMs;
+        if (pendingMs > 0) return pendingMs;
+        return Math.max(0, storedMs);
+    }
+
     /** Thin-bank live hold (v235): realtime server
      *  delivers ~1x, cushion cannot bank, ahead
      *  0.4s queueV4; old buffering gate needed
