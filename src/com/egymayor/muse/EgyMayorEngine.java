@@ -129,6 +129,8 @@ public class EgyMayorEngine {
     private volatile boolean hwProven, explicitSw;
     private volatile int decodedV, stageFails;
     private volatile int hwReverts, edgeDrops;
+    // v242 producer backpressure wait episodes.
+    private volatile int bpWaits;
     private volatile long lastRenderWallMs;
     private volatile boolean ffmpegAudioActive;
     private volatile int vNoKeyDrops;
@@ -271,8 +273,12 @@ public class EgyMayorEngine {
         // cap 240 (5.8s MP2) filled, demux blocked
         // on audio, video starved, buffer/reconnect
         // loop (Ahmed). Video byte-capped in putSample.
-        final SampleQueue vq = new SampleQueue(450);
-        final SampleQueue aq = new SampleQueue(900);
+        // v242 restore before-shamel v235 caps
+        // (Ahmed: v235 fine): v236 halved V900/A1800
+        // ->450/900 for seek/memory, queues filled
+        // under cushion29s bank, drop/edge mass.
+        final SampleQueue vq = new SampleQueue(900);
+        final SampleQueue aq = new SampleQueue(1800);
         final SampleQueue tq = new SampleQueue(120);
         volatile long headPtsUs = Long.MIN_VALUE;
         volatile long tailPtsUs = Long.MIN_VALUE;
@@ -359,7 +365,7 @@ public class EgyMayorEngine {
         this.wantSw = sw; this.normalize = normalize;
         explicitSw = sw;
         hwProven = false; stageFails = 0;
-        hwReverts = 0; edgeDrops = 0;
+        hwReverts = 0; edgeDrops = 0; bpWaits = 0;
         videoStage = sw ? 1 : 0;
         this.cushionMs = cushionMs;
         this.displayHeightPx = Math.max(1, displayHeightPx);
@@ -1028,6 +1034,7 @@ public class EgyMayorEngine {
                 + " rendered " + rendered
                 + " dropped " + dropped
                 + " edge " + edgeDrops
+                + " bp " + bpWaits
                 + (hwProven ? " hwPin" : "")
                 + " surf " + surfaceState
                 + " swaps " + surfaceSwaps
@@ -1383,33 +1390,57 @@ displayHeightPx);
     private boolean putSample(Session s,
             SampleQueue q, Sample sm, long byteCap) {
         if (q == s.vq) noteVideoPts(normPts(s, sm.ptsUs));
+        // v242 backpressure (Ahmed v241 edge1374):
+        // proxy ring banks cushion ~29s, serves
+        // unpaced; demux read bank instantly,
+        // V450/A900 filled, producer dropped
+        // non-key, trimmed GOPs, dropped audio
+        // oldest: decode broke, fed116, drift-2332.
+        // Exo/Shamel LoadControl pauses loader at
+        // max buffer, never drops. Block demux:
+        // serve write blocks, ring fills, upstream
+        // parks, bank kept whole. Drop only when
+        // consumer stalled 4s queue-full (v239 SW
+        // hang escape), never paused/buffering.
+        // Progress = fed+rendered (video) /
+        // audioFed (audio); any advance re-arms.
+        long fullSinceMs = 0;
+        int progSnap = -1;
+        boolean countedBp = false;
         try {
             while (alive(s.gen)) {
-                // v241 live audio queue full A900
-                // blocked demux in putSample, video
-                // starved behind audio bank. Drop
-                // oldest audio, demux keeps flowing;
-                // labels jump, hold/drift re-align.
-                // VOD blocking kept.
-                if (live && q == s.aq
+                boolean full = live
+                        && (q == s.vq || q == s.aq)
                         && (q.remainingCapacity() == 0
-                                || q.bytes >= byteCap)) {
-                    if (q.poll() != null) dropped++;
-                    else break;
-                }
-                // v239 live queue full (450/12MB)
-                // blocked demux, audio stopped, hang.
-                // v240 flicker queue450: trim scanned/
-                // drained/re-offered 450 samples on
-                // EVERY incoming sample while feed-
-                // ahead blocked consumer, CPU/GC judder.
-                // Non-key incoming = drop at once, no
-                // scan; key incoming = trim to last
-                // key once, keep newest GOP. VOD
-                // blocking kept (seek integrity).
-                if (live && q == s.vq
-                        && (q.remainingCapacity() == 0
-                                || q.bytes >= byteCap)) {
+                                || q.bytes >= byteCap);
+                if (full) {
+                    int prog = q == s.vq
+                            ? fedV + rendered
+                            : audioFed;
+                    long now =
+                            System.currentTimeMillis();
+                    if (prog != progSnap) {
+                        progSnap = prog;
+                        fullSinceMs = now;
+                    }
+                    if (!StartLogic.egyQueueFullDrop(
+                            live, paused, buffering,
+                            now - fullSinceMs)) {
+                        if (!countedBp) {
+                            bpWaits++;
+                            countedBp = true;
+                        }
+                        Thread.sleep(20);
+                        continue;
+                    }
+                    // Consumer stalled: v239/v241
+                    // escape, drop to keep demux/
+                    // audio moving, never hang.
+                    if (q == s.aq) {
+                        if (q.poll() != null) dropped++;
+                        fullSinceMs = now;
+                        continue;
+                    }
                     if (!sm.key) {
                         dropped++; edgeDrops++;
                         return true;
@@ -1417,10 +1448,6 @@ displayHeightPx);
                     trimToLastKey(q);
                     if (q.remainingCapacity() == 0
                             || q.bytes >= byteCap) {
-                        if (!sm.key) {
-                            dropped++; edgeDrops++;
-                            return true;
-                        }
                         q.clear(); q.bytes = 0;
                     }
                 }
@@ -1434,14 +1461,14 @@ displayHeightPx);
         } catch (Throwable ignored) { }
         return false;
     }
-    // v236 queue caps: photo queue V900 A1632
-    // buffered36.6s bank = memory/GC/seek teardown
-    // cost. IJK/Shamel sample queues far smaller;
-    // cushion still banks via proxy/live paths.
+    // v242 byte caps restored before-shamel v235
+    // 20/8MB (v236 halved 12/4MB with count caps,
+    // harmful live). Backpressure bounds memory;
+    // cushion banks ring+queues whole.
     private static final long VQ_BYTES =
-            12L * 1024 * 1024;
+            20L * 1024 * 1024;
     private static final long AQ_BYTES =
-            4L * 1024 * 1024;
+            8L * 1024 * 1024;
 
     // ---- own MPEG-TS demuxer ----
     private static String tsVideoMime(int type) {
@@ -2949,7 +2976,12 @@ displayHeightPx);
                                 live,
                                 normPts(s, pending.ptsUs),
                                 posMs() * 1000,
-                                vq.size())) {
+                                vq.size(),
+                                lastRenderWallMs > 0
+                                        ? System
+                                        .currentTimeMillis()
+                                        - lastRenderWallMs
+                                        : Long.MAX_VALUE)) {
                     pending = dropToLiveEdge(s, pending);
                     try { codec.flush(); }
                     catch (Throwable ignored) { }
@@ -3268,7 +3300,12 @@ displayHeightPx);
                         && StartLogic.egyLiveEdgeDrop(
                                 live, normPts(s, sm.ptsUs),
                                 posMs() * 1000,
-                                s.vq.size())) {
+                                s.vq.size(),
+                                lastRenderWallMs > 0
+                                        ? System
+                                        .currentTimeMillis()
+                                        - lastRenderWallMs
+                                        : Long.MAX_VALUE)) {
                     sm = dropToLiveEdge(s, sm);
                     if (sm == null) continue;
                 }

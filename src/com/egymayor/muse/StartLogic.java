@@ -6867,10 +6867,50 @@ final class StartLogic {
      *  block demux/audio behind full video queue. */
     static boolean egyLiveEdgeDrop(boolean live,
             long pendingPtsUs, long posUs, int queueV) {
+        return egyLiveEdgeDrop(live, pendingPtsUs,
+                posUs, queueV, Long.MAX_VALUE);
+    }
+    /** Consumer edge drop stall guard (Ahmed v241
+     *  AVC LATM fed150 rendered116 dropped1783
+     *  edge1374 queueV50 A900 buffered21.9
+     *  drift-2332 total22.8): pending 1-2s late
+     *  with banked queue mass-dropped whole GOPs
+     *  to keyframe while HW was rendering; each
+     *  drop broke decode, fed stalled, clock ran,
+     *  next pending late again. Exo drops late
+     *  frames individually, never GOP-to-edge on
+     *  a progressing decoder. Edge drop only
+     *  render-stalled >1.5s (v239 SW hang) or
+     *  pending >5s late (true stall/surface). */
+    static boolean egyLiveEdgeDrop(boolean live,
+            long pendingPtsUs, long posUs, int queueV,
+            long renderStallMs) {
         if (!live) return false;
         long lateUs = posUs - pendingPtsUs;
-        return (queueV >= 30 && lateUs > 2000000)
+        boolean bankedLate = (queueV >= 30
+                && lateUs > 2000000)
                 || (queueV >= 100 && lateUs > 1000000);
+        return bankedLate
+                && (renderStallMs > 1500
+                        || lateUs > 5000000);
+    }
+    /** Producer queue-full verdict (v241 root):
+     *  proxy ring banks cushion ~29s, serves
+     *  unpaced; demux read bank instantly, queues
+     *  V450 (9s@50fps) / A900 filled, producer
+     *  dropped non-key + trimmed GOPs (edge1374)
+     *  and audio oldest (drift-2332). Exo/Shamel
+     *  LoadControl backpressures loader at max
+     *  buffer, never drops samples. Block demux
+     *  (ring fills, upstream parks, bank kept);
+     *  drop only consumer stalled 4s with queue
+     *  full (v239 SW hang escape), never paused
+     *  or buffering hold (bank is the point). */
+    static boolean egyQueueFullDrop(boolean live,
+            boolean paused, boolean buffering,
+            long fullNoProgressMs) {
+        return live && !paused && !buffering
+                && fullNoProgressMs >= 4000;
     }
     /** Surface-swap codec recovery (Ahmed v238
      *  preview working/fullscreen black HEVC LATM
@@ -10216,12 +10256,13 @@ final class StartLogic {
         if (!headMoving || a <= 400000
                 || a >= 3000000
                 || sinceLastMs < 5000) return 0;
-        if (live && queueV >= 30) return 0;
-        // v240 photo2 drift-1728 rebase4 last+2854
-        // queue79 buffered1.8 holds2: sign-flipping
-        // multi-second live jumps = base/stall lie,
-        // never clock jump >1s live any queue.
-        if (live && a > 1000000) return 0;
+        // v242 before-shamel comparison (Ahmed:
+        // v235 fine): live drift-realign added v236
+        // for MKV, live jumps caused flicker/rebase
+        // loops v238-v240 despite guards. Revert
+        // live whole: slew/hold/edge own live, VOD
+        // MKV realign kept.
+        if (live) return 0;
         if (diffUs < 0 && aheadUs <= 700000)
             return 0;
         return diffUs;
