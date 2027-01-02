@@ -800,6 +800,11 @@ public class PlayerActivity extends Activity {
                     if (egyActive) egyTick();
                 }));
                 egy.setMuted(false);
+                // v240 seed played tick: adopt never set
+                // egyLastTickMs, first egyTick added epoch
+                // ms, played 499686:40:02.
+                egyOpenAtMs = System.currentTimeMillis();
+                egyLastTickMs = egyOpenAtMs;
                 if (egy.isPaused()) egy.togglePause();
                 readyOnce = egy.rendered() > 0;
                 renderedFrame = readyOnce;
@@ -10242,7 +10247,8 @@ public class PlayerActivity extends Activity {
                 || StartLogic.audioOnlyProof(quran,
                         egy.noVideo(), egy.pcmBytes());
         if (egy.isPlaying() && egyProof)
-            playedMs += Math.max(0, now - egyLastTickMs);
+            playedMs += StartLogic.playedDeltaMs(
+                    egyLastTickMs, now);
         egyLastTickMs = now;
         if (egy.videoW() > 0
                 && (videoW != egy.videoW()
@@ -12349,7 +12355,11 @@ public class PlayerActivity extends Activity {
                     && idx < keys.size()) {
                 // Back: same session to preview, no
                 // reconnect (Ahmed same player rule).
+                // v240 detach first: fullscreen surface
+                // destroyed after egy=null, codec stayed
+                // bound to it, preview black twin.
                 savePos();
+                egy.setSurface(null);
                 Learn.handOverEgy(egy, keys.get(idx),
                         currentUrl(),
                         egy.rendered() > 0);

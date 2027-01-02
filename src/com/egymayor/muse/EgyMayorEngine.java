@@ -46,7 +46,17 @@ public class EgyMayorEngine {
     private volatile int consecLateDrops;
     private volatile MediaCodec videoCodec;
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private Surface surface;
+    // v240 surface swap serialized in video loop:
+    // UI setSurface only records surface+gen, codec
+    // ops (setOutputSurface/dequeue/release) all on
+    // video thread. UI-thread swap raced OMX HEVC
+    // dequeue/release = IllegalState, loop died,
+    // queue165 black (Ahmed v238 preview ok /
+    // fullscreen black).
+    private volatile Surface surface;
+    private volatile int surfaceGen;
+    private volatile int surfaceSwaps, surfaceRecovers;
+    private volatile String surfaceState = "-";
     private int displayHeightPx = 720;
     private boolean quran;
     private int cushionMs = 30000;
@@ -354,6 +364,8 @@ public class EgyMayorEngine {
         this.cushionMs = cushionMs;
         this.displayHeightPx = Math.max(1, displayHeightPx);
         this.surface = surface;
+        surfaceGen++; surfaceSwaps = 0;
+        surfaceRecovers = 0; surfaceState = "-";
         stopped = false;
         decoderFellBack = false;
         forceFfmpegAudio = false;
@@ -382,17 +394,27 @@ public class EgyMayorEngine {
     }
 
     /** Same session, new surface (Ahmed: preview and
-     *  fullscreen follow same player). MediaCodec
-     *  output surface swaps in place API23+; FFmpeg
-     *  loop reads surface per frame. No reconnect,
-     *  no decoder restart. */
+     *  fullscreen follow same player). Record only:
+     *  video loop applies swap between codec ops
+     *  (v240, UI-thread setOutputSurface raced OMX
+     *  dequeue/release, IllegalState killed loop).
+     *  FFmpeg loop reads surface per frame. No
+     *  reconnect; codec recreate only if swap throws. */
     public void setSurface(Surface s) {
+        // Same Surface object can go invalid->valid
+        // (holder reuse): only dedupe when already
+        // bound/swap-ok/recreated on it, else a start
+        // on invalid surface never schedules.
+        if (surface == s && s != null && s.isValid()
+                && ("bound".equals(surfaceState)
+                || "swap-ok".equals(surfaceState)
+                || "recreated".equals(surfaceState)))
+            return;
+        if (surface == s && s == null) return;
         surface = s;
-        MediaCodec c = videoCodec;
-        if (c != null && s != null && s.isValid()
-                && android.os.Build.VERSION.SDK_INT >= 23)
-            try { c.setOutputSurface(s); }
-            catch (Throwable ignored) { }
+        surfaceGen++;
+        surfaceSwaps++;
+        surfaceState = s == null ? "detached" : "pending";
         if (!stopped && !running && s != null
                 && s.isValid()) scheduleStart();
     }
@@ -670,7 +692,8 @@ public class EgyMayorEngine {
                     && (rendered > 0 || ss.noVideo)
                     ? StartLogic.driftRealignUs(diff,
                             headMoving, aheadUs0,
-                            now - lastDriftRealignMs)
+                            now - lastDriftRealignMs,
+                            live, ss.vq.size())
                     : 0;
             if (realign != 0) {
                 anchorClock(wUs + realign);
@@ -730,12 +753,11 @@ public class EgyMayorEngine {
                 : ss.demuxDone || aheadUs > 1500000
                         || (now - ss.lastInMs < 500
                                 && aheadUs > 700000)) {
-            // Live resume on real bank (v238):
-            // fixed 1.5s (v235) drained back to
-            // live edge, buffer-then-slow cycle,
-            // cushion 30s ignored. Bank = cushion/6
-            // capped 4s, repeat holds raise, 8s
-            // escape on 1.2s if delivery slow.
+            // Live resume on real bank (v238/v240):
+            // fixed 1.5s drained to live edge cycle;
+            // bank cap 4s + 8s escape froze MP2 8s
+            // (holds2 lastHold8020). Bank cap 2.5s,
+            // tiered escape 2.5s/0.7s, 4s/0.35s.
             // While held tail advances at delivery
             // rate, ahead banks. VOD shortcut kept.
             // Resume only on real ahead (tail-pos),
@@ -974,6 +996,9 @@ public class EgyMayorEngine {
                 + " dropped " + dropped
                 + " edge " + edgeDrops
                 + (hwProven ? " hwPin" : "")
+                + " surf " + surfaceState
+                + " swaps " + surfaceSwaps
+                + " rec " + surfaceRecovers
                 + " · queue V" + queueV + " A" + queueA
                 + "\nBuffered "
                 + (session == null ? "0.0"
@@ -1328,14 +1353,22 @@ displayHeightPx);
         try {
             while (alive(s.gen)) {
                 // v239 live queue full (450/12MB)
-                // blocked demux thread, audio stopped
-                // too, hang. Trim queued to last
-                // keyframe; still full + non-key =
-                // drop incoming, keep demux flowing.
-                // VOD blocking kept (seek integrity).
+                // blocked demux, audio stopped, hang.
+                // v240 flicker queue450: trim scanned/
+                // drained/re-offered 450 samples on
+                // EVERY incoming sample while feed-
+                // ahead blocked consumer, CPU/GC judder.
+                // Non-key incoming = drop at once, no
+                // scan; key incoming = trim to last
+                // key once, keep newest GOP. VOD
+                // blocking kept (seek integrity).
                 if (live && q == s.vq
                         && (q.remainingCapacity() == 0
                                 || q.bytes >= byteCap)) {
+                    if (!sm.key) {
+                        dropped++; edgeDrops++;
+                        return true;
+                    }
                     trimToLastKey(q);
                     if (q.remainingCapacity() == 0
                             || q.bytes >= byteCap) {
@@ -2730,47 +2763,90 @@ displayHeightPx);
             }
             String vm = vf.getString(MediaFormat.KEY_MIME);
             if (vm == null) vm = vMime;
-            try {
-                codec = createVideoCodec(s, vm);
-                codec.configure(vf,
-                        surface,
-                        null, 0);
-            } catch (Throwable first) {
-                if (codec != null) try {
-                    codec.release();
-                } catch (Throwable ignored) { }
-                if (alive(g) && videoStage < 2) {
-                    // Missing/unsupported HW or SW:
-                    // next stage, same item/position.
-                    ui.post(() -> advanceVideoStage(
-                            "codec " + first.getClass()
-                                    .getSimpleName()));
-                    return;
-                }
-                throw first;
-            }
-            if (!alive(g)) return;
-            videoCodec = codec;
-            codec.start();
-            // LoadControl buffer-for-playback: small
-            // gate (fast start), demuxDone opens at once.
-            long gateUs = StartLogic.egyGateUs(
-                    live, s.startPosMs);
-            long gateWait0 = System.currentTimeMillis();
-            while (alive(g) && !StartLogic.egyGateOpen(
-                    s.bufferedUs(), gateUs, s.demuxDone,
-                    System.currentTimeMillis() - gateWait0,
-                    s.vq.size() + s.aq.size(),
-                    StartLogic.egyGateWaitMs(live,
-                            s.startPosMs)))
-                Thread.sleep(20);
-            openGate(s);
             MediaCodec.BufferInfo info =
                     new MediaCodec.BufferInfo();
             boolean eos = false;
             Sample pending = null;
+            boolean gated = false, needKey = false;
+            int appliedGen = -1;
+            int recoversSinceRender = 0;
             while (alive(g)) {
+              try {
                 if (paused) { Thread.sleep(50); continue; }
+                // v240 surface lifecycle, video thread
+                // only: detached/invalid = hold (no feed,
+                // no dequeue, no verdict), queue/demux/
+                // audio keep session; valid + codec =
+                // setOutputSurface here, never UI thread;
+                // swap IllegalState = recreate below.
+                Surface sf = surface;
+                int sg = surfaceGen;
+                if (sf == null || !sf.isValid()) {
+                    if (appliedGen != sg) {
+                        appliedGen = sg;
+                        surfaceState = "detached";
+                    }
+                    queueV = vq.size();
+                    Thread.sleep(20);
+                    continue;
+                }
+                if (codec == null) {
+                    try {
+                        codec = createVideoCodec(s, vm);
+                        codec.configure(vf, sf, null, 0);
+                        codec.start();
+                    } catch (Throwable first) {
+                        if (codec != null) try {
+                            codec.release();
+                        } catch (Throwable ignored) { }
+                        codec = null;
+                        if (alive(g) && videoStage < 2
+                                && !needKey) {
+                            // Missing/unsupported HW/SW:
+                            // next stage, same position.
+                            ui.post(() -> advanceVideoStage(
+                                    "codec " + first.getClass()
+                                            .getSimpleName()));
+                            return;
+                        }
+                        throw first;
+                    }
+                    if (!alive(g)) return;
+                    videoCodec = codec;
+                    appliedGen = sg;
+                    surfaceState = needKey
+                            ? "recreated" : "bound";
+                    if (!gated) {
+                        // LoadControl gate: small (fast
+                        // start), demuxDone opens at once.
+                        // Recreate skips gate: bank/clock/
+                        // audio already running.
+                        long gateUs = StartLogic.egyGateUs(
+                                live, s.startPosMs);
+                        long gateWait0 =
+                                System.currentTimeMillis();
+                        while (alive(g)
+                                && !StartLogic.egyGateOpen(
+                                s.bufferedUs(), gateUs,
+                                s.demuxDone,
+                                System.currentTimeMillis()
+                                        - gateWait0,
+                                s.vq.size() + s.aq.size(),
+                                StartLogic.egyGateWaitMs(
+                                        live, s.startPosMs)))
+                            Thread.sleep(20);
+                        openGate(s);
+                        gated = true;
+                    }
+                } else if (appliedGen != sg) {
+                    if (android.os.Build.VERSION.SDK_INT
+                            < 23)
+                        throw new IllegalStateException(
+                                "setOutputSurface API<23");
+                    codec.setOutputSurface(sf);
+                    appliedGen = sg;
+                    surfaceState = "swap-ok";
+                }
                 // Feed every sample the codec accepts;
                 // retain (never drop) when input busy:
                 // dropping a keyframe blacked v213.
@@ -2795,6 +2871,16 @@ displayHeightPx);
                             firstVideoPtsUs = normPts(s,
                                     pending.ptsUs);
                     }
+                }
+                if (pending != null && needKey) {
+                    // Fresh codec after surface recover:
+                    // decode only from keyframe (csd in
+                    // configure), drop mid-GOP queued.
+                    if (!pending.key) {
+                        dropped++; pending = null;
+                        continue;
+                    }
+                    needKey = false;
                 }
                 if (pending != null && clockStarted
                         && StartLogic.egyFeedRebase(live,
@@ -2961,6 +3047,7 @@ displayHeightPx);
                         codec.releaseOutputBuffer(out,
                                 whenNs);
                         rendered++; consecLateDrops = 0;
+                        recoversSinceRender = 0;
                         lastRenderWallMs = System
                                 .currentTimeMillis();
                         stageFails = 0;
@@ -2969,6 +3056,7 @@ displayHeightPx);
                     } else {
                         codec.releaseOutputBuffer(out, true);
                         rendered++; consecLateDrops = 0;
+                        recoversSinceRender = 0;
                         lastRenderWallMs = System
                                 .currentTimeMillis();
                         stageFails = 0;
@@ -2993,6 +3081,51 @@ displayHeightPx);
                                 MediaFormat.KEY_HEIGHT);
                     ui.post(this::notifyGui);
                 }
+              } catch (IllegalStateException ise) {
+                // v240: codec IllegalState on surface
+                // swap/destroy (OMX HEVC) must not kill
+                // video loop while demux/audio run
+                // (queue165 black, drift-2512). Valid
+                // surface = recreate same stage/session,
+                // needKey drop, clock/audio untouched,
+                // live-edge drop then trims banked queue.
+                // Invalid = wait for next surface.
+                // Cap consecutive recovers: dead codec
+                // still ladders via outer catch.
+                if (!alive(g)) break;
+                Surface sfNow2 = surface;
+                boolean sfValid = sfNow2 != null
+                        && sfNow2.isValid();
+                if (!sfValid) {
+                    appliedGen = surfaceGen;
+                    surfaceState = "detached";
+                    Thread.sleep(20);
+                    continue;
+                }
+                if (!StartLogic.egySurfaceRecover(true,
+                        true, rendered,
+                        recoversSinceRender))
+                    throw ise;
+                recoversSinceRender++;
+                surfaceRecovers++;
+                surfaceState = "recover";
+                error = "DECIDED signal=surface-swap"
+                        + " running=true codec"
+                        + " IllegalState recreate same"
+                        + " stage queue " + vq.size();
+                if (videoCodec == codec)
+                    videoCodec = null;
+                if (codec != null) {
+                    try { codec.stop(); }
+                    catch (Throwable ignored) { }
+                    try { codec.release(); }
+                    catch (Throwable ignored) { }
+                    codec = null;
+                }
+                appliedGen = -1;
+                needKey = true;
+                eos = false;
+              }
             }
         } catch (Throwable t) {
             if (alive(s.gen) && videoStage < 2

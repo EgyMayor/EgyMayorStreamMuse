@@ -6872,6 +6872,36 @@ final class StartLogic {
         return (queueV >= 30 && lateUs > 2000000)
                 || (queueV >= 100 && lateUs > 1000000);
     }
+    /** Surface-swap codec recovery (Ahmed v238
+     *  preview working/fullscreen black HEVC LATM
+     *  Playing video IllegalStateException HW hevc
+     *  fed83 rendered80 queueV165 drift-2512):
+     *  preview surface destroyed, UI-thread
+     *  setOutputSurface raced video-loop
+     *  dequeue/release on OMX codec, IllegalState
+     *  killed video loop, demux/audio kept running,
+     *  queue grew, black. IllegalState with a valid
+     *  new surface = recreate codec same stage/session
+     *  (no reconnect, no SW escape), drop to keyframe.
+     *  Invalid surface = wait, never verdict. Cap
+     *  consecutive recovers without a rendered frame
+     *  so a truly dead codec still ladders. */
+    static boolean egySurfaceRecover(boolean illegalState,
+            boolean surfaceValid, int rendered,
+            int recoversSinceRender) {
+        return illegalState && surfaceValid
+                && recoversSinceRender < 3;
+    }
+    /** Played-time delta (Ahmed v238 played
+     *  499686:40:02): egyTick added now-egyLastTickMs
+     *  unbounded, adopt path never seeded
+     *  egyLastTickMs (0), first tick added epoch ms.
+     *  Unseeded/backwards = 0, cap 2s per tick like
+     *  Built-in tickDelta. */
+    static long playedDeltaMs(long lastMs, long nowMs) {
+        if (lastMs <= 0 || nowMs <= lastMs) return 0;
+        return Math.min(2000, nowMs - lastMs);
+    }
     /** Upstream timeouts (v239 HEVC LATM V0 A0
      *  bytes0 http0 producerAlive total12.9):
      *  connect10s/read15s outlived start timeout
@@ -10110,8 +10140,14 @@ final class StartLogic {
         long a = Math.abs(diffUs);
         if (a <= 15000 || a >= 3000000) return 0;
         long ppm = diffUs / 20;
-        return (int) Math.max(-5000,
-                Math.min(5000, ppm));
+        // v240 flicker (MP2 drift-1188 slew-5000
+        // rebase8 queue450): large drift is stall/
+        // base, not rate; 0.5% cadence stretch vs
+        // vsync flickers. Cap 0.2% beyond 200ms,
+        // small-drift slew unchanged.
+        long cap = a > 200000 ? 2000 : 5000;
+        return (int) Math.max(-cap,
+                Math.min(cap, ppm));
     }
 
     /** Large-drift audio-master realign (v236 MKV:
@@ -10128,10 +10164,33 @@ final class StartLogic {
     static long driftRealignUs(long diffUs,
             boolean headMoving, long aheadUs,
             long sinceLastMs) {
+        return driftRealignUs(diffUs, headMoving,
+                aheadUs, sinceLastMs, false, 0);
+    }
+    /** Live banked-queue guard (v240 flicker MP2
+     *  queueV450 A416 buffered10.5 drift-1188
+     *  rebase8 last-1170 slew-5000 late71): VOD
+     *  realign jumped live clock back 1.17s into
+     *  banked queue every cooldown, scene repeat
+     *  flicker, audio hold then starved track,
+     *  drift returned, loop. Live banked queue =
+     *  no clock-back jump (v239 late-resync twin);
+     *  slew/hold/live-edge own live recovery.
+     *  VOD MKV realign unchanged. */
+    static long driftRealignUs(long diffUs,
+            boolean headMoving, long aheadUs,
+            long sinceLastMs, boolean live,
+            int queueV) {
         long a = Math.abs(diffUs);
         if (!headMoving || a <= 400000
                 || a >= 3000000
                 || sinceLastMs < 5000) return 0;
+        if (live && queueV >= 30) return 0;
+        // v240 photo2 drift-1728 rebase4 last+2854
+        // queue79 buffered1.8 holds2: sign-flipping
+        // multi-second live jumps = base/stall lie,
+        // never clock jump >1s live any queue.
+        if (live && a > 1000000) return 0;
         if (diffUs < 0 && aheadUs <= 700000)
             return 0;
         return diffUs;
@@ -10212,35 +10271,42 @@ final class StartLogic {
                 && driftUs < -120000;
     }
 
-    /** Live hold resume bank (v238): fixed 1.5s
-     *  resume (v235) drained straight back to
-     *  live edge on realtime delivery, slow/
-     *  buffer cycle, cushion setting 30s ignored.
-     *  Same resume bank as Built-in rebuffer
-     *  (cushion/6, repeat holds raise), capped
-     *  4s: demux queue caps (V450/12MB) bound
-     *  tail-ahead, a 5-6s bank can be unreachable
-     *  at high bitrate and trap the hold. Floor
-     *  1.5s keeps small-cushion behaviour. */
+    /** Live hold resume bank (v238, capped v240):
+     *  fixed 1.5s resume (v235) drained straight
+     *  back to live edge, slow/buffer cycle. v238
+     *  bank cap 4s + 8s escape = Ahmed v238 MP2
+     *  hangs holds2 lastHold8020ms resumeBank4
+     *  buffered0.4 queueV7 drift-31 rendered602:
+     *  delivery below realtime/bursty, ahead grew
+     *  slow, frozen picture 8s = hang. Cap bank
+     *  2.5s (Shamel start/resume class), floor
+     *  1.5s small cushion kept. */
     static int egyLiveResumeBankMs(int cushionMs,
             int holds) {
         int bank = rebufferResumeMs(cushionMs,
                 Math.max(1, holds));
-        return Math.max(1500, Math.min(4000, bank));
+        return Math.max(1500, Math.min(2500, bank));
     }
 
-    /** Live hold resume (v238): real bank, or
-     *  escape a long hold on a smaller bank when
-     *  delivery is below realtime (ahead grows
-     *  only at delivery rate while held; never
-     *  sit Buffering forever). */
+    /** Live hold resume (v238, tiered escape v240):
+     *  real bank, or escape long hold on smaller
+     *  bank when delivery below realtime. Never
+     *  8s frozen: 2.5s hold + 0.7s ahead resumes,
+     *  4s hold + 0.35s ahead resumes (photo
+     *  buffered0.4 queue7 drift-31 sane at resume,
+     *  thin-hold will not instantly rehold:
+     *  queue>5/drift>-120). Ahead ~0 = no media,
+     *  resume would freeze at once, keep holding
+     *  for delivery/reconnect verdict. */
     static boolean egyLiveResume(long aheadUs,
             int bankMs, long holdMs,
             boolean demuxDone) {
         return demuxDone
                 || aheadUs > bankMs * 1000L
-                || (holdMs >= 8000
-                        && aheadUs > 1200000);
+                || (holdMs >= 2500
+                        && aheadUs > 700000)
+                || (holdMs >= 4000
+                        && aheadUs > 350000);
     }
 
     /** Clock preroll at gate (v228): clock anchored

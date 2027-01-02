@@ -7354,6 +7354,11 @@ public class MainActivity extends Activity {
                 if (previewMp != null)
                     try { previewMp.setSurface(null); }
                     catch (Exception ignored) { }
+                // v240 EgyMayor twin: destroyed preview
+                // surface must detach codec (record only,
+                // video loop holds), never render into it.
+                if (previewEgy != null)
+                    previewEgy.setSurface(null);
             }
         };
     }
@@ -13932,6 +13937,11 @@ public class MainActivity extends Activity {
                         freshEngine)) {
             // Same session into fullscreen: surface
             // swap only, no reconnect/engine mismatch.
+            // v240 detach first: preview surface is
+            // destroyed after hand-over when previewEgy
+            // is already null, codec stayed bound to
+            // destroyed surface, fullscreen black.
+            previewEgy.setSurface(null);
             Learn.handOverEgy(previewEgy, it.key(),
                     previewUrl, previewRendered);
             i.putExtra("carryKey", it.key());
