@@ -97,6 +97,7 @@ public class PlayerActivity extends Activity {
     private boolean egyActive, egySw;
     private TextView egySubtitle;
     private long egyOpenAtMs, egyLastTickMs;
+    private boolean egyEndedHandled;
     private boolean carryDeadState, carryFatalState;
     private boolean carryRestartState;
     private long carryRetryRemainMs;
@@ -7140,7 +7141,9 @@ public class PlayerActivity extends Activity {
     }
 
     private long curPosMs() {
-        if (egyActive && egy != null) return egy.posMs();
+        if (egyActive && egy != null)
+            return StartLogic.sanePositionMs(
+                    egy.posMs(), durMs(), live);
         try {
             long p = mp == null || !mpPrepared ? 0
                     : mp.getCurrentPosition();
@@ -10116,6 +10119,7 @@ public class PlayerActivity extends Activity {
             }));
         egyOpenAtMs = System.currentTimeMillis();
         egyLastTickMs = egyOpenAtMs;
+        egyEndedHandled = false;
         readyOnce = false;
         renderedFrame = false;
         showStaleCover();
@@ -10165,7 +10169,15 @@ public class PlayerActivity extends Activity {
     private void egyTick() {
         if (egy == null || gaveUp || !resumed) return;
         long now = System.currentTimeMillis();
-        if (egy.isPlaying() && egy.rendered() > 0)
+        // Audio-only proof (v228 Quran/radio): no
+        // rendered frame ever; PCM bytes prove play.
+        // Rendered-only gating ladder-killed working
+        // Quran at start timeout, never requested
+        // audio focus, never saved Continue.
+        boolean egyProof = egy.rendered() > 0
+                || StartLogic.audioOnlyProof(quran,
+                        egy.noVideo(), egy.pcmBytes());
+        if (egy.isPlaying() && egyProof)
             playedMs += Math.max(0, now - egyLastTickMs);
         egyLastTickMs = now;
         if (egy.videoW() > 0
@@ -10188,9 +10200,9 @@ public class PlayerActivity extends Activity {
             videoFps = egyFps;
             matchDisplayMode(true);
         }
-        if (egy.rendered() > 0 && !readyOnce) {
+        if (egyProof && !readyOnce) {
             readyOnce = true;
-            renderedFrame = true;
+            renderedFrame = egy.rendered() > 0;
             hideStaleCover();
             Ui.requestAudioFocus(this);
         }
@@ -10199,6 +10211,15 @@ public class PlayerActivity extends Activity {
                         < 3000) {
             seekDone();
             pendingSeekMs = 0;
+        }
+        if ("Ended".equals(egy.state())
+                && !egyEndedHandled && !live) {
+            // EgyMayor Ended never reached onEnded:
+            // Quran surah repeat/next + Continue and
+            // Movies/Series auto-next dead in EgyMayor.
+            egyEndedHandled = true;
+            onEnded(false);
+            return;
         }
         // EgyMayor retry ladder (v227): EgyMayor had
         // none, Error shown at once, no form/UA
@@ -10211,7 +10232,7 @@ public class PlayerActivity extends Activity {
             String egyWhy = null;
             BuiltinProxy.Session dps =
                     BuiltinProxy.current();
-            if (egy.rendered() == 0 && dps != null
+            if (!egyProof && dps != null
                     && !dps.closed
                     && ("own".equals(dps.key)
                         || (idx >= 0 && idx < keys.size()
@@ -10232,17 +10253,19 @@ public class PlayerActivity extends Activity {
                         + " http=" + lastHttpCode
                         + " " + dps.error;
             } else if ("Error".equals(egy.state())
-                    && egy.rendered() == 0) {
+                    && !egyProof) {
                 egyWhy = egy.error();
-            } else if (egy.rendered() == 0
-                    && surfaceReady
+            } else if (!egyProof
+                    && (surfaceReady || quran
+                        || egy.noVideo())
                     && now - egyOpenAtMs > StartLogic
                             .startTimeoutMs(live,
                                     attemptsThisItem,
                                     quran, isCatchup())) {
                 egyWhy = "DECIDED signal=start-timeout"
                         + " running=true surface=valid"
-                        + " rendered=0";
+                        + " rendered=0 pcmBytes="
+                        + egy.pcmBytes();
             }
             if (egyWhy != null && !egyWhy.isEmpty()) {
                 lastErrorHint = " " + egyWhy;
@@ -10280,7 +10303,7 @@ public class PlayerActivity extends Activity {
                     : "Buffering".equals(st)
                             ? "Buffering\u2026"
                     : "Loading".equals(st)
-                            && egy.rendered() == 0
+                            && !egyProof
                             ? "Loading\u2026" : "";
             if (!m.contentEquals(msg.getText()))
                 msg.setText(m);

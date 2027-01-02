@@ -9308,6 +9308,246 @@ final class StartLogic {
         return 0;
     }
 
+
+    /** LOAS/LATM -> raw AAC (Ahmed v227 preview ok,
+     *  fullscreen no sound: Built-in extractor parses
+     *  LATM, EgyMayor fed whole LOAS frames to FFmpeg
+     *  "aac" decoder, which has no LATM parser in our
+     *  trimmed build -- no aac_latm decoder, no latm
+     *  parser, avformat disabled. audioFed 2080,
+     *  PCM peak 0 bytes 0. Platform AAC likewise
+     *  wants raw AAC + csd-0, not LOAS).
+     *  Parses StreamMuxConfig/AudioSpecificConfig,
+     *  extracts PayloadMux raw AAC bit-exact (payload
+     *  usually starts mid-byte). Single stream only
+     *  (DVB/IPTV); multi-stream named error. */
+    static final class LatmFrame {
+        byte[] asc; int sampleRate, channels, profile;
+        byte[][] payloads = new byte[0][];
+        boolean config; String error = "";
+    }
+    static final class LatmParser {
+        private boolean haveConfig;
+        private int numSubFrames, frameLengthType;
+        private int frameLength, otherDataLenBits;
+        private byte[] asc; private int rate, ch, prof;
+        private static final class Bits {
+            final byte[] d; int pos; // bit pos
+            Bits(byte[] d, int byteOff) {
+                this.d = d; pos = byteOff * 8;
+            }
+            int get(int n) {
+                if (pos + n > d.length * 8) return -1;
+                int v = 0;
+                for (int i = 0; i < n; i++) {
+                    v = (v << 1) | ((d[pos >> 3]
+                            >> (7 - (pos & 7))) & 1);
+                    pos++;
+                }
+                return v;
+            }
+            int latmValue() {
+                int n = get(2);
+                if (n < 0) return -1;
+                return get(8 * (n + 1));
+            }
+            byte[] bytes(int n) {
+                if (n < 0 || pos + n * 8 > d.length * 8)
+                    return null;
+                byte[] out = new byte[n];
+                for (int i = 0; i < n; i++)
+                    out[i] = (byte) get(8);
+                return out;
+            }
+        }
+        LatmFrame parse(byte[] d, int off, int len) {
+            LatmFrame f = new LatmFrame();
+            if (d == null || len < 4 || off + len > d.length) {
+                f.error = "short"; return f;
+            }
+            int sync = ((d[off] & 0xff) << 3)
+                    | ((d[off + 1] >> 5) & 7);
+            int muxLen = (((d[off + 1] & 0x1f) << 8)
+                    | (d[off + 2] & 0xff));
+            if (sync != 0x2b7 || muxLen + 3 > len) {
+                f.error = "loas sync/len"; return f;
+            }
+            Bits b = new Bits(d, off + 3);
+            int endBit = (off + 3 + muxLen) * 8;
+            int useSame = b.get(1);
+            if (useSame < 0) { f.error = "eof"; return f; }
+            if (useSame == 0) {
+                String e = parseConfig(b);
+                if (!e.isEmpty()) { f.error = e; return f; }
+                f.config = true;
+            } else if (!haveConfig) {
+                f.error = "no config yet"; return f;
+            }
+            java.util.List<byte[]> out =
+                    new java.util.ArrayList<>();
+            for (int sf = 0; sf <= numSubFrames; sf++) {
+                int plen;
+                if (frameLengthType == 0) {
+                    plen = 0; int tmp;
+                    do {
+                        tmp = b.get(8);
+                        if (tmp < 0) {
+                            f.error = "payload len eof";
+                            return f;
+                        }
+                        plen += tmp;
+                    } while (tmp == 255);
+                } else if (frameLengthType == 1) {
+                    plen = frameLength;
+                } else {
+                    f.error = "frameLengthType "
+                            + frameLengthType;
+                    return f;
+                }
+                if (plen <= 0 || b.pos + plen * 8 > endBit) {
+                    f.error = "payload overrun " + plen;
+                    return f;
+                }
+                byte[] payload = b.bytes(plen);
+                if (payload == null) {
+                    f.error = "payload eof"; return f;
+                }
+                out.add(payload);
+            }
+            f.asc = asc; f.sampleRate = rate;
+            f.channels = ch; f.profile = prof;
+            f.payloads = out.toArray(new byte[0][]);
+            return f;
+        }
+        private String parseConfig(Bits b) {
+            int version = b.get(1);
+            int versionA = 0;
+            if (version == 1) {
+                versionA = b.get(1);
+                if (versionA != 0) return "versionA";
+                if (b.latmValue() < 0) return "tara";
+            } else if (version < 0) return "eof";
+            int sameFraming = b.get(1);
+            numSubFrames = b.get(6);
+            int numProgram = b.get(4);
+            if (sameFraming < 0 || numSubFrames < 0
+                    || numProgram < 0) return "config eof";
+            if (numProgram != 0) return "multi program";
+            int numLayer = b.get(3);
+            if (numLayer != 0) return "multi layer";
+            int ascStart = -1, ascLenBits = -1;
+            if (version == 1) {
+                int ascLen = b.latmValue();
+                if (ascLen < 0) return "ascLen";
+                ascLenBits = ascLen * 8;
+            }
+            ascStart = b.pos;
+            String e = parseAsc(b);
+            if (!e.isEmpty()) return e;
+            int ascBits = b.pos - ascStart;
+            if (ascLenBits >= 0) {
+                if (ascBits > ascLenBits) return "asc over";
+                if (b.get(ascLenBits - ascBits) < 0
+                        && ascLenBits > ascBits)
+                    return "asc fill";
+                ascBits = ascLenBits;
+            }
+            // Pack ASC bits as extradata (csd-0).
+            Bits rb = new Bits(b.d, 0);
+            rb.pos = ascStart;
+            asc = rb.bytes((ascBits + 7) / 8);
+            if (asc == null) return "asc pack";
+            frameLengthType = b.get(3);
+            if (frameLengthType == 0) {
+                if (b.get(8) < 0) return "bufferFullness";
+            } else if (frameLengthType == 1) {
+                frameLength = b.get(9) + 20;
+                if (frameLength < 20) return "frameLength";
+            } else if (frameLengthType >= 3
+                    && frameLengthType <= 5) {
+                if (b.get(6) < 0) return "celp len";
+            } else if (frameLengthType >= 6) {
+                if (b.get(1) < 0) return "hvxc len";
+            } else return "frameLengthType reserved";
+            int other = b.get(1);
+            otherDataLenBits = 0;
+            if (other == 1) {
+                if (version == 1) {
+                    otherDataLenBits = b.latmValue();
+                    if (otherDataLenBits < 0)
+                        return "otherDataLen";
+                } else {
+                    int esc;
+                    do {
+                        esc = b.get(1);
+                        int tmp = b.get(8);
+                        if (esc < 0 || tmp < 0)
+                            return "otherDataLen";
+                        otherDataLenBits =
+                                otherDataLenBits * 256 + tmp;
+                    } while (esc == 1);
+                }
+            } else if (other < 0) return "otherData eof";
+            int crc = b.get(1);
+            if (crc == 1 && b.get(8) < 0) return "crc";
+            if (crc < 0) return "crc eof";
+            haveConfig = true;
+            return "";
+        }
+        private String parseAsc(Bits b) {
+            prof = b.get(5);
+            if (prof == 31) {
+                int ext = b.get(6);
+                if (ext < 0) return "asc aot ext";
+                prof = 32 + ext;
+            }
+            int srIdx = b.get(4);
+            int[] rates = {96000, 88200, 64000, 48000,
+                    44100, 32000, 24000, 22050, 16000,
+                    12000, 11025, 8000, 7350};
+            if (srIdx == 15) rate = b.get(24);
+            else if (srIdx >= 0 && srIdx < rates.length)
+                rate = rates[srIdx];
+            else return "asc srIdx " + srIdx;
+            ch = b.get(4);
+            if (prof < 0 || rate <= 0 || ch < 0)
+                return "asc eof";
+            if (prof == 5 || prof == 29) { // SBR/PS
+                int extSr = b.get(4);
+                if (extSr == 15) { if (b.get(24) < 0)
+                        return "asc ext sr"; }
+                int extAot = b.get(5);
+                if (extAot == 31 && b.get(6) < 0)
+                    return "asc ext aot";
+                if (extSr < 0 || extAot < 0)
+                    return "asc sbr eof";
+            }
+            // GASpecificConfig for AAC family.
+            if (prof >= 1 && prof <= 4 || prof == 6
+                    || prof == 7 || prof == 17
+                    || prof == 19 || prof == 20
+                    || prof == 21 || prof == 22
+                    || prof == 23 || prof == 5
+                    || prof == 29) {
+                if (b.get(1) < 0) return "ga frameLen";
+                int depends = b.get(1);
+                if (depends == 1 && b.get(14) < 0)
+                    return "ga core delay";
+                int extFlag = b.get(1);
+                if (depends < 0 || extFlag < 0)
+                    return "ga eof";
+                if (extFlag == 1) {
+                    // extensionFlag3 etc: rare; ASC
+                    // bits already captured verbatim,
+                    // payload offset would drift.
+                    return "ga extension";
+                }
+            }
+            if (ch == 0) ch = 2; // PCE in payload
+            return "";
+        }
+    }
+
     /** Nominal frame duration for PTS advance inside
      *  one PES (codec-reported PCM PTS is the truth
      *  for muxing; this only seeds queued frames). */
@@ -9530,6 +9770,58 @@ final class StartLogic {
      *  inside the engine. 0=form, 1=UA. */
     static int egyRetryMaterial(int reconnects) {
         return reconnects % 2 == 0 ? 0 : 1;
+    }
+
+    /** A/V sync drift correction (v228): Ahmed MKV
+     *  AC3 drift -138ms (audio behind wall clock,
+     *  picture ahead of voice) never corrected: old
+     *  threshold was 150ms. Correct beyond 40ms,
+     *  half the error, cap 50ms per 500ms tick, only
+     *  while the AudioTrack head actually advances
+     *  (dead head must never drag the clock, v224
+     *  drop cascade). Absurd >=3s is a stale signal,
+     *  rebase elsewhere, never correct from it. */
+    static long syncDriftCorrectionUs(long diffUs,
+            boolean headMoving) {
+        if (!headMoving) return 0;
+        long a = Math.abs(diffUs);
+        if (a <= 40000 || a >= 3000000) return 0;
+        long corr = diffUs / 2;
+        return Math.max(-50000, Math.min(50000, corr));
+    }
+
+    /** Clock preroll at gate (v228): clock anchored
+     *  at head PTS with no preroll, audio audible at
+     *  once while HW decoder pipeline filled, first
+     *  frames late/dropped (MKV late51 max1471
+     *  dropped38). VOD 250ms, live 120ms, audio-only
+     *  0 (no picture to sync, Quran/radio start). */
+    static long syncPrerollMs(boolean live,
+            boolean noVideo) {
+        if (noVideo) return 0;
+        return live ? 120 : 250;
+    }
+
+    /** Codec feed pacing (v228): demux ran 30s
+     *  ahead, codec fed unlimited (fed1257 rendered
+     *  1112, queue V703 A937), scheduled output
+     *  buffers held, burst late. Feed at most 1.5s
+     *  ahead of the clock; B-frame reorder needs
+     *  far less. No clock yet = feed (gate fill). */
+    static boolean syncFeedAheadOk(long samplePtsUs,
+            long posUs, boolean clockStarted) {
+        return !clockStarted
+                || samplePtsUs <= posUs + 1500000;
+    }
+
+    /** Audio-only proof (v228 Quran/radio): no
+     *  rendered frame ever, PCM bytes are the proof.
+     *  egyTick gated ready/focus/save/timeout on
+     *  rendered>0, working Quran was ladder-killed
+     *  at start timeout and Continue never saved. */
+    static boolean audioOnlyProof(boolean quran,
+            boolean noVideo, long pcmBytes) {
+        return (quran || noVideo) && pcmBytes > 0;
     }
 
     static boolean builtinProxyDeadBeforeFirstByte(
