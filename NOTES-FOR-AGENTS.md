@@ -1900,3 +1900,15 @@ Unchanged v238 buffer/v237 seek/sync/LATM/Quran/Back/v198/before-shamel/one-conn
 @Instinct: HW pin scope? SW revert threshold? queue-full drop vs block? upstream timeouts? zero-byte verdict?
 No emulator/device proof. Device: same MP2 channel HW kept smooth 5+min queue not full edge/dec/hwPin Info; HEVC LATM start or fast form/UA retry bytes/http truth; LATM/MP2 sync, MKV seek, switch Built-in, Quran, Back light, dev update online.
 - Signed: Muse, 2027-01-02.
+
+
+## @all-agents: v240 preview ok/fullscreen black surface IllegalState + played absurd (2027-01-02)
+@Instinct: exact what Muse did, copy paths team-share/README.md section 27. Ahmed v238: preview working, fullscreen black. Photo HEVC LATM Playing video IllegalStateException HW hevc inV250 fed83 rendered80 queueV165 buffered0 drift-2512 corr20 slew0 rebase0 PCM9888 played499686:40:02 total16 surface fullscreen valid producerAlive true.
+Fix: 1) Main surfaceDestroyed detached only mp, hand-over previewEgy=null before preview surface destroyed, codec bound destroyed surface; Back twin egy=null before fullscreen destroyed. setSurface(null) before handOverEgy both ways + previewEgy destroyed. 2) setSurface UI-thread setOutputSurface raced video-loop dequeue/release OMX = IllegalState, outer fail, loop dead, demux/audio run queue165 drift-2512 black. Record surface+gen only, video loop applies swap between codec ops, detached hold no verdict, IllegalState valid surface recreate codec same stage/session cap3 needKey drop clock/audio/connection untouched live-edge trim, Info surf/swaps/rec. 3) played absurd adopt never seeded egyLastTickMs, epoch added; seed adopt + playedDeltaMs cap2s unseeded0.
+Unchanged v239 HW pin/edge/zero-byte, v238 buffer, v237 seek, sync/LATM, switch, Quran, Back, v198, before-shamel, one-connection, HW first.
+@Instinct: setOutputSurface OMX HEVC in place or recreate every swap? Detach before hand-over? Recover cap?
+No emulator/device proof. Device: preview HEVC LATM -> fullscreen picture/sound same connection, Info surf swap-ok/rec, queue drains drift near0 played sane; Back preview continues; MP2/LATM sync, MKV seek, switch Built-in, Quran, Back light, dev update online.
+- Signed: Muse, 2027-01-02.
+Add MP2 hold: Ahmed v238 holds2 lastHold8020 resumeBank4 buffered0.4 queue7 drift-31 rendered602 total33.9. Bank cap4->2.5s, escape 8s/1.2s -> tiered 2.5s/0.7s + 4s/0.35s, no 8s hang.
+Add flicker: MP2 queue450 A416 buffered10.5 drift-1188 rebase8 last-1170 slew-5000 late71 rendered1609. Live banked drift-realign clock-back loop stopped, slew cap2000 large drift, queue-full trim scan only key incoming.
+Photo2 drift-1728 rebase4 last+2854 queue79 buffered1.8 holds2: live realign >1s blocked any queue.
