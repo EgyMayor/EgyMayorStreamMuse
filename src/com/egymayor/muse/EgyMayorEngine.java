@@ -149,6 +149,15 @@ public class EgyMayorEngine {
     private volatile long lastSeekMs = -1;
     private volatile long lastSeekTargetMs;
     private volatile boolean seekProofPending;
+    // v237 seek phase breakdown (Info truth):
+    // join=restart->new session, open=avformat
+    // open+seek, frame=seek done->first render.
+    private volatile long seekJoinMs = -1;
+    private volatile long seekOpenMs = -1;
+    private volatile long seekFrameMs = -1;
+    private volatile long seekSessionWallMs;
+    private volatile long seekOpenDoneWallMs;
+    private volatile long mkvFinalSize = -1;
     private volatile String mkvCacheKey = "";
     private volatile String mkvFinalUrl = "";
     private volatile long lastTrackLatUs = -1;
@@ -774,7 +783,8 @@ public class EgyMayorEngine {
             long posUs) {
         anchorClock(posUs);
         clockWallMs += StartLogic.syncPrerollMs(
-                live, s != null && s.noVideo);
+                live, s != null && s.noVideo,
+                s != null && s.startPosMs > 0);
     }
     /** Open the start gate: anchor BEFORE gateOpen
      *  (v228 race: gateOpen first let audio thread
@@ -829,6 +839,10 @@ public class EgyMayorEngine {
                     System.currentTimeMillis();
             lastSeekTargetMs = startPosMs;
             seekProofPending = true;
+            seekJoinMs = -1; seekOpenMs = -1;
+            seekFrameMs = -1;
+            seekSessionWallMs = 0;
+            seekOpenDoneWallMs = 0;
         }
         stopSession();
         state = "Loading";
@@ -838,8 +852,11 @@ public class EgyMayorEngine {
     private void noteSeekProof() {
         if (seekProofPending
                 && seekStartWallMs > 0) {
-            lastSeekMs = System.currentTimeMillis()
-                    - seekStartWallMs;
+            long now = System.currentTimeMillis();
+            lastSeekMs = now - seekStartWallMs;
+            if (seekOpenDoneWallMs > 0)
+                seekFrameMs = now
+                        - seekOpenDoneWallMs;
             seekProofPending = false;
         }
     }
@@ -973,7 +990,16 @@ public class EgyMayorEngine {
                         : lastSeekMs + "ms")
                 + " to " + fmt(lastSeekTargetMs)
                 + (seekProofPending
-                        ? " seeking" : "");
+                        ? " seeking" : "")
+                + " join"
+                + (seekJoinMs < 0 ? "-"
+                        : seekJoinMs + "ms")
+                + " open"
+                + (seekOpenMs < 0 ? "-"
+                        : seekOpenMs + "ms")
+                + " frame"
+                + (seekFrameMs < 0 ? "-"
+                        : seekFrameMs + "ms");
     }
     private synchronized void stopSession() {
         running = false;
@@ -1032,6 +1058,13 @@ public class EgyMayorEngine {
         audioBasePtsUs = Long.MIN_VALUE;
         fedSinceMs = 0;
         cueText = "";
+        if (seekProofPending
+                && seekStartWallMs > 0) {
+            seekSessionWallMs =
+                    System.currentTimeMillis();
+            seekJoinMs = seekSessionWallMs
+                    - seekStartWallMs;
+        }
         final Session s = new Session(++gen, sessionUrl,
                 tsMode, ownProxy, startPosMs, wantSw,
                 mkvMode);
@@ -2037,9 +2070,23 @@ displayHeightPx);
                     + "|" + referer;
             boolean cacheHit = cacheKey.equals(
                     mkvCacheKey);
+            // v237 fast seek reopen: same item
+            // probed once, skip probe/stream-info,
+            // reuse final URL + size. Incomplete
+            // header tracks -> slow reopen once.
+            long openT0 = System.currentTimeMillis();
             demux = FfmpegDemux.open(s.url, ua,
                     referer,
-                    cacheHit ? mkvFinalUrl : "");
+                    cacheHit ? mkvFinalUrl : "",
+                    cacheHit,
+                    cacheHit ? mkvFinalSize : -1);
+            if (cacheHit && !FfmpegDemux
+                    .tracksComplete(demux.tracks())) {
+                demux.close();
+                demux = FfmpegDemux.open(s.url, ua,
+                        referer, mkvFinalUrl,
+                        false, mkvFinalSize);
+            }
             final FfmpegDemux fd = demux;
             s.closeHook = fd::abort;
             mkvCacheKey = cacheKey;
@@ -2048,6 +2095,9 @@ displayHeightPx);
                             .isEmpty())
                 mkvFinalUrl = demux.reader()
                         .finalUrl();
+            if (demux.reader().size() > 0)
+                mkvFinalSize = demux.reader()
+                        .size();
             if (alive(g) && demux.durationMs() > 0)
                 durationMs = demux.durationMs();
             FfmpegDemux.Track vt = null, at = null,
@@ -2165,6 +2215,12 @@ displayHeightPx);
             s.demuxReady = true;
             if (!live && s.startPosMs > 0)
                 demux.seek(s.startPosMs);
+            if (seekProofPending) {
+                seekOpenDoneWallMs =
+                        System.currentTimeMillis();
+                seekOpenMs = seekOpenDoneWallMs
+                        - openT0;
+            }
             while (alive(g)) {
                 int n = demux.readPacket();
                 if (n == -1) break;
@@ -2431,9 +2487,25 @@ displayHeightPx);
         } catch (Throwable ignored) { }
         return false;
     }
+    // v237: MediaCodecList enumeration every
+    // seek restart cost on cheap boxes; cache
+    // chosen codec name per mime+SW/HW.
+    private static final java.util.Map<String,
+            String> codecNameCache =
+            new java.util.HashMap<>();
     private MediaCodec createVideoCodec(Session s,
             String mime)
             throws Exception {
+        String cacheKey = mime + "|" + s.wantSw;
+        String cached;
+        synchronized (codecNameCache) {
+            cached = codecNameCache.get(cacheKey);
+        }
+        if (cached != null && !cached.isEmpty()) {
+            if (alive(s.gen)) vCodec = cached;
+            return MediaCodec.createByCodecName(
+                    cached);
+        }
         String fallbackName = "";
         MediaCodecList list = new MediaCodecList(
                 MediaCodecList.REGULAR_CODECS);
@@ -2446,6 +2518,10 @@ displayHeightPx);
             if (isSwCodec(info) == s.wantSw) {
                 if (alive(s.gen))
                     vCodec = info.getName();
+                synchronized (codecNameCache) {
+                    codecNameCache.put(cacheKey,
+                            info.getName());
+                }
                 return MediaCodec.createByCodecName(
                         info.getName());
             }
@@ -2535,12 +2611,15 @@ displayHeightPx);
             codec.start();
             // LoadControl buffer-for-playback: small
             // gate (fast start), demuxDone opens at once.
-            long gateUs = live ? 700000 : 1000000;
+            long gateUs = StartLogic.egyGateUs(
+                    live, s.startPosMs);
             long gateWait0 = System.currentTimeMillis();
             while (alive(g) && !StartLogic.egyGateOpen(
                     s.bufferedUs(), gateUs, s.demuxDone,
                     System.currentTimeMillis() - gateWait0,
-                    s.vq.size() + s.aq.size()))
+                    s.vq.size() + s.aq.size(),
+                    StartLogic.egyGateWaitMs(live,
+                            s.startPosMs)))
                 Thread.sleep(20);
             openGate(s);
             MediaCodec.BufferInfo info =
@@ -2795,12 +2874,15 @@ displayHeightPx);
                 wantSw = true;
                 ui.post(this::notifyGui);
             }
-            long gateUs = live ? 700000 : 1000000;
+            long gateUs = StartLogic.egyGateUs(
+                    live, s.startPosMs);
             long gateWait0 = System.currentTimeMillis();
             while (alive(g) && !StartLogic.egyGateOpen(
                     s.bufferedUs(), gateUs, s.demuxDone,
                     System.currentTimeMillis() - gateWait0,
-                    s.vq.size() + s.aq.size()))
+                    s.vq.size() + s.aq.size(),
+                    StartLogic.egyGateWaitMs(live,
+                            s.startPosMs)))
                 Thread.sleep(20);
             openGate(s);
             while (alive(g)) {
@@ -3000,7 +3082,8 @@ displayHeightPx);
             // Same LoadControl gate as video (audio-only
             // opens its own gate).
             if (s.noVideo) {
-                long gateUs = live ? 700000 : 1000000;
+                long gateUs = StartLogic.egyGateUs(
+                    live, s.startPosMs);
                 long gateWait0 =
                         System.currentTimeMillis();
                 while (alive(g) && !StartLogic
@@ -3009,7 +3092,11 @@ displayHeightPx);
                                 System.currentTimeMillis()
                                         - gateWait0,
                                 s.vq.size()
-                                        + s.aq.size()))
+                                        + s.aq.size(),
+                                StartLogic
+                                        .egyGateWaitMs(
+                                                live,
+                                                s.startPosMs)))
                     Thread.sleep(20);
                 openGate(s);
             } else while (alive(g) && !s.gateOpen
@@ -3228,12 +3315,15 @@ displayHeightPx);
         }
         // Same LoadControl gate as PCM path.
         if (s.noVideo) {
-            long gateUs = live ? 700000 : 1000000;
+            long gateUs = StartLogic.egyGateUs(
+                    live, s.startPosMs);
             long gateWait0 = System.currentTimeMillis();
             while (alive(g) && !StartLogic.egyGateOpen(
                     s.bufferedUs(), gateUs, s.demuxDone,
                     System.currentTimeMillis() - gateWait0,
-                    s.vq.size() + s.aq.size()))
+                    s.vq.size() + s.aq.size(),
+                    StartLogic.egyGateWaitMs(live,
+                            s.startPosMs)))
                 try { Thread.sleep(20); }
                 catch (Throwable ignored) { return; }
             openGate(s);

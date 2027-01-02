@@ -6924,9 +6924,51 @@ final class StartLogic {
     static boolean egyGateOpen(long bufferedUs,
             long gateUs, boolean demuxDone,
             long waitMs, int queuedSamples) {
+        return egyGateOpen(bufferedUs, gateUs,
+                demuxDone, waitMs, queuedSamples,
+                2500);
+    }
+    // v237 seek faster than Shamel: VOD seek gate
+    // 1.0s bank + 2.5s timeout waited on slow
+    // servers while Shamel/Exo resumes on ~0.4s.
+    // Seek/resume gate 0.4s, timeout 0.9s; live
+    // 0.7s/2.5s and VOD start 1.0s/2.5s kept.
+    static boolean egyGateOpen(long bufferedUs,
+            long gateUs, boolean demuxDone,
+            long waitMs, int queuedSamples,
+            long waitLimitMs) {
         return demuxDone || bufferedUs >= gateUs
-                || (waitMs >= 2500
+                || (waitMs >= waitLimitMs
                         && queuedSamples > 0);
+    }
+    static long egyGateUs(boolean live,
+            long startPosMs) {
+        return live ? 700000
+                : startPosMs > 0 ? 400000 : 1000000;
+    }
+    static long egyGateWaitMs(boolean live,
+            long startPosMs) {
+        return !live && startPosMs > 0 ? 900 : 2500;
+    }
+    // v237: +- seek presses accumulated 400ms
+    // before any seek started (perceived slow vs
+    // Shamel immediate). 120ms still coalesces
+    // repeat presses into one seek.
+    static long seekDebounceMs() { return 120; }
+    // v237 Reader seek action: 0 serve buffered,
+    // 1 forward skip-read same connection,
+    // 2 Range reopen. Every avformat index seek
+    // reopened HTTP (TLS+redirect) even for
+    // cues->cluster forward hops inside buffer.
+    static int readerSeekAction(long pos,
+            long target, long bufStart, long bufEnd,
+            boolean connOpen) {
+        if (target >= bufStart && target < bufEnd)
+            return 0;
+        if (connOpen && target > pos
+                && target - pos <= 4L * 1024 * 1024)
+            return 1;
+        return 2;
     }
 
     static boolean egyFeedRebase(boolean live,
@@ -10098,7 +10140,15 @@ final class StartLogic {
      *  0 (no picture to sync, Quran/radio start). */
     static long syncPrerollMs(boolean live,
             boolean noVideo) {
+        return syncPrerollMs(live, noVideo, false);
+    }
+    // v237: VOD seek preroll 250->80ms. First
+    // frame already decoded at anchor; PTS
+    // scheduling keeps sync, 250 was pure delay.
+    static long syncPrerollMs(boolean live,
+            boolean noVideo, boolean seek) {
         if (noVideo) return 0;
+        if (seek && !live) return 80;
         return live ? 120 : 250;
     }
 
