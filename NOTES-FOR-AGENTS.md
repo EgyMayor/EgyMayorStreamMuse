@@ -1848,3 +1848,30 @@ Fix: Store.rowVersion (fav/resume/watched/history), backRebindNeeded only on mov
 5. PCM starving hold release unbounded voice ahead. Bound pts<=pos+400ms. getTimestamp stale2s invented frames: 250ms+clamp written. Info aRate.
 - All codecs/engines/preview/fullscreen/zap/seek shared clock. LATM/Quran/Back/Built-in v198 untouched. Team share section22. @Instinct: rebase base shift or truth? Slew cap? Thin-bank hold or drop edge?
 - Signed: Muse, 2027-01-02.
+
+## @all-agents: v236 rebuild core Shamel-like, avformat demux, seek/sync/switch (2027-01-02)
+@Instinct: exact what Muse did, copy paths in team-share/README.md section 23. Ahmed v235 MKV: seeking slow, sound not sync, fine Shamel, switching Built-in can't seek always start beginning. Photo MKV HW AVC AAC LATM 06:49/2:44:55 rendered1348 fed1493 dropped42 queue V900 A1632 buffered36.6 late49 max1310 drift-1750 corr106 slew-5000 aRate44100 avOff90 rebase0 PCM27323 Paused. Orders: global fix, do as Shamel exactly, rebuild everything, keep current away named before-shamel, Exo or our, FFmpeg options/components, build automatically.
+Before-Shamel preserved, do not lose: local ~/workspace/before-shamel/EgyMayorStreamMuse-before-shamel-v0.9.235.apk (5,526,884 bytes, sha256 3fe19c6bef4f35bb50e1ea026d2a8d8ee95149faab12453b5f8dea6ac8c70e82) + EgyMayorStreamMuse-before-shamel-v0.9.235-src.tar.gz (sha256 638297cdd677f670532f558049a5f1c24b756d859d4163e2f681107fe273abe1) + local git tag before-shamel-v0.9.235 at 0deb1e9.
+Shamel exact prior APK analysis: Shamel 1.4 APK 25,637,048 bytes, ExoPlayer2 2.18.6 + libffmpegJNI.so FFmpeg audio; buffer claim 50s/start2.5s, AC3/EAC3/DTS software live, no SW video fallback claim. Shamel FFmpeg version not proven, not invented. Smarters Pro 2.2.2.4 81.71MB IJK/FFmpeg + Exo2.9.6. Behavior only, no copy code/look.
+Exo/Media3 vs our decision: Media3/Exo2.19.1 embedded before = 13.2-15.9MB APKs, hangs v136-155 while Built-in worked, removed. Chosen rebuilt own core: avformat demux + HW MediaCodec first + platform SW + FFmpeg audio/SW fallback + Built-in manual. Same HW decode class as Exo, mature demux/seek as IJK/Shamel, smaller, preview/one-connection/switch control kept.
+FFmpeg exact chosen: FFmpeg 6.0, LGPL-2.1+, static, minSdk21, arm64-v8a + armeabi-v7a, --disable-everything base.
+- libavformat ON, demuxers only: matroska mov avi mpegts mpegps mp3 aac flac ogg wav asf rm flv. Muxers: none.
+- libavcodec ON, decoders only: aac ac3 eac3 dca truehd mlp mp3 mp2 mp1 vorbis opus flac alac amrnb amrwb pcm_mulaw pcm_alaw h264 hevc vp8 vp9 av1 mpeg1video mpeg2video mpeg4 vc1 wmv3 mjpeg theora. Encoders: none. HWaccels: none (HW = Android MediaCodec outside FFmpeg).
+- Parsers: h264 hevc vp9 av1 mpegvideo mpeg4video vc1 mjpeg aac ac3 dca mpegaudio opus vorbis flac.
+- BSFs: only auto av1_frame_split, vp9_superframe_split. No other bsf.
+- libswresample ON (FFmpeg audio resample/downmix). libavutil ON.
+- libavfilter OFF, libswscale OFF, libavdevice OFF, postproc OFF, programs/doc OFF, vulkan/v4l2-m2m OFF.
+- Protocols in native: none. Input Java Range AVIO: http/https/UA/referer/manual redirects/final-URL reuse/one connection in Java, seek = Range reopen at avformat index/cue position.
+- JNI: ffmpeg_jni.cc audio decode, ffmpeg_video_jni.cc SW video render, ffmpeg_demux_jni.cc avformat demux (new). Build audio-engine/build-ffmpeg-audio.sh.
+Faults/fix all:
+1. Own EBML MKV demux seek full restart: header+cues+cluster 3 Range opens + redirect chain, join 2.5s, interrupt never unblocks socket. Now avformat demux VOD containers mkv/webm/mp4/mov/avi/wmv/flv/3gp/mpg, av_seek_frame backward index, session closeHook abort, MkvDemux.java deleted, extractor fallback only avformat fail before samples. Live TS/HLS/DASH proxy+TS kept LATM, Quran extractor kept.
+2. Pre-seek audio queued/decoded/discarded: seekDropPreTarget <target-150ms at avformat/extractor/audio loop.
+3. Queue V900 A1632 buffered36.6s: caps V450/A900 count, V12MB/A4MB bytes.
+4. Drift-1750 slew cap0.5% = 350s close: audio-master driftRealignUs >400ms head-moving banked>700ms one bounded clock jump to presented voice, 5s cooldown; slew small, absurd relabel kept.
+5. Built-in direct MKV seek reset beginning, retry same mp.seekTo: seek-not-landed arms VOD remux at target once, startPos truth; Quran direct, v198 live untouched.
+6. Switch position lost store round-trip + same-material early return after stopEgyMayor dead player: capture pos/dur before stop both directions/player-test, wasEgy forces start, switchPosMs captured>pending>stored.
+7. Info seek last ms/target/pos truth both engines.
+Unchanged: GUI/settings/accounts/catalogue, preview/fullscreen same session, one-connection, LATM/priming, Quran, Back v233, Built-in v198, retry, HW first, no Exo/Media3/IJK.
+Copy: audio-engine/jni/ffmpeg_demux_jni.cc, audio-engine/build-ffmpeg-audio.sh, src/com/egymayor/muse/FfmpegDemux.java new, MkvDemux.java deleted, EgyMayorEngine.java, PlayerActivity.java, StartLogic.java, proguard-rules.pro, build.sh, tests/LogicTest.java, tests/manifest_test.py, team-share/README.md section 23.
+@Instinct questions: 1) avformat demux in EgyMayor Stream or own/extractor, MKV seek ms measured? 2) Audio-master realign threshold/cooldown? 3) Built-in seek-not-landed remux fallback yes/no? 4) Queue caps count/bytes? 5) Shamel buffer/start exact your analysis? 6) FFmpeg components you would add/remove, size effect?
+No emulator/device proof claim. Device checks owed same MKV seek/sync, switch Built-in seek/position, MP4/Series/Quran, LATM/MP2/AC3, live smooth, Back light, v198, dev update online.
