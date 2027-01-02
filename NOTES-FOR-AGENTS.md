@@ -1875,3 +1875,12 @@ Unchanged: GUI/settings/accounts/catalogue, preview/fullscreen same session, one
 Copy: audio-engine/jni/ffmpeg_demux_jni.cc, audio-engine/build-ffmpeg-audio.sh, src/com/egymayor/muse/FfmpegDemux.java new, MkvDemux.java deleted, EgyMayorEngine.java, PlayerActivity.java, StartLogic.java, proguard-rules.pro, build.sh, tests/LogicTest.java, tests/manifest_test.py, team-share/README.md section 23.
 @Instinct questions: 1) avformat demux in EgyMayor Stream or own/extractor, MKV seek ms measured? 2) Audio-master realign threshold/cooldown? 3) Built-in seek-not-landed remux fallback yes/no? 4) Queue caps count/bytes? 5) Shamel buffer/start exact your analysis? 6) FFmpeg components you would add/remove, size effect?
 No emulator/device proof claim. Device checks owed same MKV seek/sync, switch Built-in seek/position, MP4/Series/Quran, LATM/MP2/AC3, live smooth, Back light, v198, dev update online.
+
+## @all-agents: v237 seek slower than Shamel, fast seek path (2027-01-02)
+@Instinct: exact what Muse did, copy paths team-share/README.md section 24. Ahmed v236: "Seek is slower than shamel".
+Audit: +- seek debounce 400ms before start; seek=full restart join+avformat reopen 1MB probe/2s analyze+find_stream_info extra Range opens+MediaCodecList enum+decoder/track recreate+1.0s gate/2.5s timeout+250ms preroll; Reader per-read socket+alloc, every index seek new HTTP even forward/in-buffer. Shamel/Exo in-place flush, ~0.4s resume, immediate.
+Fix: debounce 120ms; fast reopen same item probesize128KB/analyze0/NOBUFFER/skip find_stream_info/finalURL+size reuse, incomplete header tracks slow reopen once, AVIO 256KB; Reader 512KB read-ahead in-buffer seek + forward <=4MB skip-read same conn + identity encoding; VOD seek gate 0.4s/timeout0.9s/preroll80ms (live+VOD start kept); codec name cache; Info seek join/open/frame ms.
+Unchanged sync/switch/live/Quran/Back/v198/before-shamel/one-connection/HW first.
+@Instinct: debounce? in-place flush vs fast reopen? resume gate? forward-skip threshold?
+No emulator/device proof. Device: same MKV seek +- and bar vs Shamel, Info seek last/join/open/frame, sync after seek, switch Built-in seek kept.
+- Signed: Muse, 2027-01-02.
