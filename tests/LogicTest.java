@@ -7021,6 +7021,27 @@ public final class LogicTest {
                         == 5000
                 && StartLogic.egyZeroByteTimeoutMs(2)
                         == 3500);
+        check("v240 surface recover + played delta",
+                StartLogic.egySurfaceRecover(true, true, 80, 0)
+                && StartLogic.egySurfaceRecover(true, true, 0, 2)
+                && !StartLogic.egySurfaceRecover(true, false, 80, 0)
+                && !StartLogic.egySurfaceRecover(false, true, 80, 0)
+                && !StartLogic.egySurfaceRecover(true, true, 80, 3)
+                && StartLogic.playedDeltaMs(0, 1790000000000L) == 0
+                && StartLogic.playedDeltaMs(1000, 900) == 0
+                && StartLogic.playedDeltaMs(1000, 1600) == 600
+                && StartLogic.playedDeltaMs(1000, 999000) == 2000);
+        check("v240 hold escape no 8s hang",
+                // Ahmed v238 MP2 holds2 lastHold8020
+                // resumeBank4 buffered0.4 queue7
+                // drift-31: tiered escape resumes by 4s.
+                !StartLogic.egyLiveResume(400000, 2500, 2000, false)
+                && StartLogic.egyLiveResume(800000, 2500, 2500, false)
+                && StartLogic.egyLiveResume(400000, 2500, 4000, false)
+                && !StartLogic.egyLiveResume(100000, 2500, 9000, false)
+                && StartLogic.egyLiveResume(2600000, 2500, 100, false)
+                && !StartLogic.egyThinBankHold(true, 602,
+                        400000, 7, -31000, false));
         check("thin bank live hold clock ahead media",
                 StartLogic.egyThinBankHold(true, 7570,
                         400000, 4, -1993000, false)
@@ -7045,9 +7066,9 @@ public final class LogicTest {
                 && !StartLogic.egyThinBankHold(true,
                         706, 300000, 2, -189000, false)
                 && StartLogic.egyLiveResumeBankMs(
-                        30000, 1) == 4000
+                        30000, 1) == 2500
                 && StartLogic.egyLiveResumeBankMs(
-                        30000, 5) == 4000
+                        30000, 5) == 2500
                 && StartLogic.egyLiveResumeBankMs(
                         6000, 1) == 1500
                 && StartLogic.egyLiveResumeBankMs(
@@ -7059,7 +7080,7 @@ public final class LogicTest {
                 && StartLogic.egyLiveResume(
                         1300000, 4000, 8000, false)
                 && !StartLogic.egyLiveResume(
-                        1100000, 4000, 9000, false)
+                        300000, 4000, 9000, false)
                 && StartLogic.egyLiveResume(
                         0, 4000, 0, true));
         check("audio hold due or track starving",
@@ -7075,9 +7096,9 @@ public final class LogicTest {
                         6000, 48000));
         check("drift slew ppm continuous cap deadband",
                 StartLogic.syncDriftSlewPpm(-1993000, true)
-                        == -5000
+                        == -2000
                 && StartLogic.syncDriftSlewPpm(-420000, true)
-                        == -5000
+                        == -2000
                 && StartLogic.syncDriftSlewPpm(-20000, true)
                         == -1000
                 && StartLogic.syncDriftSlewPpm(20000, true)
@@ -7101,6 +7122,26 @@ public final class LogicTest {
                         true, 36600000, 1000) == 0
                 && StartLogic.driftRealignUs(-4000000,
                         true, 36600000, 60000) == 0);
+        check("v240 flicker live banked no rebase loop",
+                // MP2 queue450 buffered10.5 drift-1188
+                // rebase8 last-1170: live banked no jump,
+                // VOD same drift realigns, live starved ok.
+                StartLogic.driftRealignUs(-1188000,
+                        true, 10500000, 60000, true, 450) == 0
+                && StartLogic.driftRealignUs(-1188000,
+                        true, 10500000, 60000, false, 450)
+                        == -1188000
+                && StartLogic.driftRealignUs(-1188000,
+                        true, 10500000, 60000, true, 7) == 0
+                && StartLogic.driftRealignUs(-800000,
+                        true, 1800000, 60000, true, 7)
+                        == -800000
+                && StartLogic.driftRealignUs(-1728000,
+                        true, 1800000, 60000, true, 79) == 0
+                && StartLogic.driftRealignUs(2854000,
+                        true, 1800000, 60000, true, 7) == 0
+                && StartLogic.syncDriftSlewPpm(-1188000, true)
+                        == -2000);
         check("v236 pre-seek audio drop",
                 StartLogic.seekDropPreTarget(
                         400000000L, 409000)
